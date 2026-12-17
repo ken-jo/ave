@@ -18,6 +18,7 @@ class DismissedPageDialogs {
   private readonly downloads = new Map<number, AgentPageDownload[]>();
   private readonly settledListeners = new Map<number, Set<() => void>>();
   private readonly notedListeners = new Map<number, Set<(urlChain: readonly string[]) => void>>();
+  private readonly dialogNotedListeners = new Map<number, Set<(dialog: DismissedPageDialog) => void>>();
 
   /** Records a download and the URLs it was fetched through; the returned function updates its state until the next report takes it. */
   noteDownload(guestId: number, name: string, state: AgentPageDownload["state"], urlChain: readonly string[]): (next: AgentPageDownload["state"]) => void {
@@ -58,11 +59,24 @@ class DismissedPageDialogs {
     return list.map((entry) => ({ ...entry }));
   }
 
+  /** Calls `noted` each time a page dialog is dismissed on this page, until the returned function is called. */
+  onDialogNoted(guestId: number, noted: (dialog: DismissedPageDialog) => void): () => void {
+    const listeners = this.dialogNotedListeners.get(guestId) ?? new Set<(dialog: DismissedPageDialog) => void>();
+    this.dialogNotedListeners.set(guestId, listeners);
+    listeners.add(noted);
+    return () => {
+      listeners.delete(noted);
+      if (listeners.size === 0 && this.dialogNotedListeners.get(guestId) === listeners) this.dialogNotedListeners.delete(guestId);
+    };
+  }
+
   note(guestId: number, type: BrowserPageDialogType, message: string): void {
     const entry = this.byGuest.get(guestId) ?? { dialogs: [], dropped: 0 };
     this.byGuest.set(guestId, entry);
-    if (entry.dialogs.length < REPORT_LIMIT) entry.dialogs.push({ type, message: browserDialogText(message).slice(0, MESSAGE_LIMIT) });
+    const dialog: DismissedPageDialog = { type, message: browserDialogText(message).slice(0, MESSAGE_LIMIT) };
+    if (entry.dialogs.length < REPORT_LIMIT) entry.dialogs.push(dialog);
     else entry.dropped++;
+    for (const listener of [...(this.dialogNotedListeners.get(guestId) ?? [])]) listener(dialog);
   }
   /** The dialogs dismissed since the last report for this page, oldest first, and how many more were not kept. */
   take(guestId: number): { readonly dialogs: readonly DismissedPageDialog[]; readonly dropped: number } | null {
@@ -70,7 +84,7 @@ class DismissedPageDialogs {
     this.byGuest.delete(guestId);
     return entry ?? null;
   }
-  forget(guestId: number): void { this.byGuest.delete(guestId); this.downloads.delete(guestId); this.notedListeners.delete(guestId); this.settled(guestId); }
+  forget(guestId: number): void { this.byGuest.delete(guestId); this.downloads.delete(guestId); this.notedListeners.delete(guestId); this.dialogNotedListeners.delete(guestId); this.settled(guestId); }
 }
 
 export const dismissedPageDialogs = new DismissedPageDialogs();

@@ -17,9 +17,16 @@ export const BROWSER_TOOL = {
   scroll: "browser_scroll",
   upload: "browser_upload",
   pressKey: "browser_press_key",
+  batch: "browser_batch",
   tabNew: "browser_tab_new",
   tabClose: "browser_tab_close",
 } as const;
+
+export const BROWSER_MODIFIER_KEYS = ["Alt", "Control", "Meta", "Shift", "Primary"] as const;
+export type BrowserModifierKey = (typeof BROWSER_MODIFIER_KEYS)[number];
+
+export const BROWSER_BATCH_ACTIONS = ["click", "type", "press_key", "select", "hover", "scroll", "wait"] as const;
+export type BrowserBatchAction = (typeof BROWSER_BATCH_ACTIONS)[number];
 
 export type BrowserToolName = (typeof BROWSER_TOOL)[keyof typeof BROWSER_TOOL];
 

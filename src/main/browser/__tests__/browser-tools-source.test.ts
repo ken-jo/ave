@@ -143,6 +143,8 @@ describe("browser tool CDP surface", () => {
     expect([...body.matchAll(/session\.send\("[^"]+"[^)]*\)/g)].map((match) => match[0])).toEqual([
       'session.send("Emulation.setFocusEmulationEnabled", { enabled: true })',
       'session.send("Runtime.callFunctionOn", captureScrollParameters(position)',
+      'session.send("Runtime.callFunctionOn", restoreCaptureStickyParameters(executionContextId)',
+      'session.send("Runtime.callFunctionOn", clearSomOverlayParameters(executionContextId)',
       'session.send("DOM.getDocument", { depth: -1, pierce: true })',
       'session.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] })',
       'session.send("Input.dispatchDragEvent", { type: "dragCancel", ...destination })',
@@ -160,7 +162,7 @@ describe("browser tool CDP surface", () => {
     expect(scroll).toContain('const CAPTURE_SCROLL = `function(x, y)');
     expect(scroll).toContain('cdp.send("Runtime.callFunctionOn", captureScrollParameters(position))');
     expect(scroll).not.toContain("requestAnimationFrame");
-    for (const [source, restore] of [[capture, 'captureScrollParameters(scrollRestore)'], [workspace, 'captureScrollParameters(position)'], [actions, 'captureScrollParameters(position)']] as const) {
+    for (const [source, restore] of [[capture, 'captureScrollParameters(scrollRestore)'], [workspace, 'captureScrollParameters(position)'], [actions, 'captureScrollParameters(position)'], [actions, 'restoreCaptureStickyParameters(executionContextId)'], [actions, 'clearSomOverlayParameters(executionContextId)']] as const) {
       expect(source).toContain(restore);
       expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*functionDeclaration:/);
       expect(source).not.toMatch(/Runtime\.callFunctionOn[^\n]*expression:/);

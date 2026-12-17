@@ -25,14 +25,15 @@ describe("browser workspace wire validation", () => {
       expect(parseBrowserWorkspaceCapture({ ...capture, ...fields })).toBeNull();
     }
   });
-  it("requires complete scroll-and-stitch metadata with preserved sticky headers", () => {
+  it("requires complete scroll-and-stitch metadata and validates boolean sticky header flag", () => {
     const capture = { ...TARGET, dataUrl: "data:image/png;base64,YQ==", width: 200, height: 100, bytes: 1, originalWidth: 200, originalHeight: 1000, scale: 1, truncated: true };
     const metadata = { captureMethod: "scroll-and-stitch", stickyHeadersDeduplicated: false };
     expect(parseBrowserWorkspaceCapture({ ...capture, ...metadata })).toEqual({ ...capture, ...metadata });
+    expect(parseBrowserWorkspaceCapture({ ...capture, ...metadata, stickyHeadersDeduplicated: true })).toEqual({ ...capture, ...metadata, stickyHeadersDeduplicated: true });
     for (const fields of [
       { captureMethod: "scroll-and-stitch" }, { stickyHeadersDeduplicated: false },
       { ...metadata, captureMethod: "viewport" }, { ...metadata, captureMethod: undefined },
-      { ...metadata, stickyHeadersDeduplicated: true }, { ...metadata, stickyHeadersDeduplicated: undefined },
+      { ...metadata, stickyHeadersDeduplicated: "true" }, { ...metadata, stickyHeadersDeduplicated: undefined },
     ]) expect(parseBrowserWorkspaceCapture({ ...capture, ...fields })).toBeNull();
   });
   it("rejects extra operands, agent handles without document proof, invalid generations and path-like URLs", () => {

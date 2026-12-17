@@ -67,6 +67,17 @@ export interface ToolExecutionContext {
   headless?: boolean;
   /** Host-built per-hop permission gate for mediated network requests. */
   authorizeBrowserSite?: (url: string, signal?: AbortSignal) => Promise<void>;
+  /** Host-built single-path invocation runner for browser_batch sub-actions (delegates to the standalone runToolInvocation pipeline). */
+  runBrowserBatchStep?: (
+    stepToolName: import("../shared/browser-tools.js").BrowserToolName,
+    stepInput: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
+  /** Host-built single-path invocation runner for a trailing browser_batch returnDelta snapshot. */
+  runBrowserBatchDeltaSnapshot?: (
+    tabId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
    * every native file/shell tool reuses the same extra scope for its internal sandbox check. The full allow-list is `cwd ∪ extraAllowedDirectories`. */

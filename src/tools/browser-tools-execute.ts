@@ -9,9 +9,21 @@ import { toolSessionId } from "./base.js";
 import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
-import { BROWSER_CONTENT_FENCE_OPEN, BROWSER_OUTPUT_MAX_CHARS, BROWSER_PAGE_STRING_MAX_CHARS, BROWSER_TOOL, type BrowserToolName } from "../shared/browser-tools.js";
+import {
+  BROWSER_BATCH_ACTIONS,
+  BROWSER_CONTENT_FENCE_OPEN,
+  BROWSER_MODIFIER_KEYS,
+  BROWSER_OUTPUT_MAX_CHARS,
+  BROWSER_PAGE_STRING_MAX_CHARS,
+  BROWSER_TOOL,
+  type BrowserBatchAction,
+  type BrowserModifierKey,
+  type BrowserToolName,
+} from "../shared/browser-tools.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { BrowserActionError, DialogOpenError } from "../main/browser/browser-action-guard.js";
 import { browserControlLifecycle } from "../main/browser/browser-control-lifecycle.js";
-import { withDismissedDialogs } from "../main/browser/browser-page-dialogs.js";
+import { dismissedPageDialogs, withDismissedDialogs } from "../main/browser/browser-page-dialogs.js";
 import { awaitBrowserPopupNavigation } from "../main/browser/browser-popup-navigation.js";
 import type { BrowserGuest, BrowserTabRecord } from "../main/browser/browser-tab-registry.js";
 import {
@@ -30,16 +42,28 @@ import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import { t } from "../i18n/index.js";
 import { parseBrowserScreenshotOptions } from "../shared/browser-capture.js";
 import { estimateTokens } from "../shared/token-estimate.js";
+import { errorMessage } from "../shared/error-message.js";
 import { MAX_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
 const MAX_TYPED_CHARS = 10_000;
-const MAX_WAIT_MS = 30_000;
+const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
+const MAX_BATCH_STEPS = 20;
 const REF_PATTERN = /^e\d+$/;
 const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.click]: "click", [BROWSER_TOOL.type]: "type", [BROWSER_TOOL.pressKey]: "press-key",
   [BROWSER_TOOL.hover]: "hover", [BROWSER_TOOL.drag]: "drag", [BROWSER_TOOL.select]: "select",
-  [BROWSER_TOOL.scroll]: "scroll",
+  [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch",
 } as const);
+
+const BATCH_STEP_TOOL_NAMES: Readonly<Record<BrowserBatchAction, BrowserToolName>> = {
+  click: BROWSER_TOOL.click,
+  type: BROWSER_TOOL.type,
+  press_key: BROWSER_TOOL.pressKey,
+  select: BROWSER_TOOL.select,
+  hover: BROWSER_TOOL.hover,
+  scroll: BROWSER_TOOL.scroll,
+  wait: BROWSER_TOOL.wait,
+};
 
 const NO_WINDOW = "the browser tools are available only to a conversation in an app window (or its sub-agents); this session has no browser";
 
@@ -129,6 +153,23 @@ export function fenceBrowserReadContent(header: Record<string, unknown>, body: s
     else high = middle - 1;
   }
   return render(low);
+}
+
+function parseFencedBrowserResult(output: string): { header: Record<string, unknown>; body: string } | null {
+  const expectedPrefix = `${BROWSER_CONTENT_FENCE_OPEN}\n${t("be_browserTools.untrusted")}\n`;
+  const expectedSuffix = "\n</browser-content>";
+  if (!output.startsWith(expectedPrefix) || !output.endsWith(expectedSuffix)) return null;
+  const inner = output.slice(expectedPrefix.length, output.length - expectedSuffix.length);
+  const nl = inner.indexOf("\n");
+  const headerJson = nl < 0 ? inner : inner.slice(0, nl);
+  const body = nl < 0 ? "" : inner.slice(nl + 1);
+  try {
+    const parsed = JSON.parse(headerJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return { header: parsed as Record<string, unknown>, body };
+  } catch {
+    return null;
+  }
 }
 
 async function previewOf<G extends BrowserGuest>(actions: BrowserPageActions<G>, target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined> {
@@ -292,7 +333,9 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     } catch (err) {
       if (browserApprovalErrorOf(err)) throw err;
       const error = err as { name?: string; message?: string };
-      if (error?.name === "BrowserActionError") return failure(error.message ?? "the browser action failed");
+      if (err instanceof BrowserActionError || error?.name === "BrowserActionError" || error?.name === "DialogOpenError") {
+        return failure(error.message ?? "the browser action failed");
+      }
       return failure(`the browser action failed: ${error?.message ?? String(err)}`);
     }
   };
@@ -400,6 +443,105 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
 
   const validRef = (input: BrowserToolInput): string | null =>
     typeof input.ref === "string" && REF_PATTERN.test(input.ref) ? null : "ref must be an element ref from browser_snapshot, like \"e12\"";
+
+  const validModifiers = (input: BrowserToolInput): string | null => {
+    if (input.modifiers === undefined) return null;
+    if (!Array.isArray(input.modifiers) || input.modifiers.length > 4) {
+      return `modifiers must be an array of at most 4 of: ${BROWSER_MODIFIER_KEYS.join(", ")}`;
+    }
+    const seen = new Set<string>();
+    for (const key of input.modifiers) {
+      if (typeof key !== "string" || !(BROWSER_MODIFIER_KEYS as readonly string[]).includes(key) || seen.has(key)) {
+        return `modifiers must contain unique values from: ${BROWSER_MODIFIER_KEYS.join(", ")}`;
+      }
+      seen.add(key);
+    }
+    return null;
+  };
+
+  const validClickInput = (input: BrowserToolInput): string | null => {
+    const modError = validModifiers(input);
+    if (modError) return modError;
+    const hasRef = input.ref !== undefined;
+    const hasX = input.x !== undefined;
+    const hasY = input.y !== undefined;
+    if (hasRef && (hasX || hasY)) return "provide either ref or coordinates x and y, not both";
+    if (!hasRef && !hasX && !hasY) return "provide ref or both coordinates x and y";
+    if (hasRef) return validRef(input);
+    if (typeof input.x !== "number" || !Number.isFinite(input.x) || input.x < 0
+      || typeof input.y !== "number" || !Number.isFinite(input.y) || input.y < 0) {
+      return "x and y must be finite non-negative numbers";
+    }
+    return null;
+  };
+
+  const BATCH_ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+    click: ["action", "ref", "x", "y", "modifiers"],
+    type: ["action", "ref", "text", "submit"],
+    press_key: ["action", "ref", "key", "modifiers"],
+    select: ["action", "ref", "value"],
+    hover: ["action", "ref"],
+    scroll: ["action", "ref", "direction", "pixels"],
+    wait: ["action", "text", "timeMs"],
+  };
+
+  const validateBatchStep = (rawStep: unknown, index: number): string | null => {
+    if (rawStep === null || typeof rawStep !== "object" || Array.isArray(rawStep)) {
+      return `steps[${index}] must be an object`;
+    }
+    const step = rawStep as BrowserToolInput;
+    const action = step.action;
+    if (typeof action !== "string" || !(BROWSER_BATCH_ACTIONS as readonly string[]).includes(action)) {
+      return `steps[${index}].action must be one of ${BROWSER_BATCH_ACTIONS.join(", ")}`;
+    }
+    const allowedKeys = BATCH_ALLOWED_FIELDS[action] ?? [];
+    if (Object.keys(step).some((key) => !allowedKeys.includes(key))) {
+      return `steps[${index}] contains unexpected field for ${action}`;
+    }
+    switch (action) {
+      case "click": return validClickInput(step) ? `steps[${index}]: ${validClickInput(step)}` : null;
+      case "hover": return validRef(step) ? `steps[${index}]: ${validRef(step)}` : null;
+      case "type": {
+        const refErr = validRef(step);
+        if (refErr) return `steps[${index}]: ${refErr}`;
+        if (typeof step.text !== "string" || step.text.length > MAX_TYPED_CHARS) return `steps[${index}]: text must be a string of at most ${MAX_TYPED_CHARS} characters`;
+        if (step.submit !== undefined && typeof step.submit !== "boolean") return `steps[${index}]: submit must be a boolean`;
+        return null;
+      }
+      case "press_key": {
+        const modErr = validModifiers(step);
+        if (modErr) return `steps[${index}]: ${modErr}`;
+        if (typeof step.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(step.key)) {
+          return `steps[${index}]: key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`;
+        }
+        return step.ref === undefined ? null : validRef(step) ? `steps[${index}]: ${validRef(step)}` : null;
+      }
+      case "select": {
+        const refErr = validRef(step);
+        if (refErr) return `steps[${index}]: ${refErr}`;
+        return typeof step.value === "string" && step.value.length <= 1000 ? null : `steps[${index}]: value must be a string of at most 1000 characters`;
+      }
+      case "scroll": {
+        const refErr = validRef(step);
+        if (refErr) return `steps[${index}]: ${refErr}`;
+        return ["up", "down", "left", "right"].includes(step.direction as string)
+          && Number.isInteger(step.pixels) && (step.pixels as number) >= 1 && (step.pixels as number) <= 2000
+          ? null : `steps[${index}]: scroll needs a direction and 1 to 2000 pixels`;
+      }
+      case "wait": {
+        if (step.text !== undefined && (typeof step.text !== "string" || step.text.length === 0 || step.text.length > 500)) {
+          return `steps[${index}]: text must be a non-empty string of at most 500 characters`;
+        }
+        if (step.timeMs !== undefined && (!Number.isInteger(step.timeMs) || (step.timeMs as number) < 1 || (step.timeMs as number) > MAX_WAIT_MS)) {
+          return `steps[${index}]: timeMs must be an integer from 1 to ${MAX_WAIT_MS}`;
+        }
+        if (step.text === undefined && step.timeMs === undefined) return `steps[${index}]: wait requires text, timeMs, or both`;
+        return null;
+      }
+      default:
+        return `steps[${index}].action is unsupported`;
+    }
+  };
 
   const pageAction = (
     name: keyof typeof PAGE_OBSERVATION_ACTIONS,
@@ -526,10 +668,11 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.screenshot]: async (input, ctx) => {
       const options = parseBrowserScreenshotOptions({
         ...(input.fullPage !== undefined ? { fullPage: input.fullPage } : {}),
+        ...(input.annotate !== undefined ? { annotate: input.annotate } : {}),
         ...(input.ref !== undefined ? { ref: input.ref } : {}),
         ...(input.clip !== undefined ? { clip: input.clip } : {}),
       });
-      if (!options) return failure("use one capture mode: fullPage, a snapshot ref, or a clip with finite non-negative x/y and positive width/height");
+      if (!options) return failure("use one capture mode: fullPage, annotate, a snapshot ref, or a clip with finite non-negative x/y and positive width/height");
       const target = live(input, ctx);
       if (!target.ok) return target.result;
       const changed = unchangedSinceApproval(ctx, target.resolved);
@@ -544,6 +687,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return withPreview({
           output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
             ...(image.captureMethod ? { captureMethod: image.captureMethod, stickyHeadersDeduplicated: image.stickyHeadersDeduplicated } : {}),
+            ...(image.annotatedRefs !== undefined ? { annotatedRefs: image.annotatedRefs } : {}),
           }),
           isError: false,
           image: { data: image.data, mimeType: image.mimeType, bytes: image.bytes },
@@ -643,8 +787,16 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     },
     [BROWSER_TOOL.click]: pageAction(
       BROWSER_TOOL.click,
-      validRef,
-      (actions, target, input) => actions.click(target, input.ref as string),
+      validClickInput,
+      (actions, target, input) => {
+        const modifiers = input.modifiers as readonly BrowserModifierKey[] | undefined;
+        if (typeof input.ref === "string") {
+          return modifiers ? actions.click(target, input.ref, modifiers) : actions.click(target, input.ref);
+        }
+        return modifiers
+          ? actions.clickAt(target, input.x as number, input.y as number, modifiers)
+          : actions.clickAt(target, input.x as number, input.y as number);
+      },
     ),
 
     [BROWSER_TOOL.type]: pageAction(
@@ -658,11 +810,193 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
 
     [BROWSER_TOOL.pressKey]: pageAction(
       BROWSER_TOOL.pressKey,
-      (input) => typeof input.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(input.key)
-        ? `key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`
-        : input.ref === undefined ? null : validRef(input),
-      (actions, target, input) => actions.pressKey(target, input.key as string, input.ref as string | undefined),
+      (input) => validModifiers(input)
+        ?? (typeof input.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(input.key)
+          ? `key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`
+          : input.ref === undefined ? null : validRef(input)),
+      (actions, target, input) => {
+        const modifiers = input.modifiers as readonly BrowserModifierKey[] | undefined;
+        return modifiers
+          ? actions.pressKey(target, input.key as string, input.ref as string | undefined, modifiers)
+          : actions.pressKey(target, input.key as string, input.ref as string | undefined);
+      },
     ),
+
+    [BROWSER_TOOL.batch]: async (input, ctx) => {
+      if (!Array.isArray(input.steps) || input.steps.length === 0 || input.steps.length > MAX_BATCH_STEPS) {
+        return failure(`steps must be an array of 1 to ${MAX_BATCH_STEPS} page actions`);
+      }
+      if (input.returnDelta !== undefined && typeof input.returnDelta !== "boolean") {
+        return failure("returnDelta must be a boolean");
+      }
+      for (const [index, step] of input.steps.entries()) {
+        const err = validateBatchStep(step, index);
+        if (err) return failure(err);
+      }
+      const target = await mutationTarget(input, ctx);
+      if (!target.ok) return target.result;
+      const changed = unchangedSinceApproval(ctx, target.resolved);
+      if (changed) return changed;
+      const actor = actorOf(ctx, deps);
+      if (needsHandbackSnapshot(target.resolved.tab, actor.sessionId)) {
+        return failure("The user changed this page; take a snapshot first. Call browser_snapshot and use its refs.");
+      }
+      const steps = input.steps as readonly BrowserToolInput[];
+      const tabHandle = target.resolved.tab.handle;
+      const initialGuest = target.resolved.tab.guest;
+      const initialDocumentId = target.resolved.tab.documentId;
+      const initialControlGeneration = target.resolved.tab.controlGeneration;
+      const initialOrigin = target.resolved.origin;
+      const guestId = initialGuest?.id;
+      return safely(async () => {
+        const batchAbort = new AbortController();
+        let completedSteps = 0;
+        const dialogState: { opened?: { type: string; message: string } } = {};
+        const budgetTimer = setTimeout(() => {
+          batchAbort.abort(new BrowserActionError("batch-timeout", `browser_batch exceeded its ${TOOL_TIMEOUT_POLICY.browserBatchMaxMs}ms execution budget`, completedSteps > 0));
+        }, TOOL_TIMEOUT_POLICY.browserBatchMaxMs);
+        const stopDialogWatch = guestId === undefined
+          ? () => {}
+          : dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
+              dialogState.opened = dialog;
+              batchAbort.abort(new DialogOpenError(dialog.type, dialog.message));
+            });
+        const combinedSignal = AbortSignal.any([...(ctx.abortSignal ? [ctx.abortSignal] : []), batchAbort.signal]);
+        const failStep = (index: number, action: string, error: string, extra?: Record<string, unknown>, hostRefused?: true): ToolExecutionResult => ({
+          output: fenceBrowserContent(withDismissedDialogs(guestId, {
+            tabId: tabHandle,
+            completedSteps,
+            failedStepIndex: index,
+            failedAction: action,
+            ...(extra ?? {}),
+            error,
+          })),
+          isError: true,
+          ...(hostRefused ? { hostRefused: true as const } : {}),
+        });
+        const failIfDialogOpened = (index: number, action: string): ToolExecutionResult | undefined => {
+          const dialog = dialogState.opened;
+          if (!dialog) return undefined;
+          return failStep(
+            index,
+            action,
+            `page opened a ${dialog.type} dialog (${JSON.stringify(dialog.message)}); stopping batch cleanly after step ${completedSteps}. Use browser_read_text or browser_snapshot to inspect the page before continuing.`,
+            { dialog },
+          );
+        };
+        try {
+          for (let index = 0; index < steps.length; index++) {
+            const step = steps[index] as BrowserToolInput;
+            const actionName = step.action as string;
+            const earlyDialog = failIfDialogOpened(index, actionName);
+            if (earlyDialog) return earlyDialog;
+            if (batchAbort.signal.aborted) {
+              const reason = batchAbort.signal.reason;
+              return failStep(index, actionName, reason instanceof Error ? reason.message : "batch aborted");
+            }
+            if (ctx.abortSignal?.aborted) {
+              return failStep(index, actionName, "the browser action was cancelled; nothing was done. Call again.");
+            }
+            const fresh = live({ tabId: tabHandle }, ctx);
+            if (!fresh.ok
+              || fresh.resolved.tab.guest !== initialGuest
+              || fresh.resolved.tab.documentId !== initialDocumentId
+              || fresh.resolved.tab.controlGeneration !== initialControlGeneration
+              || fresh.resolved.origin !== initialOrigin) {
+              return failStep(
+                index,
+                actionName,
+                !fresh.ok ? "the tab is no longer available; stopping batch cleanly" : `the tab changed after step ${completedSteps}; stopping batch cleanly`,
+              );
+            }
+            try {
+              if (!ctx.runBrowserBatchStep) {
+                throw new BrowserActionError("step-runner-missing", "Missing browser batch step runner", completedSteps > 0);
+              }
+              const stepToolName = BATCH_STEP_TOOL_NAMES[step.action as BrowserBatchAction];
+              const { action: _omittedAction, ...stepArgs } = step;
+              const stepResult = await ctx.runBrowserBatchStep(stepToolName, { tabId: tabHandle, ...stepArgs }, combinedSignal);
+              const stepDialog = failIfDialogOpened(index, actionName);
+              if (stepDialog) return stepDialog;
+              if (batchAbort.signal.aborted) {
+                const reason = batchAbort.signal.reason;
+                return failStep(index, actionName, reason instanceof Error ? reason.message : "batch aborted");
+              }
+              if (stepResult.isError) {
+                return failStep(index, actionName, stepResult.content, undefined, stepResult.hostRefused);
+              }
+              completedSteps++;
+            } catch (err) {
+              if (browserApprovalErrorOf(err)) throw err;
+              const message = errorMessage(err);
+              return failStep(index, actionName, message);
+            }
+          }
+          const finalLive = live({ tabId: tabHandle }, ctx);
+          if (!finalLive.ok) return finalLive.result;
+          const actions = await deps.loadActions();
+          const outcome = await actions.settle({ tab: finalLive.resolved.tab, signal: combinedSignal });
+          let deltaBody: string | undefined;
+          let deltaMeta: { delta?: boolean; refs?: number; truncated?: boolean } = {};
+          if (input.returnDelta === true
+            && finalLive.resolved.tab.guest === initialGuest
+            && finalLive.resolved.tab.documentId === initialDocumentId
+            && finalLive.resolved.tab.controlGeneration === initialControlGeneration
+            && finalLive.resolved.origin === initialOrigin
+            && unchangedSinceApproval(ctx, finalLive.resolved) === null) {
+            if (!ctx.runBrowserBatchDeltaSnapshot) {
+              return {
+                output: fenceBrowserContent(withDismissedDialogs(guestId, {
+                  tabId: tabHandle,
+                  done: BROWSER_TOOL.batch,
+                  completedSteps,
+                  error: "Missing browser batch delta snapshot runner",
+                })),
+                isError: true,
+              };
+            }
+            const deltaStep = await ctx.runBrowserBatchDeltaSnapshot(tabHandle, combinedSignal);
+            if (deltaStep.isError) {
+              return {
+                output: fenceBrowserContent({
+                  tabId: tabHandle,
+                  done: BROWSER_TOOL.batch,
+                  completedSteps,
+                  error: deltaStep.content,
+                }),
+                isError: true,
+                ...(deltaStep.hostRefused ? { hostRefused: true as const } : {}),
+              };
+            }
+            const parsedDelta = parseFencedBrowserResult(deltaStep.content);
+            if (!parsedDelta) {
+              return failure("browser_batch delta snapshot returned an invalid result envelope");
+            }
+            deltaBody = parsedDelta.body;
+            deltaMeta = {
+              ...(typeof parsedDelta.header.delta === "boolean" ? { delta: parsedDelta.header.delta } : {}),
+              ...(typeof parsedDelta.header.refs === "number" ? { refs: parsedDelta.header.refs } : {}),
+              ...(parsedDelta.header.truncated === true ? { truncated: true } : {}),
+            };
+          }
+          const header = withDismissedDialogs(guestId, {
+            tabId: tabHandle,
+            done: BROWSER_TOOL.batch,
+            completedSteps,
+            url: outcome.url,
+            origin: browserOrigin(outcome.url),
+            title: finalLive.resolved.tab.guest?.getTitle() ?? "",
+            ...deltaMeta,
+          });
+          return deltaBody !== undefined
+            ? { output: fenceBrowserReadContent(header, deltaBody), isError: false }
+            : fenced(header);
+        } finally {
+          clearTimeout(budgetTimer);
+          stopDialogWatch();
+        }
+      });
+    },
 
     [BROWSER_TOOL.tabNew]: async (input, ctx) => {
       const url = validUrl(input.url);
@@ -696,17 +1030,18 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.tabs]: ["select", "scope", "includeDirectChildren"],
     [BROWSER_TOOL.snapshot]: ["tabId", "interactive", "delta", "maxChars"],
     [BROWSER_TOOL.readText]: ["tabId"],
-    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "ref", "clip"],
+    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "annotate", "ref", "clip"],
     [BROWSER_TOOL.wait]: ["tabId", "text", "timeMs", "download"],
     [BROWSER_TOOL.navigate]: ["tabId", "url"],
-    [BROWSER_TOOL.click]: ["tabId", "ref"],
+    [BROWSER_TOOL.click]: ["tabId", "ref", "x", "y", "modifiers"],
     [BROWSER_TOOL.hover]: ["tabId", "ref"],
     [BROWSER_TOOL.drag]: ["tabId", "sourceRef", "targetRef"],
     [BROWSER_TOOL.select]: ["tabId", "ref", "value"],
     [BROWSER_TOOL.scroll]: ["tabId", "ref", "direction", "pixels"],
     [BROWSER_TOOL.upload]: ["tabId", "ref"],
     [BROWSER_TOOL.type]: ["tabId", "ref", "text", "submit"],
-    [BROWSER_TOOL.pressKey]: ["tabId", "ref", "key"],
+    [BROWSER_TOOL.pressKey]: ["tabId", "ref", "key", "modifiers"],
+    [BROWSER_TOOL.batch]: ["tabId", "steps", "returnDelta"],
     [BROWSER_TOOL.tabNew]: ["url"],
     [BROWSER_TOOL.tabClose]: ["tabId"],
   };

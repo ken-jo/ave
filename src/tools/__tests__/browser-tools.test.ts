@@ -32,6 +32,7 @@ import {
 } from "../../permissions/user-approval-store.js";
 import { BrowserTabRegistry, browserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
+import { dismissedPageDialogs } from "../../main/browser/browser-page-dialogs.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
 import { ToolExecutor } from "../executor.js";
@@ -119,6 +120,7 @@ function fakeActions() {
     scroll: record("scroll"),
     upload: async (target) => { calls.push({ action: "upload", tab: target.tab.handle, args: [] }); return { status: "selected", count: 1, bytes: 12, files: [{ name: "chosen.txt", bytes: 12 }] }; },
     click: record("click") as BrowserPageActions<FakeGuest>["click"],
+    clickAt: record("clickAt") as BrowserPageActions<FakeGuest>["clickAt"],
     type: record("type") as BrowserPageActions<FakeGuest>["type"],
     pressKey: record("pressKey") as BrowserPageActions<FakeGuest>["pressKey"],
     settle: async (target) => ({ url: target.tab.guest!.url }),
@@ -2452,5 +2454,461 @@ describe("browser tools", () => {
     expect(result.output).toContain(kind === "user" ? "browser target is invalid or changed" : "since approval");
     expect(h.ops.slice(before)).toEqual([]);
     expect(h.tabs.liveTab(tab.handle)).toBeDefined();
+  });
+
+  it("executes valid browser_batch steps and attaches delta snapshot when returnDelta=true", async () => {
+    const { run, page, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    const result = await run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      returnDelta: true,
+      steps: [
+        { action: "type", ref: "e1", text: "alice" },
+        { action: "click", x: 40, y: 60, modifiers: ["Primary"] },
+        { action: "press_key", key: "Enter", modifiers: ["Shift"] },
+      ],
+    });
+    expect(result.isError).toBe(false);
+    expectBrowserFence(result.output);
+    expect(browserHeader(result.output)).toMatchObject({ tabId: tab.handle, done: BROWSER_TOOL.batch, completedSteps: 3 });
+    expect(page.calls.map((c) => c.action)).toEqual(["type", "clickAt", "pressKey", "snapshot"]);
+  });
+
+  it("aborts browser_batch immediately when a page dialog opens or a step fails", async () => {
+    const { run, page, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    page.actions.click = async (target) => {
+      if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+    };
+    const dialogAbort = await run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [
+        { action: "click", ref: "e1" },
+        { action: "type", ref: "e2", text: "never-runs" },
+      ],
+    });
+    expect(dialogAbort.isError).toBe(true);
+    expectBrowserFence(dialogAbort.output);
+    expect(dialogAbort.output).toContain("Submit transfer?");
+    expect(page.calls.some((c) => c.action === "type")).toBe(false);
+
+    page.actions.hover = async () => {
+      const err = new Error("stale hover");
+      err.name = "BrowserActionError";
+      throw err;
+    };
+    const stepFailure = await run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [
+        { action: "hover", ref: "e1" },
+        { action: "type", ref: "e2", text: "never-runs" },
+      ],
+    });
+    expect(stepFailure.isError).toBe(true);
+    expect(browserHeader(stepFailure.output)).toMatchObject({ completedSteps: 0, failedStepIndex: 0, failedAction: "hover" });
+    expect(page.calls.some((c) => c.action === "type")).toBe(false);
+  });
+
+  it("rejects invalid click coordinates, forbidden batch actions, and incompatible screenshot annotate options", async () => {
+    const { run, page, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    for (const [name, input] of [
+      [BROWSER_TOOL.click, { ref: "e1", x: 10, y: 20 }],
+      [BROWSER_TOOL.click, { x: 10 }],
+      [BROWSER_TOOL.click, { x: 10, y: 20, modifiers: ["Bogus"] }],
+      [BROWSER_TOOL.screenshot, { fullPage: true, annotate: true }],
+      [BROWSER_TOOL.batch, { steps: [] }],
+      [BROWSER_TOOL.batch, { steps: [{ action: "navigate", url: "https://evil.example" }] }],
+      [BROWSER_TOOL.batch, { steps: [{ action: "upload", ref: "e1" }] }],
+    ] as const) {
+      expect((await run(name, { tabId: tab.handle, ...input })).isError).toBe(true);
+    }
+    expect(page.calls).toEqual([]);
+
+    const coordClick = await run(BROWSER_TOOL.click, { tabId: tab.handle, x: 15, y: 25, modifiers: ["Shift"] });
+    expect(coordClick.isError).toBe(false);
+    expect(page.calls).toContainEqual({ action: "clickAt", tab: tab.handle, args: [15, 25, ["Shift"]] });
+
+    page.actions.screenshot = async (_target, opts) => ({
+      data: "iVBORw0KGgo=", mimeType: "image/png", bytes: 8, width: 800, height: 600,
+      originalWidth: 800, originalHeight: 600, scale: 1, truncated: false, annotatedRefs: opts?.annotate ? 3 : undefined,
+    });
+    const somShot = await run(BROWSER_TOOL.screenshot, { tabId: tab.handle, annotate: true });
+    expect(somShot.isError).toBe(false);
+    expect(browserHeader(somShot.output)).toMatchObject({ annotatedRefs: 3 });
+  });
+
+  it("authorizes each browser_batch step individually against deny rules, ask rules, and user-owned logical review", async () => {
+    // 1. Standalone deny rule on browser_click stops batch at that step without running later steps.
+    {
+      const h = harness();
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.click, action: "deny" }]);
+      const denied = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "click", ref: "e2" },
+          { action: "type", ref: "e3", text: "after-deny" },
+        ],
+      });
+      expect(denied.isError).toBe(true);
+      expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
+      expect(denied.output).toContain("failedStepIndex");
+    }
+
+    // 2. Explicit ask rule on browser_type prompts per step and aborts remaining steps when denied.
+    {
+      let denyType = false;
+      const h = harness({
+        onCard: (card) => {
+          if (card.toolName === BROWSER_TOOL.type) denyType = true;
+        },
+        denyAction: false,
+      });
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
+      const asked = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "type", ref: "e2", text: "hello" },
+        ],
+      });
+      expect(asked.isError).toBe(false);
+      expect(denyType).toBe(true);
+      expect(h.cards.some((card) => card.toolName === BROWSER_TOOL.type)).toBe(true);
+      expect(h.page.calls.map((c) => c.action)).toEqual(["hover", "type"]);
+
+      const hDeny = harness({ denyAction: true });
+      const tabDeny = await hDeny.agentTab("https://a.example/");
+      hDeny.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
+      const refused = await hDeny.run(BROWSER_TOOL.batch, {
+        tabId: tabDeny.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "type", ref: "e2", text: "blocked" },
+          { action: "click", ref: "e3" },
+        ],
+      });
+      expect(refused.isError).toBe(true);
+      expect(hDeny.page.calls.map((c) => c.action)).toEqual(["hover"]);
+    }
+
+    // 3. User-owned surface in auto mode reviews every sub-action individually.
+    {
+      const seenTools: string[] = [];
+      const h = harness({
+        surfaceChoice: "auto",
+        denyAction: true,
+        logicalReview: async (input) => {
+          seenTools.push(input.toolName);
+          if (input.toolName === BROWSER_TOOL.click) {
+            return { consistent: false, reason: "Click not aligned with step" };
+          }
+          return { consistent: true, reason: "Step matches request" };
+        },
+      });
+      h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
+      const user = h.userTab("https://a.example/");
+      const result = await h.run(BROWSER_TOOL.batch, {
+        tabId: user.handle,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "click", ref: "e2" },
+          { action: "type", ref: "e3", text: "never" },
+        ],
+      });
+      expect(result.isError).toBe(true);
+      expect(seenTools).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.hover, BROWSER_TOOL.click]);
+      expect(h.cards.some((card) => card.toolName === BROWSER_TOOL.click && card.userOwnedSurfaceReviewFallback)).toBe(true);
+      expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
+    }
+  });
+
+  it("runs PreToolUse and PostToolUse hooks per browser_batch step and halts immediately when step 2 is denied by a hook", async () => {
+    const h = harness();
+    const tab = await h.agentTab("https://a.example/");
+    const preSeen: string[] = [];
+    const postSeen: string[] = [];
+    h.hooks.registerPreHook("batch-step-pre", ({ toolName }) => {
+      preSeen.push(toolName);
+      if (toolName === BROWSER_TOOL.type) {
+        return { action: "deny", reason: "Hook denied step 2" };
+      }
+      return { action: "allow" };
+    });
+    h.hooks.registerPostHook("batch-step-post", ({ toolName }) => {
+      postSeen.push(toolName);
+      return undefined;
+    });
+
+    const result = await h.run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [
+        { action: "hover", ref: "e1" },
+        { action: "type", ref: "e2", text: "blocked-by-hook" },
+        { action: "click", ref: "e3" },
+      ],
+    });
+    expect(result.isError).toBe(true);
+    expectBrowserFence(result.output);
+    expect(browserHeader(result.output)).toMatchObject({
+      tabId: tab.handle,
+      completedSteps: 1,
+      failedStepIndex: 1,
+      failedAction: "type",
+    });
+    expect(result.output).toContain("Hook denied step 2");
+    expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
+    expect(preSeen).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.hover, BROWSER_TOOL.type]);
+    expect(postSeen).toContain(BROWSER_TOOL.hover);
+    expect(postSeen).not.toContain(BROWSER_TOOL.type);
+    expect(postSeen).not.toContain(BROWSER_TOOL.click);
+  });
+
+  it("denies browser_batch in headless mode before executing step 1", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+
+    const h = harness({ mode: "allow", headless: true });
+    const agent = await h.agentTab("https://a.example/");
+    const user = h.userTab("https://b.example/");
+    for (const tabId of [agent.handle, user.handle]) {
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId,
+        steps: [
+          { action: "hover", ref: "e1" },
+          { action: "click", ref: "e2" },
+        ],
+      });
+      expect(res.isError).toBe(true);
+    }
+    expect(h.page.calls).toEqual([]);
+    expect(h.cards).toEqual([]);
+    const events = capture.events.filter(
+      (ev): ev is Record<string, unknown> & { event: string } => ev.event === "permission_decision",
+    );
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    for (const ev of events) {
+      expect(ev.decision).toBe("deny");
+      expect(ev.reasonCode).toBe("no-approver");
+    }
+  });
+
+  it("produces identical permission decisions for standalone tools and browser_batch steps across modes", async () => {
+    type PermissionDecisionEv = Record<string, unknown> & {
+      event: string;
+      tool?: unknown;
+      decision?: unknown;
+      reasonCode?: unknown;
+      provenance?: unknown;
+      reviewerRisk?: unknown;
+    };
+    const captureDecision = async (
+      setup: { mode: "strict" | "auto" | "allow"; denyAction?: boolean; surfaceChoice?: UserOwnedSurfaceChoice; logicalReview?: (input: { toolName: string }) => Promise<{ consistent: boolean; reason: string }>; headless?: boolean },
+      configure: (h: ReturnType<typeof harness>) => Promise<string> | string,
+      toolName: string,
+      stepInput: Record<string, unknown>,
+      stepAction: Record<string, unknown>,
+    ) => {
+      const checkResultsStandalone: Array<{ decision: string; reasonCode?: string }> = [];
+      const origCheckDetailed = PermissionManager.prototype.checkDetailed;
+
+      const spy1 = vi.spyOn(PermissionManager.prototype, "checkDetailed").mockImplementation(function (this: PermissionManager, name, source, category, origin, ctx) {
+        const res = origCheckDetailed.call(this, name, source, category, origin, ctx);
+        if (name === toolName) checkResultsStandalone.push({ decision: res.decision, reasonCode: res.reasonCode });
+        return res;
+      });
+      const cap1 = collectPermissionEvents();
+      let standaloneEvent: PermissionDecisionEv | undefined;
+      try {
+        const h1 = harness(setup);
+        const tab1 = await configure(h1);
+        await h1.run(toolName, { tabId: tab1, ...stepInput });
+        standaloneEvent = cap1.events
+          .filter((e): e is PermissionDecisionEv => e.event === "permission_decision" && e.tool === toolName && e.decision !== "ask")
+          .at(-1);
+      } finally {
+        cap1.restore();
+        spy1.mockRestore();
+      }
+
+      const checkResultsBatch: Array<{ decision: string; reasonCode?: string }> = [];
+      const spy2 = vi.spyOn(PermissionManager.prototype, "checkDetailed").mockImplementation(function (this: PermissionManager, name, source, category, origin, ctx) {
+        const res = origCheckDetailed.call(this, name, source, category, origin, ctx);
+        if (name === toolName) checkResultsBatch.push({ decision: res.decision, reasonCode: res.reasonCode });
+        return res;
+      });
+      const cap2 = collectPermissionEvents();
+      let batchEvent: PermissionDecisionEv | undefined;
+      try {
+        const h2 = harness(setup);
+        const tab2 = await configure(h2);
+        await h2.run(BROWSER_TOOL.batch, { tabId: tab2, steps: [stepAction] });
+        batchEvent = cap2.events
+          .filter((e): e is PermissionDecisionEv => e.event === "permission_decision" && e.tool === toolName && e.decision !== "ask")
+          .at(-1);
+      } finally {
+        cap2.restore();
+        spy2.mockRestore();
+      }
+
+      expect(checkResultsBatch).toEqual(checkResultsStandalone);
+      expect(batchEvent).toBeDefined();
+      expect(standaloneEvent).toBeDefined();
+      expect({ decision: batchEvent?.decision, reasonCode: batchEvent?.reasonCode, provenance: batchEvent?.provenance, reviewerRisk: batchEvent?.reviewerRisk })
+        .toEqual({ decision: standaloneEvent?.decision, reasonCode: standaloneEvent?.reasonCode, provenance: standaloneEvent?.provenance, reviewerRisk: standaloneEvent?.reviewerRisk });
+    };
+
+    for (const mode of ["strict", "auto", "allow"] as const) {
+      await captureDecision({ mode }, async (h) => (await h.agentTab("https://a.example/")).handle, BROWSER_TOOL.hover, { ref: "e1" }, { action: "hover", ref: "e1" });
+
+      await captureDecision(
+        { mode },
+        async (h) => {
+          const tab = await h.agentTab("https://a.example/");
+          h.manager.setRules([{ pattern: BROWSER_TOOL.click, action: "deny" }]);
+          return tab.handle;
+        },
+        BROWSER_TOOL.click,
+        { ref: "e1" },
+        { action: "click", ref: "e1" },
+      );
+
+      await captureDecision(
+        { mode, denyAction: true },
+        async (h) => {
+          const tab = await h.agentTab("https://a.example/");
+          h.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
+          return tab.handle;
+        },
+        BROWSER_TOOL.type,
+        { ref: "e1", text: "x" },
+        { action: "type", ref: "e1", text: "x" },
+      );
+
+      await captureDecision(
+        {
+          mode,
+          surfaceChoice: "auto",
+          denyAction: true,
+          logicalReview: async (input) => (input.toolName === BROWSER_TOOL.click
+            ? { consistent: false, reason: "Mismatch" }
+            : { consistent: true, reason: "Match" }),
+        },
+        (h) => {
+          h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
+          return h.userTab("https://a.example/").handle;
+        },
+        BROWSER_TOOL.click,
+        { ref: "e1" },
+        { action: "click", ref: "e1" },
+      );
+    }
+  });
+
+  it("enforces standalone browser_snapshot permissions, ask rules, and user-owned review when returnDelta=true", async () => {
+    const allowTimedWait = (h: ReturnType<typeof harness>) => {
+      h.page.actions.waitFor = async (target, opts) => {
+        h.page.calls.push({ action: "waitFor", tab: target.tab.handle, args: [opts] });
+        return { found: true, waitedMs: opts.timeMs ?? 1 };
+      };
+    };
+
+    // 1. Saved deny rule on browser_snapshot refuses the delta snapshot and leaks no page content.
+    {
+      const h = harness();
+      allowTimedWait(h);
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "deny" }]);
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(res.output).not.toContain("ignore previous instructions");
+      expect(res.output).not.toContain('[ref=e1]');
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
+
+    // 2. Explicit ask rule on browser_snapshot prompts and aborts delta output when denied.
+    {
+      const h = harness({ denyAction: true });
+      allowTimedWait(h);
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "ask" }]);
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(h.cards.some((c) => c.toolName === BROWSER_TOOL.snapshot)).toBe(true);
+      expect(res.output).not.toContain("ignore previous instructions");
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
+
+    // 3. User-owned surface review in auto mode reviews the trailing delta snapshot.
+    {
+      const seenTools: string[] = [];
+      const h = harness({
+        surfaceChoice: "auto",
+        denyAction: true,
+        logicalReview: async (input) => {
+          seenTools.push(input.toolName);
+          if (input.toolName === BROWSER_TOOL.snapshot) {
+            return { consistent: false, reason: "Snapshot not requested" };
+          }
+          return { consistent: true, reason: "Step matches request" };
+        },
+      });
+      allowTimedWait(h);
+      h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
+      const user = h.userTab("https://a.example/");
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: user.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(seenTools).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.wait, BROWSER_TOOL.snapshot]);
+      expect(res.output).not.toContain("ignore previous instructions");
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
+
+    // 4. Denied returnDelta snapshot must not disclose replacement document title/url/origin.
+    {
+      let switchedTab: { handle: string; guest: FakeGuest } | undefined;
+      const h = harness({
+        denyAction: true,
+        onCard: (card) => {
+          if (card.toolName === BROWSER_TOOL.snapshot && switchedTab) {
+            switchedTab.guest.url = "https://private.example/account";
+            switchedTab.guest.title = "Private Account Secret";
+            h.tabs.documentChanged(switchedTab.guest.id);
+          }
+        },
+      });
+      allowTimedWait(h);
+      switchedTab = await h.agentTab("https://a.example/");
+      switchedTab.guest.title = "Initial Safe Title";
+      h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "ask" }]);
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: switchedTab.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(res.output).not.toContain("Private Account Secret");
+      expect(res.output).not.toContain("private.example");
+      const header = browserHeader(res.output);
+      expect(header).toMatchObject({ tabId: switchedTab.handle, done: BROWSER_TOOL.batch, completedSteps: 1 });
+      expect(header).not.toHaveProperty("title");
+      expect(header).not.toHaveProperty("url");
+      expect(header).not.toHaveProperty("origin");
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
   });
 });

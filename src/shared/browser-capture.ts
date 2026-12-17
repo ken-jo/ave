@@ -1,6 +1,6 @@
 /** Capture geometry is in document CSS pixels; output dimensions are PNG pixels. */
 export interface BrowserCaptureClip { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
-export interface BrowserScreenshotOptions { readonly fullPage?: boolean; readonly ref?: string; readonly clip?: BrowserCaptureClip }
+export interface BrowserScreenshotOptions { readonly fullPage?: boolean; readonly ref?: string; readonly clip?: BrowserCaptureClip; readonly annotate?: boolean }
 export interface BrowserViewportImage { readonly data: string; readonly cssScale?: number }
 export interface BrowserCaptureScroll { readonly executionContextId: number; readonly x: number; readonly y: number }
 export interface BrowserScreenshot {
@@ -9,7 +9,8 @@ export interface BrowserScreenshot {
   readonly originalWidth: number; readonly originalHeight: number;
   readonly scale: number; readonly truncated: boolean;
   readonly captureMethod?: "scroll-and-stitch";
-  readonly stickyHeadersDeduplicated?: false;
+  readonly stickyHeadersDeduplicated?: boolean;
+  readonly annotatedRefs?: number;
 }
 export const BROWSER_CAPTURE_LIMITS = { pixels: 32_000_000, bytes: 10 * 1024 * 1024 } as const;
 
@@ -25,15 +26,17 @@ export function parseBrowserCaptureClip(value: unknown): BrowserCaptureClip | nu
 export function parseBrowserScreenshotOptions(value: unknown): BrowserScreenshotOptions | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const options = value as Record<string, unknown>;
-  if (Object.keys(options).some((key) => !["fullPage", "ref", "clip"].includes(key))
+  if (Object.keys(options).some((key) => !["fullPage", "ref", "clip", "annotate"].includes(key))
     || options.fullPage !== undefined && typeof options.fullPage !== "boolean"
+    || options.annotate !== undefined && typeof options.annotate !== "boolean"
     || options.ref !== undefined && (typeof options.ref !== "string" || options.ref.length > 100 || !/^e\d+$/.test(options.ref))) return null;
   const clip = options.clip === undefined ? undefined : parseBrowserCaptureClip(options.clip);
   if (clip === null || options.ref !== undefined && clip !== undefined
-    || options.fullPage === true && (options.ref !== undefined || clip !== undefined)) return null;
+    || options.fullPage === true && (options.ref !== undefined || clip !== undefined || options.annotate === true)) return null;
   return {
     ...(options.fullPage !== undefined ? { fullPage: options.fullPage as boolean } : {}),
     ...(options.ref !== undefined ? { ref: options.ref as string } : {}),
     ...(clip ? { clip } : {}),
+    ...(options.annotate !== undefined ? { annotate: options.annotate as boolean } : {}),
   };
 }
