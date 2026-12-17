@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { resolveUvTarget } from "../../../scripts/uv-targets.mjs";
 import { configureHostResources } from "../../main/host-resources.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
@@ -12,6 +12,19 @@ import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js
 import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+
+const FORBID_INET = `
+import os
+import socket
+import sys
+
+def guard(event, args):
+    if event == "socket.__new__" and args[1] in (socket.AF_INET, socket.AF_INET6):
+        os.write(2, b"Unexpected INET socket\\n")
+        os._exit(79)
+
+sys.addaudithook(guard)
+`;
 
 describe.runIf(process.platform === "win32")("managed Python worker on NTFS", () => {
   let root: string;
@@ -77,31 +90,39 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     expect(otherArgs[4]).toBe(bootstrap);
     for (const character of ["\0", "\r", "\n"]) expect(bootstrap).not.toContain(character);
     expect(bootstrap).toMatch(/asyncio\.set_event_loop_policy\(EventProactorPolicy\(\)\).*sys\.path\.extend.*runpy\.run_path/u);
-    expect(bootstrap).toContain("return EventProactorLoop()");
+    expect(bootstrap).toContain("_loop_factory = EventProactorLoop");
     expect(bootstrap).toContain("_proactor.wait_for_handle(self._wake_event)");
     expect(bootstrap).not.toMatch(/socketpair|AF_INET|super\(\)\._make_self_pipe/u);
     expect(bootstrap).toContain("ManagedPythonSelfPipeUnavailable");
     expect(bootstrap).toContain("os._exit(78)");
   });
 
-  it("uses the event policy in the pinned interpreter and fails closed on incompatible runtimes or event creation failure", (context) => {
+  function pinnedInterpreter(context: TestContext, payload: string) {
     const source = process.env.AVE_TEST_MXC_MANAGED_PYTHON_ENV;
-    const executable = source && join(source, "python", selection.build, "python.exe");
-    if (!executable || !existsSync(executable)) {
+    if (source === undefined) {
       context.skip("Set AVE_TEST_MXC_MANAGED_PYTHON_ENV to a provisioned managed runtime environment");
       return;
     }
-    writeFileSync(script, `
+    const executable = join(source, "python", selection.build, "python.exe");
+    if (!source || !existsSync(executable)) throw new Error(`AVE_TEST_MXC_MANAGED_PYTHON_ENV has no pinned interpreter: ${executable}`);
+    writeFileSync(script, payload);
+    const effective = selectManagedPythonWorker({
+      workerId: "interpreter", control: "stdio-control-v1", command: launcher,
+      args: [script, 'space and quote "value"'], allowReadPaths: [dirname(script)],
+    }, { image: executable, launcher, sitePackages: dirname(launcher), assertCurrent: () => {} });
+    const [isolated, noSite, noBytecode, command, bootstrap, ...payloadArgs] = effective.args ?? [];
+    if (!isolated || !noSite || !noBytecode || !command || !bootstrap) throw new Error("Expected managed Python worker arguments");
+    const options = { encoding: "utf8", timeout: 10_000, windowsHide: true } as const;
+    return (patch = "") => spawnSync(executable, [isolated, noSite, noBytecode, command,
+      `exec(${JSON.stringify(FORBID_INET)}); ${patch ? `${patch}; ` : ""}${bootstrap}`, ...payloadArgs], options);
+  }
+
+  it("uses the event policy in the pinned interpreter and fails closed on incompatible runtimes or event creation failure", (context) => {
+    const runPython = pinnedInterpreter(context, `
 import asyncio
-import socket
 import sys
-import threading
+from concurrent.futures import ThreadPoolExecutor
 
-def guard(event, args):
-    if event == "socket.__new__" and args[1] in (socket.AF_INET, socket.AF_INET6):
-        raise AssertionError("Unexpected INET socket")
-
-sys.addaudithook(guard)
 assert sys.argv[1:] == ["space and quote \\"value\\""]
 
 async def main():
@@ -110,25 +131,11 @@ async def main():
 for _ in range(3):
     assert asyncio.run(main()) == 42
 
-def thread_loop():
-    loop = asyncio.new_event_loop()
-    try:
-        print(loop.run_until_complete(main()))
-    finally:
-        loop.close()
-
-thread = threading.Thread(target=thread_loop)
-thread.start()
-thread.join()
+with ThreadPoolExecutor(max_workers=1) as executor:
+    print(executor.submit(lambda: asyncio.run(main())).result(3))
 `);
-    const effective = selectManagedPythonWorker({
-      workerId: "interpreter", control: "stdio-control-v1", command: launcher,
-      args: [script, 'space and quote "value"'], allowReadPaths: [dirname(script)],
-    }, { image: executable, launcher, sitePackages: dirname(launcher), assertCurrent: () => {} });
-    if (!effective.args) throw new Error("Expected managed Python worker arguments");
-    const args = [...effective.args];
-    const options = { encoding: "utf8", timeout: 10_000, windowsHide: true } as const;
-    const run = spawnSync(executable, args, options);
+    if (!runPython) return;
+    const run = runPython();
     expect(run.error).toBeUndefined();
     expect(run.stderr).toBe("");
     expect(run.stdout.trim()).toBe("42");
@@ -145,20 +152,99 @@ thread.join()
         diagnostic: "stage=compatibility BaseProactorEventLoop._write_to_self signature (self, x) != (self)",
       },
       {
+        patch: "from asyncio.proactor_events import BaseProactorEventLoop; BaseProactorEventLoop.__init__ = lambda self, proactor: socket.socket()",
+        diagnostic: "stage=compatibility BaseProactorEventLoop.__init__ code fingerprint mismatch",
+      },
+      {
         patch: "import _overlapped; _overlapped.CreateEvent = lambda EventAttributes, ManualReset, InitialState, Name, /: None",
         diagnostic: "stage=loop-create",
       },
     ];
     for (const { patch, diagnostic } of failures) {
-      const patchedArgs = [...args];
-      patchedArgs[4] = `${patch}; ${args[4]}`;
-      const refused = spawnSync(executable, patchedArgs, options);
+      const refused = runPython(patch);
       expect(refused.error).toBeUndefined();
       expect(refused.status).toBe(78);
       expect(refused.stdout).toBe("");
       expect(refused.stderr).toContain(`ManagedPythonSelfPipeUnavailable ${diagnostic}`);
+      expect(refused.stderr).not.toContain("Unexpected INET socket");
     }
   });
+
+  for (const [name, payload] of [
+    ["constructs Windows proactor loop aliases without INET sockets", `
+import asyncio
+from asyncio import windows_events
+
+constructors = [asyncio.ProactorEventLoop, windows_events.ProactorEventLoop]
+if hasattr(windows_events, "EventLoop"):
+    constructors.append(windows_events.EventLoop)
+for constructor in constructors:
+    loop = constructor()
+    try:
+        assert loop.run_until_complete(asyncio.sleep(0, result=42)) == 42
+    finally:
+        loop.close()
+`],
+    ["keeps the event proactor after resetting or replacing the default policy", `
+import asyncio
+from asyncio import windows_events
+
+for policy in (None, asyncio.DefaultEventLoopPolicy(), asyncio.WindowsProactorEventLoopPolicy(),
+               windows_events.DefaultEventLoopPolicy(), windows_events.WindowsProactorEventLoopPolicy()):
+    asyncio.set_event_loop_policy(policy)
+    loop = asyncio.new_event_loop()
+    try:
+        assert loop.run_until_complete(asyncio.sleep(0, result=42)) == 42
+    finally:
+        loop.close()
+`],
+    ["unregisters a main-thread loop's signal fd before closing its pipe from a background thread", `
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import signal
+import time
+
+loop = asyncio.new_event_loop()
+writer = loop._csock
+fd = writer.fileno()
+assert signal.set_wakeup_fd(fd) == fd
+with ThreadPoolExecutor(max_workers=1) as executor:
+    executor.submit(loop.close).result(3)
+deadline = time.monotonic() + 3
+while not writer.closed and time.monotonic() < deadline:
+    time.sleep(0.01)
+assert loop.is_closed() and writer.closed
+assert signal.set_wakeup_fd(-1) == -1
+`],
+    ["preserves a live loop's signal fd when closing loops that do not own the current registration", `
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import signal
+
+older_loop = asyncio.new_event_loop()
+live_loop = asyncio.new_event_loop()
+live_fd = live_loop._csock.fileno()
+try:
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        background_loop = executor.submit(asyncio.new_event_loop).result(3)
+    background_loop.close()
+    assert signal.set_wakeup_fd(live_fd) == live_fd
+    older_loop.close()
+    assert signal.set_wakeup_fd(live_fd) == live_fd
+finally:
+    older_loop.close()
+    live_loop.close()
+assert signal.set_wakeup_fd(-1) == -1
+`],
+  ] as const) {
+    it(name, (context) => {
+      const run = pinnedInterpreter(context, payload)?.();
+      if (!run) return;
+      expect(run.error).toBeUndefined();
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toBe("");
+    });
+  }
 
   it("requires a parsed marker matching the selected build and full lock digest", () => {
     expect(managedPythonMarkerMatches(marker, selection)).toBe(true);

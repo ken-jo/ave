@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,6 +32,22 @@ import { runWithWindowsMxcWorkerParent, spawnWorker } from "../worker-spawn.js";
 import { WORKER_CONTROL_PROTOCOL, WORKER_CONTROL_VERSION } from "../worker-stdio-control.js";
 
 vi.mock("../mxc-extension-process.js", { spy: true });
+
+function managedPythonFixture(source: string) {
+  const target = resolveUvTarget("win32", "x64");
+  const pin = target.managedPython;
+  if (!pin) throw new Error("Expected a managed Python pin for Windows x64");
+  if (source.length === 0) throw new Error("AVE_TEST_MXC_MANAGED_PYTHON_ENV is set but empty");
+  const image = join(source, "python", pin.key, "python.exe");
+  const marker = join(source, "venv", ".ready");
+  if (!statSync(image, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`AVE_TEST_MXC_MANAGED_PYTHON_ENV is missing its managed Python image: ${image}`);
+  }
+  if (!statSync(marker, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`AVE_TEST_MXC_MANAGED_PYTHON_ENV is missing its managed Python marker: ${marker}`);
+  }
+  return { target, pin, marker };
+}
 
 const WORKER = `
 import asyncio
@@ -104,15 +120,11 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
   { timeout: 180_000 },
   async (context) => {
     const source = process.env.AVE_TEST_MXC_MANAGED_PYTHON_ENV;
-    const target = resolveUvTarget("win32", "x64");
-    const pin = target.managedPython;
-    if (!pin) throw new Error("Expected a managed Python pin for Windows x64");
-    const sourceImage = source && join(source, "python", pin.key, "python.exe");
-    const sourceMarker = source && join(source, "venv", ".ready");
-    if (!source || !sourceImage || !sourceMarker || !existsSync(sourceImage) || !existsSync(sourceMarker)) {
+    if (source === undefined) {
       context.skip("Set AVE_TEST_MXC_MANAGED_PYTHON_ENV to a provisioned managed runtime environment");
       return;
     }
+    const { target, pin, marker: sourceMarker } = managedPythonFixture(source);
     if (!process.env.AVE_TEST_MXC_MACHINE_FIXTURE) {
       context.skip("Set AVE_TEST_MXC_MACHINE_FIXTURE to the protected machine fixture");
       return;
@@ -283,10 +295,11 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
   { timeout: 180_000 },
   async (context) => {
     const source = process.env.AVE_TEST_MXC_MANAGED_PYTHON_ENV;
-    if (!source) {
+    if (source === undefined) {
       context.skip("Set AVE_TEST_MXC_MANAGED_PYTHON_ENV to a provisioned managed runtime environment");
       return;
     }
+    const { target, pin, marker: sourceMarker } = managedPythonFixture(source);
 
     const root = realpathSync.native(mkdtempSync(join(inject("explicitTestTmpRoot") ?? tmpdir(), "mxc-python-hello-")));
     const resources = join(process.cwd(), "resources");
@@ -308,10 +321,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
       establishMxcRuntimeRoot();
       await requireMxcCapability(context.skip);
 
-      const target = resolveUvTarget("win32", "x64");
-      const pin = target.managedPython;
-      if (!pin) throw new Error("Expected a managed Python pin for Windows x64");
-      const { lockDigest = "" } = JSON.parse(readFileSync(join(source, "venv", ".ready"), "utf8")) as { lockDigest?: string };
+      const { lockDigest = "" } = JSON.parse(readFileSync(sourceMarker, "utf8")) as { lockDigest?: string };
       expect(lockDigest).toMatch(/^[a-f0-9]{64}$/u);
       const runtime = join(hostHome, "runtime", "python-envs", `${target.dir}-py312-${lockDigest.slice(0, 24)}`);
       mkdirSync(runtime, { recursive: true });
