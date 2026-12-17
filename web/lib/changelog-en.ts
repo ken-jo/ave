@@ -197,6 +197,12 @@ const EN: Record<string, EnBlock[]> = {
             "Reduced navigation and input wait overhead, and added `browser_batch` to run multiple browser actions in order alongside guarded coordinate clicks and visual target markers.",
             "Every step in a batch passes the same permission checks and safety guards as a standalone call, stopping immediately on the first refusal or failure."
           ]
+        },
+        {
+          title: "Higher browser snapshot and element interaction accuracy",
+          points: [
+            "Added isolated DOM snapshots with unified diffs, automatic reference self-healing, same-origin child frame and open Shadow DOM traversal, desktop mouse click modes and lightweight JPEG capture."
+          ]
         }
       ]
     },

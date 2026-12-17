@@ -71,8 +71,9 @@ export interface BrowserMouseExpectation {
   readonly type: "mouseDown" | "mouseUp";
   readonly x: number;
   readonly y: number;
-  readonly button: "left";
-  readonly clickCount: 1;
+  readonly button: "left" | "right" | "middle";
+  readonly clickCount: 1 | 2;
+  readonly modifiers?: number;
 }
 
 interface NativeBrowserInput {
@@ -968,7 +969,10 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     const watch = [...this.mouseWatches].find((candidate) => candidate.guestId === guestId && !candidate.invalid);
     const now = Date.now();
     if (!watch || now >= watch.deadline || watch.expected !== null) throw new Error("no available native mouse dispatch expectation");
-    if ((input.type !== "mouseDown" && input.type !== "mouseUp") || input.button !== "left" || input.clickCount !== 1
+    if ((input.type !== "mouseDown" && input.type !== "mouseUp")
+      || (input.button !== "left" && input.button !== "right" && input.button !== "middle")
+      || (input.clickCount !== 1 && input.clickCount !== 2)
+      || (input.modifiers !== undefined && (!Number.isInteger(input.modifiers) || input.modifiers < 0))
       || !Number.isFinite(input.x) || !Number.isFinite(input.y)
       || Math.abs(input.x) > 1_000_000 || Math.abs(input.y) > 1_000_000
       || (input.type === "mouseDown" ? watch.report.pressed : !watch.report.pressed || watch.report.released)) {
@@ -1011,7 +1015,9 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
         continue;
       }
       const expected = watch.expected;
-      if (!expected || Date.now() >= expected.deadline || (modifiers & ~DEBUGGER_INPUT_MODIFIER) !== 0
+      if (!expected) return false;
+      const expectedModifiers = expected.input.modifiers ?? 0;
+      if (Date.now() >= expected.deadline || (modifiers & ~DEBUGGER_INPUT_MODIFIER) !== expectedModifiers
         || input.type !== expected.input.type || input.x !== expected.input.x || input.y !== expected.input.y
         || input.button !== expected.input.button || input.clickCount !== expected.input.clickCount) return false;
       watch.expected = null;

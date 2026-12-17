@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OBSERVATION_LIMITS } from "../../shared/agent-observation.js";
 import { ScreencastClosedError } from "../../observation/browser-screencast.js";
 import { ownPageSession } from "../browser/browser-action-guard.js";
 import { isUniformJpeg, startBrowserPreview, type PreviewGuest } from "../browser-observation-preview.js";
@@ -48,6 +49,29 @@ describe("agent browser preview guest wiring", () => {
     expect(foreign.debugger.attach).not.toHaveBeenCalled();
     expect(foreign.debugger.sendCommand).not.toHaveBeenCalled();
     expect(foreign.debugger.listenerCount("message")).toBe(0);
+  });
+
+  it("captures a bounded preview on repeated silence and drops captures crossing a navigation", async () => {
+    const contents = guest();
+    contents.debugger.sendCommand.mockResolvedValue({});
+    const image = {
+      isEmpty: () => false,
+      getSize: () => ({ width: 640, height: 400 }),
+      resize: () => ({ toJPEG: () => Buffer.from("preview") }),
+    };
+    const capturePage = vi.fn(async () => image).mockImplementationOnce(async () => {
+      contents.emit("did-navigate");
+      return image;
+    });
+    Object.assign(contents, { capturePage });
+    const observed = { ...callbacks(), canRecover: () => true };
+    const handle = startBrowserPreview(contents as unknown as PreviewGuest, observed);
+    await vi.advanceTimersByTimeAsync(2 * OBSERVATION_LIMITS.previewSilenceMs);
+    expect(capturePage).toHaveBeenCalledWith(undefined, { stayHidden: true, stayAwake: false });
+    expect(observed.frame).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewMinFrameIntervalMs);
+    expect(observed.frame).toHaveBeenCalledWith(expect.objectContaining({ data: Buffer.from("preview").toString("base64"), width: 320, height: 200 }));
+    await handle.stop();
   });
 
   it("re-arms on main-frame commit and ignores same-document navigation", async () => {

@@ -177,15 +177,21 @@ async function capturePage(
     if (header.length < 24 || header.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new BrowserActionError("screenshot-failed", "the tab returned an invalid image");
     let width = header.readUInt32BE(16), height = header.readUInt32BE(20);
     if (width < 1 || height < 1 || width * height > BROWSER_CAPTURE_LIMITS.pixels) throw new BrowserActionError("screenshot-limit", "the image exceeds the capture pixel limit");
+    const outputFormat = options.format ?? "png";
+    const mimeType: "image/png" | "image/jpeg" = outputFormat === "jpeg" ? "image/jpeg" : "image/png";
+    const jpegQuality = options.quality ?? 80;
     if (options.fullPage) {
       if (Math.abs(width - originalWidth * renderScale) > 1 || Math.abs(height - captureHeight * renderScale) > 1) {
         throw new BrowserActionError("screenshot-unavailable", "the tab did not render the full capture viewport");
       }
-      if (width !== originalWidth || height !== captureHeight) {
+      if (width !== originalWidth || height !== captureHeight || mimeType === "image/jpeg") {
         const { default: sharp } = await import("sharp");
         throwIfAborted(captureSignal);
-        const encoded = await sharp(Buffer.from(data, "base64"), { limitInputPixels: BROWSER_CAPTURE_LIMITS.pixels })
-          .resize({ width: originalWidth, height: captureHeight, fit: "fill" }).png().toBuffer({ resolveWithObject: true });
+        const pipeline = sharp(Buffer.from(data, "base64"), { limitInputPixels: BROWSER_CAPTURE_LIMITS.pixels })
+          .resize({ width: originalWidth, height: captureHeight, fit: "fill" });
+        const encoded = await (mimeType === "image/jpeg"
+          ? pipeline.jpeg({ quality: jpegQuality, mozjpeg: true })
+          : pipeline.png()).toBuffer({ resolveWithObject: true });
         throwIfAborted(captureSignal);
         data = encoded.data.toString("base64"); bytes = encoded.data.byteLength;
         width = encoded.info.width; height = encoded.info.height;
@@ -199,17 +205,23 @@ async function capturePage(
       const bottom = Math.min(height, Math.ceil((clip.y + clip.height - viewport.pageY) * yScale));
       const { default: sharp } = await import("sharp");
       throwIfAborted(captureSignal);
-      const encoded = await sharp(Buffer.from(data, "base64"), { limitInputPixels: BROWSER_CAPTURE_LIMITS.pixels })
+      const pipeline = sharp(Buffer.from(data, "base64"), { limitInputPixels: BROWSER_CAPTURE_LIMITS.pixels })
         .extract({ left, top, width: right - left, height: bottom - top })
-        .resize({ width: Math.max(1, Math.floor(originalWidth * scale)), height: Math.max(1, Math.floor(originalHeight * scale)), fit: "fill" })
-        .png().toBuffer({ resolveWithObject: true });
+        .resize({ width: Math.max(1, Math.floor(originalWidth * scale)), height: Math.max(1, Math.floor(originalHeight * scale)), fit: "fill" });
+      const encoded = await (mimeType === "image/jpeg"
+        ? pipeline.jpeg({ quality: jpegQuality, mozjpeg: true })
+        : pipeline.png()).toBuffer({ resolveWithObject: true });
       throwIfAborted(captureSignal);
       data = encoded.data.toString("base64"); bytes = encoded.data.byteLength;
       width = encoded.info.width; height = encoded.info.height;
       if (bytes > BROWSER_CAPTURE_LIMITS.bytes) throw new BrowserActionError("screenshot-limit", "the image exceeds the capture byte limit; capture a smaller region");
     }
     if (bytes > BROWSER_CAPTURE_LIMITS.bytes) throw new BrowserActionError("screenshot-limit", "the image exceeds the capture byte limit; capture a smaller region");
-    return { data, mimeType: "image/png", bytes, width, height, originalWidth, originalHeight, scale, truncated: captureHeight < originalHeight,
+    const imageScaleNote = scale < 1 || pixelRatio !== 1
+      ? `Image ${width}x${height} (${mimeType}, CSS ${originalWidth}x${originalHeight}, scale=${Number(scale.toFixed(4))}, dpr=${pixelRatio}); pass CSS coordinates to browser_click.`
+      : undefined;
+    return { data, mimeType, bytes, width, height, originalWidth, originalHeight, scale, truncated: captureHeight < originalHeight,
+      ...(imageScaleNote ? { imageScaleNote } : {}),
       ...(tiled ? { captureMethod: "scroll-and-stitch" as const, stickyHeadersDeduplicated: result.stickyHeadersDeduplicated ?? false } : {}) };
   };
   return operation.wait(capture()).finally(async () => {

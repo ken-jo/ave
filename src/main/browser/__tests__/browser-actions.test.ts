@@ -15,6 +15,7 @@ import {
   clickAt,
   DialogOpenError,
   hover,
+  inputMaskKeepsValue,
   upload,
   drag,
   modifierMask,
@@ -38,7 +39,7 @@ import {
 import { dismissedPageDialogs } from "../browser-page-dialogs.js";
 import { ownsPageSession, withGuardedAction } from "../browser-action-guard.js";
 import { startBrowserPreview } from "../../browser-observation-preview.js";
-import { BrowserRefTable, SNAPSHOT_MAX_CHARS, type AXNode } from "../browser-snapshot.js";
+import { BrowserRefTable, SNAPSHOT_MAX_CHARS, SNAPSHOT_MAX_NODES, type AXNode } from "../browser-snapshot.js";
 import { type as typeInto } from "../browser-actions.js";
 import { browserOrigin, createBrowserTools } from "../../../tools/browser-tools.js";
 import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
@@ -49,8 +50,16 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
 import { BrowserTabRegistry } from "../browser-tab-registry.js";
-import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
-import { SYNC_CONTROLLED_INPUT_VALUE } from "../browser-action-scripts.js";
+import { BROWSER_ACTION_WORLD, READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
+import {
+  PAGE_HAS_FOCUS,
+  READ_EDITABLE_TEXT,
+  SHADOW_HIT_TEST,
+  SYNC_CONTROLLED_INPUT_VALUE,
+  WAIT_FOR_DOM_SETTLE,
+  WAIT_FOR_TEXT_MUTATION,
+} from "../browser-action-scripts.js";
+import { DOM_SNAPSHOT_SCRIPT, DOM_STYLE_BITS } from "../browser-dom-snapshot.js";
 import { runInNewContext } from "node:vm";
 
 const captureRuntime = vi.hoisted(() => ({ mainDir: undefined as string | undefined }));
@@ -82,6 +91,7 @@ class FakeCdp implements CdpSession {
     this.events.on("message", listener);
     return () => { this.events.off("message", listener); };
   }
+  nativeOptions: () => unknown = () => "not-native-select";
   nodes: AXNode[] = [];
   attributes = new Map<number, Record<string, string>>();
   readonly calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
@@ -90,6 +100,7 @@ class FakeCdp implements CdpSession {
   // Text inserts lost (focus moved away) before one lands.
   dropTexts = 0;
   private focusedNode: number | undefined;
+  hasNodeFocus(id: number): boolean { return this.focusedNode === id; }
   private emulatedFocus = false;
   private pressed = false;
   focusPage(): void { this.pressed = true; this.checksSincePress = 0; }
@@ -123,10 +134,10 @@ class FakeCdp implements CdpSession {
         return {};
       case "DOM.getDocument":
         return { root: { nodeName: "#document", children: this.nodes.filter(node => node.backendDOMNodeId !== undefined)
-          .map(node => ({ nodeName: node.role?.value === "Iframe" ? "IFRAME" : "INPUT", backendNodeId: node.backendDOMNodeId })) } };
+          .map(node => ({ nodeName: node.role?.value === "Iframe" ? "IFRAME" : "INPUT", backendNodeId: node.backendDOMNodeId, attributes: Object.entries(this.attributes.get(node.backendDOMNodeId ?? 0) ?? {}).flat() })) } };
       case "Page.createIsolatedWorld": return { executionContextId: 23 };
       case "DOM.resolveNode": return { object: { objectId: `select-${params?.backendNodeId}` } };
-      case "Runtime.callFunctionOn": return { result: { value: true } };
+      case "Runtime.callFunctionOn": return { result: { value: params?.functionDeclaration === READ_NATIVE_OPTIONS ? this.nativeOptions() : true } };
       case "Input.insertText": {
         if (this.dropTexts > 0) {
           this.dropTexts--;
@@ -281,7 +292,7 @@ describe("browser snapshot refs", () => {
     const shot = await snapshot(target(cdp), {}, refs);
     expect(shot.truncated).toBe(true);
     expect(shot.text.length).toBeLessThanOrEqual(SNAPSHOT_MAX_CHARS + 200);
-    expect(shot.text).toMatch(/\[truncated: \d+ more lines over the 50000-character limit/);
+    expect(shot.text).toMatch(/\[truncated: more lines over the 50000-character limit/);
   });
 });
 
@@ -352,6 +363,7 @@ describe("manual final submissions", () => {
 
   it.each(["Pay", "Pay now", "Place order", "Confirm transfer", "Send money", "Delete permanently", "Close my account", "결제하기", "영구 삭제"])("refuses the recognizable final control %s before input", async (name) => {
     const { cdp, refs, buttonRef } = await fixture(name);
+    cdp.hit.backendNodeId = 6;
     await expect(click(target(cdp), buttonRef, refs)).rejects.toMatchObject({ code: "manual-submit-required" });
     expect(cdp.inputs()).toEqual([]);
   });
@@ -1324,6 +1336,7 @@ describe("approved input boundary", () => {
   it("allows a descendant in the approved frame", async () => {
     const { cdp, refs, tab, ref } = await fixture();
     cdp.hit = { frameId: "main", backendNodeId: 90 };
+    cdp.nodes.push(ax("child", "generic", "", { parentId: "f", backendDOMNodeId: 90 }));
     await expect(click(tab, ref, refs)).resolves.toBeUndefined();
     expect(cdp.inputs()).toHaveLength(3);
   });
@@ -1597,7 +1610,16 @@ function adapterFixture(options: {
       const x = Math.fround((params?.x as number) * Math.fround(echo.factor));
       const y = Math.fround((params?.y as number) * Math.fround(echo.factor));
       if (method === "Input.dispatchMouseEvent" && (params?.type === "mousePressed" || params?.type === "mouseReleased")) {
-        registry.userInput(guest.id, { type: params.type === "mousePressed" ? "mouseDown" : "mouseUp", x, y, button: "left", clickCount: 1 });
+        const cdpMod = typeof params.modifiers === "number" ? params.modifiers : 0;
+        const nativeMod = ((cdpMod & 8) ? 1 : 0) | ((cdpMod & 2) ? 2 : 0) | ((cdpMod & 1) ? 4 : 0) | ((cdpMod & 4) ? 8 : 0);
+        registry.userInput(guest.id, {
+          type: params.type === "mousePressed" ? "mouseDown" : "mouseUp",
+          x,
+          y,
+          button: (params.button as string | undefined) ?? "left",
+          clickCount: (params.clickCount as number | undefined) ?? 1,
+          ...(cdpMod > 0 ? { _modifiers: nativeMod } : {}),
+        });
       }
       // The native echo of a pointer move: the page point and its screen point.
       if (echo.on && method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved") {
@@ -2012,6 +2034,16 @@ it.each(["allow", "deny", "takeover", "destroy"])("holds the original action lea
       allow();
     }
   } finally { vi.useRealTimers(); }
+});
+
+it.each(["null", "https://a.example"])("never sends ref-less keys into a child with security origin %s", async origin => {
+  const { actions, approve, cdp, guest } = adapterFixture({ agent: true });
+  const live = await approve("browser_press_key");
+  const url = "https://a.example/form";
+  cdp.frameTree.childFrames = [{ frame: { id: "child", loaderId: "child-1", url, securityOrigin: origin } }];
+  Object.defineProperty(guest, "focusedFrame", { value: { url, origin, parent: guest.mainFrame } });
+  await expect(actions.pressKey(live, "Escape")).rejects.toMatchObject({ code: "wrong-input-target" });
+  expect(cdp.inputs()).not.toContain("Input.dispatchKeyEvent");
 });
 
 it("wakes a background agent guest for input without selecting or opening its panel", async () => {
@@ -2647,13 +2679,16 @@ describe("typed page actions", () => {
       const refs = new BrowserRefTable();
       await snapshot(target(cdp), {}, refs);
       const send = cdp.send.bind(cdp);
+      let selected = 0;
+      cdp.nativeOptions = () => ({ options: [
+        { value: "a", label: "Alpha", disabled: false }, { value: "b", label: "Beta choice", disabled: false },
+      ], selected });
       vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-        if (method === "DOM.describeNode") return { node: { nodeName: "SELECT", backendNodeId: 11, children: [
-          { nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "a"], children: [{ nodeName: "#text", nodeValue: "Alpha" }] },
-          { nodeName: "OPTION", backendNodeId: 22, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "Beta choice" }] },
-        ] } };
         const result = await send(method, params);
-        if (method === "Runtime.callFunctionOn") cdp.nodes = selectedNodes(true);
+        if (params?.functionDeclaration === SELECT_NATIVE_OPTION) {
+          cdp.nodes = selectedNodes(true);
+          selected = 1;
+        }
         return result;
       });
       await expect(select(target(cdp), "e1", "b", refs)).resolves.toBeUndefined();
@@ -2662,9 +2697,8 @@ describe("typed page actions", () => {
         objectId: "select-11", functionDeclaration: SELECT_NATIVE_OPTION, arguments: [{ value: "b" }], returnByValue: true,
       } });
       cdp.nodes = selectedNodes(false);
-      vi.mocked(cdp.send).mockImplementation(async (method, params) => method === "DOM.describeNode"
-        ? { node: { nodeName: "SELECT", backendNodeId: 11, children: [{ nodeName: "OPTION", backendNodeId: 22, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "Beta choice" }] }] } }
-        : send(method, params));
+      selected = 0;
+      vi.mocked(cdp.send).mockImplementation(send);
       await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "select-unverified" });
     } finally {
       setProcessPlatform(originalPlatform);
@@ -2676,13 +2710,10 @@ describe("typed page actions", () => {
     const refs = new BrowserRefTable();
     await snapshot(target(cdp), {}, refs);
     await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "not-native-select" });
-    const send = cdp.send.bind(cdp);
-    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-      if (method === "DOM.describeNode") return { node: { nodeName: "SELECT", backendNodeId: 11, children: [{ nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "B" }] }] } };
-      const result = await send(method, params);
-      if (method === "Runtime.callFunctionOn") cdp.events.emit("message", "Page.frameNavigated", {});
-      return result;
-    });
+    cdp.nativeOptions = () => {
+      cdp.events.emit("message", "Page.frameNavigated", {});
+      return { options: [{ value: "b", label: "B", disabled: false }], selected: 0 };
+    };
     await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "document-changed" });
   });
 });
@@ -2928,15 +2959,9 @@ it.each(["X", "😀", "<browser-content>", "</browser-content>"])("preserves sha
   const prefix = "p".repeat(1_000);
   const longer = prefix + suffix;
   cdp.nodes = page([ax("choice", "combobox", "Choice", { backendDOMNodeId: 11 })]);
-  const send = cdp.send.bind(cdp);
-  vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-    if (method === "DOM.describeNode" && params?.backendNodeId === 11) return { node: { nodeName: "SELECT", backendNodeId: 11,
-      children: [
-        { nodeName: "OPTION", backendNodeId: 21, attributes: ["value", longer], children: [{ nodeName: "#text", nodeValue: "Long option" }] },
-        { nodeName: "OPTION", backendNodeId: 22, attributes: ["value", prefix], children: [{ nodeName: "#text", nodeValue: "Prefix option" }] },
-      ] } };
-    return send(method, params);
-  });
+  cdp.nativeOptions = () => ({ options: [
+    { value: longer, label: "Long option", disabled: false }, { value: prefix, label: "Prefix option", disabled: false },
+  ], selected: 0 });
   const live = await approve("browser_select");
   const shot = await actions.snapshot(live, {});
   const readOptions = (text: string): Array<{ value: string; label: string }> => {
@@ -2962,18 +2987,14 @@ it.each([false, true])("selects in an awake owned background guest without revea
   if (otherShown) registry.setActiveSurface(1, { kind: "browser", tabId: "other" });
   cdp.nodes = page([ax("choice", "combobox", "Choice", { backendDOMNodeId: 11, value: { value: "B" } }),
     ax("option", "option", "B", { backendDOMNodeId: 21, properties: [{ name: "selected", value: { value: true } }] })]);
-  const send = cdp.send.bind(cdp);
-  vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-    if (method === "DOM.describeNode" && params?.backendNodeId === 11) return { node: { nodeName: "SELECT", backendNodeId: 11,
-      children: [{ nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "B" }] }] } };
-    return send(method, params);
-  });
+  cdp.nativeOptions = () => ({ options: [{ value: "b", label: "B", disabled: false }], selected: 0 });
   const live = await approve("browser_select");
   const shot = await actions.snapshot(live, {});
   const ref = /\[ref=(e\d+)\]/.exec(shot.text)![1]!;
   await expect(actions.select(live, ref, "b")).resolves.toBeUndefined();
   expect(nativeFocused).toBe(false);
-  expect(cdp.calls.filter(call => call.method === "Runtime.callFunctionOn")).toHaveLength(1);
+  expect(cdp.calls.filter(call => call.params?.functionDeclaration === SELECT_NATIVE_OPTION)).toHaveLength(1);
+  expect(cdp.calls.filter(call => call.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(3);
   expect(cdp.inputs()).toEqual([]);
   expect(registry.activeBrowserTab(1)).not.toBe(tab.handle);
   expect(layoutOps).not.toContain("select");
@@ -2983,18 +3004,12 @@ it.each([false, true])("selects in an awake owned background guest without revea
 it("refuses selection outside the main document without running the selection script", async () => {
   const { cdp, actions, approve } = adapterFixture();
   cdp.nodes = page([ax("choice", "combobox", "Choice", { backendDOMNodeId: 11 })]);
-  const send = cdp.send.bind(cdp);
-  vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-    if (method === "DOM.getDocument") return { root: { nodeName: "#document", children: [{ nodeName: "IFRAME", children: [{ nodeName: "SELECT", backendNodeId: 11 }] }] } };
-    if (method === "DOM.describeNode") return { node: { nodeName: "SELECT", backendNodeId: 11,
-      children: [{ nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "B" }] }] } };
-    return send(method, params);
-  });
+  cdp.nativeOptions = () => "wrong-input-target";
   const live = await approve("browser_select");
   const shot = await actions.snapshot(live, {});
   const ref = /\[ref=(e\d+)\]/.exec(shot.text)![1]!;
   await expect(actions.select(live, ref, "b")).rejects.toMatchObject({ code: "wrong-input-target" });
-  expect(cdp.calls.some(call => call.method === "Runtime.callFunctionOn")).toBe(false);
+  expect(cdp.calls.some(call => call.params?.functionDeclaration === SELECT_NATIVE_OPTION)).toBe(false);
   expect(cdp.inputs()).toEqual([]);
 });
 
@@ -3210,7 +3225,7 @@ describe("Stage 1 performance and accuracy refinements", () => {
     expect(projectPointIntoQuad([-200, 10, -10, 10, -10, 30, -200, 30], { width: 100, height: 100 })).toBeNull();
   });
 
-  it("avoids duplicate full-AX-tree walks on click and verifies select via partial AX tree", async () => {
+  it("avoids duplicate full-AX-tree walks on click and verifies select without any accessibility read", async () => {
     const cdp = new FakeCdp();
     cdp.nodes = page([
       ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
@@ -3230,13 +3245,14 @@ describe("Stage 1 performance and accuracy refinements", () => {
     expect(cdp.calls.slice(focusedClickStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toHaveLength(1);
 
     const send = cdp.send.bind(cdp);
+    let selected = 0;
+    cdp.nativeOptions = () => ({ options: [
+      { value: "a", label: "Alpha", disabled: false }, { value: "b", label: "Beta", disabled: false },
+    ], selected });
     vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-      if (method === "DOM.describeNode") return { node: { nodeName: "SELECT", backendNodeId: 11, children: [
-        { nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "a"], children: [{ nodeName: "#text", nodeValue: "Alpha" }] },
-        { nodeName: "OPTION", backendNodeId: 22, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "Beta" }] },
-      ] } };
       const result = await send(method, params);
-      if (method === "Runtime.callFunctionOn") {
+      if (params?.functionDeclaration === SELECT_NATIVE_OPTION) {
+        selected = 1;
         cdp.nodes = page([
           ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
           ax("sel", "combobox", "Choice", { backendDOMNodeId: 11, value: { type: "string", value: "Beta" } }),
@@ -3248,7 +3264,10 @@ describe("Stage 1 performance and accuracy refinements", () => {
     });
     const selectCallStart = cdp.calls.length;
     await expect(select(target(cdp), "e2", "b", refs)).resolves.toBeUndefined();
-    expect(cdp.calls.slice(selectCallStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+    const selection = cdp.calls.slice(selectCallStart);
+    expect(selection.filter(call => call.method.startsWith("Accessibility."))).toEqual([]);
+    expect(selection.filter(call => call.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(2);
+    expect(selection.some(call => call.method === "DOM.getDocument" || call.method === "DOM.describeNode")).toBe(false);
   });
 
   it("tracks duplicate sibling lines accurately in multiset snapshot deltas", async () => {
@@ -3407,7 +3426,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
   it("computes platform-aware CDP modifier bitmasks", () => {
     expect(modifierMask(undefined)).toBe(0);
     expect(modifierMask(["Alt", "Control", "Shift", "Meta"])).toBe(15);
-    expect(modifierMask(["Primary", "Shift"], "darwin")).toBe(8 | 4);
+    expect(modifierMask(["Primary", "Shift"], "darwin")).toBe(4 | 8);
     expect(modifierMask(["Primary", "Alt"], "linux")).toBe(2 | 1);
     expect(modifierMask(["Primary"], "win32")).toBe(2);
   });
@@ -3421,16 +3440,16 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     const refs = new BrowserRefTable();
     await snapshot(target(cdp), {}, refs);
     await click(target(cdp), "e1", refs, undefined, ["Primary", "Shift"]);
-    const expectedPrimary = process.platform === "darwin" ? 8 : 2;
+    const expectedPrimary = process.platform === "darwin" ? 4 : 2;
     expect(cdp.calls).toContainEqual({
       method: "Input.dispatchTouchEvent",
-      params: { type: "touchStart", touchPoints: [{ x: 20, y: 15, id: 1 }], modifiers: expectedPrimary | 4 },
+      params: { type: "touchStart", touchPoints: [{ x: 20, y: 15, id: 1 }], modifiers: expectedPrimary | 8 },
     });
     cdp.focusPage();
     await pressKey(target(cdp), "Tab", undefined, refs, ["Shift"]);
     expect(cdp.calls).toContainEqual({
       method: "Input.dispatchKeyEvent",
-      params: expect.objectContaining({ type: "rawKeyDown", key: "Tab", modifiers: 4 }),
+      params: expect.objectContaining({ type: "rawKeyDown", key: "Tab", modifiers: 8 }),
     });
   });
 
@@ -3845,5 +3864,761 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
         ).toBe(true);
       });
     }
+  });
+
+  it("uses isolated focus probes and partial AX relatives to avoid full-tree reads on click and pressKey", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_DOM_SETTLE) {
+        return { result: { value: { __aveSettleProbe: true, settled: true } } };
+      }
+      if (method === "Accessibility.getPartialAXTree" && params?.fetchRelatives === true && params?.backendNodeId === 5) {
+        return {
+          nodes: [
+            { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["btn"] },
+            { nodeId: "btn", parentId: "root", role: { value: "button" }, name: { value: "Continue" }, backendDOMNodeId: 5 },
+          ],
+        };
+      }
+      return result;
+    });
+
+    const clickStart = cdp.calls.length;
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.slice(clickStart).filter((c) => c.method === "Accessibility.getFullAXTree")).toEqual([]);
+    // Viewport already contains the target quad, so scrollIntoViewIfNeeded is skipped.
+    expect(cdp.calls.slice(clickStart).filter((c) => c.method === "DOM.scrollIntoViewIfNeeded")).toEqual([]);
+
+    const keyStart = cdp.calls.length;
+    await pressKey(target(cdp), "Escape", undefined, refs);
+    expect(cdp.calls.slice(keyStart).filter((c) => c.method === "Accessibility.getFullAXTree")).toEqual([]);
+    expect(cdp.calls.slice(keyStart).some((c) => c.method === "Runtime.callFunctionOn" && c.params?.functionDeclaration === PAGE_HAS_FOCUS)).toBe(true);
+  });
+
+  it("blocks irreversible form submission discovered through partial AX relatives without walking the full tree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      if (method === "Accessibility.getPartialAXTree" && params?.fetchRelatives === true) {
+        return {
+          nodes: [
+            { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["frm"] },
+            { nodeId: "frm", parentId: "root", role: { value: "form" }, name: { value: "Checkout" }, childIds: ["btn"] },
+            { nodeId: "btn", parentId: "frm", role: { value: "button" }, name: { value: "Continue" }, backendDOMNodeId: 5 },
+          ],
+        };
+      }
+      return result;
+    });
+    await expect(click(target(cdp), "e1", refs)).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.calls.filter((c) => c.method === "Accessibility.getFullAXTree")).toHaveLength(1); // Only initial snapshot
+  });
+
+  it("checks masked inputs, hybrid-types on mismatch, supports contenteditable targets, and disables Network on stop", async () => {
+    expect(inputMaskKeepsValue("4155550199", "(415) 555-0199")).toBe(true);
+    expect(inputMaskKeepsValue("1234.50", "$1,234.50")).toBe(true);
+    expect(inputMaskKeepsValue("1234", "9999")).toBe(false);
+
+    // Hybrid typing retry sends insertText(prefix) + keyDown/keyUp(lastChar) when non-empty controlled sync did not finish it.
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: "stale" } })]);
+    cdp.attributes.set(5, { type: "text" });
+    const refs = new BrowserRefTable();
+    const ref = /\[ref=(e\d+)\]/.exec((await snapshot(target(cdp), {}, refs)).text)?.[1];
+    if (!ref) throw new Error("Missing ref");
+    let inserted = "";
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE) {
+        return { result: { value: false } };
+      }
+      if (method === "Input.insertText") {
+        inserted = String(params?.text ?? "");
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: inserted === "ABCD" ? "partial" : inserted } })]);
+        return {};
+      }
+      if (method === "Input.dispatchKeyEvent" && params?.type === "keyDown" && params?.text === "D") {
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: `${inserted}D` } })]);
+        return {};
+      }
+      return result;
+    });
+    await onFakeClock(() => typeInto(target(cdp), ref, "ABCD", {}, refs));
+    expect(cdp.calls.some((c) => c.method === "Input.insertText" && c.params?.text === "ABC")).toBe(true);
+    expect(cdp.calls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyDown" && c.params?.text === "D")).toBe(true);
+
+    // Contenteditable probe and sync in VM
+    const editableTarget = {
+      textContent: "old",
+      innerText: "old",
+      isContentEditable: true,
+      focus: vi.fn(),
+      dispatched: [] as string[],
+      dispatchEvent(ev: Event) { this.dispatched.push(ev.type); return true; },
+    };
+    const fakeHtmlElement = function FakeHtmlElement() {};
+    Object.setPrototypeOf(editableTarget, fakeHtmlElement.prototype);
+    class FakeHTMLInputElement {}
+    class FakeHTMLTextAreaElement {}
+    const readRes = runInNewContext(`(${READ_EDITABLE_TEXT}).call(el)`, {
+      el: editableTarget,
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      HTMLElement: fakeHtmlElement,
+    }) as { __aveEditableProbe: boolean; editable: boolean; value: string };
+    expect(readRes).toEqual({ __aveEditableProbe: true, editable: true, value: "old" });
+    const syncEditable = runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(el, "hello world")`, {
+      el: editableTarget,
+      document: { activeElement: editableTarget },
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      HTMLElement: fakeHtmlElement,
+      Event,
+    });
+    expect(syncEditable).toBe(true);
+    expect(editableTarget.textContent).toBe("hello world");
+    expect(editableTarget.dispatched).toEqual(["input", "change"]);
+
+    // Network.disable on navigation watch stop
+    const navGuest = Object.assign(new EventEmitter(), { id: 77, isDestroyed: () => false, getURL: () => "https://a.example/", isLoading: () => false });
+    const nav = await watchActionNavigation(navGuest, cdp);
+    nav.stop();
+    await Promise.resolve();
+    expect(cdp.calls.some((c) => c.method === "Network.disable")).toBe(true);
+  });
+
+  it("observes DOM text mutations via isolated world and surfaces obscuring elements on wrong-input-target", async () => {
+    const { actions, approve, cdp } = adapterFixture();
+    const waitLive = await approve("browser_wait");
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_TEXT_MUTATION) {
+        return { result: { value: { __aveWaitProbe: true, found: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_DOM_SETTLE) {
+        return { result: { value: { __aveSettleProbe: true, settled: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SHADOW_HIT_TEST) {
+        return { result: { value: { __aveHitProbe: true, tag: "div", role: "dialog", id: "modal-mask", name: "Cookie banner", inShadow: true } } };
+      }
+      return result;
+    });
+    const waited = await actions.waitFor(waitLive, { text: "Order complete", timeMs: 1_000 });
+    expect(waited.found).toBe(true);
+    expect(cdp.calls.filter((c) => c.method === "DOM.performSearch")).toEqual([]);
+
+    cdp.hit = { frameId: "other-frame", backendNodeId: 999 };
+    await expect(clickAt(target(cdp), 10, 10)).rejects.toMatchObject({
+      code: "wrong-input-target",
+      message: expect.stringContaining("<div#modal-mask> role=dialog \"Cookie banner\" [shadow]"),
+    });
+  });
+
+  it("scrolls off-viewport targets into view and re-measures moving coordinates after settle", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Far", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    let quadStep = 0;
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "DOM.getContentQuads") {
+        quadStep += 1;
+        if (quadStep === 1) return { quads: [[10, 1200, 50, 1200, 50, 1240, 10, 1240]] };
+        if (quadStep === 2) return { quads: [[10, 10, 30, 10, 30, 20, 10, 20]] };
+        return { quads: [[40, 40, 60, 40, 60, 50, 40, 50]] };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === WAIT_FOR_DOM_SETTLE) {
+        return { result: { value: { __aveSettleProbe: true, settled: true } } };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === PAGE_HAS_FOCUS) {
+        return { result: { value: { __aveFocusProbe: true, hasFocus: true } } };
+      }
+      return result;
+    });
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.some((c) => c.method === "DOM.scrollIntoViewIfNeeded")).toBe(true);
+    expect(cdp.calls.some((c) => c.method === "Runtime.callFunctionOn" && c.params?.functionDeclaration === WAIT_FOR_DOM_SETTLE)).toBe(true);
+    const move = cdp.calls.find((c) => c.method === "Input.dispatchMouseEvent")?.params;
+    expect([move?.x, move?.y]).toEqual([50, 45]);
+  });
+
+  it("self-heals duplicate refs by (role, name, nth, count), reports otherMatchesInfo on stale refs, compresses AST noise, and builds multi-hunk unified diffs", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("sec", "section", "", { childIds: ["b1", "b2", "h1", "t1"] }),
+      ax("b1", "button", "Delete", { parentId: "sec", backendDOMNodeId: 10 }),
+      ax("b2", "button", "Delete", { parentId: "sec", backendDOMNodeId: 11 }),
+      ax("h1", "heading", "Summary", { parentId: "sec", childIds: ["h1txt"] }),
+      ax("h1txt", "StaticText", "Summary", { parentId: "h1" }),
+      ax("t1", "StaticText", "Footer note", { parentId: "sec" }),
+    ]);
+    const refs = new BrowserRefTable();
+    const first = await snapshot(target(cdp), {}, refs);
+    expect(first.text).not.toContain("- section");
+    expect(first.text).not.toContain('- StaticText "Summary"');
+    expect(first.text).toContain('- StaticText "Footer note"');
+    const secondDeleteRef = /button "Delete" \[ref=(e\d+)\]/g;
+    secondDeleteRef.exec(first.text);
+    const twinRef = secondDeleteRef.exec(first.text)?.[1];
+    expect(twinRef).toBe("e2");
+
+    // Both "Delete" buttons re-rendered with new backendNodeIds while keeping count=2: e2 heals to backendNodeId=21.
+    cdp.nodes = page([
+      ax("b1", "button", "Delete", { backendDOMNodeId: 20 }),
+      ax("b2", "button", "Delete", { backendDOMNodeId: 21 }),
+    ]);
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getPartialAXTree" && params?.backendNodeId === 11) {
+        return { nodes: [] };
+      }
+      return send(method, params);
+    });
+    await expect(resolveRef(target(cdp), "e2", refs)).resolves.toBe(21);
+
+    // If count diverges (1 left), stale-ref fails cleanly with otherMatchesInfo hint.
+    cdp.nodes = page([
+      ax("b1", "button", "Save", { backendDOMNodeId: 30 }),
+      ax("b2", "button", "Cancel", { backendDOMNodeId: 31 }),
+    ]);
+    await expect(resolveRef(target(cdp), "e2", refs)).rejects.toMatchObject({
+      code: "stale-ref",
+      message: expect.stringContaining('found 2 button element(s): "Save", "Cancel"'),
+    });
+
+    // Multi-hunk LCS unified diff with @@ headers
+    const uRefs = new BrowserRefTable();
+    cdp.nodes = page([
+      ax("a", "button", "First", { backendDOMNodeId: 1 }),
+      ax("b", "StaticText", "Mid 1"),
+      ax("c", "StaticText", "Mid 2"),
+      ax("d", "StaticText", "Mid 3"),
+      ax("e", "button", "Last", { backendDOMNodeId: 2 }),
+    ]);
+    await snapshot(target(cdp), {}, uRefs);
+    cdp.nodes = page([
+      ax("a", "button", "First Updated", { backendDOMNodeId: 1 }),
+      ax("b", "StaticText", "Mid 1"),
+      ax("c", "StaticText", "Mid 2"),
+      ax("d", "StaticText", "Mid 3"),
+      ax("e", "button", "Last Updated", { backendDOMNodeId: 2 }),
+    ]);
+    const unified = await snapshot(target(cdp), { delta: true }, uRefs);
+    expect(unified.text).toContain("@@ -");
+    expect(unified.text).toContain("  - StaticText");
+    expect(unified.text).toContain('+ - button "Last Updated"');
+  });
+
+  it("does not read sensitive control values in the full outline when AX fails", async () => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    const secret = vi.fn(() => "PASSWORD_SENTINEL");
+    const children = ["password", "section-user current-password", "new-password", "cc-number", "one-time-code"].map(kind => ({
+      tagName: "INPUT", nodeType: 1, type: kind === "password" ? kind : "text",
+      getAttribute: (key: string) => key === "autocomplete" ? kind : key === "aria-label" ? "Private" : null,
+      hasAttribute: () => false,
+      get value() { return secret(); },
+    }));
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") throw new Error("AX unavailable");
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === DOM_SNAPSHOT_SCRIPT) {
+        const document = { body: { nodeType: 1, tagName: "BODY", children } };
+        return { result: { value: runInNewContext(`(${DOM_SNAPSHOT_SCRIPT})(800)`, { document }) } };
+      }
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).toContain("Private");
+    expect(shot.text).not.toContain("PASSWORD_SENTINEL");
+    expect(secret).not.toHaveBeenCalled();
+  });
+
+  it.each(["loader", "opaque", "ancestor", "options"])("drops a child read across a %s change", async change => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    const frame = { id: "child", loaderId: "old", url: "https://a.example/embed", securityOrigin: "https://a.example" };
+    const parent = { ...frame, id: "parent" };
+    cdp.frameTree.childFrames = [{ frame: parent, childFrames: [{ frame }] }];
+    cdp.nodes = page([]);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && params?.frameId === "child") {
+        if (change === "loader") frame.loaderId = "new";
+        if (change === "ancestor") parent.loaderId = "new";
+        if (change === "opaque") frame.securityOrigin = "null";
+        return { nodes: page([ax("field", "combobox", "REPLACEMENT_SENTINEL", { backendDOMNodeId: 33 })]) };
+      }
+      if (change === "options" && params?.functionDeclaration === READ_NATIVE_OPTIONS) frame.loaderId = "new";
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).not.toContain("REPLACEMENT_SENTINEL");
+    expect(shot.refCount).toBe(0);
+  });
+
+  it.each(["https://a.example/embed", "about:blank", "about:srcdoc"])("never reads %s content through the main DOM fallback", async url => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    const child = { id: "child", loaderId: "old", url, securityOrigin: "https://a.example" };
+    cdp.frameTree.childFrames = [{ frame: child }];
+    const childAX = vi.fn();
+    const readChild = vi.fn(() => ({ body: { children: [{ nodeType: 1, tagName: "BUTTON", textContent: "CHILD_SENTINEL" }] } }));
+    const iframe = { nodeType: 1, tagName: "IFRAME", get contentDocument() { return readChild(); } };
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") {
+        if (params?.frameId) childAX();
+        return { nodes: [] };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === DOM_SNAPSHOT_SCRIPT) {
+        child.loaderId = "new";
+        const document = { body: { nodeType: 1, tagName: "BODY", children: [iframe, { nodeType: 1, tagName: "BUTTON", textContent: "Main action" }] } };
+        return { result: { value: runInNewContext(`(${DOM_SNAPSHOT_SCRIPT})(800)`, { document }) } };
+      }
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).toContain("Main action");
+    expect(shot.text).not.toContain("CHILD_SENTINEL");
+    expect(readChild).not.toHaveBeenCalled();
+    expect(childAX).not.toHaveBeenCalled();
+  });
+
+  it("does not read past the node or link budget of a wide first AX response", async () => {
+    const cdp = new FakeCdp();
+    const tail = vi.fn(() => { throw new Error("Unbudgeted read"); });
+    const children = Array.from({ length: SNAPSHOT_MAX_NODES }, (_, i) => ax(String(i), "StaticText", "x"));
+    const wide = page(children);
+    const ids = wide[0]?.childIds as string[];
+    wide.length = ids.length = 1_000_000;
+    Object.defineProperty(wide, SNAPSHOT_MAX_NODES, { get: tail });
+    Object.defineProperty(ids, SNAPSHOT_MAX_NODES, { get: tail });
+    cdp.nodes = wide;
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.truncated).toBe(true);
+    expect(shot.text).toContain("Fixture");
+    expect(tail).not.toHaveBeenCalled();
+  });
+
+  it("projects scalar outline fields without retaining nested AX sources or related nodes", async () => {
+    const cdp = new FakeCdp();
+    const refs = new BrowserRefTable();
+    const rendered = vi.spyOn(refs, "render");
+    const nested = [{ text: "NESTED_SENTINEL" }];
+    const name = { value: "Continue", sources: nested };
+    const checked = { value: true, relatedNodes: nested };
+    const properties = [{ name: "checked", value: checked }, { name: "expanded", value: { value: nested } }];
+    const entry = ax("item", "button", "ignored", { backendDOMNodeId: 12, properties, name });
+    cdp.nodes = page([{ ...entry, ...{ relatedNodes: nested } }]);
+    await snapshot(target(cdp), {}, refs);
+    const kept = rendered.mock.calls[0]?.[2][1];
+    expect(kept?.name).toEqual({ value: "Continue" });
+    expect(kept?.properties).toEqual([{ name: "checked", value: { value: true } }]);
+    expect(kept?.properties?.[0]?.value).not.toBe(checked);
+    expect(JSON.stringify(kept)).not.toContain("NESTED_SENTINEL");
+    expect(kept).not.toHaveProperty("relatedNodes");
+  });
+
+  it("omits oversized option lists and refuses selection without expanding a DOM subtree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Grouped", { backendDOMNodeId: 33 })]);
+    cdp.nativeOptions = () => "ambiguous-select";
+    const refs = new BrowserRefTable();
+    const shot = await snapshot(target(cdp), {}, refs);
+    expect(shot.text).not.toContain("options=");
+    await expect(select(target(cdp), "e1", "value", refs)).rejects.toMatchObject({ code: "ambiguous-select" });
+    const reads = cdp.calls.filter(call => call.params?.functionDeclaration === READ_NATIVE_OPTIONS);
+    expect(reads).toHaveLength(2);
+    expect(reads.every(call => call.params?.objectId === "select-33" && call.params.returnByValue === true)).toBe(true);
+    expect(cdp.calls.filter(call => call.method === "Runtime.releaseObject")).toHaveLength(2);
+    expect(cdp.calls.some(call => call.method === "DOM.getDocument" || (call.method === "DOM.describeNode" && call.params?.depth))).toBe(false);
+    expect(cdp.calls.some(call => call.params?.functionDeclaration === SELECT_NATIVE_OPTION)).toBe(false);
+  });
+
+  it("refuses a detached select without looking for a replacement in the accessibility tree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Choice", { backendDOMNodeId: 33 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    cdp.calls.length = 0;
+    cdp.nodes = page([ax("new", "combobox", "Choice", { backendDOMNodeId: 34 })]);
+    cdp.nativeOptions = () => "wrong-input-target";
+    await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "wrong-input-target" });
+    expect(cdp.calls.some(call => call.method.startsWith("Accessibility."))).toBe(false);
+    expect(cdp.calls.filter(call => call.method === "DOM.resolveNode").map(call => call.params?.backendNodeId)).toEqual([33]);
+    expect(cdp.calls.some(call => call.params?.functionDeclaration === SELECT_NATIVE_OPTION)).toBe(false);
+    expect(refs.get("e1")?.backendNodeId).toBe(33);
+    cdp.frameTree.frame.loaderId = "changed";
+    await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "stale-ref" });
+    expect(cdp.calls.filter(call => call.method === "DOM.resolveNode")).toHaveLength(1);
+  });
+
+  it("rejects a changed option list after the input events", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Grouped", { backendDOMNodeId: 33 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    let read = 0;
+    cdp.nativeOptions = () => ({ options: [{ value: "b", label: ++read === 1 ? "Beta" : "Changed", disabled: false }], selected: 0 });
+    await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "select-changed" });
+    expect(read).toBe(2);
+  });
+
+  it("permits only fixed select probes on a native select binding", async () => {
+    const cdp = new FakeCdp();
+    await expect(withGuardedAction(target(cdp), async guarded => {
+      guarded.expectNode(11, "main", "native-select");
+      await guarded.cdp.send("Page.createIsolatedWorld", { frameId: "main", worldName: BROWSER_ACTION_WORLD });
+      await guarded.cdp.send("DOM.resolveNode", { backendNodeId: 11, executionContextId: 23 });
+      await guarded.cdp.send("Runtime.callFunctionOn", { objectId: "select-11", functionDeclaration: READ_EDITABLE_TEXT,
+        arguments: [], returnByValue: true });
+    })).rejects.toMatchObject({ code: "wrong-input-target" });
+    expect(cdp.calls.some(call => call.method === "Runtime.callFunctionOn")).toBe(false);
+  });
+
+  it("stops collecting child trees at the shared budget and keeps discarded text out of deltas", async () => {
+    const cdp = new FakeCdp();
+    const refs = new BrowserRefTable();
+    cdp.frameTree.childFrames = [{ frame: { id: "child", loaderId: "a", url: "https://a.example/embed", securityOrigin: "https://a.example" } }];
+    cdp.nodes = page(Array.from({ length: 2500 }, (_, i) => ax(String(i), "StaticText", "BUDGET_SENTINEL")));
+    const shot = await snapshot(target(cdp), { maxChars: 25 }, refs);
+    expect(shot.truncated).toBe(true);
+    expect(cdp.calls.filter(call => call.method === "Accessibility.getFullAXTree")).toHaveLength(1);
+    cdp.nodes = page([]);
+    cdp.frameTree.childFrames = [];
+    const delta = await snapshot(target(cdp), { delta: true }, refs);
+    expect(delta.text).not.toContain("BUDGET_SENTINEL");
+  });
+
+  it("recovers snapshot readability from isolated DOM snapshot when AX full tree is empty or fails", async () => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") return { nodes: [] };
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === DOM_SNAPSHOT_SCRIPT) {
+        return {
+          result: {
+            value: {
+              __aveDomSnapshot: true,
+              hasFocus: true,
+              shadowRootsVisited: 1,
+              sameOriginFramesVisited: 0,
+              truncated: false,
+              nodes: [
+                { id: 1, parentId: null, tag: "button", role: "button", name: "Fallback Action", bits: DOM_STYLE_BITS.INTERACTIVE, depth: 0, inShadow: true },
+              ],
+            },
+          },
+        };
+      }
+      return send(method, params);
+    });
+    const recovered = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(recovered.text).toContain('- button "Fallback Action"');
+  });
+
+  it("snapshots, resolves, acts on, and self-heals same-origin child frame (f1e*) and shadow DOM refs while blocking cross-origin, sandwich, and child uploads", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("mainBtn", "button", "Main Action", { backendDOMNodeId: 10 }),
+    ]);
+    cdp.frameTree = {
+      frame: { id: "main", loaderId: "loader-1", url: "https://a.example/form", securityOrigin: "https://a.example" },
+      childFrames: [
+        { frame: { id: "child-same", loaderId: "child-loader-1", url: "https://a.example/embed", securityOrigin: "https://a.example" } },
+        {
+          frame: { id: "child-cross", loaderId: "cross-loader-1", url: "https://b.example/other" },
+          childFrames: [{ frame: { id: "sandwich", loaderId: "sandwich-loader-1", url: "https://a.example/sneaky" } }],
+        },
+      ],
+    };
+    let childNodes: AXNode[] = [
+      ax("c-root", "RootWebArea", "Child", { childIds: ["c-btn", "c-shadow", "c-input", "c-file"] }),
+      ax("c-btn", "button", "Frame Save", { parentId: "c-root", backendDOMNodeId: 301 }),
+      ax("c-shadow", "button", "Frame Shadow", { parentId: "c-root", backendDOMNodeId: 302 }),
+      ax("c-input", "textbox", "Frame Input", { parentId: "c-root", backendDOMNodeId: 303 }),
+      ax("c-file", "textbox", "Frame Upload", { parentId: "c-root", backendDOMNodeId: 304 }),
+    ];
+    let hitFrame = "child-same";
+    let hitNode = 301;
+    let typedValue = "";
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && params?.frameId === "sandwich") {
+        throw new Error("sandwich cross-origin descendant must never be queried");
+      }
+      if (method === "Accessibility.getFullAXTree" && params?.frameId === "child-same") {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        return { nodes: childNodes };
+      }
+      if (method === "Accessibility.getPartialAXTree" && typeof params?.backendNodeId === "number" && params.backendNodeId >= 300) {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        const id = params.backendNodeId;
+        const found = childNodes.find((n) => n.backendDOMNodeId === id);
+        if (!found) return { nodes: [] };
+        return {
+          nodes: [{
+            ...found,
+            properties: [...(found.properties ?? []), { name: "focused", value: { value: cdp.hasNodeFocus(id) } }],
+            ...(id === 303 && typedValue ? { value: { type: "string", value: typedValue } } : {}),
+          }],
+        };
+      }
+      if (method === "DOM.getDocument") {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        return {
+          root: {
+            nodeName: "#document",
+            documentURL: "https://a.example/form",
+            children: [
+              { nodeName: "BUTTON", backendNodeId: 10 },
+              {
+                nodeName: "IFRAME",
+                frameId: "child-same",
+                contentDocument: {
+                  nodeName: "#document",
+                  documentURL: "https://a.example/embed",
+                  children: [
+                    { nodeName: "BUTTON", backendNodeId: 301 },
+                    { nodeName: "DIV", shadowRoots: [{ nodeName: "#shadow-root", children: [{ nodeName: "BUTTON", backendNodeId: 302 }] }] },
+                    { nodeName: "INPUT", backendNodeId: 303 },
+                    { nodeName: "INPUT", backendNodeId: 304 },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (method === "DOM.describeNode" && typeof params?.backendNodeId === "number" && params.backendNodeId >= 300) {
+        cdp.calls.push({ method, ...(params ? { params } : {}) });
+        const id = params.backendNodeId;
+        if (id === 303) return { node: { nodeName: "INPUT", backendNodeId: 303, attributes: ["type", "text"] } };
+        if (id === 304) return { node: { nodeName: "INPUT", backendNodeId: 304, attributes: ["type", "file"] } };
+        return { node: { nodeName: "BUTTON", backendNodeId: id, attributes: [] } };
+      }
+      const base = await send(method, params);
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: hitNode, frameId: hitFrame };
+      }
+      if (method === "Input.insertText" && typeof params?.text === "string") {
+        typedValue = params.text;
+        return {};
+      }
+      return base;
+    });
+
+    const refs = new BrowserRefTable();
+    const out = await snapshot(target(cdp), {}, refs);
+    expect(out.text).toContain('- button "Main Action" [ref=e1]');
+    expect(out.text).toContain('- iframe "https://a.example:443" [frame=f1]');
+    expect(out.text).toContain('- button "Frame Save" [ref=f1e2]');
+    expect(out.text).toContain('- button "Frame Shadow" [ref=f1e3]');
+    expect(out.text).toContain('- textbox "Frame Input" [ref=f1e4]');
+    expect(out.text).toContain('- iframe "https://b.example:443" [contents omitted; no refs]');
+    expect(out.text).not.toContain("sandwich");
+    expect(refs.get("f1e2")).toMatchObject({ frameId: "child-same", frameLoaderId: "child-loader-1", backendNodeId: 301 });
+
+    hitFrame = "child-same";
+    hitNode = 301;
+    await expect(click(target(cdp), "f1e2", refs)).resolves.toBeUndefined();
+    expect(cdp.calls.find((c) => c.method === "DOM.getNodeForLocation")).toBeDefined();
+
+    hitNode = 302;
+    await expect(click(target(cdp), "f1e3", refs)).resolves.toBeUndefined();
+
+    hitNode = 303;
+    await expect(typeInto(target(cdp), "f1e4", "hello", {}, refs)).resolves.toBeUndefined();
+    expect(typedValue).toBe("hello");
+
+    // Child-frame file upload is always refused at the main-document boundary.
+    await expect(upload(target(cdp), "f1e5", {
+      windowId: 1,
+      sessionId: "s",
+      tabId: "tab-1",
+      origin: "https://a.example:443",
+      documentId: 1,
+      ref: "f1e5",
+      controlGeneration: 1,
+      signal: new AbortController().signal,
+      pickFiles: async () => ["/tmp/test.txt"],
+    }, refs)).rejects.toMatchObject({ code: "wrong-input-target" });
+
+    // Self-heal inside the child frame via frame-scoped Accessibility.getFullAXTree.
+    childNodes = [
+      ax("c-root", "RootWebArea", "Child", { childIds: ["c-btn-new"] }),
+      ax("c-btn-new", "button", "Frame Save", { parentId: "c-root", backendDOMNodeId: 311 }),
+    ];
+    await expect(resolveRef(target(cdp), "f1e2", refs)).resolves.toBe(311);
+
+    // Child frame navigation (loaderId mismatch) turns the ref stale cleanly.
+    cdp.frameTree.childFrames = [{ frame: { id: "child-same", loaderId: "child-loader-2", url: "https://a.example/embed", securityOrigin: "https://a.example" } }];
+    await expect(resolveRef(target(cdp), "f1e2", refs)).rejects.toMatchObject({ code: "stale-ref" });
+  });
+
+  for (const entry of ["ref", "coordinates"]) {
+    async function clickFixture(content: import("../browser-action-guard.js").DomNode, afterRelease?: (cdp: FakeCdp) => void) {
+      const cdp = new FakeCdp();
+      cdp.nodes = page([
+        ax("item", "button", "Wrapper", { backendDOMNodeId: 12 }),
+        ax("hit", "StaticText", "Text", { backendDOMNodeId: 90 }),
+      ]);
+      cdp.hit = { backendNodeId: 90, frameId: "main" };
+      const send = cdp.send.bind(cdp);
+      vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+        const result = await send(method, params);
+        if (method === "DOM.getDocument") return { root: { nodeName: "#document", children: [
+          { nodeName: "DIV", backendNodeId: 12, children: [content] },
+        ] } };
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased" && params.clickCount === 1) {
+          afterRelease?.(cdp);
+        }
+        return result;
+      });
+      const refs = new BrowserRefTable();
+      await snapshot(target(cdp), {}, refs);
+      cdp.calls.length = 0;
+      const run = (clickCount: 1 | 2) => entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount })
+        : clickAt(target(cdp), 20, 15, { clickCount });
+      const presses = () => cdp.calls.filter(call => call.params?.type === "mousePressed").map(call => call.params);
+      return { run, cdp, presses };
+    }
+
+    const text = { nodeName: "SPAN", backendNodeId: 90 };
+    it.each([1, 2] as const)(`refuses a payment submit under the actual ${entry} hit before any input with clickCount %i`, async count => {
+      const { cdp, run } = await clickFixture({
+        nodeName: "FORM", backendNodeId: 31, attributes: ["aria-label", "Checkout"],
+        children: [{ nodeName: "BUTTON", backendNodeId: 90, attributes: ["type", "submit"] }],
+      });
+      await expect(run(count)).rejects.toMatchObject({ code: "manual-submit-required" });
+      expect(cdp.inputs()).toEqual([]);
+    });
+
+    it.each([1, 2] as const)(`checks the enclosing activation control of the ${entry} hit with clickCount %i`, async count => {
+      const { cdp, run } = await clickFixture({ nodeName: "BUTTON", backendNodeId: 80, children: [text] });
+      cdp.attributes.set(80, { "aria-label": "Pay now" });
+      await expect(run(count)).rejects.toMatchObject({ code: "manual-submit-required" });
+      expect(cdp.inputs()).toEqual([]);
+    });
+
+    it.each([text, { nodeName: "APP-SHELL", shadowRoots: [{ nodeName: "#document-fragment", children: [text] }] },
+      { nodeName: "BUTTON", attributes: ["type", "button"], backendNodeId: 90 }])(
+      `double-clicks ordinary $nodeName content through ${entry} with one activation check`, async node => {
+        const { run, presses, cdp } = await clickFixture(node);
+        await run(2);
+        expect(presses().map(params => params?.clickCount)).toEqual([1, 2]);
+        expect(cdp.calls.filter(call => call.method === "DOM.getDocument")).toHaveLength(1);
+      });
+
+    it(`keeps both ${entry} presses at the admitted point without re-sampling the element between presses`, async () => {
+      const { run, presses, cdp } = await clickFixture(text, page => { page.hit.backendNodeId = 99; });
+      await run(2);
+      expect(presses()).toEqual([1, 2].map(clickCount => expect.objectContaining({ x: 20, y: 15, clickCount })));
+      const first = cdp.calls.findIndex(call => call.params?.type === "mousePressed");
+      const last = cdp.calls.findIndex(call => call.params?.type === "mouseReleased" && call.params.clickCount === 2);
+      expect(last).toBeGreaterThan(first);
+      expect(cdp.calls.slice(first, last).some(call => call.method.startsWith("DOM.") || call.method.startsWith("Accessibility."))).toBe(false);
+    });
+
+    it(`stops a ${entry} double-click if the hit changes before the first press`, async () => {
+      const { cdp, run, presses } = await clickFixture(text);
+      const send = cdp.send;
+      cdp.send = async (method, params) => {
+        const result = await send(method, params);
+        if (params?.type === "mouseMoved") cdp.hit.backendNodeId = 12;
+        return result;
+      };
+      await expect(run(2)).rejects.toMatchObject({ code: "wrong-input-target" });
+      expect(presses()).toHaveLength(0);
+    });
+
+    it(`stops a ${entry} double-click when the document changes after the first release`, async () => {
+      const { run, presses } = await clickFixture(text, page => { page.frameTree.frame.loaderId = "replacement"; });
+      await expect(run(2)).rejects.toMatchObject({ code: "document-changed" });
+      expect(presses()).toHaveLength(1);
+    });
+  }
+
+  it("dispatches desktop mouse button and double-click events while enforcing irreversible-submit guards", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("item", "button", "Context Item", { backendDOMNodeId: 12 }),
+      ax("pay", "button", "Pay now", { backendDOMNodeId: 13 }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+
+    cdp.hit = { backendNodeId: 12, frameId: "main" };
+    await click(target(cdp), "e1", refs, undefined, { button: "right" });
+    const rightMouse = cdp.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+    expect(rightMouse).toEqual([
+      { type: "mouseMoved", x: 20, y: 15 },
+      { type: "mousePressed", x: 20, y: 15, button: "right", buttons: 2, clickCount: 1 },
+      { type: "mouseReleased", x: 20, y: 15, button: "right", buttons: 0, clickCount: 1 },
+    ]);
+    expect(cdp.calls.some((c) => c.method === "Input.dispatchTouchEvent")).toBe(false);
+
+    cdp.calls.length = 0;
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => method === "DOM.getDocument"
+      ? { root: { nodeName: "#document", children: [{ nodeName: "SPAN", backendNodeId: 12 }, { nodeName: "BUTTON", backendNodeId: 13 }] } }
+      : send(method, params));
+    await clickAt(target(cdp), 20, 15, { button: "middle", clickCount: 2, modifiers: ["Control"] });
+    const dblMiddle = cdp.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+    expect(dblMiddle).toEqual([
+      { type: "mouseMoved", x: 20, y: 15, modifiers: 2 },
+      { type: "mousePressed", x: 20, y: 15, button: "middle", buttons: 4, clickCount: 1, modifiers: 2 },
+      { type: "mouseReleased", x: 20, y: 15, button: "middle", buttons: 0, clickCount: 1, modifiers: 2 },
+      { type: "mousePressed", x: 20, y: 15, button: "middle", buttons: 4, clickCount: 2, modifiers: 2 },
+      { type: "mouseReleased", x: 20, y: 15, button: "middle", buttons: 0, clickCount: 2, modifiers: 2 },
+    ]);
+
+    cdp.hit = { backendNodeId: 13, frameId: "main" };
+    await expect(click(target(cdp), "e2", refs, undefined, { button: "right", clickCount: 2 })).rejects.toMatchObject({
+      code: "manual-submit-required",
+    });
+  });
+
+  it("translates CDP modifiers to Blink native flags during full targetFor desktop mouse click attribution", async () => {
+    const { cdp, tab, actions, approve } = adapterFixture({ agent: true, independent: true, guestId: 222, tabId: "agent-mod" });
+    cdp.nodes = page([ax("btn", "button", "Context", { backendDOMNodeId: 15 })]);
+    cdp.hit = { backendNodeId: 15, frameId: "main" };
+    const snapLive = await approve("browser_snapshot");
+    const snapped = await actions.snapshot(snapLive, {});
+    const btnMatch = /button "Context" \[ref=(e\d+)\]/.exec(snapped.text);
+    if (!btnMatch?.[1]) throw new Error(`Missing Context ref in snapshot: ${snapped.text}`);
+    const btnRef = btnMatch[1];
+    const clickLive1 = await approve("browser_click");
+    await expect(actions.click(clickLive1, btnRef, { button: "right", modifiers: ["Shift", "Primary"] })).resolves.toBeUndefined();
+    expect(tab.controlMode).toBe("agent-active");
+
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => method === "DOM.getDocument"
+      ? { root: { nodeName: "#document", children: [{ nodeName: "SPAN", backendNodeId: 15 }] } }
+      : send(method, params));
+    const clickLive2 = await approve("browser_click");
+    await expect(actions.click(clickLive2, btnRef, { button: "middle", clickCount: 2, modifiers: ["Alt"] })).resolves.toBeUndefined();
+    expect(tab.controlMode).toBe("agent-active");
   });
 });

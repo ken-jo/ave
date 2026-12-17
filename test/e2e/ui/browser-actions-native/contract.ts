@@ -1,4 +1,4 @@
-export type NativeAction = "hover" | "drag" | "slider" | "select" | "scroll" | "screenshot" | "upload" | "cancel-upload" | "submit" | "navigate" | "select-navigation" | "resume" | "hold-control" | "edit-original" | "read-content";
+export type NativeAction = "double-text" | "double-control" | "hover" | "drag" | "slider" | "select" | "select-nbsp" | "select-oversized" | "scroll" | "screenshot" | "upload" | "cancel-upload" | "submit" | "navigate" | "select-navigation" | "resume" | "hold-control" | "edit-original" | "read-content";
 
 export interface NativeOracle {
   readonly hover: number;

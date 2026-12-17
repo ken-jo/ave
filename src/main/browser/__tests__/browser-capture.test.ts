@@ -299,4 +299,14 @@ describe("browser capture", () => {
     expect(clear).toHaveBeenCalledTimes(1);
     expect(restore).toHaveBeenCalledWith({ executionContextId: 73, x: 10, y: 20 });
   });
+
+  it("encodes model screenshots as bounded JPEG and attaches imageScaleNote when scaled or non-1x DPR", async () => {
+    const { cdp, signal } = fixture(1200, 900);
+    const shot = await captureBrowserPage(cdp, signal, { format: "jpeg", quality: 80 }, 2, 1000);
+    expect(shot.mimeType).toBe("image/jpeg");
+    expect(Buffer.from(shot.data, "base64").subarray(0, 2).toString("hex")).toBe("ffd8");
+    expect(shot.imageScaleNote).toContain("image/jpeg");
+    expect(shot.imageScaleNote).toContain("CSS 1200x600");
+    expect(shot.imageScaleNote).toContain("dpr=2");
+  });
 });

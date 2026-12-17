@@ -25,28 +25,39 @@ import { evaluateBrowserExpression } from "./browser-eval.js";
 import { executeBrowserPageFetch } from "./browser-page-fetch.js";
 import { OBSERVATION_LIMITS, type BrowserObservationElement } from "../../shared/agent-observation.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
-import { browserOrigin, type BrowserModifierKey, type BrowserPageReadiness, type BrowserPageSnapshot } from "../../shared/browser-tools.js";
+import { browserOrigin, type BrowserClickOptions, type BrowserModifierKey, type BrowserMouseButton, type BrowserPageReadiness, type BrowserPageSnapshot } from "../../shared/browser-tools.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../../tools/executor-ceiling.js";
-import type { TouchDeliveryReport } from "./browser-tab-registry.js";
+import type { BrowserMouseExpectation, TouchDeliveryReport } from "./browser-tab-registry.js";
 import { captureAgentPreview, type AgentPreviewHost } from "./browser-agent-preview.js";
 import {
-  BrowserActionError, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type CdpSession,
+  activationPath, BrowserActionError, collectSameOriginChildFrames, type DomNode as ActivationDomNode, frameDocumentPath, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type GuardedActionTarget, type CdpSession, type FrameTree,
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
-import { SELECT_NATIVE_OPTION } from "./browser-select-script.js";
-import { BROWSER_ACTION_WORLD, clearSomOverlayParameters, SYNC_CONTROLLED_INPUT_VALUE, syncControlledInputParameters } from "./browser-action-scripts.js";
+import { READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import {
+  BROWSER_ACTION_WORLD,
+  clearSomOverlayParameters,
+  SYNC_CONTROLLED_INPUT_VALUE,
+  pageHasFocusParameters,
+  readEditableTextParameters,
+  shadowHitTestParameters,
+  syncControlledInputParameters,
+  waitForDomSettleParameters,
+  waitForTextMutationParameters,
+} from "./browser-action-scripts.js";
 export { BrowserActionError, DialogOpenError, sensitiveFieldReason, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
 
+// Chrome DevTools Protocol modifier bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8.
 const MODIFIER_BITS: Readonly<Record<Exclude<BrowserModifierKey, "Primary">, number>> = {
   Alt: 1,
   Control: 2,
-  Shift: 4,
-  Meta: 8,
+  Meta: 4,
+  Shift: 8,
 };
 
-/** Converts symbolic modifier keys to CDP input bitmask (Primary -> Meta on macOS, Control elsewhere). */
+/** Converts symbolic modifier keys to CDP input bitmask (Primary -> Meta(4) on macOS, Control(2) elsewhere). */
 export function modifierMask(
   modifiers: readonly BrowserModifierKey[] | undefined,
   platform: NodeJS.Platform = process.platform,
@@ -54,7 +65,7 @@ export function modifierMask(
   if (!modifiers || modifiers.length === 0) return 0;
   let mask = 0;
   for (const key of modifiers) {
-    if (key === "Primary") mask |= platform === "darwin" ? 8 : 2;
+    if (key === "Primary") mask |= platform === "darwin" ? 4 : 2;
     else mask |= MODIFIER_BITS[key] ?? 0;
   }
   return mask;
@@ -62,12 +73,18 @@ export function modifierMask(
 import { dismissedPageDialogs } from "./browser-page-dialogs.js";
 import {
   browserRefs,
+  SNAPSHOT_MAX_NODES,
+  SNAPSHOT_MAX_CHARS,
+  projectSnapshotNode,
   findByFingerprint,
+  otherMatchesInfo,
   pageKey,
   roleAndName,
   type AXNode,
   type BrowserRefTable,
+  type SameOriginFrameSnapshot,
 } from "./browser-snapshot.js";
+import { captureDomSnapshot, domSnapshotToAXNodes } from "./browser-dom-snapshot.js";
 
 interface PageSession extends CdpSession {
   assertCurrent(): void;
@@ -178,9 +195,44 @@ async function attachCdp(guest: WebContents, signal: AbortSignal, onTrackingStar
   return session;
 }
 
-async function fullTree(cdp: CdpSession): Promise<AXNode[]> {
-  const result = await cdp.send("Accessibility.getFullAXTree") as { nodes?: AXNode[] };
+async function fullTree(cdp: CdpSession, frameId?: string): Promise<AXNode[]> {
+  const result = (frameId !== undefined
+    ? await cdp.send("Accessibility.getFullAXTree", { frameId })
+    : await cdp.send("Accessibility.getFullAXTree")) as { nodes?: AXNode[] };
   return result.nodes ?? [];
+}
+
+function isProbeRecord(value: unknown, marker: string): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && (value as Record<string, unknown>)[marker] === true;
+}
+
+async function resolveActionContextId(cdp: CdpSession, frameId?: string): Promise<number> {
+  const targetFrameId = frameId ?? (await frameTree(cdp)).frame.id;
+  const ctx = await cdp.send("Page.createIsolatedWorld", {
+    frameId: targetFrameId,
+    worldName: BROWSER_ACTION_WORLD,
+  }) as { executionContextId?: number };
+  if (typeof ctx.executionContextId !== "number" || !Number.isInteger(ctx.executionContextId)) {
+    throw new BrowserActionError("wrong-input-target", "isolated browser action context is unavailable");
+  }
+  return ctx.executionContextId;
+}
+
+async function tryDomSettle(cdp: CdpSession, frameId?: string, maxMs = 500): Promise<boolean> {
+  try {
+    const contextId = await resolveActionContextId(cdp, frameId);
+    const result = await cdp.send("Runtime.callFunctionOn", waitForDomSettleParameters(contextId, maxMs)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    return !result.exceptionDetails && isProbeRecord(result.result?.value, "__aveSettleProbe");
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return false;
+  }
 }
 
 /** A named content node is sufficient; a document title or empty layout is not. */
@@ -202,39 +254,133 @@ export async function settlePageContent(cdp: CdpSession, signal: AbortSignal, as
   if (!outcome.ok && outcome.reason !== "ceiling") throw outcome.error;
 }
 
+async function readSelectOptionsForNodes(
+  cdp: CdpSession,
+  nodes: readonly AXNode[],
+  signal: AbortSignal,
+  frameId: string,
+): Promise<Map<number, { value: string; label: string; disabled: boolean }[]>> {
+  const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
+  let remaining = 12;
+  for (const node of nodes) {
+    if (node.role?.value !== "combobox" || node.backendDOMNodeId === undefined) continue;
+    throwIfAborted(signal);
+    const selectId = node.backendDOMNodeId;
+    try {
+      const { options } = await readNativeOptions(cdp, selectId, signal, frameId);
+      nativeSelectOptions.set(selectId, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
+    } catch (err) {
+      if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select", "wrong-input-target"].includes(err.code)) throw err;
+    }
+    if (--remaining === 0) break;
+  }
+  return nativeSelectOptions;
+}
+
 export async function snapshot(
   target: ActionTarget,
   options: BrowserSnapshotOptions,
   refs: BrowserRefTable = browserRefs,
 ): Promise<BrowserPageSnapshot> {
   throwIfAborted(target.signal);
-  const [nodes, frames] = await Promise.all([fullTree(target.cdp), frameTree(target.cdp)]);
-  throwIfAborted(target.signal);
-  const selectNodes = nodes.filter((entry) => entry.role?.value === "combobox" && entry.backendDOMNodeId !== undefined).slice(0, 12);
-  const describedSelects = await Promise.all(
-    selectNodes.map((node) => target.cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId, depth: -1 }) as Promise<{ node?: SelectNode }>),
-  );
-  throwIfAborted(target.signal);
-  const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
-  for (const [index, node] of selectNodes.entries()) {
-    const described = describedSelects[index];
-    const selectId = node.backendDOMNodeId;
-    if (selectId !== undefined && described?.node?.nodeName === "SELECT") {
-      try { nativeSelectOptions.set(selectId, nativeOptions(described.node).map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled }))); }
-      catch (err) { if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select"].includes(err.code)) throw err; }
+  let nodes: AXNode[] = [];
+  let axError: unknown;
+  let remaining = SNAPSHOT_MAX_NODES;
+  let textBudget = SNAPSHOT_MAX_CHARS * 4;
+  let remainingEdges = SNAPSHOT_MAX_NODES;
+  let collectionTruncated = false;
+  const collect = async (frameId?: string): Promise<AXNode[]> => {
+    // The protocol accepts depth and frameId only. Bound the first response
+    // by index, including child links, before indexing nodes or rendering refs.
+    const result = await target.cdp.send("Accessibility.getFullAXTree", { depth: Math.min(128, remaining), ...(frameId ? { frameId } : {}) }) as { nodes?: AXNode[] };
+    const raw = result.nodes ?? [];
+    if (raw.length > remaining) collectionTruncated = true;
+    const kept: AXNode[] = [];
+    const limit = Math.min(raw.length, remaining);
+    for (let index = 0; index < limit; index++) {
+      const node = raw[index];
+      if (!node) { collectionTruncated = true; break; }
+      const projected = projectSnapshotNode(node, remainingEdges);
+      textBudget -= projected.chars;
+      if (textBudget < 0) { collectionTruncated = true; remaining = 0; break; }
+      collectionTruncated ||= projected.truncated;
+      remainingEdges -= projected.node.childIds?.length ?? 0;
+      kept.push(projected.node);
+      remaining--;
     }
-  }
-  const iframeOrigins: string[] = [];
-  const visitFrames = (tree: typeof frames): void => {
+    return kept;
+  };
+  const [axOutcome, frames] = await Promise.all([
+    collect().catch((err: unknown) => { axError = err; return undefined; }),
+    frameTree(target.cdp),
+  ]);
+  throwIfAborted(target.signal);
+  const url = target.url();
+  const mainOrigin = browserOrigin(frames.frame.url) ?? browserOrigin(url);
+  const protocolChildOrigins: string[] = [];
+  const descriptors: { frameId: string; loaderId: string; url: string; path: string }[] = [];
+  const discover = (tree: FrameTree, depth = 0): void => {
+    if (depth >= 32) { collectionTruncated = true; return; }
     for (const child of tree.childFrames ?? []) {
-      iframeOrigins.push(browserOrigin(child.frame.url) ?? "opaque origin");
-      visitFrames(child);
+      if (protocolChildOrigins.length >= 128) { collectionTruncated = true; break; }
+      protocolChildOrigins.push(browserOrigin(child.frame.url) ?? "opaque origin");
+      const path = mainOrigin && descriptors.length < 8 && frameDocumentPath(frames, child.frame.id, mainOrigin);
+      if (path) descriptors.push({ frameId: child.frame.id, loaderId: child.frame.loaderId, url: child.frame.url, path });
+      discover(child, depth + 1);
     }
   };
-  visitFrames(frames);
-  const url = target.url();
+  discover(frames);
+  if (axOutcome?.some((entry) => !entry.ignored)) {
+    nodes = axOutcome;
+  } else {
+    const fallback = await captureDomSnapshot(target.cdp, frames.frame.id).catch(() => undefined);
+    if (fallback && fallback.nodes.length > 0) {
+      nodes = domSnapshotToAXNodes(fallback, target.title());
+      remaining = SNAPSHOT_MAX_NODES - nodes.length;
+      collectionTruncated ||= fallback.truncated;
+    } else if (axError !== undefined) {
+      throw axError;
+    } else {
+      nodes = axOutcome ?? [];
+    }
+  }
+  const nativeSelectOptions = await readSelectOptionsForNodes(target.cdp, nodes, target.signal, frames.frame.id);
+  const sameOriginFrames: SameOriginFrameSnapshot[] = [];
+  // A single budget covers the top document and all children. Never start a
+  // fresh full-tree request once an earlier frame exhausted that budget.
+  for (const descriptor of descriptors) {
+    if (remaining <= 0) { collectionTruncated = true; break; }
+    const { frameId, loaderId, url, path } = descriptor;
+    const current = async () => {
+      throwIfAborted(target.signal);
+      return mainOrigin && frameDocumentPath(await frameTree(target.cdp), frameId, mainOrigin) === path;
+    };
+    if (!await current()) continue;
+    try {
+      const frameNodes = await collect(frameId);
+      if (!await current() || !frameNodes.some(entry => !entry.ignored)) continue;
+      const frameSelectOptions = await readSelectOptionsForNodes(target.cdp, frameNodes, target.signal, frameId);
+      if (!await current()) continue;
+      sameOriginFrames.push({ frameId, loaderId, url, nodes: frameNodes, nativeSelectOptions: frameSelectOptions });
+    } catch (err) {
+      throwIfAborted(target.signal);
+      if (err instanceof BrowserActionError) throw err;
+    }
+  }
+  const includedOriginCounts = new Map<string, number>();
+  for (const frame of sameOriginFrames) {
+    const key = browserOrigin(frame.url) ?? "opaque origin";
+    includedOriginCounts.set(key, (includedOriginCounts.get(key) ?? 0) + 1);
+  }
+  const rawOrigins = target.iframeOrigins?.().slice(0, 128) ?? protocolChildOrigins;
+  const iframeOrigins: string[] = [];
+  for (const item of rawOrigins) {
+    const count = includedOriginCounts.get(item) ?? 0;
+    if (count > 0) includedOriginCounts.set(item, count - 1);
+    else iframeOrigins.push(item);
+  }
   return { url, title: target.title(), ...refs.render(target.tabId, url, nodes, {
-    ...options, nativeSelectOptions, iframeOrigins: target.iframeOrigins?.() ?? iframeOrigins, loaderId: frames.frame.loaderId,
+    ...options, collectionTruncated, nativeSelectOptions, iframeOrigins, sameOriginFrames, loaderId: frames.frame.loaderId,
     documentId: target.documentId?.(), handbackGeneration: target.handbackGeneration,
   }) };
 }
@@ -349,7 +495,12 @@ async function captureScreenshot(
     const shot = await captureBrowserPage(
       initialTarget.cdp,
       operation.signal,
-      { ...(parsed.fullPage !== undefined ? { fullPage: parsed.fullPage } : {}), ...(clip ? { clip } : {}) },
+      {
+        ...(parsed.fullPage !== undefined ? { fullPage: parsed.fullPage } : {}),
+        ...(clip ? { clip } : {}),
+        ...(parsed.format !== undefined ? { format: parsed.format } : {}),
+        ...(parsed.quality !== undefined ? { quality: parsed.quality } : {}),
+      },
       pixelRatio,
       undefined,
       initialTarget.captureViewport,
@@ -405,6 +556,11 @@ async function waitFor(
     throwIfAborted(target.signal);
     return { found: false, waitedMs: Date.now() - started };
   }
+  const mutated = await tryWaitForTextMutation(target, options.text, limit);
+  if (mutated !== undefined) {
+    throwIfAborted(target.signal);
+    return { found: mutated, waitedMs: Date.now() - started };
+  }
   for (;;) {
     throwIfAborted(target.signal);
     await target.cdp.send("DOM.getDocument", { depth: 0 });
@@ -416,9 +572,27 @@ async function waitFor(
   }
 }
 
-// The live DOM node a ref names. Fails clearly when the ref is from another tab or page, or its element is gone; follows a re-render that replaced the
-// element with an identical one (same role and accessible name, unique).
-export async function resolveRef(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs): Promise<number> {
+async function tryWaitForTextMutation(target: ActionTarget, query: string, limitMs: number): Promise<boolean | undefined> {
+  try {
+    const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
+    const result = await target.cdp.send("Runtime.callFunctionOn", waitForTextMutationParameters(contextId, query, limitMs)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    if (!result.exceptionDetails && isProbeRecord(result.result?.value, "__aveWaitProbe")) {
+      return Boolean(result.result.value.found);
+    }
+    return undefined;
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return undefined;
+  }
+}
+
+// Validate snapshot ownership and document identity without reading the accessibility tree.
+async function boundRef(target: ActionTarget, ref: string, refs: BrowserRefTable) {
   const entry = refs.get(ref);
   if (!entry || entry.tabId !== target.tabId) {
     throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser_snapshot of it first`);
@@ -429,25 +603,46 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   if (entry.pageUrl !== pageKey(target.url())) {
     throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser_snapshot`);
   }
-  if (entry.loaderId !== undefined) {
-    const currentLoaderId = target.initialLoaderId ?? (await frameTree(target.cdp)).frame.loaderId;
-    if (entry.loaderId !== currentLoaderId) {
-      throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+  if (entry.loaderId !== undefined || entry.frameId !== undefined) {
+    const tree = entry.frameId !== undefined || target.initialLoaderId === undefined
+      ? await frameTree(target.cdp)
+      : undefined;
+    if (entry.loaderId !== undefined) {
+      const currentLoaderId = target.initialLoaderId ?? tree?.frame.loaderId;
+      if (entry.loaderId !== currentLoaderId) {
+        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+      }
+    }
+    if (entry.frameId !== undefined) {
+      const origin = browserOrigin(target.url());
+      const currentChildLoader = origin && tree ? collectSameOriginChildFrames(tree, origin).get(entry.frameId) : undefined;
+      if (!currentChildLoader || currentChildLoader !== entry.frameLoaderId) {
+        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous or cross-origin frame; take a new browser_snapshot`);
+      }
     }
   }
   if (entry.documentId !== undefined && entry.documentId !== target.documentId?.()) {
     throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
   }
+  return entry;
+}
+
+// The live DOM node a ref names. Fails clearly when the ref is from another tab or page, or its element is gone; follows a re-render that replaced the
+// element with an identical one (same role and accessible name, unique).
+export async function resolveRef(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs): Promise<number> {
+  const entry = await boundRef(target, ref, refs);
   const current = await nodeRoleAndName(target.cdp, entry.backendNodeId);
   if (current && current.role === entry.role && current.name === entry.name) return entry.backendNodeId;
-  const moved = findByFingerprint(await fullTree(target.cdp), entry.role, entry.name);
+  const full = await fullTree(target.cdp, entry.frameId);
+  const moved = findByFingerprint(full, entry.role, entry.name, entry.nth, entry.siblingCount);
   if (moved !== undefined) {
     refs.rebind(ref, moved);
     return moved;
   }
+  const hint = otherMatchesInfo(full, entry.role, entry.name);
   throw new BrowserActionError(
     "stale-ref",
-    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser_snapshot`,
+    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser_snapshot${hint ? ` (${hint})` : ""}`,
   );
 }
 
@@ -461,9 +656,66 @@ async function nodeRoleAndName(cdp: CdpSession, backendNodeId: number): Promise<
   }
 }
 
-async function centerOf(cdp: CdpSession, backendNodeId: number): Promise<{ x: number; y: number }> {
-  await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId });
-  return visibleCenter(cdp, backendNodeId);
+function firstProjectedQuad(quads: readonly number[][] | undefined, viewport?: { readonly width: number; readonly height: number }): { x: number; y: number } | undefined {
+  for (const candidate of quads ?? []) {
+    const projected = projectPointIntoQuad(candidate, viewport);
+    if (projected) return projected;
+  }
+  return undefined;
+}
+
+function pointWithinViewport(point: { readonly x: number; readonly y: number }, viewport?: { readonly width: number; readonly height: number }): boolean {
+  return viewport !== undefined && point.x >= 0 && point.y >= 0 && point.x < viewport.width && point.y < viewport.height;
+}
+
+async function centerOf(cdp: CdpSession, backendNodeId: number, frameId?: string, checkStability = false): Promise<{ x: number; y: number }> {
+  const [metrics, quads] = await Promise.all([
+    cdp.send("Page.getLayoutMetrics") as Promise<{ cssVisualViewport?: { clientWidth?: number; clientHeight?: number } }>,
+    cdp.send("DOM.getContentQuads", { backendNodeId }) as Promise<{ quads?: number[][] }>,
+  ]);
+  const vw = metrics.cssVisualViewport?.clientWidth;
+  const vh = metrics.cssVisualViewport?.clientHeight;
+  const viewport = typeof vw === "number" && typeof vh === "number" && vw > 0 && vh > 0
+    ? { width: vw, height: vh } : undefined;
+  let point = firstProjectedQuad(quads.quads);
+  if (!point || (viewport && !pointWithinViewport(point, viewport))) {
+    await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId });
+    point = await visibleCenter(cdp, backendNodeId);
+  }
+  if (checkStability) {
+    const settled = await tryDomSettle(cdp, frameId, 120);
+    if (settled) {
+      const second = await visibleCenter(cdp, backendNodeId);
+      if (Math.abs(second.x - point.x) > 1 || Math.abs(second.y - point.y) > 1) {
+        await tryDomSettle(cdp, frameId, 120);
+        point = await visibleCenter(cdp, backendNodeId);
+      } else {
+        point = second;
+      }
+    }
+  }
+  return point;
+}
+
+async function describeObscuringHit(target: ActionTarget, x: number, y: number): Promise<string | undefined> {
+  try {
+    target.assertCurrent?.(false);
+    const contextId = await resolveActionContextId(target.cdp, target.initialFrameId);
+    const result = await target.cdp.send("Runtime.callFunctionOn", shadowHitTestParameters(contextId, x, y)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    if (result.exceptionDetails || !isProbeRecord(result.result?.value, "__aveHitProbe")) return undefined;
+    const tag = typeof result.result.value.tag === "string" ? result.result.value.tag : "";
+    if (!tag) return undefined;
+    const id = typeof result.result.value.id === "string" && result.result.value.id ? `#${result.result.value.id}` : "";
+    const role = typeof result.result.value.role === "string" && result.result.value.role ? ` role=${result.result.value.role}` : "";
+    const name = typeof result.result.value.name === "string" && result.result.value.name ? ` ${JSON.stringify(result.result.value.name.slice(0, 60))}` : "";
+    const shadow = result.result.value.inShadow === true ? " [shadow]" : "";
+    return `hit at (${x}, ${y}): <${tag}${id}>${role}${name}${shadow}`.slice(0, 160);
+  } catch {
+    return undefined;
+  }
 }
 
 // Page-supplied semantics catch recognizable final actions; they cannot prove an arbitrary page's effects.
@@ -471,15 +723,45 @@ const MANUAL_ACTIVATION = /\b(?:pay(?:\s+now)?|buy\s+now|purchase|place\s+(?:an?
 const MANUAL_FORM = /\b(?:checkout|payment|purchase|money\s+transfer)\b|결제|구매|송금|영구\s*삭제|계정\s*삭제|회원\s*탈퇴/iu;
 const ACTIVATION_ROLES: ReadonlySet<string> = new Set(["button", "link", "menuitem"]);
 
-const DOM_BUTTON_INPUT_TYPES: ReadonlySet<string> = new Set(["submit", "button", "image", "reset"]);
-
-interface ActivationDomNode {
-  backendNodeId?: number;
-  nodeName?: string;
-  attributes?: string[];
-  children?: ActivationDomNode[];
-  shadowRoots?: ActivationDomNode[];
+function partialActivationTree(partialNodes: readonly AXNode[], backendNodeId: number): { nodes: readonly AXNode[]; target: AXNode } | undefined {
+  const target = partialNodes.find((entry) => entry.backendDOMNodeId === backendNodeId);
+  if (!target) return undefined;
+  const byId = new Map(partialNodes.map((entry) => [entry.nodeId, entry]));
+  const visited = new Set<string>();
+  let cur: AXNode | undefined = target;
+  let reachedRoot = false;
+  let form: AXNode | undefined;
+  while (cur && !visited.has(cur.nodeId)) {
+    visited.add(cur.nodeId);
+    if (!form && (cur.role?.value === "form" || cur.role?.value === "dialog")) form = cur;
+    if (cur.parentId === undefined) {
+      reachedRoot = true;
+      break;
+    }
+    const parent = byId.get(cur.parentId);
+    if (!parent) return undefined;
+    cur = parent;
+  }
+  if (!reachedRoot) return undefined;
+  if (form) {
+    const queue = [form];
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const node = queue.pop();
+      if (!node) continue;
+      if (seen.has(node.nodeId)) continue;
+      seen.add(node.nodeId);
+      for (const childId of node.childIds ?? []) {
+        const child = byId.get(childId);
+        if (!child) return undefined;
+        queue.push(child);
+      }
+    }
+  }
+  return { nodes: partialNodes, target };
 }
+
+const DOM_BUTTON_INPUT_TYPES: ReadonlySet<string> = new Set(["submit", "button", "image", "reset"]);
 
 function isDomActivationElement(node: ActivationDomNode): boolean {
   const tag = node.nodeName?.toUpperCase();
@@ -489,23 +771,70 @@ function isDomActivationElement(node: ActivationDomNode): boolean {
   return ACTIVATION_ROLES.has((attrs.role ?? "").trim().toLowerCase());
 }
 
-function findEnclosingActivationBackendIds(root: ActivationDomNode | undefined, targetBackendNodeId: number): number[] {
-  const ids: number[] = [];
-  const walk = (node: ActivationDomNode | undefined): boolean => {
-    if (!node?.nodeName || /^(?:IFRAME|FRAME)$/i.test(node.nodeName)) return false;
-    if (node.backendNodeId === targetBackendNodeId) return true;
-    for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
-      if (walk(child)) {
-        if (node.backendNodeId !== undefined && isDomActivationElement(node)) {
-          ids.push(node.backendNodeId);
-        }
-        return true;
-      }
+// Form association uses the control's own tree. Neither a shadow boundary
+// nor a frame boundary allows an ancestor or ID from a different tree.
+function formOwner(path: ActivationDomNode[], index: number, formId: string | undefined): ActivationDomNode | undefined {
+  let scope = path[index];
+  for (let i = index + 1; i < path.length; i++) {
+    const parent = path[i];
+    if (!parent || !scope || !parent.children?.includes(scope)) break;
+    scope = parent;
+    if (formId === undefined && parent.nodeName === "FORM") return parent;
+  }
+  if (!formId || !scope) return undefined;
+  const firstById = (node: ActivationDomNode): ActivationDomNode | undefined => {
+    if (nodeAttributes(node).id === formId) return node;
+    for (const child of node.children ?? []) {
+      const match = firstById(child);
+      if (match) return match;
     }
-    return false;
+    return undefined;
   };
-  walk(root);
-  return ids;
+  const matched = firstById(scope);
+  return matched?.nodeName === "FORM" ? matched : undefined;
+}
+
+function refuseManualSubmission(): never {
+  throw new BrowserActionError("manual-submit-required", "refused: payment or irreversible submission is a user action; the user completes it themselves");
+}
+
+async function classifyClick(
+  target: GuardedActionTarget, id: number, childFrameId: string | undefined, x: number, y: number,
+  initialNodes?: readonly AXNode[],
+): Promise<void> {
+  const { root } = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root?: ActivationDomNode };
+  const allowed = new Set(target.sameOriginFrames.keys());
+  const present = childFrameId === undefined
+    ? mainDocumentContainsNode(root, id)
+    : sameOriginFrameContainsNode(root, childFrameId, id, allowed);
+  if (!root || !present) {
+    const hitDetail = await describeObscuringHit(target, x, y);
+    throw new BrowserActionError("wrong-input-target",
+      `the target coordinates fall outside the main document${hitDetail ? ` (${hitDetail})` : ""}`);
+  }
+  const path = activationPath(root, id, allowed);
+  const controls: number[] = [];
+  for (const [index, node] of path.entries()) {
+    if (node.nodeName === "#document") break;
+    if (index !== 0 && !isDomActivationElement(node)) continue;
+    if (node.backendNodeId === undefined) refuseManualSubmission();
+    const attrs = nodeAttributes(node);
+    const type = attrs.type?.toLowerCase();
+    const button = node.nodeName === "BUTTON";
+    const input = node.nodeName === "INPUT";
+    const submit = button
+      ? type === "submit" || (type !== "button" && type !== "reset" && !("command" in attrs)
+        && !("commandfor" in attrs) && path[index + 1]?.nodeName !== "SELECT")
+      : input && (type === "submit" || type === "image");
+    const owner = button || input ? formOwner(path, index, attrs.form) : undefined;
+    if (owner && owner.backendNodeId === undefined) refuseManualSubmission();
+    if (submit && owner) {
+      const form = nodeAttributes(owner);
+      if (MANUAL_FORM.test([form["aria-label"], form.title, form.name, form.id].join(" "))) refuseManualSubmission();
+    }
+    if (index !== 0) controls.push(node.backendNodeId);
+  }
+  await assertOrdinaryActivation(target.cdp, id, false, initialNodes, childFrameId, controls);
 }
 
 async function assertOrdinaryActivation(
@@ -513,10 +842,21 @@ async function assertOrdinaryActivation(
   backendNodeId?: number,
   submitsForm = false,
   cachedNodes?: readonly AXNode[],
+  frameId?: string,
   extraAncestorBackendIds: readonly number[] = [],
 ): Promise<number> {
-  const nodes = cachedNodes ?? await fullTree(cdp);
-  const node = backendNodeId === undefined
+  let nodes = cachedNodes;
+  let node: AXNode | undefined;
+  if (!nodes && backendNodeId !== undefined) {
+    const partial = await cdp.send("Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true }) as { nodes?: AXNode[] };
+    const resolved = partialActivationTree(partial.nodes ?? [], backendNodeId);
+    if (resolved) {
+      nodes = resolved.nodes;
+      node = resolved.target;
+    }
+  }
+  nodes ??= await fullTree(cdp, frameId);
+  node ??= backendNodeId === undefined
     ? nodes.find((entry) => entry.role?.value !== "RootWebArea" && (entry.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true))
     : nodes.find((entry) => entry.backendDOMNodeId === backendNodeId);
   if (!node || node.backendDOMNodeId === undefined) {
@@ -583,19 +923,24 @@ async function assertOrdinaryActivation(
       pending.push(...(children.get(entry.nodeId) ?? []));
     }
   }
-  if (manual) {
-    throw new BrowserActionError("manual-submit-required", "refused: payment or irreversible submission is a user action; the user completes it themselves");
-  }
+  if (manual) refuseManualSubmission();
   return node.backendDOMNodeId;
+}
+
+function resolveClickOptions(clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions): BrowserClickOptions {
+  if (!clickInput) return {};
+  return Array.isArray(clickInput) ? { modifiers: clickInput } : clickInput as BrowserClickOptions;
 }
 
 export async function click(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs,
   onObservationTarget?: (element: BrowserObservationElement, downloadUrl?: string) => void,
-  modifiers?: readonly BrowserModifierKey[]): Promise<void> {
+  clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions): Promise<void> {
+  const clickOptions = resolveClickOptions(clickInput);
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
     const backendNodeId = await resolveRef(target, ref, refs);
-    target.expectNode(backendNodeId);
+    const targetFrameId = refs.get(ref)?.frameId;
+    target.expectNode(backendNodeId, targetFrameId);
     if (onObservationTarget) {
       const attributes = await attributesOf(target.cdp, backendNodeId);
       const href = attributes.href;
@@ -603,25 +948,36 @@ export async function click(target: ActionTarget, ref: string, refs: BrowserRefT
       const download = candidate === undefined ? undefined : validateExternalUrl(candidate);
       onObservationTarget(observationElement(ref, refs, attributes, false), download?.ok ? download.url : undefined);
     }
-    const { x, y } = await centerOf(target.cdp, backendNodeId);
+    const activeFrameId = targetFrameId ?? target.initialFrameId;
+    const { x, y } = await centerOf(target.cdp, backendNodeId, activeFrameId, true);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
-      await assertOrdinaryActivation(target.cdp, backendNodeId, false, initialNodes);
-      return pressAt(target, x, y, target.finishWithInput, modifiers);
+      try {
+        return await desktopMouseClick(target, x, y, clickOptions, {
+          id: backendNodeId, frameId: targetFrameId, initialNodes: targetFrameId === undefined ? initialNodes : undefined,
+        });
+      } catch (err) {
+        if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
+          const hitDetail = await describeObscuringHit(target, x, y);
+          if (hitDetail) throw new BrowserActionError("wrong-input-target", `${err.message} (${hitDetail})`);
+        }
+        throw err;
+      }
     }));
   });
 }
 
-/** Guarded viewport-coordinate click: resolves DOM target at (x, y) inside the main frame and verifies activation before dispatch. */
+/** Guarded viewport-coordinate click: resolves DOM target at (x, y) inside the main or same-origin frame and verifies activation before dispatch. */
 export async function clickAt(
   target: ActionTarget,
   x: number,
   y: number,
-  modifiers?: readonly BrowserModifierKey[],
+  clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions,
 ): Promise<void> {
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
     throw new BrowserActionError("bad-coordinates", "coordinates x and y must be finite non-negative numbers");
   }
+  const clickOptions = resolveClickOptions(clickInput);
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
     const metrics = await target.cdp.send("Page.getLayoutMetrics") as {
@@ -651,22 +1007,31 @@ export async function clickAt(
       includeUserAgentShadowDOM: true,
       ignorePointerEventsNone: false,
     }) as { backendNodeId?: number; frameId?: string };
-    if (hit.frameId !== target.initialFrameId || typeof hit.backendNodeId !== "number") {
-      throw new BrowserActionError("wrong-input-target", "the target coordinates fall in another frame or have no element; take a new snapshot");
-    }
-    const document = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as {
-      root?: ActivationDomNode;
-    };
-    if (!mainDocumentContainsNode(document.root, hit.backendNodeId)) {
-      throw new BrowserActionError("wrong-input-target", "the target coordinates fall outside the main document");
+    const hitFrameId = hit.frameId;
+    const allowedFrame = hitFrameId !== undefined && (hitFrameId === target.initialFrameId || target.sameOriginFrames.has(hitFrameId));
+    if (!allowedFrame || typeof hit.backendNodeId !== "number") {
+      const hitDetail = await describeObscuringHit(target, vx, vy);
+      throw new BrowserActionError(
+        "wrong-input-target",
+        `the target coordinates fall in another frame or have no element; take a new snapshot${hitDetail ? ` (${hitDetail})` : ""}`,
+      );
     }
     const hitBackendNodeId = hit.backendNodeId;
-    const enclosingActivationIds = findEnclosingActivationBackendIds(document.root, hitBackendNodeId);
-    target.expectNode(hitBackendNodeId);
+    const childFrameId = hitFrameId === target.initialFrameId ? undefined : hitFrameId;
+    target.expectNode(hitBackendNodeId, hitFrameId);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async () => {
-      await assertOrdinaryActivation(target.cdp, hitBackendNodeId, false, undefined, enclosingActivationIds);
-      return pressAt(target, vx, vy, target.finishWithInput, modifiers);
+      try {
+        return await desktopMouseClick(target, vx, vy, clickOptions, {
+          id: hitBackendNodeId, frameId: childFrameId,
+        });
+      } catch (err) {
+        if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
+          const hitDetail = await describeObscuringHit(target, vx, vy);
+          if (hitDetail) throw new BrowserActionError("wrong-input-target", `${err.message} (${hitDetail})`);
+        }
+        throw err;
+      }
     }));
   });
 }
@@ -702,11 +1067,24 @@ const RELEASE_MAX_MS = TOOL_TIMEOUT_POLICY.browserFocusReleaseMs;
 // Restore focus after success or failure when the page did not initially own it; bounded restoration must still honor genuine user intervention.
 async function withPageFocus<T>(
   target: ActionTarget,
-  act: (initialNodes: readonly AXNode[]) => Promise<T>,
+  act: (initialNodes: readonly AXNode[] | undefined) => Promise<T>,
   initialTree?: { readonly hasFocus: boolean; readonly nodes: readonly AXNode[] },
 ): Promise<T> {
-  const initialNodes = initialTree ? initialTree.nodes : await fullTree(target.cdp);
-  const hadFocus = initialTree ? initialTree.hasFocus : rootWebAreaHasFocus(initialNodes);
+  let initialNodes: readonly AXNode[] | undefined;
+  let hadFocus: boolean;
+  if (initialTree) {
+    initialNodes = initialTree.nodes;
+    hadFocus = initialTree.hasFocus;
+  } else {
+    const probed = await tryPageFocusProbe(target.cdp, target.initialFrameId);
+    if (probed !== undefined) {
+      hadFocus = probed;
+      initialNodes = undefined;
+    } else {
+      initialNodes = await fullTree(target.cdp);
+      hadFocus = rootWebAreaHasFocus(initialNodes);
+    }
+  }
   try {
     await target.preparePageFocus?.();
     return await act(initialNodes);
@@ -715,8 +1093,75 @@ async function withPageFocus<T>(
     if (!hadFocus) {
       // Not the action's signal: a cancelled action still hands focus back.
       await pollUntil(new AbortController().signal, RELEASE_MAX_MS, async () =>
-        (await pageHasFocus(target.cdp)) ? undefined : true).catch(() => undefined);
+        (await pageHasFocus(target.cdp, target.initialFrameId)) ? undefined : true).catch(() => undefined);
     }
+  }
+}
+
+const MOUSE_BUTTON_BITS: Readonly<Record<BrowserMouseButton, number>> = {
+  left: 1,
+  right: 2,
+  middle: 4,
+};
+
+// Convert CDP modifier bits (Alt=1, Ctrl=2, Meta=4, Shift=8) to Blink WebInputEvent::Modifiers (Shift=1, Ctrl=2, Alt=4, Meta=8).
+function cdpModifiersToNativeMask(cdpMask: number): number {
+  let native = 0;
+  if ((cdpMask & 8) !== 0) native |= 1; // Shift
+  if ((cdpMask & 2) !== 0) native |= 2; // Control
+  if ((cdpMask & 1) !== 0) native |= 4; // Alt
+  if ((cdpMask & 4) !== 0) native |= 8; // Meta
+  return native;
+}
+
+async function desktopMouseClick(
+  target: GuardedActionTarget,
+  x: number,
+  y: number,
+  options: BrowserClickOptions,
+  activation: { id: number; frameId: string | undefined; initialNodes?: readonly AXNode[] | undefined },
+): Promise<void> {
+  const button = options.button ?? "left";
+  const clickCount = options.clickCount ?? 1;
+  const finish = target.finishWithInput;
+  const { id, frameId, initialNodes } = activation;
+  target.guardClick(clickCount, hit => classifyClick(target, hit, frameId, x, y, hit === id ? initialNodes : undefined));
+  if (button === "left" && clickCount === 1) {
+    return pressAt(target, x, y, finish, options.modifiers);
+  }
+  const mask = modifierMask(options.modifiers);
+  const modifierParam = mask > 0 ? { modifiers: mask } : {};
+  const buttons = MOUSE_BUTTON_BITS[button];
+  const runClick = target.mouseClick ?? target.pointerInput;
+  for (let count = 1; count <= clickCount; count++) {
+    await runClick.call(target, async () => {
+      if (count === 1) {
+        await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, ...modifierParam });
+      }
+      await target.cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x,
+        y,
+        button,
+        buttons,
+        clickCount: count,
+        ...modifierParam,
+      });
+      const release = () => target.cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x,
+        y,
+        button,
+        buttons: 0,
+        clickCount: count,
+        ...modifierParam,
+      });
+      if (count === clickCount) {
+        await finish(release);
+      } else {
+        await release();
+      }
+    });
   }
 }
 
@@ -737,7 +1182,7 @@ async function pressAt(
 }
 
 async function attributesOf(cdp: CdpSession, backendNodeId: number): Promise<Record<string, string>> {
-  const result = await cdp.send("DOM.describeNode", { backendNodeId }) as { node?: SelectNode };
+  const result = await cdp.send("DOM.describeNode", { backendNodeId }) as { node?: ActivationDomNode };
   if (!result.node) throw new BrowserActionError("stale-ref", "the field is no longer available; take a new snapshot");
   return nodeAttributes(result.node);
 }
@@ -755,16 +1200,65 @@ function observationElement(ref: string, refs: BrowserRefTable, attributes: Read
     name: redacted ? "" : entry.name.slice(0, OBSERVATION_LIMITS.browserTextChars), redacted };
 }
 
-async function syncControlledInput(target: ActionTarget, backendNodeId: number, value: string): Promise<boolean> {
-  const frameId = target.initialFrameId ?? (await frameTree(target.cdp)).frame.id;
-  const context = await target.cdp.send("Page.createIsolatedWorld", { frameId, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
-  const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: context.executionContextId }) as { object: { objectId: string } };
+async function syncControlledInput(target: ActionTarget, backendNodeId: number, value: string, frameId?: string): Promise<boolean> {
+  const contextId = await resolveActionContextId(target.cdp, frameId ?? target.initialFrameId);
+  const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: contextId }) as { object: { objectId: string } };
   try {
     const result = await target.cdp.send("Runtime.callFunctionOn", syncControlledInputParameters(resolved.object.objectId, value)) as { result?: { value?: unknown }; exceptionDetails?: unknown };
     return !result.exceptionDetails && result.result?.value === true;
   } finally {
     await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
   }
+}
+
+async function readEditableText(target: ActionTarget, backendNodeId: number, frameId?: string): Promise<string | null> {
+  try {
+    const contextId = await resolveActionContextId(target.cdp, frameId ?? target.initialFrameId);
+    const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: contextId }) as { object: { objectId: string } };
+    try {
+      const result = await target.cdp.send("Runtime.callFunctionOn", readEditableTextParameters(resolved.object.objectId)) as {
+        result?: { value?: unknown };
+        exceptionDetails?: unknown;
+      };
+      if (!result.exceptionDetails && isProbeRecord(result.result?.value, "__aveEditableProbe") && result.result.value.editable === true) {
+        return typeof result.result.value.value === "string" ? collapse(result.result.value.value) : null;
+      }
+      return null;
+    } finally {
+      await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
+    }
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+/** Whether a masked/formatted field kept all alphanumeric content from `typed`. */
+export function inputMaskKeepsValue(typed: string, observed: string): boolean {
+  if (!typed || !observed) return false;
+  const strip = (raw: string) => raw.replace(/[\s\-/.,():$€£¥₩_]+/gu, "");
+  const a = strip(typed);
+  const b = strip(observed);
+  return a.length > 0 && a === b;
+}
+
+function canHybridTypeLastChar(value: string): boolean {
+  if (value.length < 2) return false;
+  const code = value.charCodeAt(value.length - 1);
+  return code >= 0x20 && code !== 0x7f && (code < 0xd800 || code > 0xdfff);
+}
+
+function matchesExpectedFieldValue(typed: string, observed: string | null): boolean {
+  if (observed === null) return true;
+  return observed === collapse(typed) || inputMaskKeepsValue(typed, observed);
+}
+
+async function readFieldForVerification(target: ActionTarget, backendNodeId: number, isContentEditable: boolean, frameId?: string): Promise<string | null> {
+  const axVal = await fieldValue(target.cdp, backendNodeId);
+  if (axVal !== null) return axVal;
+  return isContentEditable ? readEditableText(target, backendNodeId, frameId) : null;
 }
 
 export async function type(
@@ -778,52 +1272,68 @@ export async function type(
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
     const backendNodeId = await resolveRef(target, ref, refs);
-    target.expectNode(backendNodeId);
+    const targetFrameId = refs.get(ref)?.frameId;
+    target.expectNode(backendNodeId, targetFrameId);
     const attributes = await attributesOf(target.cdp, backendNodeId);
     const sensitive = sensitiveFieldReason(attributes);
     if (sensitive) {
       throw new BrowserActionError("sensitive-field", `refused: ${ref} is ${sensitive}; the user types those themselves`);
     }
+    const isContentEditable = attributes.contenteditable === "" || attributes.contenteditable?.toLowerCase() === "true";
     let precheckedTree: { hasFocus: boolean; nodes: AXNode[] } | undefined;
     if (options.submit) {
-      const nodes = await fullTree(target.cdp);
-      precheckedTree = { hasFocus: rootWebAreaHasFocus(nodes), nodes };
-      await assertOrdinaryActivation(target.cdp, backendNodeId, true, nodes);
+      const nodes = await fullTree(target.cdp, targetFrameId);
+      if (targetFrameId === undefined) precheckedTree = { hasFocus: rootWebAreaHasFocus(nodes), nodes };
+      await assertOrdinaryActivation(target.cdp, backendNodeId, true, nodes, targetFrameId);
     }
     onObservationTarget?.(observationElement(ref, refs, attributes, true));
-    const { x, y } = await centerOf(target.cdp, backendNodeId);
+    const activeFrameId = targetFrameId ?? target.initialFrameId;
+    const { x, y } = await centerOf(target.cdp, backendNodeId, activeFrameId, true);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async () => {
       // Press to acquire real guest focus, then verify the field value and retry typing if focus moved; focus emulation cannot replace the press.
+      let previousObserved: string | undefined;
       for (let attempt = 1; ; attempt++) {
         await pressForFocus(target, x, y);
         await target.cdp.send("DOM.focus", { backendNodeId });
         // Replace what the field holds: select all of it, then insert.
         await target.cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, commands: ["selectAll"] });
         await target.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
-        await target.finishWithInput(() => target.cdp.send("Input.insertText", { text: value }));
+        const useHybrid = attempt >= 2 && previousObserved !== undefined && previousObserved !== "" && canHybridTypeLastChar(value);
+        if (useHybrid) {
+          const prefix = value.slice(0, -1);
+          const lastChar = value.slice(-1);
+          await target.cdp.send("Input.insertText", { text: prefix });
+          await target.finishWithInput(async () => {
+            await target.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: lastChar, text: lastChar });
+            await target.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: lastChar });
+          });
+        } else {
+          await target.finishWithInput(() => target.cdp.send("Input.insertText", { text: value }));
+        }
         let lastObserved: string | null = null;
         const landed = await pollUntil(target.signal, TYPE_CHECK_MS, async () => {
-          const now = await fieldValue(target.cdp, backendNodeId);
+          const now = await readFieldForVerification(target, backendNodeId, isContentEditable, activeFrameId);
           lastObserved = now;
-          return now === null || now === collapse(value) ? true : undefined;
+          return matchesExpectedFieldValue(value, now) ? true : undefined;
         });
         if (landed) break;
-        if (lastObserved !== null && lastObserved !== "" && lastObserved !== collapse(value)) {
+        previousObserved = lastObserved ?? undefined;
+        if (lastObserved !== null && (lastObserved !== "" || isContentEditable) && !matchesExpectedFieldValue(value, lastObserved)) {
           const liveAttributes = await attributesOf(target.cdp, backendNodeId);
           const liveSensitive = sensitiveFieldReason(liveAttributes);
           if (liveSensitive) {
             throw new BrowserActionError("sensitive-field", `refused: ${ref} is ${liveSensitive}; the user types those themselves`);
           }
-          const synced = await syncControlledInput(target, backendNodeId, value);
-          if (synced && (await fieldValue(target.cdp, backendNodeId)) === collapse(value)) break;
+          const synced = await syncControlledInput(target, backendNodeId, value, activeFrameId);
+          if (synced && matchesExpectedFieldValue(value, await readFieldForVerification(target, backendNodeId, isContentEditable, activeFrameId))) break;
         }
         if (attempt >= TYPE_ATTEMPTS) {
           throw new BrowserActionError("not-typed", `the text did not reach ${ref} (the page kept losing focus); check the field and try again`);
         }
       }
       if (options.submit) {
-        await assertOrdinaryActivation(target.cdp, backendNodeId, true);
+        await assertOrdinaryActivation(target.cdp, backendNodeId, true, undefined, targetFrameId);
         await target.finishWithInput(() => dispatchKey(target.cdp, "Enter"));
       }
     }, precheckedTree));
@@ -893,8 +1403,29 @@ function rootWebAreaHasFocus(nodes: readonly AXNode[]): boolean {
     && (node.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true));
 }
 
-// Whether the page holds keyboard focus: the accessibility tree marks its root focused.
-async function pageHasFocus(cdp: CdpSession): Promise<boolean> {
+async function tryPageFocusProbe(cdp: CdpSession, frameId?: string): Promise<boolean | undefined> {
+  try {
+    const contextId = await resolveActionContextId(cdp, frameId);
+    const result = await cdp.send("Runtime.callFunctionOn", pageHasFocusParameters(contextId)) as {
+      result?: { value?: unknown };
+      exceptionDetails?: unknown;
+    };
+    if (!result.exceptionDetails && isProbeRecord(result.result?.value, "__aveFocusProbe")) {
+      return Boolean(result.result.value.hasFocus);
+    }
+    return undefined;
+  } catch (err) {
+    if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) {
+      throw err;
+    }
+    return undefined;
+  }
+}
+
+// Whether the page holds keyboard focus: checks isolated document focus first, falling back to the accessibility root.
+async function pageHasFocus(cdp: CdpSession, frameId?: string): Promise<boolean> {
+  const probed = await tryPageFocusProbe(cdp, frameId);
+  if (probed !== undefined) return probed;
   return rootWebAreaHasFocus(await fullTree(cdp));
 }
 
@@ -909,10 +1440,11 @@ export async function pressKey(
 ): Promise<void> {
   return withGuardedAction(target, async (target) => {
     throwIfAborted(target.signal);
-    let point: { x: number; y: number; backendNodeId: number } | undefined;
+    let point: { x: number; y: number; backendNodeId: number; frameId?: string } | undefined;
     let initialTree: { hasFocus: boolean; nodes: AXNode[] } | undefined;
     if (ref !== undefined) {
-      const role = refs.get(ref)?.role;
+      const entry = refs.get(ref);
+      const role = entry?.role;
       if ((key === "Enter" || key === "Space") && role !== undefined && ACTIVATED_BY_CLICK.has(role)) {
         // Clicking into it already activates it; the key would activate it twice.
         throw new BrowserActionError(
@@ -921,26 +1453,34 @@ export async function pressKey(
         );
       }
       const backendNodeId = await resolveRef(target, ref, refs);
-      target.expectNode(backendNodeId);
-      point = { ...(await centerOf(target.cdp, backendNodeId)), backendNodeId };
+      const targetFrameId = refs.get(ref)?.frameId;
+      target.expectNode(backendNodeId, targetFrameId);
+      point = { ...(await centerOf(target.cdp, backendNodeId, targetFrameId ?? target.initialFrameId)), backendNodeId, ...(targetFrameId !== undefined ? { frameId: targetFrameId } : {}) };
     } else {
-      const nodes = await fullTree(target.cdp);
-      const hasFocus = rootWebAreaHasFocus(nodes);
+      const probed = await tryPageFocusProbe(target.cdp, target.initialFrameId);
+      let hasFocus: boolean;
+      let nodes: AXNode[] | undefined;
+      if (probed !== undefined) {
+        hasFocus = probed;
+      } else {
+        nodes = await fullTree(target.cdp);
+        hasFocus = rootWebAreaHasFocus(nodes);
+      }
       if (!hasFocus) {
         throw new BrowserActionError(
           "no-focus",
           "the page does not have keyboard focus, so the key would go nowhere; pass ref to press it in an element",
         );
       }
-      initialTree = { hasFocus, nodes };
+      if (nodes) initialTree = { hasFocus, nodes };
     }
     throwIfAborted(target.signal);
     if (key === "Enter" || key === "Space") {
-      if (!initialTree) {
+      if (!initialTree && point === undefined) {
         const nodes = await fullTree(target.cdp);
         initialTree = { hasFocus: rootWebAreaHasFocus(nodes), nodes };
       }
-      await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", initialTree.nodes);
+      await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", initialTree?.nodes, point?.frameId);
     }
     await target.injectInput(() => withPageFocus(target, async () => {
       if (point) {
@@ -948,7 +1488,7 @@ export async function pressKey(
         await target.cdp.send("DOM.focus", { backendNodeId: point.backendNodeId });
       }
       if (key === "Enter" || key === "Space") {
-        const activationNodeId = await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter");
+        const activationNodeId = await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", undefined, point?.frameId);
         if (!point) target.expectNode(activationNodeId);
       }
       await target.finishWithInput(() => dispatchKey(target.cdp, key, modifiers));
@@ -956,12 +1496,13 @@ export async function pressKey(
   });
 }
 
-// Move over one live, main-document ref.
+// Move over one live, main- or same-origin-document ref.
 export async function hover(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs): Promise<void> {
   return withGuardedAction(target, async (target) => {
     const id = await resolveRef(target, ref, refs);
-    target.expectNode(id);
-    const point = await centerOf(target.cdp, id);
+    const targetFrameId = refs.get(ref)?.frameId;
+    target.expectNode(id, targetFrameId);
+    const point = await centerOf(target.cdp, id, targetFrameId ?? target.initialFrameId);
     await target.injectInput(() => target.pointerInput(() => withPageFocus(target,
       () => target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }))));
   });
@@ -972,9 +1513,11 @@ export async function drag(target: ActionTarget, sourceRef: string, targetRef: s
   return withGuardedAction(target, async (target) => {
     if (!target.mouseDrag) throw new BrowserActionError("drag-unavailable", "native pointer delivery cannot be verified for this tab");
     const source = await resolveRef(target, sourceRef, refs);
+    const sourceFrameId = refs.get(sourceRef)?.frameId;
     const destination = await resolveRef(target, targetRef, refs);
-    target.expectNode(source);
-    const start = await centerOf(target.cdp, source);
+    const destFrameId = refs.get(targetRef)?.frameId;
+    target.expectNode(source, sourceFrameId);
+    const start = await centerOf(target.cdp, source, sourceFrameId ?? target.initialFrameId);
     const end = await visibleCenter(target.cdp, destination);
     const sourceAttributes = await attributesOf(target.cdp, source);
     const expectsHtmlDrag = sourceAttributes.draggable === "true" || ["link", "img", "image"].includes(refs.get(sourceRef)?.role ?? "");
@@ -983,7 +1526,7 @@ export async function drag(target: ActionTarget, sourceRef: string, targetRef: s
         await target.cdp.send("Input.setInterceptDrags", { enabled: true });
         await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...start });
         await target.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", buttons: 1, clickCount: 1 });
-        target.expectNode(destination);
+        target.expectNode(destination, destFrameId);
         await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, button: "left", buttons: 1 });
         const captured = expectsHtmlDrag
           ? await pollUntil(target.signal, 1_000, () => Promise.resolve(receipt.intercepted())) : receipt.intercepted();
@@ -1002,7 +1545,7 @@ export async function drag(target: ActionTarget, sourceRef: string, targetRef: s
         if (await resolveRef(target, sourceRef, refs) !== source || await resolveRef(target, targetRef, refs) !== destination) {
           throw new BrowserActionError("stale-ref", "the drag endpoints changed; no drop was sent");
         }
-        target.expectNode(destination);
+        target.expectNode(destination, destFrameId);
         const point = await visibleCenter(target.cdp, destination);
         await target.cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...point, data });
         await target.cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...point, data });
@@ -1094,8 +1637,9 @@ export async function scroll(target: ActionTarget, ref: string, direction: "up" 
   }
   return withGuardedAction(target, async (target) => {
     const id = await resolveRef(target, ref, refs);
-    target.expectNode(id);
-    const point = await centerOf(target.cdp, id);
+    const targetFrameId = refs.get(ref)?.frameId;
+    target.expectNode(id, targetFrameId);
+    const point = await centerOf(target.cdp, id, targetFrameId ?? target.initialFrameId);
     const deltaX = direction === "left" ? -pixels : direction === "right" ? pixels : 0;
     const deltaY = direction === "up" ? -pixels : direction === "down" ? pixels : 0;
     await target.injectInput(() => target.wheelInput(async () => {
@@ -1105,53 +1649,59 @@ export async function scroll(target: ActionTarget, ref: string, direction: "up" 
   });
 }
 
-interface SelectNode {
-  backendNodeId?: number;
-  nodeName?: string;
-  nodeValue?: string;
-  attributes?: string[];
-  children?: SelectNode[];
+type NativeOption = { value: string; label: string; disabled: boolean };
+
+function selectTooLarge(): never {
+  throw new BrowserActionError("ambiguous-select", "the native select options are empty, ambiguous or exceed the limit");
 }
 
-function nativeOptions(node: SelectNode | undefined): { id: number; value: string; label: string; disabled: boolean }[] {
-  if (!node || node.nodeName !== "SELECT" || "multiple" in nodeAttributes(node) || "disabled" in nodeAttributes(node)) {
-    throw new BrowserActionError("not-native-select", "only an enabled native single select is supported");
+async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal: AbortSignal, frameId: string) {
+  throwIfAborted(signal);
+  const executionContextId = await resolveActionContextId(cdp, frameId);
+  const resolved = await cdp.send("DOM.resolveNode", { backendNodeId, executionContextId }) as { object?: { objectId?: string } };
+  const objectId = resolved.object?.objectId;
+  if (!objectId) throw new BrowserActionError("wrong-input-target", "the native select is no longer in the approved frame");
+  try {
+    throwIfAborted(signal);
+    const result = await cdp.send("Runtime.callFunctionOn", { objectId,
+      functionDeclaration: READ_NATIVE_OPTIONS, arguments: [], returnByValue: true }) as {
+      result?: { value?: { options?: NativeOption[]; selected?: number } | string }; exceptionDetails?: unknown;
+    };
+    throwIfAborted(signal);
+    const data = result.result?.value;
+    if (data === "wrong-input-target") throw new BrowserActionError(data, "the native select is outside the current document");
+    if (data === "not-native-select") throw new BrowserActionError(data, "only an enabled native single select is supported");
+    if (result.exceptionDetails || !data || typeof data === "string" || !Array.isArray(data.options)
+      || !data.options.length || data.options.length > 200 || !Number.isInteger(data.selected)) selectTooLarge();
+    let remaining = SNAPSHOT_MAX_CHARS;
+    const options = data.options.map(option => {
+      if (typeof option?.value !== "string" || typeof option.label !== "string" || typeof option.disabled !== "boolean") selectTooLarge();
+      remaining -= option.value.length + option.label.length;
+      if (remaining < 0) selectTooLarge();
+      return { value: option.value, label: option.label, disabled: option.disabled };
+    });
+    return { options, selected: data.selected };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
   }
-  const options: ReturnType<typeof nativeOptions> = [];
-  const textOf = (entry: SelectNode): string => entry.nodeName === "#text" ? entry.nodeValue ?? "" : (entry.children ?? []).map(textOf).join("");
-  const visit = (entry: SelectNode, disabled: boolean): void => {
-    const attributes = nodeAttributes(entry);
-    disabled ||= "disabled" in attributes;
-    if (entry.nodeName === "OPTION") {
-      if (!entry.backendNodeId) throw new BrowserActionError("bad-select", "the select has an unreadable option");
-      const label = collapse(attributes.label ?? textOf(entry));
-      options.push({ id: entry.backendNodeId, value: attributes.value ?? collapse(textOf(entry)), label, disabled });
-    } else for (const child of entry.children ?? []) visit(child, disabled);
-  };
-  for (const child of node.children ?? []) visit(child, false);
-  if (options.length === 0 || options.length > 200 || new Set(options.map((option) => option.value)).size !== options.length
-    || new Set(options.map((option) => option.label)).size !== options.length) {
-    throw new BrowserActionError("ambiguous-select", "the native select options are empty, ambiguous or exceed the limit");
-  }
-  return options;
 }
 
 // Select the exact native option without borrowing the window's keyboard focus.
 export async function select(target: ActionTarget, ref: string, value: string, refs: BrowserRefTable = browserRefs): Promise<void> {
   return withGuardedAction(target, async (target) => {
-    const id = await resolveRef(target, ref, refs);
-    target.expectNode(id);
-    const readOptions = async () => nativeOptions((await target.cdp.send("DOM.describeNode", { backendNodeId: id, depth: -1 }) as { node?: SelectNode }).node);
-    const options = await readOptions();
-    const enabled = options.filter((option) => !option.disabled);
-    const index = enabled.findIndex((option) => option.value === value);
-    if (index < 0) throw new BrowserActionError("bad-select", "the requested enabled option is not present");
-    const desired = enabled[index]!;
-    await centerOf(target.cdp, id);
+    // Pin the original node. A replacement needs a new snapshot, never an AX search.
+    const { backendNodeId: id, frameId: targetFrameId } = await boundRef(target, ref, refs);
+    target.expectNode(id, targetFrameId, "native-select");
+    const frameId = targetFrameId ?? target.initialFrameId;
+    const readOptions = () => readNativeOptions(target.cdp, id, target.signal, frameId);
+    const { options } = await readOptions();
+    const index = options.findIndex(option => !option.disabled && option.value === value);
+    const desired = options[index];
+    if (!desired) throw new BrowserActionError("bad-select", "the requested enabled option is not present");
+    await centerOf(target.cdp, id, targetFrameId ?? target.initialFrameId);
     await target.injectInput(async () => {
-      const frameId = target.initialFrameId ?? (await frameTree(target.cdp)).frame.id;
-      const context = await target.cdp.send("Page.createIsolatedWorld", { frameId, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
-      const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId: id, executionContextId: context.executionContextId }) as { object: { objectId: string } };
+      const executionContextId = await resolveActionContextId(target.cdp, frameId);
+      const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId: id, executionContextId }) as { object: { objectId: string } };
       try {
         const result = await target.cdp.send("Runtime.callFunctionOn", { objectId: resolved.object.objectId,
           functionDeclaration: SELECT_NATIVE_OPTION, arguments: [{ value }], returnByValue: true }) as { result?: { value?: unknown }; exceptionDetails?: unknown };
@@ -1160,12 +1710,8 @@ export async function select(target: ActionTarget, ref: string, value: string, r
         await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
       }
       const current = await readOptions();
-      if (JSON.stringify(current) !== JSON.stringify(options)) throw new BrowserActionError("select-changed", "the options changed while selecting; take a new snapshot");
-      const partial = await target.cdp.send("Accessibility.getPartialAXTree", { backendNodeId: desired.id, fetchRelatives: false }) as { nodes?: AXNode[] };
-      const option = partial.nodes?.find((node) => node.backendDOMNodeId === desired.id) ?? partial.nodes?.[0];
-      const selected = option?.properties?.some((property) => property.name === "selected" && property.value.value === true);
-      const currentValue = await fieldValue(target.cdp, id);
-      if (!selected || currentValue !== desired.label) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");
+      if (JSON.stringify(current.options) !== JSON.stringify(options)) throw new BrowserActionError("select-changed", "the options changed while selecting; take a new snapshot");
+      if (current.selected !== index) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");
     });
   });
 }
@@ -1181,8 +1727,12 @@ export async function upload(
   let result: BrowserUploadResult = { status: "cancelled", files: [], count: 0, bytes: 0 };
   await withGuardedAction(target, async (target) => {
     const id = await resolveRef(target, ref, refs);
+    const targetFrameId = refs.get(ref)?.frameId;
+    if (targetFrameId !== undefined && targetFrameId !== target.initialFrameId) {
+      throw new BrowserActionError("wrong-input-target", "file uploads are limited to elements in the main document");
+    }
     target.expectNode(id);
-    const described = await target.cdp.send("DOM.describeNode", { backendNodeId: id }) as { node?: SelectNode };
+    const described = await target.cdp.send("DOM.describeNode", { backendNodeId: id }) as { node?: ActivationDomNode };
     const attributes = described.node ? nodeAttributes(described.node) : {};
     if (described.node?.nodeName !== "INPUT" || attributes.type?.toLowerCase() !== "file" || "disabled" in attributes) {
       throw new BrowserActionError("not-file-input", "upload requires an enabled native file input");
@@ -1445,11 +1995,20 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
   ];
   for (const [event, listener] of listeners) guest.on(event, listener);
   const unsubscribe = subscribeBrowserGuestDestroyed(guest, () => end({ kind: "failed", error: new BrowserActionError("tab-gone", "the tab was closed while its page was loading", true) }));
+  let networkDisabled = false;
   const stop = () => {
     unsubscribe();
     stopCdp();
     stopDownloads();
     for (const [event, listener] of listeners) guest.removeListener(event, listener);
+    if (!networkDisabled) {
+      networkDisabled = true;
+      void Promise.resolve().then(() => cdp.send("Network.disable")).catch((err: unknown) => {
+        if (!(err instanceof BrowserActionError && err.code === "debugger-unavailable")) {
+          console.warn("[browser-actions] failed to disable network monitor", err);
+        }
+      });
+    }
   };
   return {
     get requested() { return requested; },
@@ -1490,9 +2049,45 @@ interface InputAttribution {
   documentChanged(guestId: number): void;
   // Record the touch input every guest of `guestId`'s window reports until `stop`.
   watchTouches(guestId: number): TouchWatch;
-  armMouse(guestId: number, input: { type: "mouseDown" | "mouseUp"; x: number; y: number; button: "left"; clickCount: 1 }): void;
+  armMouse(guestId: number, input: BrowserMouseExpectation): void;
   watchWheel(guestId: number): { delivery(): { started: boolean; ended: boolean; elsewhere: number }; stop(): void };
   watchMouse(guestId: number): { delivery(): { pressed: boolean; released: boolean; elsewhere: number }; stop(): void };
+}
+
+function isAllowedFocusedFrame(guest: WebContents, allowedOrigin: string | undefined): boolean {
+  const focused = guest.focusedFrame;
+  if (focused === guest.mainFrame) return true;
+  if (!focused || !allowedOrigin) return false;
+  for (let frame: typeof focused | null = focused; frame; frame = frame.parent) {
+    if (frame === guest.mainFrame) return true;
+    if (frame.detached || browserOrigin(frame.url) !== allowedOrigin || browserOrigin(frame.origin) !== allowedOrigin) return false;
+  }
+  return false;
+}
+
+// Native frame tokens and protocol frame ids are distinct. Match the live path
+// only when every sibling choice is unique, otherwise refuse the dispatch.
+function checkFocusedFrame(guest: WebContents, tree: FrameTree, expectedId: string): void {
+  function wrongFrame(): never { throw new BrowserActionError("wrong-input-target", "keyboard focus does not match the approved frame"); }
+  if (expectedId === tree.frame.id) {
+    if (guest.focusedFrame !== guest.mainFrame && guest.focusedFrame !== null) wrongFrame();
+    return;
+  }
+  const chain = [];
+  let current = guest.focusedFrame;
+  while (current && current !== guest.mainFrame) {
+    chain.unshift(current);
+    current = current.parent;
+  }
+  if (current !== guest.mainFrame) wrongFrame();
+  let node = tree;
+  for (const frame of chain) {
+    const matches = node.childFrames?.filter(child => child.frame.url === frame.url
+      && child.frame.securityOrigin && browserOrigin(child.frame.securityOrigin) === browserOrigin(frame.origin));
+    if (matches?.length !== 1 || !matches[0]) wrongFrame();
+    node = matches[0];
+  }
+  if (node.frame.id !== expectedId) wrongFrame();
 }
 
 interface TouchWatch {
@@ -1701,7 +2296,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
       || approval.documentId !== live.tab.documentId || approval.controlGeneration !== live.tab.controlGeneration)) {
       throw new BrowserActionError("document-changed", "this tab or document is no longer the approved target; nothing more was done");
     }
-    if (keyboard && guest.focusedFrame !== guest.mainFrame
+    if (keyboard && !isAllowedFocusedFrame(guest, approval?.origin)
       && !(emulatedFocus && guest.focusedFrame === null && emulatedFocusNode !== undefined)) {
       throw new BrowserActionError("wrong-input-target", "keyboard focus belongs to another frame; nothing more was done");
     }
@@ -1774,7 +2369,8 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
       if (method === "DOM.focus" && emulatedFocus) {
         const document = await session.send("DOM.getDocument", { depth: -1, pierce: true }) as { root?: Parameters<typeof mainDocumentContainsNode>[0] };
         const nodeId = params?.backendNodeId;
-        if (typeof nodeId !== "number" || !mainDocumentContainsNode(document.root, nodeId)) {
+        if (typeof nodeId !== "number" || (!mainDocumentContainsNode(document.root, nodeId)
+          && !sameOriginSubframeDocumentContainsNode(document.root, nodeId, approval?.origin))) {
           throw new BrowserActionError("wrong-input-target", "the focus target is outside the main document; nothing more was done");
         }
         assertCurrent(false);
@@ -1797,7 +2393,18 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
       if (phase === "touchMove") touchMoved = true;
       if (method === "Input.dispatchMouseEvent" && (params?.type === "mousePressed" || params?.type === "mouseReleased")) {
         const point = nativeInputPoint(guest, params.x, params.y);
-        attribution.armMouse(guest.id, { type: params.type === "mousePressed" ? "mouseDown" : "mouseUp", x: point.x, y: point.y, button: "left", clickCount: 1 });
+        const button = params.button === "right" || params.button === "middle" ? params.button : "left";
+        const clickCount = params.clickCount === 2 ? 2 : 1;
+        const nativeModifiers = typeof params.modifiers === "number" && params.modifiers > 0
+          ? cdpModifiersToNativeMask(params.modifiers) : undefined;
+        attribution.armMouse(guest.id, {
+          type: params.type === "mousePressed" ? "mouseDown" : "mouseUp",
+          x: point.x,
+          y: point.y,
+          button,
+          clickCount,
+          ...(nativeModifiers !== undefined ? { modifiers: nativeModifiers } : {}),
+        });
       }
       if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") mouseOpen = true;
       if (method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved" && params.buttons === 1 && nativeDrag) nativeDrag.awaitingPayload = true;
@@ -1990,6 +2597,42 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
         }
       });
     },
+    mouseClick: async (run) => {
+      const host = hostContentOrigin(guest);
+      if (!host) throw new BrowserActionError("no-pointer-position", "the page has no live input window");
+      refuseIfWedged(host.windowId);
+      return aloneInWindow(host.windowId, live.signal, async () => {
+        refuseIfWedged(host.windowId);
+        const watch = attribution.watchMouse(guest.id);
+        pressDeadline = Date.now() + PRESS_MAX_MS;
+        const confirmMouseDelivery = async (signal: AbortSignal, deadline: number) => {
+          const until = Math.min(Date.now() + TAP_ECHO_MAX_MS, deadline);
+          let delivery = watch.delivery();
+          while (!(delivery.pressed && delivery.released) && Date.now() < until) {
+            await sleep(TAP_POLL_MS, signal);
+            throwIfAborted(signal);
+            delivery = watch.delivery();
+          }
+          if (!delivery.pressed || !delivery.released || delivery.elsewhere > 0) {
+            throw new BrowserActionError("input-not-delivered", "the click did not reach only the intended page");
+          }
+        };
+        try {
+          const value = await run();
+          await confirmMouseDelivery(live.signal, pressDeadline);
+          return value;
+        } catch (err) {
+          if (!mouseOpen && err instanceof BrowserActionError && err.code === "document-changed") {
+            await confirmMouseDelivery(new AbortController().signal, pressDeadline);
+          }
+          throw err;
+        } finally {
+          pressDeadline = null;
+          watch.stop();
+          if (mouseOpen) markWedged(host.windowId, guest, new Promise(() => {}));
+        }
+      });
+    },
     releaseFocus: async (restoreNativeFocus = true) => {
       const releaseReceipt = restoreNativeFocus || emulatedFocus;
       try {
@@ -2024,6 +2667,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     // Revalidate host identity and site grant in the same turn that dispatches the command.
     assertGrantCurrent: () => live.assertGrantCurrent?.(),
     assertCurrent: (keyboard) => { session.assertCurrent(); assertCurrent(keyboard); },
+    assertKeyboardFrame: (tree, id) => checkFocusedFrame(guest, tree, id),
   };
 }
 
@@ -2113,10 +2757,14 @@ export function createBrowserPageActions(
     snapshot: async (live: LiveTab, options: BrowserSnapshotOptions) => awake(live, async () => {
       const guest = live.tab.guest;
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
-      const target = await targetFor(live, attribution, hostContentOrigin);
-      const shot = await snapshot(target, options);
-      const session = await cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id));
-      const challenge = await observeChallenge(live, guest, session, live.signal);
+      const [target, session] = await Promise.all([
+        targetFor(live, attribution, hostContentOrigin),
+        cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id)),
+      ]);
+      const [shot, challenge] = await Promise.all([
+        snapshot(target, options),
+        observeChallenge(live, guest, session, live.signal),
+      ]);
       target.assertCurrent?.(false);
       return { ...shot, ...(challenge ? { challenge } : {}) };
     }),
@@ -2143,7 +2791,13 @@ export function createBrowserPageActions(
             target.assertCurrent?.(false);
             if (capturePixelRatioForGuest(guest) !== pixelRatio) throw new BrowserActionError("screenshot-unavailable", "the viewport changed during capture");
           };
-          return captureScreenshot({ ...target, captureViewport: () => captureBrowserViewport(guest, assertCaptureCurrent, pixelRatio, target.cdp) }, operation, options ?? {}, browserRefs, pixelRatio);
+          const effectiveFormat = options?.format ?? "jpeg";
+          const normalizedOptions: BrowserScreenshotOptions = {
+            ...options,
+            format: effectiveFormat,
+            ...(effectiveFormat === "jpeg" ? { quality: options?.quality ?? 80 } : {}),
+          };
+          return captureScreenshot({ ...target, captureViewport: () => captureBrowserViewport(guest, assertCaptureCurrent, pixelRatio, target.cdp) }, operation, normalizedOptions, browserRefs, pixelRatio);
         });
       });
     },
@@ -2164,10 +2818,10 @@ export function createBrowserPageActions(
         const guestId = guest.id;
         return waitFor(target, options, (settled) => dismissedPageDialogs.onceDownloadSettled(guestId, settled));
       }),
-    click: async (live: LiveTab, ref: string, modifiers?: readonly BrowserModifierKey[]) =>
-      tracked(live, async (session) => click(await targetFor(live, attribution, hostContentOrigin, true, session), ref, browserRefs, live.onObservationTarget, modifiers)),
-    clickAt: async (live: LiveTab, x: number, y: number, modifiers?: readonly BrowserModifierKey[]) =>
-      tracked(live, async (session) => clickAt(await targetFor(live, attribution, hostContentOrigin, true, session), x, y, modifiers)),
+    click: async (live: LiveTab, ref: string, clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions) =>
+      tracked(live, async (session) => click(await targetFor(live, attribution, hostContentOrigin, true, session), ref, browserRefs, live.onObservationTarget, clickInput)),
+    clickAt: async (live: LiveTab, x: number, y: number, clickInput?: readonly BrowserModifierKey[] | BrowserClickOptions) =>
+      tracked(live, async (session) => clickAt(await targetFor(live, attribution, hostContentOrigin, true, session), x, y, clickInput)),
     type: async (live: LiveTab, ref: string, text: string, options: { submit?: boolean }) =>
       tracked(live, async (session) => type(await targetFor(live, attribution, hostContentOrigin, true, session), ref, text, options, browserRefs, live.onObservationTarget)),
     pressKey: async (live: LiveTab, key: string, ref?: string, modifiers?: readonly BrowserModifierKey[]) =>
@@ -2203,6 +2857,12 @@ export function createBrowserPageActions(
         session.assertCurrent();
         const loaded = await navigate(guest as unknown as NavigableGuest, url, approvedOrigin, lifecycle.signal, originOf, live.authorizeSite !== undefined, siteGates.get(guest));
         await settlePageContent(session, lifecycle.signal, () => siteGates.get(guest)?.assertAllowed());
+        await tryDomSettle(session, undefined, 500).catch((err: unknown) => {
+          throwIfAborted(lifecycle.signal);
+          siteGates.get(guest)?.assertAllowed();
+          if (err instanceof BrowserActionError && err.code === "debugger-unavailable") throw err;
+          return false;
+        });
         const documentId = live.tab.documentId;
         const challenge = await observeChallenge(live, guest, session, lifecycle.signal);
         const gate = siteGates.get(guest);
@@ -2219,6 +2879,13 @@ export function createBrowserPageActions(
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
       const navigation = actionNavigations.get(guest);
       actionNavigations.delete(guest);
+      if (navigation && !navigation.requested && !guest.isLoading()) {
+        const currentUrl = guest.getURL();
+        if (browserOrigin(currentUrl) !== null) {
+          navigation.stop();
+          return { url: currentUrl };
+        }
+      }
       const started = Date.now();
       const gate = siteGates.get(guest);
       const pausedBefore = gate?.pausedMs() ?? 0;

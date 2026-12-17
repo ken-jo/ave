@@ -145,6 +145,15 @@ test("@cdp navigation reads main text while a subresource remains open", async (
   expect((result.value as { readiness: unknown }).readiness).not.toHaveProperty("loading");
 });
 
+test("@cdp double-click admits plain custom shell text and refuses a payment submit button", async ({ sharedApp: app }) => {
+  const text = await run(app, "double-text");
+  expect(text.ok, resultMessage(text)).toBe(true);
+  expect(text.value).toBe("double-text");
+  const control = await run(app, "double-control");
+  expect(control.ok, resultMessage(control)).toBe(false);
+  expect(control.error?.code).toBe("manual-submit-required");
+});
+
 test("@cdp hover reaches the guest element", async ({ sharedApp: app }) => {
   const before = await read(app);
   const result = await run(app, "hover");
@@ -164,6 +173,26 @@ test("@cdp pointer drag changes a native range value", async ({ sharedApp: app }
   const result = await run(app, "slider");
   expect(result.ok, resultMessage(result)).toBe(true);
   expect(Number(result.oracle.slider)).toBeGreaterThan(75);
+});
+
+test("@cdp selects an implicit nonbreaking space value and refuses oversized attributes without changing it", async ({ sharedApp: app }) => {
+  const selected = await run(app, "select-nbsp");
+  expect(selected.ok, resultMessage(selected)).toBe(true);
+  expect(selected.oracle.selected).toBe("B\u00a0C");
+  const oversized = await run(app, "select-oversized");
+  expect(oversized.ok, resultMessage(oversized)).toBe(false);
+  expect(oversized.error?.code).toBe("ambiguous-select");
+  expect(oversized.oracle.selected).toBe("B\u00a0C");
+});
+
+test("@cdp isolated native option reads verify a grouped selection and stop across navigation", async ({ sharedApp: app }) => {
+  const selected = await run(app, "select");
+  expect(selected.ok, resultMessage(selected)).toBe(true);
+  expect(selected.oracle.selected).toBe("b");
+  const changed = await run(app, "select-navigation");
+  expect(changed.ok, resultMessage(changed)).toBe(false);
+  expect(changed.error?.code).toBe("document-changed");
+  expect(changed.oracle.url).toMatch(/\/navigated-select$/);
 });
 
 isolatedTest("@os-focus native single select proves the final requested value", { annotation: { type: "isolated-app", description: "Native OS focus requires a dedicated process" } }, async ({}, testInfo) => {

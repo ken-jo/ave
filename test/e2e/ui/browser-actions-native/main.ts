@@ -163,10 +163,26 @@ async function run(action: NativeAction): Promise<NativeActionResult> {
           guest.stop();
           break;
         }
+        case "double-text": case "double-control": {
+          const point = await guest.executeJavaScript(`(() => {
+            const fixture = document.getElementById("double-fixture");
+            fixture.hidden = false;
+            const rect = document.getElementById("${action}").getBoundingClientRect();
+            return { x: rect.left + 12, y: rect.top + rect.height / 2 };
+          })()`) as { x: number; y: number };
+          await actions.clickAt(live, point.x, point.y, { clickCount: 2 });
+          value = await guest.executeJavaScript("document.getElementById('double-fixture').dataset.doubled");
+          break;
+        }
         case "hover": await actions.hover(live, ref("Hover target")); break;
         case "drag": await actions.drag(live, ref("Drag source"), ref("Drop target")); break;
         case "slider": await actions.drag(live, ref("Native slider"), ref("Slider end")); break;
         case "select": await actions.select(live, ref("Native choice"), "b"); break;
+        case "select-nbsp": await actions.select(live, ref("Native choice"), "B\u00a0C"); break;
+        case "select-oversized":
+          await guest.executeJavaScript("document.getElementById('choice').options[0].label = 'x'.repeat(50001); void 0");
+          await actions.select(live, ref("Native choice"), "b");
+          break;
         case "select-navigation": await actions.select(live, ref("Navigation choice"), "b"); break;
         case "scroll": await actions.scroll(live, ref("Nested scroll target"), "down", 500); break;
         case "navigate": await actions.click(live, ref("Navigate fixture")); await actions.settle({ tab, signal: new AbortController().signal }); break;

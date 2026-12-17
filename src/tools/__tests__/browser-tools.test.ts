@@ -2349,6 +2349,9 @@ describe("browser tools", () => {
       [BROWSER_TOOL.screenshot, { clip: { x: 0, y: 0, width: 0, height: 50 } }],
       [BROWSER_TOOL.screenshot, { clip: { x: 0, y: 0, width: 100, height: Infinity } }],
       [BROWSER_TOOL.screenshot, { clip: { x: 0, y: 0, width: 100, height: 50, scale: 1 } }],
+      [BROWSER_TOOL.screenshot, { format: "webp" }],
+      [BROWSER_TOOL.screenshot, { quality: 10 }],
+      [BROWSER_TOOL.screenshot, { quality: 99 }],
     ] as const) expect((await run(name, { tabId: user.handle, ...input })).isError).toBe(true);
     expect(page.calls).toEqual([]);
   });
@@ -2367,6 +2370,11 @@ describe("browser tools", () => {
     expect(browserHeader(result.output)).not.toHaveProperty("captureMethod");
     expect(browserHeader(result.output)).not.toHaveProperty("stickyHeadersDeduplicated");
     expect(page.calls).toEqual([{ action: "screenshot", tab: user.handle, args: [{ fullPage: true }] }]);
+    expect(schema).toMatchObject({ properties: { format: { enum: ["jpeg", "png"] }, quality: { type: "integer", minimum: 50, maximum: 95 } } });
+
+    const jpegReq = await run(BROWSER_TOOL.screenshot, { tabId: user.handle, format: "jpeg", quality: 75 });
+    expect(jpegReq.isError).toBe(false);
+    expect(page.calls.at(-1)).toEqual({ action: "screenshot", tab: user.handle, args: [{ format: "jpeg", quality: 75 }] });
   });
 
   it("reports scroll-and-stitch limits and preserved sticky headers in the page envelope", async () => {
@@ -3126,6 +3134,26 @@ describe("browser tools", () => {
     expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
   });
 
+  it("discloses the second press target risk on the click tool and click count in both locales", async () => {
+    const prev = getLocale();
+    try {
+      for (const [locale, warning] of [
+        ["en", "a page that changes between the two presses may receive the second press on a different element"],
+        ["ko", "두 번 누르는 사이에 페이지가 바뀌면 다른 요소가 두 번째 누름을 받을 수 있습니다"],
+      ] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const tools = harness().browserTools;
+        const click = tools.find(tool => tool.name === BROWSER_TOOL.click);
+        expect(click?.description).toContain(warning);
+        expect(JSON.stringify(click?.toJsonSchema())).toContain(warning);
+        expect(JSON.stringify(tools.find(tool => tool.name === BROWSER_TOOL.batch)?.toJsonSchema())).toContain(warning);
+      }
+    } finally {
+      setLocale(prev);
+    }
+  });
+
   it("discloses network, storage and page actions in the browser_eval description", async () => {
     const prev = getLocale();
     try {
@@ -3222,6 +3250,35 @@ describe("browser tools", () => {
       expect(res.isError, scenario).toBe(true);
       expect(capturedTarget?.signal.aborted, scenario).toBe(true);
       expect(() => capturedAssertAuthorized?.(), scenario).toThrow();
+    }
+  });
+
+  it("validates child-frame f1e* refs and desktop click button/clickCount options across browser_click, screenshot, and browser_batch", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/app");
+
+    expect((await h.run(BROWSER_TOOL.click, { tabId: tab.handle, ref: "f1e2", button: "right", clickCount: 2 })).isError).toBe(false);
+    expect((await h.run(BROWSER_TOOL.screenshot, { tabId: tab.handle, ref: "f1e2" })).isError).toBe(false);
+    expect((await h.run(BROWSER_TOOL.batch, {
+      tabId: tab.handle,
+      steps: [{ action: "click", ref: "f1e2", button: "middle", clickCount: 2 }],
+    })).isError).toBe(false);
+
+    expect(h.page.calls.map((call) => [call.action, ...call.args])).toEqual([
+      ["click", "f1e2", { button: "right", clickCount: 2 }],
+      ["screenshot", { ref: "f1e2" }],
+      ["click", "f1e2", { button: "middle", clickCount: 2 }],
+    ]);
+
+    for (const [toolName, badInput] of [
+      [BROWSER_TOOL.click, { tabId: tab.handle, ref: "f1" }],
+      [BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1", button: "back" }],
+      [BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1", clickCount: 3 }],
+      [BROWSER_TOOL.screenshot, { tabId: tab.handle, ref: "f0" }],
+      [BROWSER_TOOL.batch, { tabId: tab.handle, steps: [{ action: "click", ref: "e1", button: "forward" }] }],
+    ] as const) {
+      const bad = await h.run(toolName, badInput);
+      expect(bad.isError, `${toolName}:${JSON.stringify(badInput)}`).toBe(true);
     }
   });
 });

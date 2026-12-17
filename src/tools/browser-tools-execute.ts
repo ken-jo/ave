@@ -13,13 +13,16 @@ import {
   BROWSER_BATCH_ACTIONS,
   BROWSER_CONTENT_FENCE_OPEN,
   BROWSER_MODIFIER_KEYS,
+  BROWSER_MOUSE_BUTTONS,
   BROWSER_OUTPUT_MAX_CHARS,
   BROWSER_EVAL_MAX_EXPRESSION_CHARS,
   BROWSER_PAGE_STRING_MAX_CHARS,
   BROWSER_TOOL,
   isAllowedBrowserFetchRequestHeader,
   type BrowserBatchAction,
+  type BrowserClickOptions,
   type BrowserModifierKey,
+  type BrowserMouseButton,
   type BrowserToolName,
 } from "../shared/browser-tools.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -50,7 +53,7 @@ import { MAX_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 const MAX_TYPED_CHARS = 10_000;
 const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
 const MAX_BATCH_STEPS = 20;
-const REF_PATTERN = /^e\d+$/;
+const REF_PATTERN = /^(?:f\d+)?e\d+$/;
 const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.click]: "click", [BROWSER_TOOL.type]: "type", [BROWSER_TOOL.pressKey]: "press-key",
   [BROWSER_TOOL.hover]: "hover", [BROWSER_TOOL.drag]: "drag", [BROWSER_TOOL.select]: "select",
@@ -465,6 +468,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
   const validClickInput = (input: BrowserToolInput): string | null => {
     const modError = validModifiers(input);
     if (modError) return modError;
+    if (input.button !== undefined && (typeof input.button !== "string" || !(BROWSER_MOUSE_BUTTONS as readonly string[]).includes(input.button))) {
+      return `button must be one of ${BROWSER_MOUSE_BUTTONS.join(", ")}`;
+    }
+    if (input.clickCount !== undefined && input.clickCount !== 1 && input.clickCount !== 2) {
+      return "clickCount must be 1 or 2";
+    }
     const hasRef = input.ref !== undefined;
     const hasX = input.x !== undefined;
     const hasY = input.y !== undefined;
@@ -479,7 +488,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
   };
 
   const BATCH_ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
-    click: ["action", "ref", "x", "y", "modifiers"],
+    click: ["action", "ref", "x", "y", "button", "clickCount", "modifiers"],
     type: ["action", "ref", "text", "submit"],
     press_key: ["action", "ref", "key", "modifiers"],
     select: ["action", "ref", "value"],
@@ -623,13 +632,15 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const { tab } = fresh.resolved;
         const sessionId = actorOf(ctx, deps).sessionId;
         const needsSnapshot = needsHandbackSnapshot(tab, sessionId);
-        const shot = await actions.snapshot(pageTarget(ctx, fresh), {
-          interactive: input.interactive === true,
-          delta: !needsSnapshot && input.delta === true,
-          conversationId: sessionId,
-          ...(typeof input.maxChars === "number" ? { maxChars: input.maxChars } : {}),
-        });
-        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh));
+        const [shot, browserPreview] = await Promise.all([
+          actions.snapshot(pageTarget(ctx, fresh), {
+            interactive: input.interactive === true,
+            delta: !needsSnapshot && input.delta === true,
+            conversationId: sessionId,
+            ...(typeof input.maxChars === "number" ? { maxChars: input.maxChars } : {}),
+          }),
+          previewOf(actions, pageTarget(ctx, fresh)),
+        ]);
         const completed = recheck(input, ctx, fresh);
         if (!completed.ok) return completed.result;
         const changedAfterSnapshot = unchangedSinceApproval(ctx, completed.resolved);
@@ -674,6 +685,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         ...(input.annotate !== undefined ? { annotate: input.annotate } : {}),
         ...(input.ref !== undefined ? { ref: input.ref } : {}),
         ...(input.clip !== undefined ? { clip: input.clip } : {}),
+        ...(input.format !== undefined ? { format: input.format } : {}),
+        ...(input.quality !== undefined ? { quality: input.quality } : {}),
       });
       if (!options) return failure("use one capture mode: fullPage, annotate, a snapshot ref, or a clip with finite non-negative x/y and positive width/height");
       const target = live(input, ctx);
@@ -686,11 +699,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const changed = unchangedSinceApproval(ctx, fresh.resolved);
         if (changed) return changed;
         const image = await actions.screenshot(pageTarget(ctx, fresh), options);
-        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh), image.data);
+        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh), image.mimeType === "image/png" ? image.data : undefined);
         return withPreview({
-          output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
+          output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, mimeType: image.mimeType, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
             ...(image.captureMethod ? { captureMethod: image.captureMethod, stickyHeadersDeduplicated: image.stickyHeadersDeduplicated } : {}),
             ...(image.annotatedRefs !== undefined ? { annotatedRefs: image.annotatedRefs } : {}),
+            ...(image.imageScaleNote ? { imageScaleNote: image.imageScaleNote } : {}),
           }),
           isError: false,
           image: { data: image.data, mimeType: image.mimeType, bytes: image.bytes },
@@ -793,11 +807,21 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       validClickInput,
       (actions, target, input) => {
         const modifiers = input.modifiers as readonly BrowserModifierKey[] | undefined;
+        const button = input.button as BrowserMouseButton | undefined;
+        const clickCount = input.clickCount as 1 | 2 | undefined;
+        const hasDesktopOpts = button !== undefined || clickCount !== undefined;
+        const extra: readonly BrowserModifierKey[] | BrowserClickOptions | undefined = hasDesktopOpts
+          ? {
+              ...(modifiers ? { modifiers } : {}),
+              ...(button !== undefined ? { button } : {}),
+              ...(clickCount !== undefined ? { clickCount } : {}),
+            }
+          : modifiers;
         if (typeof input.ref === "string") {
-          return modifiers ? actions.click(target, input.ref, modifiers) : actions.click(target, input.ref);
+          return extra !== undefined ? actions.click(target, input.ref, extra) : actions.click(target, input.ref);
         }
-        return modifiers
-          ? actions.clickAt(target, input.x as number, input.y as number, modifiers)
+        return extra !== undefined
+          ? actions.clickAt(target, input.x as number, input.y as number, extra)
           : actions.clickAt(target, input.x as number, input.y as number);
       },
     ),
@@ -1244,10 +1268,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.tabs]: ["select", "scope", "includeDirectChildren"],
     [BROWSER_TOOL.snapshot]: ["tabId", "interactive", "delta", "maxChars"],
     [BROWSER_TOOL.readText]: ["tabId"],
-    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "annotate", "ref", "clip"],
+    [BROWSER_TOOL.screenshot]: ["tabId", "fullPage", "annotate", "ref", "clip", "format", "quality"],
     [BROWSER_TOOL.wait]: ["tabId", "text", "timeMs", "download"],
     [BROWSER_TOOL.navigate]: ["tabId", "url"],
-    [BROWSER_TOOL.click]: ["tabId", "ref", "x", "y", "modifiers"],
+    [BROWSER_TOOL.click]: ["tabId", "ref", "x", "y", "button", "clickCount", "modifiers"],
     [BROWSER_TOOL.hover]: ["tabId", "ref"],
     [BROWSER_TOOL.drag]: ["tabId", "sourceRef", "targetRef"],
     [BROWSER_TOOL.select]: ["tabId", "ref", "value"],
