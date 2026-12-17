@@ -2606,6 +2606,63 @@ describe("one press at a time in a window", () => {
     expect(c.guest.touches).toEqual(["touchStart"]);
   });
 
+  it.each(["deadline", "caller abort"])("keeps the window queue behind an open press and its cleanup on waiter %s", async reason => {
+    const { router, pages: [a, c] } = await twoPages();
+    const b = adapterFixture({ router, registry: a.registry, guestId: 103, tabId: "page-b" });
+    const live = await b.approve("browser_click");
+    const caller = new AbortController();
+    const layout = deferred<void>();
+    const send = b.cdp.send.bind(b.cdp);
+    vi.spyOn(b.cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Page.getLayoutMetrics") await layout.promise;
+      return send(method, params);
+    });
+    const start = deferred<void>();
+    const cleanup = deferred<void>();
+    const dispatch = router.dispatch.bind(router);
+    vi.spyOn(router, "dispatch").mockImplementation(async (sender, phase) => {
+      if (sender === a.guest && phase === "touchCancel") await cleanup.promise;
+      await dispatch(sender, phase);
+      if (sender === a.guest && phase === "touchStart") await start.promise;
+    });
+
+    vi.useFakeTimers();
+    try {
+      // B spends most of its click budget in layout before queuing behind A.
+      const waiter = b.actions.clickAt({ ...live, callerSignal: caller.signal }, 93, 126).catch(error => error);
+      await vi.advanceTimersByTimeAsync(13_000);
+      const first = a.click().catch(error => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(touchSends(a.cdp)).toEqual(["touchStart"]);
+      layout.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+      if (reason === "caller abort") caller.abort();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await waiter).toMatchObject({ code: reason === "deadline" ? "input-not-delivered" : "cancelled" });
+
+      const third = c.click().catch(error => error);
+      await vi.advanceTimersByTimeAsync(10);
+      const duringPress = c.cdp.inputs();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const duringCleanup = c.cdp.inputs();
+      expect(touchSends(a.cdp)).toEqual(["touchStart", "touchCancel"]);
+      start.resolve();
+      cleanup.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(duringPress).toEqual([]);
+      expect(duringCleanup).toEqual([]);
+      expect(b.cdp.inputs()).toEqual([]);
+      expect(await first).toMatchObject({ code: "input-not-delivered" });
+      expect(await third).toBeUndefined();
+      expect(c.guest.touches).toEqual(["touchStart"]);
+    } finally {
+      layout.resolve();
+      start.resolve();
+      cleanup.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it("fails a press that another page of the window took, never reporting it done", async () => {
     const { router, pages: [a, c] } = await twoPages();
     const dispatch = router.dispatch.bind(router);

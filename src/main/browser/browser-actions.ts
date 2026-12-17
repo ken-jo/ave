@@ -2166,10 +2166,15 @@ async function aloneInWindow<T>(windowId: number, signal: AbortSignal, run: () =
       signal.addEventListener("abort", onAbort, { once: true });
       void before.then(() => { signal.removeEventListener("abort", onAbort); resolve(); });
     });
+    throwIfAborted(signal);
     return await run();
   } finally {
     release();
-    if (windowPresses.get(windowId) === turn) windowPresses.delete(windowId);
+    // An aborted waiter can finish before its predecessor. Keep the chain
+    // visible to later presses until the entire turn has drained.
+    void turn.then(() => {
+      if (windowPresses.get(windowId) === turn) windowPresses.delete(windowId);
+    });
   }
 }
 
