@@ -5,6 +5,7 @@ import {
   createInteractionHostApiPaths,
   createServiceHostApiPaths,
   createStorageHostApiPaths,
+  defineHostApiPath,
   type DelegatedWorkerConfinement,
   type HostApiPathHandler,
 } from "./host-api-dispatcher.js";
@@ -37,6 +38,11 @@ export function createBoundHostApiDispatchTable(
     ...createConfigSubscriptionHostApiPaths(hostApi),
     ...createInteractionHostApiPaths(hostApi),
     ...createServiceHostApiPaths(hostApi, confinement, onMalformedCredentialSelector),
+    listApprovedDirectoryReads: defineHostApiPath("listApprovedDirectoryReads", async () => {
+      const snapshot = confinement.directoryReadGrants;
+      snapshot?.assertCurrent();
+      return snapshot?.grants.map(grant => grant.canonicalPath) ?? null;
+    }),
     [BOUND_CONFINEMENT]: confinement,
   };
 }

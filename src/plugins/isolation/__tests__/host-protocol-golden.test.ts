@@ -43,6 +43,7 @@ import type {
   ValidationHostOverrides,
 } from "../../../__tests__/support/plugin-validation/validation-host.js";
 import { createRecordingHost } from "./host-protocol-recording-host.js";
+import { PluginDirectoryReadGrantError } from "../../../permissions/plugin-directory-read-grant-types.js";
 import { openValidationSession } from "../../../__tests__/support/plugin-validation/validation-session.js";
 import { createValidationChildLink } from "../../../__tests__/support/plugin-validation/validation-child-link.js";
 import { buildSafeChildEnv } from "../../../tools/safe-env.js";
@@ -288,6 +289,7 @@ function lastRequest(frames: readonly RecordedFrame[], method: string): Recorded
 const WIRE_PATHS = (Object.keys(HOSTAPI_PATH_CONTRACTS) as HostApiPath[]).filter(
   (path) => HOSTAPI_PATH_CONTRACTS[path].result !== "child-local",
 );
+const DIRECTORY_READ_PATH = "listApprovedDirectoryReads";
 
 const methodGoldenFile = (method: string): string => join(GOLDEN_ROOT, "methods", `${method}.json`);
 
@@ -307,16 +309,23 @@ const recordInvokerConversation = once(async (): Promise<RecordedFrame[]> => {
 
   await instance.start?.();
   await instance.onPublished?.();
-  for (const path of WIRE_PATHS) {
-    const outcome = (await instance.handlers.invoke_member!({ path })) as { error?: unknown };
+  const invokeMember = instance.handlers.invoke_member;
+  if (!invokeMember) throw new Error("Invoker did not register its method");
+  const invoke = async (path: HostApiPath): Promise<void> => {
+    const outcome = (await invokeMember({ path })) as { error?: unknown };
     // Method goldens must record successful replies; error goldens cover refusals.
     expect(outcome.error, path).toBeUndefined();
+  };
+  for (const path of WIRE_PATHS) {
+    if (path !== DIRECTORY_READ_PATH) await invoke(path);
   }
   await instance.handlers.write_log!();
   host.fireAll();
   await settle();
   await instance.handlers.dispose_all!();
   await settle();
+  // Append the new request after the existing sequence to preserve its recorded request ids.
+  await invoke(DIRECTORY_READ_PATH);
   await instance.stop?.();
   await settle();
   return frames;
@@ -338,14 +347,17 @@ describe("one request/response pair per method", () => {
         goldenJson({ request: request.frame, response: response.frame }),
       ).toMatchFileSnapshot(methodGoldenFile(method));
     }
-
-    const expected = [
-      ...methods.map((method) => `${method}.json`),
-      ...HOST_API_WIRE_ERROR_CODES.map((code) => errorGoldenName(code)),
-    ].sort();
-    expect(goldenFiles(join(GOLDEN_ROOT, "methods"))).toEqual(expected);
   });
 });
+
+function assertMethodGoldenInventory(): void {
+  const expected = [
+    ...WIRE_PATHS.map((path) => `${hostApiMethodOf(path)}.json`),
+    ...Object.values(PLUGIN_INSTANCE_METHODS).map((method) => `${method}.json`),
+    ...HOST_API_WIRE_ERROR_CODES.map(errorGoldenName),
+  ].sort();
+  expect(goldenFiles(join(GOLDEN_ROOT, "methods"))).toEqual(expected);
+}
 
 interface ErrorTrigger {
   readonly trigger: string;
@@ -443,6 +455,11 @@ const ERROR_TRIGGERS: Readonly<Record<Exclude<HostApiWireErrorCode, "protocol-ve
   "managed-python-unverified": {
     trigger: "a confined worker whose managed Python verification failed",
     overrides: { spawnWorker: throwing(() => new ManagedPythonUnverifiedError()) },
+    provoke: throughStub("spawnWorker"),
+  },
+  "plugin-directory-read-refused": {
+    trigger: "a delegated worker asks for a directory without current approval",
+    overrides: { spawnWorker: throwing(() => new PluginDirectoryReadGrantError("plugin-read-root-unapproved")) },
     provoke: throughStub("spawnWorker"),
   },
   "worker-transport-unsupported": {
@@ -659,6 +676,8 @@ describe("a cancelled request", () => {
     expect((cancelled?.frame.params as { requestId?: unknown }).requestId).toBe(request.frame.id);
   });
 });
+
+it("has a golden for every method and error code, and no others", assertMethodGoldenInventory);
 
 describe("one frame per notification kind", () => {
   // Notification goldens reuse actual conversations and must also start independently under filters.

@@ -1141,6 +1141,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     getBootstrapStatus: vi.fn(async () => null),
     retryBootstrap: vi.fn(async () => ({ ok: true })),
     retryPluginStart: vi.fn(async () => ({ ok: true as const, status: "started" as const })),
+    pluginDirectoryReadGrants: vi.fn(async () => ({ ok: true as const, workerId: null, rows: [] })),
     // App auto-update bridge; renderer's useAppUpdate hook subscribes immediately at App mount,
     // so the smoke test mock must define these even when the suite doesn't exercise update flow.
     onAppUpdateState: vi.fn(() => () => {}),

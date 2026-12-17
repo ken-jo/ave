@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
+import { WINDOWS_DRIVE_FIXED } from "../shared/windows-drive-type.js";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
 import { hasUntrustedInstallWriters } from "./mxc-install-acl.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
@@ -22,6 +23,51 @@ const VOLUME_NAME_GUID = 1;
 const VOLUME_NAME_NT = 2;
 const GLOBAL_ROOT = "\\\\.\\GLOBALROOT";
 const SYSTEM_DEVICE_MAP = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
+
+type NativeHandle = number | bigint;
+
+/** Prove paths against the system device map and the handle's two independent volume names. */
+export function proveMxcFixedVolume(
+  kernel: Ffi.LibraryHandle,
+  root: string,
+  anchor: string,
+  retainAnchor: (path: string) => NativeHandle,
+  ordinaryPath: (handle: NativeHandle, directory: boolean, volumeName?: number) => string,
+  fileIdentity: (handle: NativeHandle) => Buffer,
+  refused: () => Error,
+  notFixed: () => Error = refused,
+): {
+  volumeIdentity: string;
+  anchorIdentity: Buffer;
+  verify(handle: NativeHandle, path: string, directory: boolean): string;
+} {
+  const driveType = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
+  if (driveType(root) !== WINDOWS_DRIVE_FIXED) throw notFixed();
+  const verifiedRoot = retainAnchor(SYSTEM_DEVICE_MAP + anchor);
+  const verifiedRootPath = ordinaryPath(verifiedRoot, true);
+  const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
+  const nativeRootPath = ordinaryPath(verifiedRoot, true, VOLUME_NAME_NT);
+  const nativeVolume = NATIVE_VOLUME_PATH.exec(nativeRootPath)?.[0];
+  const anchorSuffix = anchor.slice(3).toLowerCase();
+  if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== anchorSuffix
+    || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== anchorSuffix) {
+    throw refused();
+  }
+  const anchorIdentity = fileIdentity(verifiedRoot);
+  return {
+    volumeIdentity: volume.toLowerCase(),
+    anchorIdentity,
+    verify(handle, path, directory) {
+      const suffix = path.slice(3);
+      const nativePath = ordinaryPath(handle, directory, VOLUME_NAME_NT);
+      if (ordinaryPath(handle, directory).toLowerCase() !== (volume + suffix).toLowerCase()
+        || nativePath.toLowerCase() !== (nativeVolume + suffix).toLowerCase()) {
+        throw refused();
+      }
+      return nativePath;
+    },
+  };
+}
 
 /** Find the boot-defined drive alias and prove it names the kernel's system root. */
 export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
@@ -99,9 +145,6 @@ export function holdMxcSupervisorImage(
   const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  const driveType = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
-  if (driveType(root) !== 3) throw new MxcImagePathUnverifiedError();
-
   const handles: { handle: number | bigint; entry: string; directory: boolean; identity: Buffer }[] = [];
   const opened: (number | bigint)[] = [];
   const release = (): void => {
@@ -134,26 +177,10 @@ export function holdMxcSupervisorImage(
     // Anchor the install directory or managed image drive through the system's
     // DOS device map independently of the caller's map.
     const anchor = managedPythonImage === undefined ? installRoot : root;
-    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + anchor, true);
-    const verifiedRootPath = ordinaryPath(verifiedRoot, true);
-    const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
-    const nativeRootPath = ordinaryPath(verifiedRoot, true, VOLUME_NAME_NT);
-    const nativeVolume = NATIVE_VOLUME_PATH.exec(nativeRootPath)?.[0];
-    const anchorSuffix = anchor.slice(3).toLowerCase();
-    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== anchorSuffix
-      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== anchorSuffix) {
-      throw new MxcImagePathUnverifiedError();
-    }
-    const verifiedRootId = fileIdentity(verifiedRoot);
-    const verifyOrdinary = (held: typeof handles[number]): string => {
-      const suffix = held.entry.slice(3);
-      const nativePath = ordinaryPath(held.handle, held.directory, VOLUME_NAME_NT);
-      if (ordinaryPath(held.handle, held.directory).toLowerCase() !== (volume + suffix).toLowerCase()
-        || nativePath.toLowerCase() !== (nativeVolume + suffix).toLowerCase()) {
-        throw new MxcImagePathUnverifiedError();
-      }
-      return nativePath;
-    };
+    const volume = proveMxcFixedVolume(kernel, root, anchor, path => retain(path, true), ordinaryPath,
+      fileIdentity, () => new MxcImagePathUnverifiedError());
+    const verifiedRootId = volume.anchorIdentity;
+    const verifyOrdinary = (held: typeof handles[number]): string => volume.verify(held.handle, held.entry, held.directory);
     for (const [index, component] of components.entries()) {
       entry = winPath.join(entry, component);
       const directory = index < components.length - 1;

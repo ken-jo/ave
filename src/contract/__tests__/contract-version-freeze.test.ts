@@ -222,6 +222,11 @@ describe("#1409 contract version + public-surface freeze", () => {
     expect(new Set<string>(PUBLIC_CHANNELS).has(CHANNELS.plugins.retryStart)).toBe(false);
   });
 
+  it("keeps directory read consent and revocation in the host app", () => {
+    expect(inventory.has(CHANNELS.plugins.directoryReadGrants)).toBe(true);
+    expect(new Set<string>(PUBLIC_CHANNELS).has(CHANNELS.plugins.directoryReadGrants)).toBe(false);
+  });
+
   it("keeps tour channels internal", () => {
     const publicChannels = new Set<string>(PUBLIC_CHANNELS);
     for (const channel of Object.values(CHANNELS.tour)) {

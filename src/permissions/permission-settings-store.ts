@@ -10,10 +10,17 @@ import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, replaceOwnerConfigurationFileIf, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
 import { isLLMVendor } from "../shared/llm-vendor-defaults.js";
 import { isSystemSubagentModelRef, type SystemSubagentModelRef } from "../shared/system-subagent-model.js";
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
+import {
+  PluginDirectoryReadGrantError,
+  type PluginDirectoryReadGrant,
+  type PluginDirectoryReadGrantDirectory,
+  type PluginDirectoryReadGrantPrincipal,
+} from "./plugin-directory-read-grant-types.js";
 import {
   JudgeSettingsError,
   normalizeJudgeSettings,
@@ -628,6 +635,131 @@ function judgePermissionsForUpdate(document: Record<string, unknown>): Record<st
     throw new JudgeSettingsError("permissions must be an object");
   }
   return (document.permissions ?? {}) as Record<string, unknown>;
+}
+
+function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryReadGrant[] {
+  if (raw === undefined) return [];
+  const refuse = () => new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+  if (!Array.isArray(raw)) throw refuse();
+  const ids = new Set<string>();
+  return raw.map((entry: unknown) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw refuse();
+    const {
+      grantId, pluginId, installSourceIdentity, approvedScopeHash, workerId,
+      canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities, approvedAt, revocationPending,
+    } = entry as Partial<PluginDirectoryReadGrant>;
+    if (typeof grantId !== "string" || !UUID_PATTERN.test(grantId) || ids.has(grantId)
+      || typeof pluginId !== "string" || !/^[a-z][a-z0-9-]*$/u.test(pluginId)
+      || typeof workerId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/u.test(workerId)
+      || typeof approvedScopeHash !== "string" || !/^[a-f0-9]{64}$/u.test(approvedScopeHash)
+      || typeof installSourceIdentity !== "string" || !installSourceIdentity
+      || typeof canonicalPath !== "string" || !/^[a-z]:\\.+/iu.test(canonicalPath)
+      || typeof volumeIdentity !== "string" || !volumeIdentity
+      || typeof directoryIdentity !== "string" || !/^[a-f0-9]{48}$/u.test(directoryIdentity)
+      || !Array.isArray(ancestorIdentities) || ancestorIdentities.length === 0
+      || !ancestorIdentities.every((id: unknown) => typeof id === "string" && /^[a-f0-9]{48}$/u.test(id))
+      || typeof approvedAt !== "string" || !Number.isFinite(Date.parse(approvedAt))
+      || (revocationPending !== undefined && revocationPending !== true)) throw refuse();
+    ids.add(grantId);
+    return Object.freeze({
+      grantId, pluginId, installSourceIdentity, approvedScopeHash, workerId,
+      canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities: Object.freeze([...ancestorIdentities]),
+      approvedAt, ...(revocationPending === true ? { revocationPending } : {}),
+    });
+  });
+}
+
+export function readPluginDirectoryReadGrants(pathOverride?: string): readonly PluginDirectoryReadGrant[] {
+  const filePath = pathOverride ?? permissionSettingsPath();
+  try {
+    const document = readSettingsDocument(filePath);
+    const permissions = (document.permissions ?? {}) as Record<string, unknown>;
+    return Object.freeze(parsePluginDirectoryReadGrants(permissions.pluginDirectoryReadGrants));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return Object.freeze([]);
+    throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
+  }
+}
+
+const pluginDirectoryReadGrantListeners = new Set<() => void>();
+
+export function onPluginDirectoryReadGrantsChanged(listener: () => void): () => void {
+  pluginDirectoryReadGrantListeners.add(listener);
+  return () => { pluginDirectoryReadGrantListeners.delete(listener); };
+}
+
+async function mutatePluginDirectoryReadGrants(
+  mutation: (grants: readonly PluginDirectoryReadGrant[]) => readonly PluginDirectoryReadGrant[],
+  pathOverride?: string,
+  authority?: ApprovalPersistenceGuard,
+): Promise<void> {
+  const filePath = pathOverride ?? permissionSettingsPath();
+  await withPermissionSettingsWrite(filePath, async (boundPath) => {
+    if (authority) await refreshApprovalPersistence(authority);
+    const document = readSettingsObjectForUpdate(boundPath);
+    const permissions = (document.permissions ?? {}) as Record<string, unknown>;
+    const current = parsePluginDirectoryReadGrants(permissions.pluginDirectoryReadGrants);
+    const next = mutation(current);
+    if (next === current) return;
+    const body = JSON.stringify({
+      ...document,
+      permissions: { ...permissions, pluginDirectoryReadGrants: parsePluginDirectoryReadGrants(next) },
+    }, null, 2);
+    assertWorkspaceAuthorityWritable(boundPath);
+    try {
+      if (authority) {
+        if (!replaceOwnerConfigurationFileIf(boundPath, body, authority.isCurrent, 0o600)) {
+          throw new ApprovalPersistenceError();
+        }
+      } else {
+        writeOwnerConfigurationFile(boundPath, body, 0o600);
+      }
+    } finally {
+      for (const listener of pluginDirectoryReadGrantListeners) listener();
+    }
+  });
+}
+
+export async function approvePluginDirectoryReadGrant(
+  principal: PluginDirectoryReadGrantPrincipal,
+  directory: PluginDirectoryReadGrantDirectory,
+  authority: ApprovalPersistenceGuard,
+  pathOverride?: string,
+): Promise<PluginDirectoryReadGrant> {
+  const grant: PluginDirectoryReadGrant = {
+    ...principal, ...directory, grantId: randomUUID(), approvedAt: new Date().toISOString(),
+  };
+  await mutatePluginDirectoryReadGrants((current) => {
+    const matchingRoot = (record: PluginDirectoryReadGrant) => record.pluginId === grant.pluginId
+      && record.canonicalPath.toLowerCase() === grant.canonicalPath.toLowerCase();
+    if (current.some(record => matchingRoot(record) && record.revocationPending)) {
+      throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
+    }
+    if (current.some(record => record.pluginId === grant.pluginId && !matchingRoot(record)
+      && (isWindowsPathAtOrUnder(grant.canonicalPath, record.canonicalPath)
+        || isWindowsPathAtOrUnder(record.canonicalPath, grant.canonicalPath)))) {
+      throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
+    }
+    return [...current.filter(record => !matchingRoot(record)), grant];
+  }, pathOverride, authority);
+  return grant;
+}
+
+/** Keep the withdrawal journal until the lifecycle owner has verified release. */
+export async function beginPluginDirectoryReadRevocation(grantId: string, pathOverride?: string): Promise<void> {
+  await mutatePluginDirectoryReadGrants((current) => {
+    const grant = current.find(record => record.grantId === grantId);
+    if (!grant) throw new PluginDirectoryReadGrantError("plugin-read-root-unapproved");
+    if (grant.revocationPending) return current;
+    return current.map(record => record === grant ? { ...record, revocationPending: true } : record);
+  }, pathOverride);
+}
+
+export async function finishPluginDirectoryReadRevocation(grantId: string, pathOverride?: string): Promise<void> {
+  await mutatePluginDirectoryReadGrants((current) => {
+    if (!current.some(record => record.grantId === grantId && record.revocationPending)) return current;
+    return current.filter(record => record.grantId !== grantId);
+  }, pathOverride);
 }
 
 function persistJudgeSubtree(

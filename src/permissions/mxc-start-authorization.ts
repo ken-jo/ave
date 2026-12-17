@@ -29,11 +29,11 @@ export function assertMxcStartPathsMeasurable(root: string, paths: readonly stri
 
 /** A one-use marker in the already-proved host-only runtime root. */
 export function createMxcStartAuthorization(root: string, paths?: readonly string[], cwdHold?: WindowsDirectoryHandleSource,
-  dataHold?: WindowsDirectoryHandleSource): MxcStartAuthorization & { revoke(): void } {
+  dataHold?: WindowsDirectoryHandleSource, approvedReadHolds?: readonly WindowsDirectoryHandleSource[]): MxcStartAuthorization & { revoke(): void } {
   const path = join(root, `release-${randomUUID()}`);
   const pinnedPaths = paths && [...new Set([root, ...paths])];
   const contents = pinnedPaths === undefined ? "" : JSON.stringify({ paths: pinnedPaths, identity: filesystemIdentity(pinnedPaths),
-    deadline: Date.now() + TOOL_TIMEOUT_POLICY.mxcExtensionReadinessMs, cwdHold, dataHold });
+    deadline: Date.now() + TOOL_TIMEOUT_POLICY.mxcExtensionReadinessMs, cwdHold, dataHold, approvedReadHolds });
   writeFileSync(path, contents, { flag: "wx", mode: 0o600 });
   return { path, digest: digest(contents), revoke() {
     try { unlinkSync(path); }
@@ -42,13 +42,18 @@ export function createMxcStartAuthorization(root: string, paths?: readonly strin
 }
 
 /** Read again after measuring the filesystem so a concurrent authority withdrawal wins. */
-export function assertMxcStartAuthorization(proof: MxcStartAuthorization): { cwdHold?: WindowsDirectoryHandleSource; dataHold?: WindowsDirectoryHandleSource } {
+export function assertMxcStartAuthorization(proof: MxcStartAuthorization): {
+  cwdHold?: WindowsDirectoryHandleSource;
+  dataHold?: WindowsDirectoryHandleSource;
+  approvedReadHolds?: readonly WindowsDirectoryHandleSource[];
+} {
   const refuse = (): never => { throw new MxcProcessContractError("Extension authorization expired before native creation"); };
   try {
     const contents = readFileSync(proof.path, "utf8");
     if (digest(contents) !== proof.digest) refuse();
     const receipt = JSON.parse(contents) as { paths: string[]; identity: string; deadline: number;
-      cwdHold?: WindowsDirectoryHandleSource; dataHold?: WindowsDirectoryHandleSource };
+      cwdHold?: WindowsDirectoryHandleSource; dataHold?: WindowsDirectoryHandleSource;
+      approvedReadHolds?: readonly WindowsDirectoryHandleSource[] };
     if (Date.now() >= receipt.deadline || filesystemIdentity(receipt.paths) !== receipt.identity
       || readFileSync(proof.path, "utf8") !== contents || Date.now() >= receipt.deadline) refuse();
     return receipt;

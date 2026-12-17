@@ -3,6 +3,8 @@ import { getConfiguredHostResources } from "../../main/host-resources.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 import { startWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionManagedStart } from "../../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
+import type { PluginDirectoryReadGrantSnapshot } from "../../permissions/plugin-directory-read-grants.js";
+import { PluginDirectoryReadGrantError } from "../../permissions/plugin-directory-read-grant-types.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
@@ -628,7 +630,8 @@ export interface OutOfProcessPluginSpec {
     readonly baseEnv: NodeJS.ProcessEnv;
     readonly envelope: DelegatedWorkerConfinement;
   }) => Promise<MxcPluginChildLaunch>;
-  readonly registerSandboxEnvelope?: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string) => {
+  readonly registerSandboxEnvelope?: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string,
+    writeRoots?: readonly string[]) => {
     assertCurrent(): void;
     /** Verified termination: the grants leave with the incarnation. */
     dispose(): void;
@@ -657,6 +660,7 @@ export interface OutOfProcessPluginSpec {
   readonly integrity?: object;
   readonly processProvenance?: ProcessEntryProvenance;
   readonly requireNativeConfinement?: boolean;
+  readonly captureDirectoryReadGrants?: () => PluginDirectoryReadGrantSnapshot;
   readonly localCapture?: LocalExtensionStartBinding;
   readonly principal?: string;
 }
@@ -700,28 +704,38 @@ export function createOutOfProcessPluginFactory(
   }
 
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
+    const directoryReadGrants = spec.captureDirectoryReadGrants?.();
+    const hasDirectoryReadGrants = (directoryReadGrants?.grants.length ?? 0) > 0;
     const attempt = openWindowsExtensionAttempt(key);
     try {
       return await startWindowsExtension(spec.launch.kind === "entry" ? {
         kind: "plugin-child", componentId: pluginId, attempt, waitingKey: pluginChildStartKey(pluginId),
-        ...(spec.requireNativeConfinement ? { isolation: "required" as const } : {}),
-        assertCurrent: () => { if (spec.localCapture) assertLocalExtensionStart(spec.localCapture); },
+        ...(spec.requireNativeConfinement || hasDirectoryReadGrants ? { isolation: "required" as const } : {}),
+        assertCurrent: () => {
+          if (spec.localCapture) assertLocalExtensionStart(spec.localCapture);
+          directoryReadGrants?.assertCurrent();
+        },
         ...(spec.localCapture ? { signal: spec.localCapture.signal } : {}),
       } : undefined, {
         mxcSelected: () => spec.prepareMxcChild !== undefined,
         retryMxc: true,
-        ordinary: deferred => startPluginChild(context, attempt, deferred),
-        managed: start => startPluginChild(context, attempt, false, start),
+        ordinary: deferred => startPluginChild(context, attempt, deferred, directoryReadGrants),
+        managed: start => startPluginChild(context, attempt, false, directoryReadGrants, start),
       });
     } finally {
       attempt.abandon();
     }
   };
-  const startPluginChild = async (context: PluginRuntimeContext, attempt: WindowsExtensionAttempt, retry: boolean, startManaged?: WindowsExtensionManagedStart): Promise<RuntimePlugin> => {
+  const startPluginChild = async (context: PluginRuntimeContext, attempt: WindowsExtensionAttempt, retry: boolean,
+    directoryReadGrants: PluginDirectoryReadGrantSnapshot | undefined, startManaged?: WindowsExtensionManagedStart): Promise<RuntimePlugin> => {
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
     const integrity = spec.localCapture?.capture.receipt ?? spec.integrity;
     const nativePath = startManaged !== undefined;
+    const approvedReads = directoryReadGrants?.grants ?? [];
+    if (approvedReads.length > 0 && (process.platform !== "win32" || !nativePath || !spec.prepareMxcChild)) {
+      throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+    }
     if (spec.requireNativeConfinement && (!nativePath || !spec.prepareMxcChild)) {
       throw new MxcProcessContractError("Native confinement is unavailable for plugin recovery");
     }
@@ -774,7 +788,7 @@ export function createOutOfProcessPluginFactory(
     // Derived ONCE, here, and then held: the spawn wraps the child with it and the dispatch table checks delegated workers against it, so the two cannot be looking at different answers
     // to the same question. Deriving it before the spawn is also what makes a refused widening fail construction rather than produce a child confined more narrowly than the host decided.
     const chosenGrants: ChosenSandboxGrant[] = [];
-    const envelope = derivePluginChildEnvelope({
+    const baseEnvelope = derivePluginChildEnvelope({
       pluginId,
       ...(spec.manifest.sandbox === undefined ? {} : { sandbox: spec.manifest.sandbox }),
       pluginRoot: context.pluginRoot,
@@ -782,7 +796,14 @@ export function createOutOfProcessPluginFactory(
       configValue: (key) => hostApi.config.get(key),
       onUserChosenDirectory: (grant) => chosenGrants.push(grant),
     });
-    const registration = spec.registerSandboxEnvelope?.(chosenGrants, context.pluginRoot, context.pluginDataDir);
+    const envelope = directoryReadGrants === undefined ? baseEnvelope : {
+      ...baseEnvelope,
+      read: Object.freeze([...new Set([...baseEnvelope.read, ...approvedReads.map(grant => grant.canonicalPath)])]),
+      directoryReadGrants,
+    };
+    const registration = directoryReadGrants === undefined
+      ? spec.registerSandboxEnvelope?.(chosenGrants, context.pluginRoot, context.pluginDataDir)
+      : spec.registerSandboxEnvelope?.(chosenGrants, context.pluginRoot, context.pluginDataDir, envelope.write);
     // Both launch paths receive the same captured envelope used by the effect boundary.
     let child: ConfinedPluginChild | MxcPluginChild | undefined;
     // A native child's `windows-mxc` marker is published only after the handshake and withdrawn when it begins terminating.
@@ -817,6 +838,7 @@ export function createOutOfProcessPluginFactory(
               assertCurrent: () => {
                 assertLocalCurrent();
                 registration?.assertCurrent();
+                directoryReadGrants?.assertCurrent();
                 launch.assertCurrent();
               },
             }, {
@@ -826,6 +848,7 @@ export function createOutOfProcessPluginFactory(
             }, terminating, { ...admission, attempt });
           },
           readDefinition: () => {
+            if (approvedReads.length > 0) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
             if (spec.launch.kind !== "entry") throw new ProcessEntryUnconfinedError();
             assertLocalCurrent();
             registration?.assertCurrent();
@@ -876,6 +899,7 @@ export function createOutOfProcessPluginFactory(
       });
       if ("confinement" in child) spec.onChildSpawned?.(child.confinement);
       registration?.assertCurrent();
+      directoryReadGrants?.assertCurrent();
       assertLocalCurrent();
     } catch (error) {
       let failure = error;
@@ -922,7 +946,8 @@ export function createOutOfProcessPluginFactory(
       spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => {
         if (spec.managedPython && !workerParent?.holder) throw new ManagedPythonUnverifiedError();
         const effective = selectManagedPythonWorker(worker, spec.managedPython);
-        return runWithWindowsMxcWorkerParent(workerParent?.holder, () => delegateWorker.call(hostApi, effective), spec.managedPython);
+        return runWithWindowsMxcWorkerParent(workerParent?.holder, () => delegateWorker.call(hostApi, effective), spec.managedPython,
+          directoryReadGrants);
       },
     } : hostApi;
     const table = createBoundHostApiDispatchTable(

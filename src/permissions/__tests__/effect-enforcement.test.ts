@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { randomUUID } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionManager, type PermissionCheckResult, type ReviewerDispatchResult } from "../permission-manager.js";
@@ -226,13 +226,18 @@ describe("standalone frames run only the approved background scope", () => {
       const storage = join(root, "storage");
       mkdirSync(storage);
       mkdirSync(join(root, "outside"));
-      symlinkSync(join(root, "outside"), join(storage, "link"), "junction");
+      const link = join(storage, "link");
       const log: string[] = [];
       const { gate, requests } = makeGate("allow-once");
       const own = (resolveStoragePath: (rel: string) => string) =>
         enforceMutatingEffects(makeApi(log), { ...deps(gate), resolveStoragePath, standaloneScope: () => true });
-      await expect(runWithEffectGateContext(standalone, () => own((rel) => join(storage, rel)).storage.write("link/a.txt", "x")))
-        .rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+      symlinkSync(join(root, "outside"), link, "junction");
+      try {
+        await expect(runWithEffectGateContext(standalone, () => own((rel) => join(storage, rel)).storage.write("link/a.txt", "x")))
+          .rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+      } finally {
+        unlinkSync(link);
+      }
       await runWithEffectGateContext(standalone, () => own((rel) => rel === "." ? storage : join(storage.toUpperCase(), rel)).storage.write("a.txt", "x"));
       // A root not created yet keeps the spelling it was given.
       const fresh = (rel: string) => rel === "." ? join(root, "fresh-storage") : join(root, "FRESH-STORAGE", rel);
@@ -240,7 +245,7 @@ describe("standalone frames run only the approved background scope", () => {
       expect(log).toEqual(["write", "write"]);
       expect(requests).toHaveLength(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
     }
   });
 
@@ -1006,7 +1011,7 @@ describe("exact action grants avoid method-wide approval", () => {
     const base = {
       workerId: "embed",
       command: "C:/Python/python.exe",
-      allowReadPaths: ["C:/worker.py"],
+      allowReadPaths: ["C:/worker.py", "D:/sources/approved"],
       allowWritePaths: ["C:/index-a"],
     };
 
@@ -1015,7 +1020,7 @@ describe("exact action grants avoid method-wide approval", () => {
       async () => {
         await api.spawnWorker(base);
         await api.spawnWorker({ ...base, allowWritePaths: ["C:/index-a"] });
-        await api.spawnWorker({ ...base, allowWritePaths: ["C:/index-b"] });
+        await api.spawnWorker({ ...base, allowReadPaths: ["C:/worker.py", "D:/sources/another-approved"] });
       },
     );
 
@@ -1029,13 +1034,13 @@ describe("exact action grants avoid method-wide approval", () => {
     ).toMatchObject({
       workerId: "embed",
       command: "C:/Python/python.exe",
-      allowRead: ["C:/worker.py"],
+      allowRead: ["C:/worker.py", "D:/sources/approved"],
       allowWrite: ["C:/index-a"],
     });
     expect(
       JSON.parse((requests[1].args as { target: string }).target),
     ).toMatchObject({
-      allowWrite: ["C:/index-b"],
+      allowRead: ["C:/worker.py", "D:/sources/another-approved"],
     });
     expect(log).toEqual(["spawnWorker", "spawnWorker", "spawnWorker"]);
   });

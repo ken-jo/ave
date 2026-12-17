@@ -34,6 +34,10 @@ import { mxcHeldImageIdentity } from "./mxc-held-image-identity.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
+import { holdVerifiedPluginDirectoryReadRoot } from "./plugin-directory-read-grants.js";
+import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
+import type { HeldPluginDirectoryReadRoot } from "./windows-plugin-directory-read-hold.js";
+import { onPluginDirectoryReadGrantsChanged } from "./permission-settings-store.js";
 import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "./windows-data-directory.js";
 import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
@@ -118,6 +122,8 @@ export interface ConfinedChildSpawn {
 /** Native holders use owned streams and completion, never a fabricated ChildProcess. */
 export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
+  readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
+  readonly assertDirectoryReadAuthorityCurrent?: () => void;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
@@ -309,6 +315,11 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
+  if (approvedDirectoryReads.length > 0 && process.platform !== "win32") {
+    throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
+  }
+  for (const grant of approvedDirectoryReads) holdVerifiedPluginDirectoryReadRoot(grant).release();
   const managedPython = spec.managedPython;
   if (managedPython && (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent
     || spec.command !== managedPython.image)) throw new ManagedPythonUnverifiedError();
@@ -495,6 +506,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
       const windows = admitMxcExtensionFilesystem({
         allowRead: [...(spec.allowRead ?? []), bootstrap.path], allowWrite: [...(spec.allowWrite ?? [])],
+        ...(approvedDirectoryReads.length === 0 ? {} : {
+          approvedDirectoryReads: approvedDirectoryReads.map(grant => grant.canonicalPath),
+        }),
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
@@ -504,6 +518,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
       assertWindowsPolicy = windows.assertStillValid;
       const ranked = grants;
+      for (const { canonicalPath } of approvedDirectoryReads) {
+        const covering = grants.readonly.filter(path => isWindowsPathAtOrUnder(canonicalPath, path));
+        if (covering.length !== 1 || winPath.relative(canonicalPath, covering[0]) !== ""
+          || grants.readwrite.some(path => isWindowsPathAtOrUnder(canonicalPath, path)
+            || isWindowsPathAtOrUnder(path, canonicalPath))) {
+          throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
+        }
+      }
       admitted = { assertStillValid: () => {
         windows.assertStillValid();
         assertMxcNoWritableDenyAncestorExposure(ranked);
@@ -654,6 +676,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   let native: MxcHolderProcess | undefined;
   let cwdHold: HeldWindowsDirectory | undefined;
   let dataHold: HeldWindowsDirectory | undefined;
+  const approvedReadHolds: HeldPluginDirectoryReadRoot[] = [];
   const watchedClaim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: egress.token });
   let binding: NativeHolderBinding | undefined;
   let starting: Promise<unknown> | undefined;
@@ -683,6 +706,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (failures.length) throw new MxcProcessCleanupError("Extension tree cleanup is unverified", { cause: new AggregateError(failures) });
       await cwdHold?.release();
       await dataHold?.release();
+      for (const hold of approvedReadHolds.splice(0).reverse()) hold.release();
       const staging = linuxStaging;
       if (staging) {
         await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), async () => {
@@ -725,6 +749,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const assertHolder = (phase?: "create") => {
       signal.throwIfAborted();
       spec.assertStillValid?.(phase);
+      spec.assertDirectoryReadAuthorityCurrent?.();
       assertParent();
       admitted.assertStillValid();
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
@@ -840,6 +865,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         assertManagedChildProcessAdmissionOpen(spec.label);
         if (!cwdHold?.isHeld()) throw cwdRefusal();
         assertDataHold();
+        for (const hold of approvedReadHolds) hold.assertCurrent();
         assertCwd();
       };
       let spent = false;
@@ -850,6 +876,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const hold = await pinShellWorkingDirectory(windowsCwd(), true);
         if (hold === undefined) throw cwdRefusal();
         cwdHold = hold;
+        for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
         if (spec.beforeCreate) {
           withLocalityDecision(() => {
             recheck("before native creation");
@@ -864,6 +891,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           cwdHold: hold,
           ...windowsLaunch?.managedPythonPin,
           ...(dataHold === undefined ? {} : { dataHold }),
+          ...(approvedReadHolds.length === 0 ? {} : { approvedReadHolds }),
           signal: startSignal,
           onOwned: (process) => { native = process; },
           onLifecycle: (event) => {
@@ -918,6 +946,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             };
             const unsubscribe = [onWindowsContainerEvidenceChanged(check), onSandboxStatusChanged(check),
               onMxcHolderLifetimeAdmissionSealed(revoke)];
+            if (spec.assertDirectoryReadAuthorityCurrent) unsubscribe.push(onPluginDirectoryReadGrantsChanged(check));
             parentAdmission?.addEventListener("abort", revoke, { once: true });
             if (parentAdmission?.aborted) revoke();
             return () => {
@@ -938,6 +967,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     native = child;
     withLocalityDecision(() => {
       spec.assertStillValid?.();
+      spec.assertDirectoryReadAuthorityCurrent?.();
       if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
       assertParent();
       admitted.assertStillValid();

@@ -18,6 +18,7 @@ import type {
   PluginContributionTrustRow,
 } from "../types.js";
 import { PluginAuthSection } from "../components/PluginAuthSection.js";
+import { PluginDirectoryReadGrants } from "../components/PluginDirectoryReadGrants.js";
 import { HomePrivacyFixCommand, homePrivacyReasonText } from "../components/permissions/HomePrivacyRepair.js";
 import { usePluginAuthStatuses } from "../hooks/use-plugin-auth-status.js";
 import { useSandboxCapability } from "../hooks/use-sandbox-capability.js";
@@ -1263,6 +1264,10 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                   </>
                 )}
 
+                {typeof getApi().pluginDirectoryReadGrants === "function" && (
+                  <PluginDirectoryReadGrants key={selectedPlugin.id} pluginId={selectedPlugin.id}
+                    request={getApi().pluginDirectoryReadGrants} />
+                )}
                 {(contributionTrustError || contributionTrust.length > 0) && (
                   <>
                     <Separator />

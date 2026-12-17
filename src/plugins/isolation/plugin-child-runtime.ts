@@ -293,6 +293,7 @@ export async function startPluginChildRuntime(
   /** Compose groups over throwing defaults so missing implementations never resolve undefined. */
   const members: Partial<Record<HostApiPath, (...args: unknown[]) => unknown>> = {
     ...createInteractionChildMembers(caller),
+    listApprovedDirectoryReads: () => caller("listApprovedDirectoryReads", []),
     ...createServiceChildMembers({
       pluginId,
       manifest,

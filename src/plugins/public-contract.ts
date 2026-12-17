@@ -1741,6 +1741,8 @@ export interface PluginHostApi {
    * than queued.
    */
   pickFolders(): Promise<{ canceled: boolean; folders: string[] }>;
+  /** Exact source roots held by this incarnation. Null means this holder does not use directory read grants. */
+  listApprovedDirectoryReads?(): Promise<readonly string[] | null>;
 
   /**
    * The UNC path behind a Windows mapped drive (`"Z:"` → `"\\\\server\\share"`),

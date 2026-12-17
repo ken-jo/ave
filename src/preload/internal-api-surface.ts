@@ -504,6 +504,9 @@ export function buildInternalApiSurface() {
     ipcRenderer.invoke(CHANNELS.plugins.backgroundEffectsUpgradeGet),
   finishPluginBackgroundEffectsUpgrade: async () =>
     ipcRenderer.invoke(CHANNELS.plugins.backgroundEffectsUpgradeDone),
+  pluginDirectoryReadGrants: async (input: import("../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsRequest):
+    Promise<import("../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsResult> =>
+    ipcRenderer.invoke(CHANNELS.plugins.directoryReadGrants, input),
   callPluginMethod: async (
     method: string,
     payload?: unknown,

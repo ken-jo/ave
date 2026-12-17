@@ -460,6 +460,7 @@ function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
   cwdHold: HeldWindowsDirectory;
   dataHold?: HeldWindowsDirectory;
+  approvedReadHolds?: readonly import("./windows-plugin-directory-read-hold.js").HeldPluginDirectoryReadRoot[];
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 } & MxcManagedPythonImagePin): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
@@ -484,6 +485,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
       || stripExtendedPathPrefix(canonical) !== request.workingDirectory) {
       throw new MxcProcessContractError("Extension working directory hold is unavailable");
     }
+    for (const hold of holder.approvedReadHolds ?? []) hold.assertCurrent();
   };
   const beforeSupervisor = () => {
     options.signal?.throwIfAborted();
@@ -492,7 +494,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     holder?.beforeSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcStartAuthorization(root, paths, cwdSource, dataSource));
+  const release = commitUnderAdmission(beforeSupervisor, () =>
+    createMxcStartAuthorization(root, paths, cwdSource, dataSource, holder?.approvedReadHolds?.map(hold => hold.source)));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

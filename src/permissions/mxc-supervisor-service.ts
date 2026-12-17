@@ -63,6 +63,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   let releaseImage: (() => void) | undefined;
   let releaseDirectory: (() => void) | undefined;
   let releaseDataDirectory: (() => void) | undefined;
+  const releaseApprovedReadDirectories: (() => void)[] = [];
   let admissionAuthorization: { resolve(authorized: boolean | MxcStartAuthorization): void } | undefined;
   let nativeObservation: { id: number; resolve(): void } | undefined;
   let ownerLost = false;
@@ -182,7 +183,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (requireRelease) throw new MxcProcessContractError("Missing extension authorization at native creation");
                   return;
                 }
-                const { cwdHold, dataHold } = assertMxcStartAuthorization(release);
+                const { cwdHold, dataHold, approvedReadHolds } = assertMxcStartAuthorization(release);
                 if (cwdHold !== undefined) {
                   releaseDirectory = runtime.holdDirectory?.(cwdHold);
                   if (releaseDirectory === undefined) throw new MxcProcessContractError("Missing supervisor working directory hold");
@@ -190,6 +191,11 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                 if (dataHold !== undefined) {
                   releaseDataDirectory = runtime.holdDirectory?.(dataHold);
                   if (releaseDataDirectory === undefined) throw new MxcProcessContractError("Missing supervisor marketplace data hold");
+                }
+                for (const source of approvedReadHolds ?? []) {
+                  const releaseReadDirectory = runtime.holdDirectory?.(source);
+                  if (!releaseReadDirectory) throw new MxcProcessContractError("Missing supervisor approved read directory hold");
+                  releaseApprovedReadDirectories.push(releaseReadDirectory);
                 }
                 assertMxcStartAuthorization(release);
               }, () => {
@@ -358,7 +364,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       releaseDirectory?.();
       releaseImage?.();
     }
-    if (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined) releaseDataDirectory?.();
+    if (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined) {
+      releaseDataDirectory?.();
+      for (const close of releaseApprovedReadDirectories.splice(0).reverse()) close();
+    }
     clearTimeout(watchdog);
     liveness.off("end", handleOwnerLoss); liveness.off("close", handleOwnerLoss); liveness.off("error", handleLivenessError); liveness.off("data", handleLivenessData);
     channel.input.destroy();

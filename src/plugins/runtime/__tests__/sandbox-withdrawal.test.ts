@@ -1,6 +1,6 @@
 import { writePermissionSettingsFixture } from "../../../__tests__/support/permission-settings-fixture.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PluginRuntime, createNoopHostApiForTests } from "../../runtime.js";
@@ -16,6 +16,10 @@ import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-en
 import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
+import { readPluginDirectoryReadGrants } from "../../../permissions/permission-settings-store.js";
+import { capturePluginDirectoryReadGrants } from "../../../permissions/plugin-directory-read-grants.js";
+import { bindTestPluginRuntimeGeneration, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";
 
 const PLUGIN_ID = "sandbox-candidate";
 let root: string;
@@ -74,12 +78,13 @@ class WithdrawalRuntime extends PluginRuntime {
   }
 }
 
-function runtime(): WithdrawalRuntime {
+function runtime(registryPath?: string): WithdrawalRuntime {
   return new WithdrawalRuntime({
     installReceiptCacheRoot: join(root, "receipts"),
     childEntryPath: pluginChildEntryPath(),
     hostRoot: root,
     manifestPaths: [],
+    registryPath,
     encryption: unavailableSecretEncryption,
     createHostApi: createNoopHostApiForTests,
   });
@@ -133,6 +138,62 @@ describe("generation payload after unverified termination", () => {
     const other = runtime();
     await other.failBoot(async () => {}, payload());
     expect(removeRetainedPluginGeneration).toHaveBeenCalledOnce();
+  });
+});
+
+describe("plugin directory read revocation at boot", () => {
+  it("keeps a persisted revocation fenced until holder release and clears it before boot continues", async () => {
+    const home = join(root, "home");
+    const principal = {
+      pluginId: PLUGIN_ID,
+      workerId: "index-worker",
+      installSourceIdentity: "fixture-install",
+      approvedScopeHash: "a".repeat(64),
+    };
+    const record = {
+      ...principal,
+      grantId: "7abaaf21-256c-4a4c-8bd9-5f16f7ec1938",
+      canonicalPath: String.raw`D:\sources\approved`,
+      volumeIdentity: "fixture-volume",
+      directoryIdentity: "b".repeat(48),
+      ancestorIdentities: ["c".repeat(48)],
+      approvedAt: "2026-12-17T00:00:00.000Z",
+      revocationPending: true,
+    };
+    writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [record] } }));
+    const pluginRoot = join(home, "plugins", PLUGIN_ID);
+    const dataDir = join(pluginRoot, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const registryPath = join(home, "plugins", "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [] }), { mode: 0o600 });
+    const subject = runtime(registryPath);
+    bindTestPluginRuntimeGeneration(subject);
+    setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+    try {
+      const holder = subject.register(dataDir, pluginRoot, dataDir);
+      holder.terminating();
+      let loaded = false;
+      const boot = subject.load().then(() => { loaded = true; });
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(loaded).toBe(false);
+        expect(readPluginDirectoryReadGrants()).toEqual([record]);
+        expect(() => capturePluginDirectoryReadGrants(principal)).toThrow("plugin-read-root-revocation-pending");
+        holder.dispose();
+        await boot;
+        expect(readPluginDirectoryReadGrants()).toEqual([]);
+        expect(capturePluginDirectoryReadGrants(principal).grants).toEqual([]);
+      } finally {
+        holder.dispose();
+        await boot;
+      }
+    } finally {
+      try {
+        await stopTestPluginRuntimes();
+      } finally {
+        setAveHomeConfigurationOwner(undefined);
+      }
+    }
   });
 });
 
