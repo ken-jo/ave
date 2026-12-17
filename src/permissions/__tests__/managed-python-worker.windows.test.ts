@@ -114,13 +114,15 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     if (!isolated || !noSite || !noBytecode || !command || !bootstrap) throw new Error("Expected managed Python worker arguments");
     const options = { encoding: "utf8", timeout: 10_000, windowsHide: true } as const;
     return (patch = "") => spawnSync(executable, [isolated, noSite, noBytecode, command,
-      `exec(${JSON.stringify(FORBID_INET)}); ${patch ? `${patch}; ` : ""}${bootstrap}`, ...payloadArgs], options);
+      `exec(${JSON.stringify(FORBID_INET)}); ${patch ? `exec(${JSON.stringify(patch)}); ` : ""}${bootstrap}`, ...payloadArgs], options);
   }
 
   it("uses the event policy in the pinned interpreter and fails closed on incompatible runtimes or event creation failure", (context) => {
     const runPython = pinnedInterpreter(context, `
 import asyncio
+import signal
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 assert sys.argv[1:] == ["space and quote \\"value\\""]
@@ -132,7 +134,29 @@ for _ in range(3):
     assert asyncio.run(main()) == 42
 
 with ThreadPoolExecutor(max_workers=1) as executor:
-    print(executor.submit(lambda: asyncio.run(main())).result(3))
+    assert executor.submit(lambda: asyncio.run(main())).result(3) == 42
+
+loop = asyncio.new_event_loop()
+timed_out = threading.Event()
+sender = threading.Timer(0.1, signal.raise_signal, args=(signal.SIGINT,))
+previous_handler = signal.signal(signal.SIGINT, lambda *_: loop.stop())
+
+def stop_on_timeout():
+    timed_out.set()
+    loop.stop()
+
+try:
+    loop.call_later(3, stop_on_timeout)
+    loop.call_soon(sender.start)
+    loop.run_forever()
+    assert not timed_out.is_set(), "The signal did not wake the loop"
+finally:
+    sender.cancel()
+    if sender.ident is not None:
+        sender.join()
+    signal.signal(signal.SIGINT, previous_handler)
+    loop.close()
+print(42)
 `);
     if (!runPython) return;
     const run = runPython();
@@ -160,10 +184,6 @@ with ThreadPoolExecutor(max_workers=1) as executor:
         diagnostic: "stage=compatibility asyncio.ProactorEventLoop identity mismatch",
       },
       {
-        patch: "import os, signal; _r, _w = os.pipe(); os.set_blocking(_w, False); signal.set_wakeup_fd(_w)",
-        diagnostic: "stage=wakeup-fd-owned",
-      },
-      {
         patch: "import _overlapped; _overlapped.CreateEvent = lambda EventAttributes, ManualReset, InitialState, Name, /: None",
         diagnostic: "stage=loop-create",
       },
@@ -176,6 +196,72 @@ with ThreadPoolExecutor(max_workers=1) as executor:
       expect(refused.stderr).toContain(`ManagedPythonSelfPipeUnavailable ${diagnostic}`);
       expect(refused.stderr).not.toContain("Unexpected INET socket");
     }
+  });
+
+  for (const [name, stage, patch] of [
+    ["pipe creation fails", "bridge-setup-failed", `
+import os
+
+def fail_pipe():
+    raise OSError("pipe unavailable")
+
+os.pipe = fail_pipe
+`],
+    ["reader start fails", "bridge-setup-failed", `
+import threading
+
+def fail_start(self):
+    raise RuntimeError("reader unavailable")
+
+threading.Thread.start = fail_start
+`],
+    ["registration is interrupted", "bridge-setup-failed", `
+import signal
+
+def interrupt_registration(*args, **kwargs):
+    raise KeyboardInterrupt
+
+signal.set_wakeup_fd = interrupt_registration
+`],
+    ["the wakeup fd already has an owner", "wakeup-fd-owned", `
+import os
+import signal
+
+read_fd, write_fd = os.pipe()
+os.set_blocking(write_fd, False)
+signal.set_wakeup_fd(write_fd)
+`],
+  ] as const) {
+    it(`exits before loading the payload when ${name}`, (context) => {
+      const run = pinnedInterpreter(context, 'print("payload ran", flush=True)')?.(patch);
+      if (!run) return;
+      expect(run.error).toBeUndefined();
+      expect(run.status, run.stderr).toBe(78);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toContain(`ManagedPythonSelfPipeUnavailable stage=${stage}`);
+      expect(run.stderr).not.toContain("Unexpected INET socket");
+    });
+  }
+
+  it("refuses a later main-thread loop after the signal bridge is displaced", (context) => {
+    const run = pinnedInterpreter(context, `
+import asyncio
+import os
+import signal
+
+asyncio.run(asyncio.sleep(0))
+print("first loop completed", flush=True)
+read_fd, other_fd = os.pipe()
+os.set_blocking(other_fd, False)
+signal.set_wakeup_fd(other_fd)
+asyncio.run(asyncio.sleep(0))
+`)?.();
+    if (!run) return;
+    expect(run.error).toBeUndefined();
+    expect(run.status, run.stderr).toBe(78);
+    expect(run.stdout.trim()).toBe("first loop completed");
+    expect(run.stderr).toContain("ManagedPythonSelfPipeUnavailable stage=wakeup-fd-owned");
+    expect(run.stderr).not.toContain("Unexpected INET socket");
   });
 
   for (const [name, payload] of [

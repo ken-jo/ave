@@ -269,10 +269,11 @@ if sys.platform == "win32":
     except Exception as error:
         self_pipe_failed("compatibility", error, str(error))
 
+    previous = -1
+    ready = False
     try:
         signal_subscribers = set()
         signal_subscribers_lock = threading.RLock()
-        signal_bridge_checked = False
 
         def read_signals(read_fd):
             try:
@@ -284,22 +285,19 @@ if sys.platform == "win32":
             except Exception as error:
                 self_pipe_failed("signal-read", error)
 
-        def start_signal_bridge():
-            global signal_bridge_checked
-            if signal_bridge_checked:
-                return
-            signal_bridge_checked = True
-            # The setter returns the previous fd. Another owner means signals cannot be bridged.
-            previous = signal.set_wakeup_fd(-1)
-            if previous != -1:
-                signal.set_wakeup_fd(previous)
-                self_pipe_failed("wakeup-fd-owned", None)
-            read_fd, write_fd = os.pipe()
-            os.set_blocking(write_fd, False)
-            signal.set_wakeup_fd(write_fd)
-            # The pipe and reader belong to the process, including between loop lifetimes.
-            threading.Thread(target=read_signals, args=(read_fd,), daemon=True).start()
+        # The pipe and reader belong to the process, including between loop lifetimes.
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(write_fd, False)
+        threading.Thread(target=read_signals, args=(read_fd,), daemon=True).start()
+        previous = signal.set_wakeup_fd(write_fd)
+        if previous != -1:
+            self_pipe_failed("wakeup-fd-owned", None)
+        bridge_fd = write_fd
+        ready = True
+    except BaseException as error:
+        self_pipe_failed("wakeup-fd-owned" if previous != -1 else "bridge-setup-failed", error)
 
+    try:
         class EventProactorLoop(proactor_loop):
             def __init__(self, proactor=None):
                 try:
@@ -313,9 +311,13 @@ if sys.platform == "win32":
                     proactor.set_loop(self)
                     self._make_self_pipe()
                     if threading.current_thread() is threading.main_thread():
+                        if not ready:
+                            self_pipe_failed("bridge-setup-failed", None)
+                        previous = signal.set_wakeup_fd(bridge_fd)
+                        if previous != bridge_fd:
+                            self_pipe_failed("wakeup-fd-owned", None)
                         with signal_subscribers_lock:
                             signal_subscribers.add(self._wake_event)
-                        start_signal_bridge()
                 except Exception as error:
                     self_pipe_failed("loop-create", error)
 

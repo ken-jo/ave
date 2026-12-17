@@ -464,14 +464,14 @@ describe("spawnWorker — control mode", () => {
     child.stderr.write("Authorization: Bearer diagnostic-");
     child.emit("exit", 78, null);
     child.stdout.end();
-    child.stderr.end("secret-canary\n\x1b[31mManagedPythonSelfPipeUnavailable stage=loop-create\x1b[0m\n");
+    child.stderr.end("secret-canary\n\x1b[31mstartup failure\x1b[0m\nManagedPythonSelfPipeUnavailable stage=wakeup-fd-owned\n");
     const error: unknown = await result;
     expect(error).toMatchObject({ name: "WorkerControlFailedError", code: "worker-control-failed" });
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;
     expect(message).toContain("exitCode=78");
     expect(message).toContain("[earlier stderr omitted]");
-    expect(message).toContain("ManagedPythonSelfPipeUnavailable stage=loop-create");
+    expect(message).toContain("ManagedPythonSelfPipeUnavailable stage=wakeup-fd-owned");
     expect(message).toContain("REDACTED");
     expect(message).not.toMatch(/discarded prefix|secret-canary/u);
     expect(message).not.toContain("\x1b");
