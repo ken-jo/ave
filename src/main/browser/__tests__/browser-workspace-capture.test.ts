@@ -202,15 +202,57 @@ describe("user browser capture boundary", () => {
     expect(writeImage).toHaveBeenCalledOnce();
   });
 
+  it("refuses a failed capture import before attaching or writing to the clipboard", async () => {
+    const { capture, guest, attach, sendCommand } = fixture();
+    vi.spyOn(guest.debugger, "isAttached").mockReturnValue(false);
+    vi.doMock("../browser-capture.js", () => { throw new Error("missing capture chunk"); });
+    try {
+      await expect(capture.capture(1, TARGET)).rejects.toThrow("capture-unavailable");
+      expect(attach).not.toHaveBeenCalled();
+      expect(sendCommand).not.toHaveBeenCalled();
+      expect(writeImage).not.toHaveBeenCalled();
+    } finally { vi.doUnmock("../browser-capture.js"); }
+  });
+
+  it.each(["navigation", "cancellation", "timeout"])("checks for %s while loading capture code", async reason => {
+    const { capture, guest, attach, sendCommand, setGeneration } = fixture();
+    vi.spyOn(guest.debugger, "isAttached").mockReturnValue(false);
+    const entered = deferred<void>(), resume = deferred<void>();
+    vi.doMock("../browser-capture.js", async importOriginal => {
+      entered.resolve();
+      await resume.promise;
+      return importOriginal<typeof import("../browser-capture.js")>();
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = expect(capture.capture(1, TARGET, 100)).rejects.toThrow(reason === "timeout" ? "capture-unavailable" : "stale-document");
+      await entered.promise;
+      await expect(capture.capture(1, TARGET)).rejects.toThrow("capture-busy");
+      if (reason === "navigation") { setGeneration(2); resume.resolve(); }
+      else if (reason === "cancellation") capture.invalidateGuest(guest.id);
+      else await vi.advanceTimersByTimeAsync(101);
+      await pending;
+    } finally {
+      resume.resolve();
+      vi.useRealTimers();
+      await vi.dynamicImportSettled();
+      vi.doUnmock("../browser-capture.js");
+    }
+    expect(attach).not.toHaveBeenCalled();
+    expect(sendCommand).not.toHaveBeenCalled();
+    expect(writeImage).not.toHaveBeenCalled();
+  });
+
   it("keeps one capture per window and aborts it when the window is invalidated", async () => {
     const { capture, sendCommand } = fixture();
-    let finish!: (value: unknown) => void;
-    sendCommand.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const entered = deferred<void>(), response = deferred<unknown>();
+    sendCommand.mockImplementationOnce(() => { entered.resolve(); return response.promise; });
     const pending = capture.capture(1, TARGET);
+    await entered.promise;
     await expect(capture.capture(1, TARGET)).rejects.toThrow("capture-busy");
     capture.invalidateWindow(1);
     await expect(pending).rejects.toThrow("stale-document");
-    finish({});
+    response.resolve({});
     expect(writeImage).not.toHaveBeenCalled();
   });
 

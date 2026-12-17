@@ -8,7 +8,7 @@ import { openFeatureNamespace } from "../storage/feature-namespace.js";
 import { approvalPresentationDenial } from "../../permissions/approval-presentation.js";
 import { DENY_EXTENSIONS } from "../../shared/attachments-deny-list.js";
 import { sensitiveFilePattern } from "../../tools/file-access-policy.js";
-import { BrowserActionError, throwIfAborted } from "./browser-action-guard.js";
+import { BrowserActionError, throwIfAborted } from "./browser-action-state.js";
 
 // Main-only picker operands; none of these are model-supplied file authority.
 export interface BrowserUploadPickerRequest {

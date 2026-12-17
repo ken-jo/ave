@@ -1,5 +1,5 @@
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { BrowserActionError, throwIfAborted } from "./browser-action-guard.js";
+import { BrowserActionError, throwIfAborted } from "./browser-action-state.js";
 
 // A deadline ends the caller's wait. It cannot cancel a native screenshot
 // already in progress, so keep its completion separate from the returned image.

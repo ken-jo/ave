@@ -1,5 +1,5 @@
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { BrowserActionError, throwIfAborted } from "./browser-action-guard.js";
+import { BrowserActionError, throwIfAborted } from "./browser-action-state.js";
 import { subscribeBrowserGuestDestroyed } from "./browser-guest-lifecycle.js";
 
 interface LayoutGuest {
