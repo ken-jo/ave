@@ -45,6 +45,7 @@ export type ChokepointKind =
   // READS — pure reads / self-subscriptions / host telemetry (non-mutating):
   | "config.onChange" // self-subscription to observe a config key (auto-cleaned)
   | "hasRoutineBySource" // prefix-scoped boolean probe of the routines SOT
+  | "listApprovedDirectoryReads" // read-only probe of the calling plugin's approved folders
   | "raiseAlert" // puts a host-rendered alert card or notification in front of the user
   | "probePrivateHost" // DNS presence probe (UX hint; no persistence, no egress body)
   | "resolveApiKey" // leases/reads a host-managed credential (no persisted mutation)
@@ -99,6 +100,7 @@ export const CHOKEPOINT_EFFECT: Record<StaticChokepointKind, Effect> = {
   // Structural-completeness vocabulary — reads (pure reads / self-subscriptions / host telemetry). A subscription registers the plugin to observe and is auto-disposed on plugin disable, so it does not flip a tool to mutating.
   "config.onChange": "read",
   hasRoutineBySource: "read",
+  listApprovedDirectoryReads: "read",
   probePrivateHost: "read",
   resolveApiKey: "read",
   // FAIL-CLOSED — an unmapped hostApi method is conservatively MUTATING.
@@ -264,6 +266,7 @@ export const HOSTAPI_EFFECT_BY_PATH: Record<string, HostApiEffectSpec> = {
   },
   // No target: the chooser takes no arguments, and the paths it returns are the ANSWER rather than a pivot the call was aimed at.
   pickFolders: { kind: "pickFolders", async: true },
+  listApprovedDirectoryReads: { kind: "listApprovedDirectoryReads", async: true },
   resolveMappedDriveRoot: { kind: "resolveMappedDriveRoot", targetFromArgs: firstStringArg,
     async: true },
   // No target on either: the enumeration takes no arguments, and a capture request is a description of what to open rather than a thing the call is aimed at — there is no path or id in it to name.
