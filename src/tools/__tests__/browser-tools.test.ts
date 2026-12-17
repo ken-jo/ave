@@ -3160,6 +3160,22 @@ describe("browser tools", () => {
     expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
   });
 
+  it("requires the exact option value from the snapshot in both select descriptions", async () => {
+    const prev = getLocale();
+    try {
+      for (const [locale, instruction] of [
+        ["en", "exact option value listed by browser_snapshot"],
+        ["ko", "browser_snapshot에 표시된 옵션의 value를 그대로"],
+      ] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        expect(harness().browserTools.find(tool => tool.name === BROWSER_TOOL.select)?.description).toContain(instruction);
+      }
+    } finally {
+      setLocale(prev);
+    }
+  });
+
   it("discloses the second press target risk on the click tool and click count in both locales", async () => {
     const prev = getLocale();
     try {
@@ -3343,6 +3359,10 @@ describe("browser tools", () => {
       expect(detail.output).toContain("exact-origin this-site grant");
       expect((await h.run(BROWSER_TOOL.search, { method: "click" })).output).toContain("a page that changes between the two presses may receive the second press on a different element");
       expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("queued captures are discarded");
+
+      const select = await h.run(BROWSER_TOOL.search, { method: "select" });
+      expect(select.output).toContain("exact option value listed by browser_snapshot");
+      expect(select.output).not.toMatch(/or visible label|case-insensitive label/i);
 
       const queried = await h.run(BROWSER_TOOL.search, { query: "upload" });
       expect(queried.isError).toBe(false);

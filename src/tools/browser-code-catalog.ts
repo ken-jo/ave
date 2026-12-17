@@ -123,9 +123,9 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     method: "select",
     tool: BROWSER_CODE_METHODS.select,
     category: "write",
-    summary: "Select an option value or visible label in a <select> control.",
+    summary: "Select an enabled option by its exact value in a native single select.",
     signature: "browser.select({ tabId?: string, ref: string, value: string }): Promise<BrowserCallResult>",
-    notes: "Matches exact option value first, then trimmed case-insensitive label.",
+    notes: "Use the exact option value listed by browser_snapshot. Visible labels are not matched.",
     example: "await browser.select({ tabId, ref: 'e8', value: 'US' });",
   },
   {

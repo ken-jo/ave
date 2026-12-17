@@ -90,6 +90,7 @@ vi.mock("../../../sandbox/wrap-bundled-command.js", async (importOriginal) => {
       runtime.spawnArgs.push([...input.args]);
       runtime.mxcInputs.push({
         label: input.label,
+        replacementScope: input.replacementScope,
         command: input.command,
         args: [...input.args],
         cwd: input.cwd,
@@ -519,6 +520,7 @@ describe("browser-code-sandbox child process confinement", () => {
       const mxcInput = runtime.mxcInputs[0];
       expect(mxcInput).toMatchObject({
         label: "browser-code-sandbox",
+        replacementScope: "browser-code-sandbox",
         cwd: "C:\\Windows\\System32",
         allowWrite: [],
         egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
@@ -537,6 +539,63 @@ describe("browser-code-sandbox child process confinement", () => {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
       if (originalSystemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = originalSystemRoot;
+    }
+  });
+
+  it.each(["verified", "rejected"])("holds the Windows replacement scope through a %s release", async result => {
+    // A failed scoped cleanup stays owned for the app lifetime. Isolate the registry per case.
+    vi.resetModules();
+    const { registerMxcHolderLifetime } = await import("../../../permissions/mxc-holder-lifetime.js");
+    const { runBrowserCodeInChild: run } = await import("../browser-code-sandbox-process.js");
+    runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+    runtime.windowsRuntimeActive = true;
+    runtime.homePrivacyVerified = true;
+    const releasing = deferred<void>();
+    const stopped = deferred<void>();
+    const cleanup = vi.fn(async () => {
+      releasing.resolve();
+      await stopped.promise;
+      if (result === "rejected") throw new Error("native exit not verified");
+    });
+    let launches = 0;
+    holders.mockMxc = async input => {
+      const { label, replacementScope } = input as { label: string; replacementScope: string };
+      const lifetime = registerMxcHolderLifetime(label, cleanup, { replacementScope });
+      launches++;
+      const stdin = new PassThrough(), stdout = new PassThrough();
+      stdin.once("data", () => stdout.write(encodeCodeSandboxFrame({ type: "done", value: 1, logs: [] })));
+      queueMicrotask(() => stdout.write(encodeCodeSandboxFrame({ type: "ready" })));
+      return { confinement: "windows-mxc", release: lifetime.release,
+        process: { stdin, stdout, stderr: new PassThrough(), completion: new Promise(() => {}) } };
+    };
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    const root = process.env.SystemRoot;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    process.env.SystemRoot = "C:\\Windows";
+    try {
+      const execute = () => run({ code: "return 1", dispatch: vi.fn() });
+      const first = execute();
+      await releasing.promise;
+      await expect(execute()).rejects.toMatchObject({ code: "sandbox-unavailable" });
+      expect(launches).toBe(1);
+      stopped.resolve();
+      if (result === "rejected") {
+        await expect(first).rejects.toMatchObject({ code: "sandbox-cleanup-unverified" });
+        await expect(execute()).rejects.toMatchObject({ code: "sandbox-unavailable" });
+        expect(launches).toBe(1);
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(runtime.mxcCalls).toBe(1);
+      } else {
+        await expect(first).resolves.toMatchObject({ value: 1 });
+        await expect(execute()).resolves.toMatchObject({ value: 1 });
+        expect(launches).toBe(2);
+      }
+    } finally {
+      stopped.resolve();
+      if (original) Object.defineProperty(process, "platform", original);
+      if (root === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = root;
+      vi.resetModules();
     }
   });
 

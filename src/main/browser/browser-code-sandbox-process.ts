@@ -9,7 +9,10 @@ import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHol
 import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { createLogger } from "../../lib/logger.js";
+import { raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
+import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
@@ -22,6 +25,9 @@ import {
   type BrowserCodeCallPayload,
   type CodeSandboxHostMessage,
 } from "./browser-code-sandbox-protocol.js";
+
+const HOLDER_LABEL = "browser-code-sandbox";
+const log = createLogger(HOLDER_LABEL);
 
 type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
 
@@ -133,8 +139,24 @@ interface SpawnedCodeSandboxChild {
   readonly confinement: BrowserCodeConfinement;
   readonly stdin: Writable;
   readonly stdout: Readable;
-  stop(): Promise<void>;
+  release(): Promise<void>;
   onClose(listener: (detail: string) => void): void;
+}
+
+// On success, verify cleanup before returning the result. The lifetime registry
+// retains ownership if the stop deadline passes or the holder rejects release.
+async function verifyRelease(holder: { release(): Promise<void> }): Promise<void> {
+  try {
+    await raceWithTimeout(holder.release(), containerHolderStopMs(), () => new Error("Holder stop deadline exceeded"));
+  } catch (error) {
+    log.warn({ error }, "Browser code holder cleanup could not be verified");
+    throw new BrowserCodeSandboxProcessError("sandbox-cleanup-unverified", "code sandbox unavailable: holder cleanup is unverified");
+  }
+}
+
+// Refusals and cancellation must stay immediate and retain their original error.
+function releaseAfterFailure(child: SpawnedCodeSandboxChild): void {
+  void child.release().catch(error => log.warn({ error }, "Browser code holder cleanup failed after cancellation or refusal"));
 }
 
 function adaptOfflineHolder(
@@ -154,7 +176,7 @@ function adaptOfflineHolder(
     confinement,
     stdin: holder.process.stdin,
     stdout: holder.process.stdout,
-    stop: () => holder.release().catch(() => {}),
+    release: () => holder.release(),
     onClose: (listener) => {
       void holder.process.completion.then(
         ({ exitCode }) => listener(`exit=${exitCode}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
@@ -179,7 +201,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
 
   if (process.platform === "darwin" && isOfflineHolderConfinementActive()) {
     const holder = await spawnSeatbeltOfflineHolder({
-      label: "browser-code-sandbox",
+      label: HOLDER_LABEL,
       command: process.execPath,
       args: nodeArgs,
       baseEnv,
@@ -191,7 +213,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
 
   if (process.platform === "linux" && isOfflineHolderConfinementActive()) {
     const holder = await spawnLinuxOfflineHolder({
-      label: "browser-code-sandbox",
+      label: HOLDER_LABEL,
       command: process.execPath,
       args: nodeArgs,
       baseEnv,
@@ -211,8 +233,10 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
     ) {
       const cwd = win32SystemBinary("");
       const readRoots = [...new Set([dirname(process.execPath), ...resolveCodeSandboxReadRoots(entryPath), cwd])];
+      assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
       const holder = await spawnMxcBundledHolder({
-        label: "browser-code-sandbox",
+        label: HOLDER_LABEL,
+        replacementScope: HOLDER_LABEL,
         command: process.execPath,
         args: nodeArgs,
         cwd,
@@ -226,7 +250,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
         signal,
       });
       if (holder.confinement !== "windows-mxc") {
-        await holder.release().catch(() => {});
+        await verifyRelease(holder);
         throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
       }
       return adaptOfflineHolder("windows-mxc", holder);
@@ -262,7 +286,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
 
   const stopChild = (): void => {
     localAbort.abort();
-    void child?.stop();
+    if (child) releaseAfterFailure(child);
   };
 
   return new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
@@ -278,12 +302,11 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       stopChild();
       reject(err);
     };
-    const succeed = (outcome: RunBrowserCodeOutcome): void => {
+    const succeed = (completed: SpawnedCodeSandboxChild, outcome: RunBrowserCodeOutcome): void => {
       if (settled) return;
       settled = true;
       cleanupTimers();
-      void child?.stop();
-      resolve(outcome);
+      void verifyRelease(completed).then(() => resolve(outcome), reject);
     };
     const pauseBudget = (): void => {
       if (budgetTimer) {
@@ -356,7 +379,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
           fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Execution ended with pending browser calls"));
           return;
         }
-        succeed({ value: raw.value, logs: raw.logs as string[], calls, confinement: child.confinement });
+        succeed(child, { value: raw.value, logs: raw.logs as string[], calls, confinement: child.confinement });
         return;
       }
       if (raw.type === "error") {
@@ -413,7 +436,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     // Startup, including OS admission, is cancellable and shares one deadline.
     // A late holder is released without connecting its pipes or sending code.
     void spawnCodeSandboxChild(entryPath, combinedSignal).then(started => {
-      if (settled || combinedSignal.aborted) { void started.stop(); return; }
+      if (settled || combinedSignal.aborted) { releaseAfterFailure(started); return; }
       child = started;
       const parseStream = decodeCodeSandboxFrames(handleChildMessage);
       started.stdin.on("error", () => {
