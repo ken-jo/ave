@@ -1,5 +1,3 @@
-import { BROWSER_EVAL_ACTIVATION_CATEGORIES } from "../../permissions/reviewer/browser-eval-activation.js";
-import { screenBrowserEvalInput } from "../../permissions/reviewer/risk-classifier.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -3076,43 +3074,6 @@ describe("browser tools", () => {
     }
   });
 
-  it("refuses oversized or over-budget expressions without a prompt or page call", async () => {
-    const h = harness({ mode: "allow" });
-    const tab = await h.agentTab("https://app.example/");
-    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
-    for (const expression of ["x".repeat(32769), "0;".repeat(4500)]) {
-      const result = await h.run(BROWSER_TOOL.eval, { tabId: tab.handle, expression });
-      expect(result.isError).toBe(true);
-      expect(result.output).toContain("analysis budget");
-    }
-    expect(h.cards).toEqual([]);
-    expect(h.page.calls).toEqual([]);
-  });
-
-  it("refuses recognized submissions before an approval can authorize them", async () => {
-    const h = harness({ mode: "allow", surfaceChoice: "allow" });
-    const tab = await h.agentTab("https://app.example/");
-    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
-    const cases: Record<typeof BROWSER_EVAL_ACTIVATION_CATEGORIES[number], string[]> = {
-      "activation-method": ["form.submit()", "form.requestSubmit()", "btn?.click()", "btn['click']()",
-        "form.dispatchEvent(new Event('submit'))", "button.dispatchEvent(new MouseEvent('click'))",
-        "form.dispatchEvent(event)", "event.initEvent(kind, true, true)", "form['requestSubmit']?.()",
-        "form['submit'].call(form)", "button.click() /* sk-ant-api03-0123456789abcdefghijklmnopqrstuvwxyz */"],
-      "event-construction": ["new Event(kind)", "new window.CustomEvent(kind)", "new MouseEvent(evt)"],
-      "dynamic-member": ["form[method]()", "button['cl' + 'ick']()", "form[key] = url"],
-      "form-mutation": ["form.action = url", "form['method'] = 'POST'", "form.setAttribute('action', next)"],
-      "unverified-syntax": ["form.click("],
-    };
-    for (const category of BROWSER_EVAL_ACTIVATION_CATEGORIES) for (const expression of cases[category]) {
-      expect(screenBrowserEvalInput({ expression }), expression).toMatchObject({ outcome: "activation", category });
-      const result = await h.run(BROWSER_TOOL.eval, { tabId: tab.handle, expression });
-      expect(result.isError, expression).toBe(true);
-      expect(result.output, expression).toContain("irreversible submission");
-    }
-    expect(h.cards).toEqual([]);
-    expect(h.page.calls).toEqual([]);
-  });
-
   it("routes exfiltration or secret hits in browser_eval expressions or args to ask-human", async () => {
     for (const [label, input] of [
       ["document-base-dependent", { expression: "fetch('/api/items')" }],
@@ -3165,7 +3126,7 @@ describe("browser tools", () => {
     expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
   });
 
-  it("discloses page JavaScript network and non-HttpOnly storage reach in browser_eval description", async () => {
+  it("discloses network, storage and page actions in the browser_eval description", async () => {
     const prev = getLocale();
     try {
       await loadLocaleMessages("en");
@@ -3173,14 +3134,14 @@ describe("browser tools", () => {
       const enHarness = harness();
       const enTool = enHarness.browserTools.find((tool) => tool.name === BROWSER_TOOL.eval);
       expect(enTool?.description).toMatch(/network/i);
-      expect(enTool?.description).toMatch(/non-HttpOnly/i);
+      expect(enTool?.description).toMatch(/non-HttpOnly.*click, submit forms and trigger other page actions/i);
 
       await loadLocaleMessages("ko");
       setLocale("ko");
       const koHarness = harness();
       const koTool = koHarness.browserTools.find((tool) => tool.name === BROWSER_TOOL.eval);
       expect(koTool?.description).toContain("네트워크");
-      expect(koTool?.description).toMatch(/HttpOnly/);
+      expect(koTool?.description).toMatch(/HttpOnly.*클릭.*양식 제출.*페이지 동작/);
     } finally {
       setLocale(prev);
     }

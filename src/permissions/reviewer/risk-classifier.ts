@@ -1,4 +1,3 @@
-import { browserEvalActivation } from "./browser-eval-activation.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
 import { isDestructiveShellArgv, MAX_LITERAL_COMMAND_LENGTH, noReusableRuleReason } from "../rules/shell-prefix-values.js";
 // Disabled mode yields LOW while mandatory gates still apply. Model review composes conservatively with deterministic evidence and redacts provider input.
@@ -352,19 +351,14 @@ const EVAL_EGRESS_PRIMITIVE_PATTERN = /\b(?:fetch|XMLHttpRequest|sendBeacon|WebS
 const EVAL_STORAGE_CREDENTIAL_PATTERN = /\b(?:document\.cookie|localStorage|sessionStorage)\b/;
 const EVAL_STATIC_SINGLE_ARG_FETCH = /\bfetch\s*\(\s*(?:"([^"\\\r\n$]*)"|'([^'\\\r\n$]*)'|`([^`\\\r\n$]*)`)\s*\)/g;
 
-type BrowserEvalScreenResult = { outcome: "clean" } | { outcome: "screened"; signal: string }
-  | { outcome: "activation"; signal: "manual-submit-required"; category: Exclude<ReturnType<typeof browserEvalActivation>, "analysis-limit" | undefined> }
-  | { outcome: "refuse"; signal: "browser-eval-analysis-limit" };
+type BrowserEvalScreenResult = { outcome: "clean" } | { outcome: "screened"; signal: string };
 
-/** Screen caller-provided browser_eval expression and args for secrets, activation primitives, or cross-origin/unverified egress. */
+/** Screen caller-provided browser_eval expression and args for secrets or cross-origin/unverified egress. */
 export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin?: string): BrowserEvalScreenResult {
   const normalizedTabOrigin = tabOrigin ? (browserOrigin(tabOrigin) ?? null) : null;
   const expression = typeof input.expression === "string" ? input.expression : "";
-  const activation = expression ? browserEvalActivation(expression) : undefined;
-  if (activation === "analysis-limit") return { outcome: "refuse", signal: "browser-eval-analysis-limit" };
-  if (activation) return { outcome: "activation", signal: "manual-submit-required", category: activation };
   const parts: string[] = [];
-  if (typeof input.expression === "string") parts.push(input.expression);
+  if (expression) parts.push(expression);
   if (input.args !== undefined) {
     try {
       parts.push(JSON.stringify(input.args));

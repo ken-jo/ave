@@ -39,35 +39,22 @@ describe("ToolApprovalContent site scope", () => {
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("toolApprovalDialog.siteAllow"), t("toolApprovalDialog.siteAllowAny"), t("toolApprovalDialog.decisionDeny")]);
   });
 
-  it("discloses page JavaScript network and non-HttpOnly storage reach in EN and KO", async () => {
+  it.each([
+    ["en", /JavaScript.*network.*non-HttpOnly.*click, submit forms and trigger other page actions/i],
+    ["ko", /JavaScript.*네트워크.*HttpOnly.*클릭.*양식 제출.*페이지 동작/],
+  ] as const)("discloses network, storage and page actions on the %s site card and tool", async (locale, disclosure) => {
     const prev = getLocale();
     try {
-      await loadLocaleMessages("en");
-      setLocale("en");
-      expect(t("toolApprovalDialog.siteAllowScope", { site: "a.example" })).toMatch(/JavaScript.*network.*non-HttpOnly/i);
-      const first = renderApproval(REQUEST, vi.fn());
-      const enDisclosure = screen.getByTestId("browser-site-approval-this-consequence").textContent ?? "";
-      expect(enDisclosure).toMatch(/JavaScript/i);
-      expect(enDisclosure).toMatch(/network/i);
-      expect(enDisclosure).toMatch(/non-HttpOnly/i);
-      expect(t("be_browserTools.evalDescription")).toMatch(/network/i);
-      expect(t("be_browserTools.evalDescription")).toMatch(/non-HttpOnly/i);
-      first.unmount();
-
-      await loadLocaleMessages("ko");
-      setLocale("ko");
-      expect(t("toolApprovalDialog.siteAllowScope", { site: "a.example" })).toMatch(/JavaScript.*네트워크.*HttpOnly/);
+      await loadLocaleMessages(locale);
+      setLocale(locale);
       renderApproval(REQUEST, vi.fn());
-      const koDisclosure = screen.getByTestId("browser-site-approval-this-consequence").textContent ?? "";
-      expect(koDisclosure).toMatch(/JavaScript/i);
-      expect(koDisclosure).toContain("네트워크");
-      expect(koDisclosure).toMatch(/HttpOnly/);
-      expect(t("be_browserTools.evalDescription")).toContain("네트워크");
-      expect(t("be_browserTools.evalDescription")).toMatch(/HttpOnly/);
+      expect(screen.getByTestId("browser-site-approval-this-consequence").textContent).toMatch(disclosure);
+      expect(t("be_browserTools.evalDescription")).toMatch(disclosure);
     } finally {
       setLocale(prev);
     }
   });
+
   it("denies dismissal by default", () => {
     const decide = vi.fn();
     renderApproval(REQUEST, decide);

@@ -21,7 +21,7 @@ import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.j
 import type { ApprovalRequest } from "../../types.js";
 import { HOME_FOLDER_REFUSED, type ShellRuleApproval } from "../../../../shared/permissions-events.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../../../i18n/index.js";
 import { en } from "../../../../i18n/messages/en.js";
 import { ApprovalGate, approvalReasonFields, bindDestinationRuleAskDisplay } from "../../../../permissions/approval-gate.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard } from "../../../../permissions/pending-answer-policy.js";
@@ -196,6 +196,25 @@ describe("ToolApprovalContent approval help", () => {
     openHelp();
     expect(helpScopes()).toEqual(["deny-always", "allow-session"]);
     expect(scopeText("allow-session")).toContain(t("approvalHelp.scopeSession"));
+  });
+
+  it.each([
+    ["en", /JavaScript.*network.*non-HttpOnly.*click, submit forms and trigger other page actions/i],
+    ["ko", /JavaScript.*네트워크.*HttpOnly.*클릭.*양식 제출.*페이지 동작/],
+  ] as const)("discloses the shared grant on the %s web_fetch conversation card", async (locale, disclosure) => {
+    const prev = getLocale();
+    try {
+      await loadLocaleMessages(locale);
+      setLocale(locale);
+      renderCard(exactRequest({
+        toolName: "web_fetch", toolCategory: "network", source: "builtin",
+        args: { url: "https://example.com/docs" }, persistentApprovalCwd: undefined,
+        approvalMemory: { kind: "key", key: "site", scope: { kind: "origin", origin: "https://example.com" } },
+      }));
+      expect(screen.getByTestId("allow-always-exact-scope").textContent).toMatch(disclosure);
+    } finally {
+      setLocale(prev);
+    }
   });
 
   it("shows the conversation site hint when the card has no project scope", () => {
