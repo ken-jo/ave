@@ -504,9 +504,12 @@ export async function openWorkerStdioControl(io: {
   readonly stdin: Writable;
   readonly stdout: Readable;
   readonly helloMs: number;
+  readonly processCompleted?: Promise<void>;
   readonly onEnd: (reason: WorkerControlEndReason, detail: string) => void;
 }): Promise<WorkerStdioControl> {
   const control = new WorkerStdioControl(io.stdin, io.stdout, io.onEnd);
+  // Completion includes drained output, so a final hello frame can still be accepted.
+  void io.processCompleted?.then(() => control.processEnded());
   await control.greet(io.helloMs);
   return control;
 }
