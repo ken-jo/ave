@@ -595,7 +595,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
             x: { type: "number", minimum: 0 },
             y: { type: "number", minimum: 0 },
             button: { type: "string", enum: [...BROWSER_MOUSE_BUTTONS] },
-            clickCount: { type: "integer", enum: [1, 2] },
+            clickCount: { type: "integer", enum: [1, 2], description: t("be_browserTools.clickCountDescription") },
             modifiers: modifiersProperty,
             text: { type: "string" },
             submit: { type: "boolean" },

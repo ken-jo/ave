@@ -136,15 +136,10 @@ describe("browser tool CDP surface", () => {
       expect(source.match(/["']Network\.enable["']/g)).toHaveLength(1);
       expect(source).toContain('cdp.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })');
     }
-    if (guardModule) {
-      expect(source.match(/["']DOM\.querySelectorAll["']/g)).toHaveLength(1);
-      expect(source).toContain('read("DOM.querySelectorAll", { nodeId: parent.nodeId, selector })');
-      expect(source).toContain('? ":not(:enabled):not(:disabled)" : ":scope > :not(:enabled):not(:disabled)"');
-    }
     expect(named.filter((method) => !ALLOWED_CDP_METHODS.has(method) && !(siteNavigation && siteMethods.has(method))
       && !(selection && selectionMethods.has(method)) && !(navigationWatch && navigationMethods.has(method)) && !(path === "src/main/browser/browser-actions.ts" && method === "Emulation.setFocusEmulationEnabled")
       && !(layoutProbe && method === "Runtime.evaluate")
-      && !(guardModule && (guardRuntimeMethods.has(method) || method === "DOM.querySelectorAll"))
+      && !(guardModule && guardRuntimeMethods.has(method))
       && !(evalModule && evalMethods.has(method))
       && !(domSnapshot && (method === "Page.createIsolatedWorld" || method === "Runtime.callFunctionOn"))
       && !(captureScroll.has(path) && ["Page.createIsolatedWorld", "Runtime.callFunctionOn"].includes(method)))).toEqual([]);

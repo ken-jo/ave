@@ -1,7 +1,7 @@
 import { BrowserDocumentChangedError } from "./browser-tab-registry.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
-import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import { BROWSER_ACTION_WORLD, READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
 import {
   PAGE_HAS_FOCUS,
   READ_EDITABLE_TEXT,
@@ -11,7 +11,7 @@ import {
 } from "./browser-action-scripts.js";
 
 const HOST_NODE_STRING_SCRIPTS: ReadonlySet<string> = new Set([SELECT_NATIVE_OPTION, SYNC_CONTROLLED_INPUT_VALUE]);
-const HOST_NODE_ZERO_ARG_SCRIPTS: ReadonlySet<string> = new Set([READ_EDITABLE_TEXT]);
+const HOST_NODE_ZERO_ARG_SCRIPTS: ReadonlySet<string> = new Set([READ_EDITABLE_TEXT, READ_NATIVE_OPTIONS]);
 const HOST_WORLD_SCRIPTS: ReadonlySet<string> = new Set([PAGE_HAS_FOCUS, SHADOW_HIT_TEST, WAIT_FOR_DOM_SETTLE]);
 import type { BrowserCaptureScroll, BrowserViewportImage } from "../../shared/browser-capture.js";
 
@@ -88,8 +88,6 @@ export interface FrameTree {
 }
 
 export interface DomNode {
-  nodeId?: number;
-  assignedSlot?: { backendNodeId?: number };
   backendNodeId?: number;
   nodeName?: string;
   attributes?: string[];
@@ -234,69 +232,12 @@ export function activationPath(root: DomNode, id: number, allowed: ReadonlySet<s
   return path;
 }
 
-const DOUBLE_CLICK_CONTROLS = new Set(["BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY", "OPTION", "AREA", "AUDIO", "VIDEO"]);
-const DOUBLE_CLICK_ROLES = new Set([
-  "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "switch", "tab", "option",
-  "textbox", "combobox", "searchbox", "slider", "spinbutton", "treeitem",
-]);
-
-function interactiveDoubleClick(): never {
-  throw new BrowserActionError("interactive-double-click", "double-click is only for non-interactive content; use click");
-}
-
-// Walk the actual hit and its ancestors on each press, including the host of a
-// shadow tree and the slot path of distributed content. Disabled controls count.
-async function assertPlainDoubleClick(
-  read: CdpSession["send"], hit: number, expected: number, frame: string, main: string, frames: ReadonlySet<string>,
-): Promise<void> {
-  const { root } = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
-  if (!root || !(frame === main ? mainDocumentContainsNode(root, hit) : sameOriginFrameContainsNode(root, frame, hit, frames))) wrongTarget();
-  const path = activationPath(root, hit, frames);
-  if (!path.some(node => node.backendNodeId === expected)) wrongTarget();
-  const paths = [path];
-  const checked = new Set<DomNode>();
-  for (const chain of paths) {
-    for (const [index, node] of chain.entries()) {
-      if (checked.has(node)) continue;
-      checked.add(node);
-      const name = node.nodeName?.toUpperCase();
-      if (!name) wrongTarget();
-      const attrs = nodeAttributes(node);
-      if (DOUBLE_CLICK_CONTROLS.has(name) || (name === "A" && ("href" in attrs || "xlink:href" in attrs))
-        || (attrs.role ?? "").toLowerCase().split(/\s+/).some(role => DOUBLE_CLICK_ROLES.has(role))
-        || ("contenteditable" in attrs && attrs.contenteditable?.toLowerCase() !== "false")
-        || Object.keys(attrs).some(key => /^(?:on)?(?:click|dblclick|auxclick|command|commandfor)$/.test(key))) interactiveDoubleClick();
-      if (node.assignedSlot) {
-        const slot = node.assignedSlot.backendNodeId;
-        if (!slot) wrongTarget();
-        const slotted = activationPath(root, slot, frames);
-        if (!slotted.length) wrongTarget();
-        paths.push(slotted);
-      }
-      if (name.startsWith("#") || !name.includes("-")) continue;
-      // Both enabled and disabled form-associated custom elements are controls.
-      // Require positive membership of this exact node in the non-control set.
-      const parent = chain[index + 1];
-      if (!parent?.nodeId || !node.nodeId) interactiveDoubleClick();
-      const selector = parent.nodeName?.startsWith("#")
-        ? ":not(:enabled):not(:disabled)" : ":scope > :not(:enabled):not(:disabled)";
-      try {
-        const matches = await read("DOM.querySelectorAll", { nodeId: parent.nodeId, selector }) as { nodeIds?: number[] };
-        if (!matches.nodeIds?.includes(node.nodeId)) interactiveDoubleClick();
-      } catch (error) {
-        if (error instanceof BrowserActionError) throw error;
-        interactiveDoubleClick();
-      }
-    }
-  }
-}
-
 export interface GuardedActionTarget extends ActionTarget {
   readonly initialFrameId: string;
   readonly initialLoaderId: string;
   readonly sameOriginFrames: ReadonlyMap<string, string>;
-  expectNode(id: number, frameId?: string): void;
-  requirePlainDoubleClick(): void;
+  expectNode(id: number, frameId?: string, kind?: "native-select"): void;
+  guardClick(count: number, classify: (hit: number) => Promise<void>): void;
   finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
 }
 
@@ -312,7 +253,9 @@ export async function withGuardedAction(
   let finishingInput = false;
   let completedInput = false;
   let inputNode: number | undefined;
-  let doubleClick = false;
+  let nativeSelectOnly = false;
+  let click: { count: number; classify: (hit: number) => Promise<void>; hit?: number } | undefined;
+  let repeatedPoint: { x: number; y: number; button: unknown } | undefined;
   let touchPoint: { x: number; y: number } | undefined;
   let selectionContextId: number | undefined;
   let selectionContextFrameId: string | undefined;
@@ -348,8 +291,10 @@ export async function withGuardedAction(
       initialLoaderId: loaderId,
       sameOriginFrames,
       assertCurrent,
-      requirePlainDoubleClick: () => { doubleClick = true; },
-      expectNode: (id, targetFrameId) => {
+      guardClick: (count, classify) => { click = { count, classify }; },
+      expectNode: (id, targetFrameId, kind) => {
+        nativeSelectOnly = kind === "native-select";
+        selectionObjectId = undefined;
         inputNode = id;
         if (targetFrameId !== undefined && targetFrameId !== frameId) {
           if (!sameOriginFrames.has(targetFrameId)) wrongTarget();
@@ -394,11 +339,15 @@ export async function withGuardedAction(
               || params?.backendNodeId !== inputNode
               || params.executionContextId !== selectionContextId
               || Object.keys(params).some(key => key !== "backendNodeId" && key !== "executionContextId")) wrongTarget();
-            const document = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
-            const allowed = expectedFrameId === frameId
-              ? mainDocumentContainsNode(document.root, inputNode)
-              : sameOriginFrameContainsNode(document.root, expectedFrameId, inputNode, sameOriginFrameIds);
-            if (!allowed) wrongTarget();
+            // The two fixed select functions verify ownerDocument and isConnected
+            // inside the pinned world. Expanding the DOM here would defeat their read bounds.
+            if (!nativeSelectOnly) {
+              const document = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
+              const allowed = expectedFrameId === frameId
+                ? mainDocumentContainsNode(document.root, inputNode)
+                : sameOriginFrameContainsNode(document.root, expectedFrameId, inputNode, sameOriginFrameIds);
+              if (!allowed) wrongTarget();
+            }
           }
           if (method === "Runtime.callFunctionOn") {
             if (isWorldProbeCall) {
@@ -416,6 +365,7 @@ export async function withGuardedAction(
                 || Object.keys(params).some((key) => !validKeys.includes(key))) wrongTarget();
             } else {
               const fn = typeof params?.functionDeclaration === "string" ? params.functionDeclaration : "";
+              if (nativeSelectOnly && fn !== READ_NATIVE_OPTIONS && fn !== SELECT_NATIVE_OPTION) wrongTarget();
               const isStringNodeScript = HOST_NODE_STRING_SCRIPTS.has(fn)
                 && Array.isArray(params?.arguments) && params.arguments.length === 1
                 && typeof params.arguments[0]?.value === "string" && Object.keys(params.arguments[0]).length === 1;
@@ -436,10 +386,10 @@ export async function withGuardedAction(
             if (expectedFrameId !== frameId && collectSameOriginChildFrames(current, origin).get(expectedFrameId) !== sameOriginFrames.get(expectedFrameId)) {
               changed();
             }
-            if (requiresFocus) {
+            if (requiresFocus || nativeSelectOnly) {
               const path = frameDocumentPath(current, expectedFrameId, origin);
               if (!path || path !== frameDocumentPath(initial, expectedFrameId, origin)) changed();
-              keyboardTree = current;
+              if (requiresFocus) keyboardTree = current;
             }
             if (controlledInput) {
               if (inputNode === undefined) wrongTarget();
@@ -457,7 +407,12 @@ export async function withGuardedAction(
                 || !Number.isInteger(params.x) || !Number.isInteger(params.y)) wrongTarget();
               browserDragData(params.data, origin);
             }
-            if (method === "Input.dispatchMouseEvent" || method === "Input.dispatchTouchEvent" || method === "Input.dispatchDragEvent") {
+            // Once the first press is admitted, the rest of this double-click
+            // stays at that point. Document, frame and grant checks still apply.
+            if (repeatedPoint && method === "Input.dispatchMouseEvent") {
+              if (params?.x !== repeatedPoint.x || params.y !== repeatedPoint.y || params.button !== repeatedPoint.button
+                || (params.type !== "mouseReleased" && !(params.type === "mousePressed" && params.clickCount === 2))) wrongTarget();
+            } else if (method === "Input.dispatchMouseEvent" || method === "Input.dispatchTouchEvent" || method === "Input.dispatchDragEvent") {
               if (inputNode === undefined) wrongTarget();
               if (method === "Input.dispatchTouchEvent" && (params?.type === "touchStart" || params?.type === "touchMove")) {
                 const point = (params.touchPoints as { x: number; y: number }[] | undefined)?.[0];
@@ -481,11 +436,19 @@ export async function withGuardedAction(
               }) as { backendNodeId?: number; frameId?: string };
               // Cross-origin or unregistered child frames stay outside expectedFrameId and therefore fail closed.
               if (point.frameId !== expectedFrameId || !point.backendNodeId) wrongTarget();
-              if (doubleClick && method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
-                await assertPlainDoubleClick(read, point.backendNodeId, inputNode, expectedFrameId, frameId, sameOriginFrameIds);
-              } else {
-                const subtree = await read("DOM.describeNode", { backendNodeId: inputNode, depth: -1, pierce: true }) as { node?: DomNode };
-                if (!mainDocumentContainsNode(subtree.node, point.backendNodeId)) wrongTarget();
+              const subtree = await read("DOM.describeNode", { backendNodeId: inputNode, depth: -1, pierce: true }) as { node?: DomNode };
+              if (!mainDocumentContainsNode(subtree.node, point.backendNodeId)) wrongTarget();
+              if (click) {
+                // Classify the actual hit before sending even the initial move.
+                // The first press must still land on that same node.
+                if (params?.type === "mouseMoved") {
+                  await click.classify(point.backendNodeId);
+                  click.hit = point.backendNodeId;
+                } else if (params?.type === "mousePressed" || params?.type === "touchStart") {
+                  if (click.hit !== point.backendNodeId) wrongTarget();
+                  if (click.count === 2) repeatedPoint = { x: position.x, y: position.y, button: params.button };
+                  click = undefined;
+                }
               }
             }
             if (upload) {

@@ -35,7 +35,7 @@ import {
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
-import { SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import { READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
 import {
   BROWSER_ACTION_WORLD,
   clearSomOverlayParameters,
@@ -258,6 +258,7 @@ async function readSelectOptionsForNodes(
   cdp: CdpSession,
   nodes: readonly AXNode[],
   signal: AbortSignal,
+  frameId: string,
 ): Promise<Map<number, { value: string; label: string; disabled: boolean }[]>> {
   const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
   let remaining = 12;
@@ -266,10 +267,10 @@ async function readSelectOptionsForNodes(
     throwIfAborted(signal);
     const selectId = node.backendDOMNodeId;
     try {
-      const options = await readNativeOptions(cdp, selectId, signal);
+      const { options } = await readNativeOptions(cdp, selectId, signal, frameId);
       nativeSelectOptions.set(selectId, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
     } catch (err) {
-      if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select"].includes(err.code)) throw err;
+      if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select", "wrong-input-target"].includes(err.code)) throw err;
     }
     if (--remaining === 0) break;
   }
@@ -343,7 +344,7 @@ export async function snapshot(
       nodes = axOutcome ?? [];
     }
   }
-  const nativeSelectOptions = await readSelectOptionsForNodes(target.cdp, nodes, target.signal);
+  const nativeSelectOptions = await readSelectOptionsForNodes(target.cdp, nodes, target.signal, frames.frame.id);
   const sameOriginFrames: SameOriginFrameSnapshot[] = [];
   // A single budget covers the top document and all children. Never start a
   // fresh full-tree request once an earlier frame exhausted that budget.
@@ -358,7 +359,7 @@ export async function snapshot(
     try {
       const frameNodes = await collect(frameId);
       if (!await current() || !frameNodes.some(entry => !entry.ignored)) continue;
-      const frameSelectOptions = await readSelectOptionsForNodes(target.cdp, frameNodes, target.signal);
+      const frameSelectOptions = await readSelectOptionsForNodes(target.cdp, frameNodes, target.signal, frameId);
       if (!await current()) continue;
       sameOriginFrames.push({ frameId, loaderId, url, nodes: frameNodes, nativeSelectOptions: frameSelectOptions });
     } catch (err) {
@@ -1118,8 +1119,7 @@ async function desktopMouseClick(
   const clickCount = options.clickCount ?? 1;
   const finish = target.finishWithInput;
   const { id, frameId, initialNodes } = activation;
-  if (clickCount === 2) target.requirePlainDoubleClick();
-  else await classifyClick(target, id, frameId, x, y, initialNodes);
+  target.guardClick(clickCount, hit => classifyClick(target, hit, frameId, x, y, hit === id ? initialNodes : undefined));
   if (button === "left" && clickCount === 1) {
     return pressAt(target, x, y, finish, options.modifiers);
   }
@@ -1176,7 +1176,7 @@ async function pressAt(
 }
 
 async function attributesOf(cdp: CdpSession, backendNodeId: number): Promise<Record<string, string>> {
-  const result = await cdp.send("DOM.describeNode", { backendNodeId }) as { node?: SelectNode };
+  const result = await cdp.send("DOM.describeNode", { backendNodeId }) as { node?: ActivationDomNode };
   if (!result.node) throw new BrowserActionError("stale-ref", "the field is no longer available; take a new snapshot");
   return nodeAttributes(result.node);
 }
@@ -1643,102 +1643,41 @@ export async function scroll(target: ActionTarget, ref: string, direction: "up" 
   });
 }
 
-interface SelectNode {
-  backendNodeId?: number;
-  nodeName?: string;
-  nodeValue?: string;
-  attributes?: string[];
-  childNodeCount?: number;
-  children?: SelectNode[];
-}
-
-const MAX_SELECT_OPTIONS = 200;
-const MAX_SELECT_NODES = MAX_SELECT_OPTIONS * 4;
+type NativeOption = { value: string; label: string; disabled: boolean };
 
 function selectTooLarge(): never {
   throw new BrowserActionError("ambiguous-select", "the native select options are empty, ambiguous or exceed the limit");
 }
 
-async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal: AbortSignal) {
-  // Avoid expanding a large select to its text descendants. A normal native
-  // select needs at most select -> optgroup -> option -> text.
-  const describeSelect = async (depth: number) => {
-    const { node } = await cdp.send("DOM.describeNode", { backendNodeId, depth }) as { node?: SelectNode };
+async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal: AbortSignal, frameId: string) {
+  throwIfAborted(signal);
+  const executionContextId = await resolveActionContextId(cdp, frameId);
+  const resolved = await cdp.send("DOM.resolveNode", { backendNodeId, executionContextId }) as { object?: { objectId?: string } };
+  const objectId = resolved.object?.objectId;
+  if (!objectId) throw new BrowserActionError("wrong-input-target", "the native select is no longer in the approved frame");
+  try {
     throwIfAborted(signal);
-    if (!node || node.nodeName !== "SELECT" || "multiple" in nodeAttributes(node) || "disabled" in nodeAttributes(node)) {
-      throw new BrowserActionError("not-native-select", "only an enabled native single select is supported");
-    }
-    return node;
-  };
-  // Count each level before requesting the next. Depth two exposes the text
-  // of direct options and the child counts of grouped options, not their text.
-  const preflight = (select: SelectNode, expandedGroups: boolean): boolean => {
-    const count = (entry: SelectNode): number => {
-      const size = entry.childNodeCount ?? entry.children?.length;
-      if (size === undefined || !Number.isSafeInteger(size) || size < 0 || size < (entry.children?.length ?? 0)) selectTooLarge();
-      return size;
+    const result = await cdp.send("Runtime.callFunctionOn", { objectId,
+      functionDeclaration: READ_NATIVE_OPTIONS, arguments: [], returnByValue: true }) as {
+      result?: { value?: { options?: NativeOption[]; selected?: number } | string }; exceptionDetails?: unknown;
     };
-    let nodes = count(select);
-    if (nodes > MAX_SELECT_NODES || nodes !== (select.children?.length ?? 0)) selectTooLarge();
-    let options = 0;
-    let grouped = false;
-    const countOption = (child: SelectNode) => {
-      if (child.nodeName !== "OPTION" || ++options > MAX_SELECT_OPTIONS) selectTooLarge();
-      nodes += count(child);
-      if (nodes > MAX_SELECT_NODES) selectTooLarge();
-    };
-    for (const child of select.children ?? []) {
-      if (child.nodeName === "OPTION") {
-        countOption(child);
-        if (expandedGroups && child.children?.some(part => part.nodeName !== "#text")) selectTooLarge();
-      } else if (child.nodeName === "OPTGROUP") {
-        grouped = true;
-        const size = count(child);
-        nodes += size;
-        if (nodes > MAX_SELECT_NODES || options + size > MAX_SELECT_OPTIONS) selectTooLarge();
-        if (expandedGroups) {
-          if (size !== (child.children?.length ?? 0)) selectTooLarge();
-          for (const option of child.children ?? []) countOption(option);
-        } else options += size;
-      } else if ((child.childNodeCount ?? 0) !== 0 || child.children?.length) selectTooLarge();
-    }
-    return grouped;
-  };
-  preflight(await describeSelect(1), false);
-  const counted = await describeSelect(2);
-  const node = preflight(counted, true) ? await describeSelect(3) : counted;
-  const options: { id: number; value: string; label: string; disabled: boolean }[] = [];
-  let remainingNodes = MAX_SELECT_NODES;
-  let remainingChars = SNAPSHOT_MAX_CHARS;
-  const consume = (text: string) => {
-    remainingChars -= text.length;
-    if (remainingChars < 0) selectTooLarge();
-    return text;
-  };
-  const visit = (entry: SelectNode, disabled: boolean, depth: number): void => {
-    if (--remainingNodes < 0 || depth > 3 || (entry.attributes?.length ?? 0) > 256) selectTooLarge();
-    if (entry.nodeName === "OPTION" && options.length >= MAX_SELECT_OPTIONS) selectTooLarge();
-    if ((entry.childNodeCount ?? 0) > (entry.children?.length ?? 0)) selectTooLarge();
-    const attributes = nodeAttributes(entry);
-    disabled ||= "disabled" in attributes;
-    if (entry.nodeName === "OPTION") {
-      if (!entry.backendNodeId) throw new BrowserActionError("bad-select", "the select has an unreadable option");
-      let text = "";
-      for (const part of entry.children ?? []) {
-        if (--remainingNodes < 0 || part.nodeName !== "#text") selectTooLarge();
-        text += consume(part.nodeValue ?? "");
-      }
-      const label = collapse(attributes.label === undefined ? text : consume(attributes.label));
-      const value = attributes.value === undefined ? collapse(text) : consume(attributes.value);
-      options.push({ id: entry.backendNodeId, value, label, disabled });
-    } else {
-      for (const child of entry.children ?? []) visit(child, disabled, depth + 1);
-    }
-  };
-  for (const child of node.children ?? []) visit(child, false, 1);
-  if (!options.length || new Set(options.map(option => option.value)).size !== options.length
-    || new Set(options.map(option => option.label)).size !== options.length) selectTooLarge();
-  return options;
+    throwIfAborted(signal);
+    const data = result.result?.value;
+    if (data === "wrong-input-target") throw new BrowserActionError(data, "the native select is outside the current document");
+    if (data === "not-native-select") throw new BrowserActionError(data, "only an enabled native single select is supported");
+    if (result.exceptionDetails || !data || typeof data === "string" || !Array.isArray(data.options)
+      || !data.options.length || data.options.length > 200 || !Number.isInteger(data.selected)) selectTooLarge();
+    let remaining = SNAPSHOT_MAX_CHARS;
+    const options = data.options.map(option => {
+      if (typeof option?.value !== "string" || typeof option.label !== "string" || typeof option.disabled !== "boolean") selectTooLarge();
+      remaining -= option.value.length + option.label.length;
+      if (remaining < 0) selectTooLarge();
+      return { value: option.value, label: option.label, disabled: option.disabled };
+    });
+    return { options, selected: data.selected };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
 }
 
 // Select the exact native option without borrowing the window's keyboard focus.
@@ -1746,18 +1685,17 @@ export async function select(target: ActionTarget, ref: string, value: string, r
   return withGuardedAction(target, async (target) => {
     const id = await resolveRef(target, ref, refs);
     const targetFrameId = refs.get(ref)?.frameId;
-    target.expectNode(id, targetFrameId);
-    const readOptions = () => readNativeOptions(target.cdp, id, target.signal);
-    const options = await readOptions();
-    const enabled = options.filter((option) => !option.disabled);
-    const index = enabled.findIndex((option) => option.value === value);
-    if (index < 0) throw new BrowserActionError("bad-select", "the requested enabled option is not present");
-    const desired = enabled[index]!;
+    target.expectNode(id, targetFrameId, "native-select");
+    const frameId = targetFrameId ?? target.initialFrameId;
+    const readOptions = () => readNativeOptions(target.cdp, id, target.signal, frameId);
+    const { options } = await readOptions();
+    const index = options.findIndex(option => !option.disabled && option.value === value);
+    const desired = options[index];
+    if (!desired) throw new BrowserActionError("bad-select", "the requested enabled option is not present");
     await centerOf(target.cdp, id, targetFrameId ?? target.initialFrameId);
     await target.injectInput(async () => {
-      const frameId = targetFrameId ?? target.initialFrameId ?? (await frameTree(target.cdp)).frame.id;
-      const context = await target.cdp.send("Page.createIsolatedWorld", { frameId, worldName: BROWSER_ACTION_WORLD }) as { executionContextId: number };
-      const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId: id, executionContextId: context.executionContextId }) as { object: { objectId: string } };
+      const executionContextId = await resolveActionContextId(target.cdp, frameId);
+      const resolved = await target.cdp.send("DOM.resolveNode", { backendNodeId: id, executionContextId }) as { object: { objectId: string } };
       try {
         const result = await target.cdp.send("Runtime.callFunctionOn", { objectId: resolved.object.objectId,
           functionDeclaration: SELECT_NATIVE_OPTION, arguments: [{ value }], returnByValue: true }) as { result?: { value?: unknown }; exceptionDetails?: unknown };
@@ -1766,12 +1704,9 @@ export async function select(target: ActionTarget, ref: string, value: string, r
         await target.cdp.send("Runtime.releaseObject", { objectId: resolved.object.objectId }).catch(() => {});
       }
       const current = await readOptions();
-      if (JSON.stringify(current) !== JSON.stringify(options)) throw new BrowserActionError("select-changed", "the options changed while selecting; take a new snapshot");
-      const partial = await target.cdp.send("Accessibility.getPartialAXTree", { backendNodeId: desired.id, fetchRelatives: false }) as { nodes?: AXNode[] };
-      const option = partial.nodes?.find((node) => node.backendDOMNodeId === desired.id) ?? partial.nodes?.[0];
-      const selected = option?.properties?.some((property) => property.name === "selected" && property.value.value === true);
+      if (JSON.stringify(current.options) !== JSON.stringify(options)) throw new BrowserActionError("select-changed", "the options changed while selecting; take a new snapshot");
       const currentValue = await fieldValue(target.cdp, id);
-      if (!selected || currentValue !== desired.label) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");
+      if (current.selected !== index || currentValue !== desired.label) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");
     });
   });
 }
@@ -1792,7 +1727,7 @@ export async function upload(
       throw new BrowserActionError("wrong-input-target", "file uploads are limited to elements in the main document");
     }
     target.expectNode(id);
-    const described = await target.cdp.send("DOM.describeNode", { backendNodeId: id }) as { node?: SelectNode };
+    const described = await target.cdp.send("DOM.describeNode", { backendNodeId: id }) as { node?: ActivationDomNode };
     const attributes = described.node ? nodeAttributes(described.node) : {};
     if (described.node?.nodeName !== "INPUT" || attributes.type?.toLowerCase() !== "file" || "disabled" in attributes) {
       throw new BrowserActionError("not-file-input", "upload requires an enabled native file input");

@@ -3134,6 +3134,26 @@ describe("browser tools", () => {
     expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
   });
 
+  it("discloses the second press target risk on the click tool and click count in both locales", async () => {
+    const prev = getLocale();
+    try {
+      for (const [locale, warning] of [
+        ["en", "a page that changes between the two presses may receive the second press on a different element"],
+        ["ko", "두 번 누르는 사이에 페이지가 바뀌면 다른 요소가 두 번째 누름을 받을 수 있습니다"],
+      ] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const tools = harness().browserTools;
+        const click = tools.find(tool => tool.name === BROWSER_TOOL.click);
+        expect(click?.description).toContain(warning);
+        expect(JSON.stringify(click?.toJsonSchema())).toContain(warning);
+        expect(JSON.stringify(tools.find(tool => tool.name === BROWSER_TOOL.batch)?.toJsonSchema())).toContain(warning);
+      }
+    } finally {
+      setLocale(prev);
+    }
+  });
+
   it("discloses network, storage and page actions in the browser_eval description", async () => {
     const prev = getLocale();
     try {
