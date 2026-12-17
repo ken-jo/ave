@@ -9,7 +9,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
-import { protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
+import { protectAveHomeFixture, testRunHome } from "../../__tests__/support/ave-home-privacy.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, prepareManagedPythonBootstrap, selectManagedPythonWorker } from "../managed-python-worker.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
@@ -17,12 +17,6 @@ import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { SHELL_FLOOR_INPUT_LIMIT, shellFloorInputExceeded } from "../rules/shell-floor-policy.js";
 import { prepareShellFloorInput } from "../rules/shell-literal-data.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "../rules/shell-prefix-values.js";
-
-function testRunHome(): string {
-  const home = process.env.AVE_TEST_RUN_HOME;
-  if (!home) throw new Error("AVE_TEST_RUN_HOME is not set");
-  return home;
-}
 
 const FORBID_INET = `
 import os

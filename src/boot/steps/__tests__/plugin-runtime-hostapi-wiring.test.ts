@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 
 import { cleanupTmpDir, createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
-import { protectAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
+import { protectAveHomeFixture, testRunHome } from "../../../__tests__/support/ave-home-privacy.js";
 import { directHostApiChannel } from "../../../__tests__/support/host-protocol-wire.js";
 import { HOSTAPI_DISPATCH_TABLE, HostApiDispatcher, createServiceHostApiPaths } from "../../../plugins/isolation/host-api-dispatcher.js";
 import { startPluginChildRuntime } from "../../../plugins/isolation/plugin-child-runtime.js";
@@ -32,12 +32,6 @@ import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { assertManagedPythonBootstrap, prepareManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
 import type { CredentialIssuanceStage } from "../../../main/host-api/resolve-api-key.js";
-
-function testRunHome(): string {
-  const home = process.env.AVE_TEST_RUN_HOME;
-  if (!home) throw new Error("AVE_TEST_RUN_HOME is not set");
-  return home;
-}
 
 const tmpDirs = createTmpDirTracker();
 

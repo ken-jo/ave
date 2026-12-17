@@ -9,7 +9,7 @@ import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixtu
 import { mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
+import { protectAveHomeFixture, testRunHome } from "../../__tests__/support/ave-home-privacy.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
@@ -30,12 +30,6 @@ import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } fro
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker } from "../worker-spawn.js";
 import { WORKER_CONTROL_PROTOCOL, WORKER_CONTROL_VERSION } from "../worker-stdio-control.js";
-
-function testRunHome(): string {
-  const home = process.env.AVE_TEST_RUN_HOME;
-  if (!home) throw new Error("AVE_TEST_RUN_HOME is not set");
-  return home;
-}
 
 vi.mock("../mxc-extension-process.js", { spy: true });
 
