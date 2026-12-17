@@ -46,7 +46,7 @@ export interface IsolatedDomSnapshot {
 
 /**
  * Host-fixed isolated-world DOM snapshot collector.
- * Performs one depth-first DOM pass (piercing open shadow roots and same-origin iframes)
+ * Performs one depth-first DOM pass (including open shadow roots in this document only)
  * with WeakMap style caching and 32-bit style/state bitmasks; never interpolates page data.
  */
 export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
@@ -135,7 +135,6 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
   const nodes = [];
   let nextId = 1;
   let shadowRootsVisited = 0;
-  let sameOriginFramesVisited = 0;
   let truncated = false;
   let remaining = cap * 4;
   const childrenOf = (children, parent, depth, shadow, nesting) => {
@@ -181,16 +180,8 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
       shadowRootsVisited += 1;
       childrenOf(el.shadowRoot.children, nextParent, nextDepth, true, nesting);
     }
-    if (tag === "iframe") {
-      try {
-        const frameDoc = el.contentDocument;
-        if (frameDoc && frameDoc.body) {
-          sameOriginFramesVisited += 1;
-          childrenOf(frameDoc.body.children, nextParent, nextDepth, inShadow, nesting);
-        }
-      } catch {}
-      return;
-    }
+    // Other documents are collected only by the loader-bound AX path.
+    if (tag === "iframe" || tag === "frame") return;
     if (el.children) {
       childrenOf(el.children, nextParent, nextDepth, inShadow, nesting);
     }
@@ -200,7 +191,7 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
     __aveDomSnapshot: true,
     hasFocus: typeof document.hasFocus === "function" ? Boolean(document.hasFocus()) : false,
     shadowRootsVisited,
-    sameOriginFramesVisited,
+    sameOriginFramesVisited: 0,
     truncated,
     nodes,
   };

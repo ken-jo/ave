@@ -216,16 +216,18 @@ export function sameOriginSubframeDocumentContainsNode(node: DomNode | undefined
     sameOriginSubframeDocumentContainsNode(child, id, origin));
 }
 
+export interface GuardedActionTarget extends ActionTarget {
+  readonly initialFrameId: string;
+  readonly initialLoaderId: string;
+  readonly sameOriginFrames: ReadonlyMap<string, string>;
+  expectNode(id: number, frameId?: string): void;
+  finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
+}
+
 // One document lease, invalidated by navigation, checked at every CDP boundary.
 export async function withGuardedAction(
   target: ActionTarget,
-  work: (target: ActionTarget & {
-    readonly initialFrameId: string;
-    readonly initialLoaderId: string;
-    readonly sameOriginFrames: ReadonlyMap<string, string>;
-    expectNode(id: number, frameId?: string): void;
-    finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
-  }) => Promise<void>,
+  work: (target: GuardedActionTarget) => Promise<void>,
 ): Promise<void> {
   throwIfAborted(target.signal);
   const origin = browserOrigin(target.url());

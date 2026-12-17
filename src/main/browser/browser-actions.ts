@@ -31,7 +31,7 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import type { BrowserMouseExpectation, TouchDeliveryReport } from "./browser-tab-registry.js";
 import { captureAgentPreview, type AgentPreviewHost } from "./browser-agent-preview.js";
 import {
-  BrowserActionError, collectSameOriginChildFrames, frameDocumentPath, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type CdpSession, type FrameTree,
+  BrowserActionError, collectSameOriginChildFrames, frameDocumentPath, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type GuardedActionTarget, type CdpSession, type FrameTree,
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
@@ -258,19 +258,19 @@ async function readSelectOptionsForNodes(
   nodes: readonly AXNode[],
   signal: AbortSignal,
 ): Promise<Map<number, { value: string; label: string; disabled: boolean }[]>> {
-  const selectNodes = nodes.filter((entry) => entry.role?.value === "combobox" && entry.backendDOMNodeId !== undefined).slice(0, 12);
-  const describedSelects = await Promise.all(
-    selectNodes.map((node) => cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId, depth: -1 }) as Promise<{ node?: SelectNode }>),
-  );
-  throwIfAborted(signal);
   const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
-  for (const [index, node] of selectNodes.entries()) {
-    const described = describedSelects[index];
+  let remaining = 12;
+  for (const node of nodes) {
+    if (node.role?.value !== "combobox" || node.backendDOMNodeId === undefined) continue;
+    throwIfAborted(signal);
     const selectId = node.backendDOMNodeId;
-    if (selectId !== undefined && described?.node?.nodeName === "SELECT") {
-      try { nativeSelectOptions.set(selectId, nativeOptions(described.node).map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled }))); }
-      catch (err) { if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select"].includes(err.code)) throw err; }
+    try {
+      const options = await readNativeOptions(cdp, selectId, signal);
+      nativeSelectOptions.set(selectId, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
+    } catch (err) {
+      if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select"].includes(err.code)) throw err;
     }
+    if (--remaining === 0) break;
   }
   return nativeSelectOptions;
 }
@@ -285,19 +285,28 @@ export async function snapshot(
   let axError: unknown;
   let remaining = SNAPSHOT_MAX_NODES;
   let textBudget = SNAPSHOT_MAX_CHARS * 4;
+  let remainingEdges = SNAPSHOT_MAX_NODES;
   let collectionTruncated = false;
   const collect = async (frameId?: string): Promise<AXNode[]> => {
-    const result = await target.cdp.send("Accessibility.getFullAXTree", { depth: 128, ...(frameId ? { frameId } : {}) }) as { nodes?: AXNode[] };
+    // The protocol accepts depth and frameId only. Bound the first response
+    // by index, including child links, before indexing nodes or rendering refs.
+    const result = await target.cdp.send("Accessibility.getFullAXTree", { depth: Math.min(128, remaining), ...(frameId ? { frameId } : {}) }) as { nodes?: AXNode[] };
     const raw = result.nodes ?? [];
     if (raw.length > remaining) collectionTruncated = true;
     const kept: AXNode[] = [];
-    for (const node of raw) {
-      if (!remaining) break;
-      for (const field of [node.name, node.role, node.value]) {
+    const limit = Math.min(raw.length, remaining);
+    for (let index = 0; index < limit; index++) {
+      const node = raw[index];
+      if (!node) { collectionTruncated = true; break; }
+      for (const field of [node.name, node.role, node.value, node.description]) {
         if (typeof field?.value === "string") textBudget -= field.value.length;
       }
       if (textBudget < 0) { collectionTruncated = true; remaining = 0; break; }
-      kept.push(node);
+      const childCount = node.childIds?.length ?? 0;
+      if (childCount > remainingEdges) collectionTruncated = true;
+      const childIds = node.childIds?.slice(0, remainingEdges);
+      remainingEdges -= childIds?.length ?? 0;
+      kept.push({ ...node, ...(childIds ? { childIds } : {}) });
       remaining--;
     }
     return kept;
@@ -307,20 +316,6 @@ export async function snapshot(
     frameTree(target.cdp),
   ]);
   throwIfAborted(target.signal);
-  if (axOutcome?.some((entry) => !entry.ignored)) {
-    nodes = axOutcome;
-  } else {
-    const fallback = await captureDomSnapshot(target.cdp, frames.frame.id).catch(() => undefined);
-    if (fallback && fallback.nodes.length > 0) {
-      nodes = domSnapshotToAXNodes(fallback, target.title());
-      remaining = SNAPSHOT_MAX_NODES - nodes.length;
-      collectionTruncated ||= fallback.truncated;
-    } else if (axError !== undefined) {
-      throw axError;
-    } else {
-      nodes = axOutcome ?? [];
-    }
-  }
   const url = target.url();
   const mainOrigin = browserOrigin(frames.frame.url) ?? browserOrigin(url);
   const protocolChildOrigins: string[] = [];
@@ -336,6 +331,20 @@ export async function snapshot(
     }
   };
   discover(frames);
+  if (axOutcome?.some((entry) => !entry.ignored)) {
+    nodes = axOutcome;
+  } else {
+    const fallback = await captureDomSnapshot(target.cdp, frames.frame.id).catch(() => undefined);
+    if (fallback && fallback.nodes.length > 0) {
+      nodes = domSnapshotToAXNodes(fallback, target.title());
+      remaining = SNAPSHOT_MAX_NODES - nodes.length;
+      collectionTruncated ||= fallback.truncated;
+    } else if (axError !== undefined) {
+      throw axError;
+    } else {
+      nodes = axOutcome ?? [];
+    }
+  }
   const nativeSelectOptions = await readSelectOptionsForNodes(target.cdp, nodes, target.signal);
   const sameOriginFrames: SameOriginFrameSnapshot[] = [];
   // A single budget covers the top document and all children. Never start a
@@ -789,6 +798,22 @@ function findEnclosingActivationBackendIds(root: ActivationDomNode | undefined, 
   return ids;
 }
 
+async function currentActivationAncestors(
+  target: GuardedActionTarget, id: number, childFrameId: string | undefined, x: number, y: number,
+): Promise<number[]> {
+  const { root } = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root?: ActivationDomNode };
+  const allowed = new Set(target.sameOriginFrames.keys());
+  const present = childFrameId === undefined
+    ? mainDocumentContainsNode(root, id)
+    : sameOriginFrameContainsNode(root, childFrameId, id, allowed);
+  if (!present) {
+    const hitDetail = await describeObscuringHit(target, x, y);
+    throw new BrowserActionError("wrong-input-target",
+      `the target coordinates fall outside the main document${hitDetail ? ` (${hitDetail})` : ""}`);
+  }
+  return findEnclosingActivationBackendIds(root, id, allowed);
+}
+
 async function assertOrdinaryActivation(
   cdp: CdpSession,
   backendNodeId?: number,
@@ -796,6 +821,7 @@ async function assertOrdinaryActivation(
   cachedNodes?: readonly AXNode[],
   frameId?: string,
   extraAncestorBackendIds: readonly number[] = [],
+  submits?: { ids: Set<number>; repeat: boolean },
 ): Promise<number> {
   let nodes = cachedNodes;
   let node: AXNode | undefined;
@@ -824,6 +850,10 @@ async function assertOrdinaryActivation(
     if (checkedBackendIds.has(id)) return;
     checkedBackendIds.add(id);
     const attributes = await attributesOf(cdp, id);
+    if (submits && attributes.type?.trim().toLowerCase() === "submit") {
+      if (submits.repeat && !submits.ids.has(id)) manual = true;
+      submits.ids.add(id);
+    }
     const identity = [axNode?.name?.value, attributes["aria-label"], attributes.title, attributes.value, attributes.name, attributes.id]
       .filter(Boolean)
       .join(" ");
@@ -906,9 +936,10 @@ export async function click(target: ActionTarget, ref: string, refs: BrowserRefT
     const { x, y } = await centerOf(target.cdp, backendNodeId, activeFrameId, true);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
-      await assertOrdinaryActivation(target.cdp, backendNodeId, false, targetFrameId === undefined ? initialNodes : undefined, targetFrameId);
       try {
-        return await desktopMouseClick(target, x, y, clickOptions, target.finishWithInput);
+        return await desktopMouseClick(target, x, y, clickOptions, {
+          id: backendNodeId, frameId: targetFrameId, initialNodes: targetFrameId === undefined ? initialNodes : undefined,
+        });
       } catch (err) {
         if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
           const hitDetail = await describeObscuringHit(target, x, y);
@@ -969,29 +1000,16 @@ export async function clickAt(
         `the target coordinates fall in another frame or have no element; take a new snapshot${hitDetail ? ` (${hitDetail})` : ""}`,
       );
     }
-    const document = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as {
-      root?: ActivationDomNode;
-    };
-    const sameOriginIds = new Set(target.sameOriginFrames.keys());
-    const inTargetDocument = hitFrameId === target.initialFrameId
-      ? mainDocumentContainsNode(document.root, hit.backendNodeId)
-      : sameOriginFrameContainsNode(document.root, hitFrameId, hit.backendNodeId, sameOriginIds);
-    if (!inTargetDocument) {
-      const hitDetail = await describeObscuringHit(target, vx, vy);
-      throw new BrowserActionError(
-        "wrong-input-target",
-        `the target coordinates fall outside the main document${hitDetail ? ` (${hitDetail})` : ""}`,
-      );
-    }
     const hitBackendNodeId = hit.backendNodeId;
-    const enclosingActivationIds = findEnclosingActivationBackendIds(document.root, hitBackendNodeId, sameOriginIds);
-    target.expectNode(hitBackendNodeId, hitFrameId);
     const childFrameId = hitFrameId === target.initialFrameId ? undefined : hitFrameId;
+    const enclosingActivationIds = await currentActivationAncestors(target, hitBackendNodeId, childFrameId, vx, vy);
+    target.expectNode(hitBackendNodeId, hitFrameId);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async () => {
-      await assertOrdinaryActivation(target.cdp, hitBackendNodeId, false, undefined, childFrameId, enclosingActivationIds);
       try {
-        return await desktopMouseClick(target, vx, vy, clickOptions, target.finishWithInput);
+        return await desktopMouseClick(target, vx, vy, clickOptions, {
+          id: hitBackendNodeId, frameId: childFrameId, ancestors: enclosingActivationIds,
+        });
       } catch (err) {
         if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
           const hitDetail = await describeObscuringHit(target, vx, vy);
@@ -1082,14 +1100,19 @@ function cdpModifiersToNativeMask(cdpMask: number): number {
 }
 
 async function desktopMouseClick(
-  target: ActionTarget,
+  target: GuardedActionTarget,
   x: number,
   y: number,
   options: BrowserClickOptions,
-  finish = (dispatch: () => Promise<unknown>) => dispatch(),
+  activation: { id: number; frameId: string | undefined; initialNodes?: readonly AXNode[] | undefined; ancestors?: number[] },
 ): Promise<void> {
   const button = options.button ?? "left";
   const clickCount = options.clickCount ?? 1;
+  const finish = target.finishWithInput;
+  const { id, frameId, initialNodes } = activation;
+  const submits = clickCount > 1 ? { ids: new Set<number>(), repeat: false } : undefined;
+  const ancestors = activation.ancestors ?? (submits ? await currentActivationAncestors(target, id, frameId, x, y) : []);
+  await assertOrdinaryActivation(target.cdp, id, false, initialNodes, frameId, ancestors, submits);
   if (button === "left" && clickCount === 1) {
     return pressAt(target, x, y, finish, options.modifiers);
   }
@@ -1099,6 +1122,12 @@ async function desktopMouseClick(
   const runClick = target.mouseClick ?? target.pointerInput;
   for (let count = 1; count <= clickCount; count++) {
     await runClick.call(target, async () => {
+      // The first release can change the same node or move it into a new control.
+      if (count > 1 && submits) {
+        submits.repeat = true;
+        const live = await currentActivationAncestors(target, id, frameId, x, y);
+        await assertOrdinaryActivation(target.cdp, id, false, undefined, frameId, live, submits);
+      }
       if (count === 1) {
         await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, ...modifierParam });
       }
@@ -1618,29 +1647,68 @@ interface SelectNode {
   nodeName?: string;
   nodeValue?: string;
   attributes?: string[];
+  childNodeCount?: number;
   children?: SelectNode[];
 }
 
-function nativeOptions(node: SelectNode | undefined): { id: number; value: string; label: string; disabled: boolean }[] {
-  if (!node || node.nodeName !== "SELECT" || "multiple" in nodeAttributes(node) || "disabled" in nodeAttributes(node)) {
-    throw new BrowserActionError("not-native-select", "only an enabled native single select is supported");
+const MAX_SELECT_OPTIONS = 200;
+const MAX_SELECT_NODES = MAX_SELECT_OPTIONS * 4;
+
+function selectTooLarge(): never {
+  throw new BrowserActionError("ambiguous-select", "the native select options are empty, ambiguous or exceed the limit");
+}
+
+async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal: AbortSignal) {
+  // Avoid expanding a large select to its text descendants. A normal native
+  // select needs at most select -> optgroup -> option -> text.
+  const describeSelect = async (depth: number) => {
+    const { node } = await cdp.send("DOM.describeNode", { backendNodeId, depth }) as { node?: SelectNode };
+    throwIfAborted(signal);
+    if (!node || node.nodeName !== "SELECT" || "multiple" in nodeAttributes(node) || "disabled" in nodeAttributes(node)) {
+      throw new BrowserActionError("not-native-select", "only an enabled native single select is supported");
+    }
+    return node;
+  };
+  const shallow = await describeSelect(1);
+  if ((shallow.childNodeCount ?? 0) > MAX_SELECT_NODES || (shallow.children?.length ?? 0) > MAX_SELECT_NODES) selectTooLarge();
+  let optionCount = 0;
+  for (const child of shallow.children ?? []) {
+    if (child.nodeName === "OPTION") optionCount++;
+    if (child.nodeName === "OPTGROUP" && (child.childNodeCount ?? 0) > MAX_SELECT_NODES) selectTooLarge();
+    if (optionCount > MAX_SELECT_OPTIONS) selectTooLarge();
   }
-  const options: ReturnType<typeof nativeOptions> = [];
-  const textOf = (entry: SelectNode): string => entry.nodeName === "#text" ? entry.nodeValue ?? "" : (entry.children ?? []).map(textOf).join("");
-  const visit = (entry: SelectNode, disabled: boolean): void => {
+  const node = await describeSelect(3);
+  const options: { id: number; value: string; label: string; disabled: boolean }[] = [];
+  let remainingNodes = MAX_SELECT_NODES;
+  let remainingChars = SNAPSHOT_MAX_CHARS;
+  const consume = (text: string) => {
+    remainingChars -= text.length;
+    if (remainingChars < 0) selectTooLarge();
+    return text;
+  };
+  const visit = (entry: SelectNode, disabled: boolean, depth: number): void => {
+    if (--remainingNodes < 0 || depth > 3 || (entry.attributes?.length ?? 0) > 256) selectTooLarge();
+    if (entry.nodeName === "OPTION" && options.length >= MAX_SELECT_OPTIONS) selectTooLarge();
+    if ((entry.childNodeCount ?? 0) > (entry.children?.length ?? 0)) selectTooLarge();
     const attributes = nodeAttributes(entry);
     disabled ||= "disabled" in attributes;
     if (entry.nodeName === "OPTION") {
       if (!entry.backendNodeId) throw new BrowserActionError("bad-select", "the select has an unreadable option");
-      const label = collapse(attributes.label ?? textOf(entry));
-      options.push({ id: entry.backendNodeId, value: attributes.value ?? collapse(textOf(entry)), label, disabled });
-    } else for (const child of entry.children ?? []) visit(child, disabled);
+      let text = "";
+      for (const part of entry.children ?? []) {
+        if (--remainingNodes < 0 || part.nodeName !== "#text") selectTooLarge();
+        text += consume(part.nodeValue ?? "");
+      }
+      const label = collapse(attributes.label === undefined ? text : consume(attributes.label));
+      const value = attributes.value === undefined ? collapse(text) : consume(attributes.value);
+      options.push({ id: entry.backendNodeId, value, label, disabled });
+    } else {
+      for (const child of entry.children ?? []) visit(child, disabled, depth + 1);
+    }
   };
-  for (const child of node.children ?? []) visit(child, false);
-  if (options.length === 0 || options.length > 200 || new Set(options.map((option) => option.value)).size !== options.length
-    || new Set(options.map((option) => option.label)).size !== options.length) {
-    throw new BrowserActionError("ambiguous-select", "the native select options are empty, ambiguous or exceed the limit");
-  }
+  for (const child of node.children ?? []) visit(child, false, 1);
+  if (!options.length || new Set(options.map(option => option.value)).size !== options.length
+    || new Set(options.map(option => option.label)).size !== options.length) selectTooLarge();
   return options;
 }
 
@@ -1650,7 +1718,7 @@ export async function select(target: ActionTarget, ref: string, value: string, r
     const id = await resolveRef(target, ref, refs);
     const targetFrameId = refs.get(ref)?.frameId;
     target.expectNode(id, targetFrameId);
-    const readOptions = async () => nativeOptions((await target.cdp.send("DOM.describeNode", { backendNodeId: id, depth: -1 }) as { node?: SelectNode }).node);
+    const readOptions = () => readNativeOptions(target.cdp, id, target.signal);
     const options = await readOptions();
     const enabled = options.filter((option) => !option.disabled);
     const index = enabled.findIndex((option) => option.value === value);

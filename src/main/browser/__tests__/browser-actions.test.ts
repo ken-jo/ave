@@ -39,7 +39,7 @@ import {
 import { dismissedPageDialogs } from "../browser-page-dialogs.js";
 import { ownsPageSession, withGuardedAction } from "../browser-action-guard.js";
 import { startBrowserPreview } from "../../browser-observation-preview.js";
-import { BrowserRefTable, SNAPSHOT_MAX_CHARS, type AXNode } from "../browser-snapshot.js";
+import { BrowserRefTable, SNAPSHOT_MAX_CHARS, SNAPSHOT_MAX_NODES, type AXNode } from "../browser-snapshot.js";
 import { type as typeInto } from "../browser-actions.js";
 import { browserOrigin, createBrowserTools } from "../../../tools/browser-tools.js";
 import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
@@ -4188,6 +4188,72 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(shot.refCount).toBe(0);
   });
 
+  it.each(["https://a.example/embed", "about:blank", "about:srcdoc"])("never reads %s content through the main DOM fallback", async url => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    const child = { id: "child", loaderId: "old", url, securityOrigin: "https://a.example" };
+    cdp.frameTree.childFrames = [{ frame: child }];
+    const childAX = vi.fn();
+    const readChild = vi.fn(() => ({ body: { children: [{ nodeType: 1, tagName: "BUTTON", textContent: "CHILD_SENTINEL" }] } }));
+    const iframe = { nodeType: 1, tagName: "IFRAME", get contentDocument() { return readChild(); } };
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") {
+        if (params?.frameId) childAX();
+        return { nodes: [] };
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === DOM_SNAPSHOT_SCRIPT) {
+        child.loaderId = "new";
+        const document = { body: { nodeType: 1, tagName: "BODY", children: [iframe, { nodeType: 1, tagName: "BUTTON", textContent: "Main action" }] } };
+        return { result: { value: runInNewContext(`(${DOM_SNAPSHOT_SCRIPT})(800)`, { document }) } };
+      }
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).toContain("Main action");
+    expect(shot.text).not.toContain("CHILD_SENTINEL");
+    expect(readChild).not.toHaveBeenCalled();
+    expect(childAX).not.toHaveBeenCalled();
+  });
+
+  it("does not read past the node or link budget of a wide first AX response", async () => {
+    const cdp = new FakeCdp();
+    const tail = vi.fn(() => { throw new Error("Unbudgeted read"); });
+    const children = Array.from({ length: SNAPSHOT_MAX_NODES }, (_, i) => ax(String(i), "StaticText", "x"));
+    const wide = page(children);
+    const ids = wide[0]?.childIds as string[];
+    wide.length = ids.length = 1_000_000;
+    Object.defineProperty(wide, SNAPSHOT_MAX_NODES, { get: tail });
+    Object.defineProperty(ids, SNAPSHOT_MAX_NODES, { get: tail });
+    cdp.nodes = wide;
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.truncated).toBe(true);
+    expect(shot.text).toContain("Fixture");
+    expect(tail).not.toHaveBeenCalled();
+  });
+
+  it("rejects huge select lists before requesting their text descendants", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Choices", { backendDOMNodeId: 33 })]);
+    const send = cdp.send.bind(cdp);
+    const tail = vi.fn(() => { throw new Error("Option overflow"); });
+    const children = new Array(1_000_000);
+    Object.defineProperty(children, 0, { get: tail });
+    const depths: unknown[] = [];
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.describeNode") {
+        depths.push(params?.depth);
+        return { node: { nodeName: "SELECT", backendNodeId: 33, childNodeCount: children.length, children } };
+      }
+      return send(method, params);
+    });
+    const refs = new BrowserRefTable();
+    const shot = await snapshot(target(cdp), {}, refs);
+    expect(shot.text).not.toContain("options=");
+    expect(depths).toEqual([1]);
+    await expect(select(target(cdp), "e1", "value", refs)).rejects.toMatchObject({ code: "ambiguous-select" });
+    expect(tail).not.toHaveBeenCalled();
+  });
+
   it("stops collecting child trees at the shared budget and keeps discarded text out of deltas", async () => {
     const cdp = new FakeCdp();
     const refs = new BrowserRefTable();
@@ -4366,6 +4432,50 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     // Child frame navigation (loaderId mismatch) turns the ref stale cleanly.
     cdp.frameTree.childFrames = [{ frame: { id: "child-same", loaderId: "child-loader-2", url: "https://a.example/embed", securityOrigin: "https://a.example" } }];
     await expect(resolveRef(target(cdp), "f1e2", refs)).rejects.toMatchObject({ code: "stale-ref" });
+  });
+
+  it.each(["ref", "coordinates"] as const)("rechecks a %s double-click after the first release turns the same node into a submit control", async entry => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("item", "button", "Continue", { backendDOMNodeId: 12 })]);
+    cdp.hit = { backendNodeId: 12, frameId: "main" };
+    cdp.attributes.set(12, { type: "button" });
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") cdp.attributes.set(12, { type: "submit" });
+      return result;
+    });
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const action = entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
+      : clickAt(target(cdp), 20, 15, { clickCount: 2 });
+    await expect(action).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.calls.filter(c => c.method === "Input.dispatchMouseEvent").map(c => c.params?.type))
+      .toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+  });
+
+  it.each(["ref", "coordinates"] as const)("checks a newly enclosing payment control on a %s double-click", async entry => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("item", "button", "Continue", { backendDOMNodeId: 12 })]);
+    cdp.hit = { backendNodeId: 12, frameId: "main" };
+    cdp.attributes.set(99, { "aria-label": "Pay now" });
+    const send = cdp.send.bind(cdp);
+    let released = false;
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (released && method === "DOM.getDocument") {
+        return { root: { nodeName: "#document", children: [
+          { nodeName: "BUTTON", backendNodeId: 99, children: [{ nodeName: "SPAN", backendNodeId: 12 }] },
+        ] } };
+      }
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") released = true;
+      return send(method, params);
+    });
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const action = entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
+      : clickAt(target(cdp), 20, 15, { clickCount: 2 });
+    await expect(action).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.calls.filter(c => c.params?.type === "mousePressed")).toHaveLength(1);
   });
 
   it("dispatches desktop mouse button and double-click events while enforcing irreversible-submit guards", async () => {

@@ -19,7 +19,7 @@ describe("isolated DOM snapshot engine", () => {
     expect(style.mock.calls.length).toBeLessThanOrEqual(20);
   });
 
-  it("packs 32-bit style bitmasks in one pass with WeakMap caching, open shadow roots, and same-origin iframes", () => {
+  it("packs 32-bit style bitmasks in one pass with WeakMap caching, open shadow roots, and no frame traversal", () => {
     class FakeEl {
       nodeType = 1;
       children: FakeEl[] = [];
@@ -89,10 +89,10 @@ describe("isolated DOM snapshot engine", () => {
     expect(snapshot.__aveDomSnapshot).toBe(true);
     expect(snapshot.hasFocus).toBe(true);
     expect(snapshot.shadowRootsVisited).toBe(1);
-    expect(snapshot.sameOriginFramesVisited).toBe(1);
+    expect(snapshot.sameOriginFramesVisited).toBe(0);
     expect(snapshot.nodes.some((n) => n.name === "Secret")).toBe(false);
     expect(snapshot.nodes.find((n) => n.name === "Shadow Action")).toMatchObject({ inShadow: true, role: "button" });
-    expect(snapshot.nodes.find((n) => n.name === "Embedded Button")).toBeDefined();
+    expect(snapshot.nodes.find((n) => n.name === "Embedded Button")).toBeUndefined();
     expect(snapshot.nodes.find((n) => n.tag === "select")?.options).toEqual([
       { value: "kr", label: "Korea", disabled: false },
       { value: "us", label: "United States", disabled: true },
@@ -104,7 +104,7 @@ describe("isolated DOM snapshot engine", () => {
     expect((customWidget.bits & DOM_STYLE_BITS.INTERACTIVE) !== 0).toBe(true);
     expect((customWidget.bits & DOM_STYLE_BITS.FOCUSED) !== 0).toBe(true);
     expect((customWidget.bits & DOM_STYLE_BITS.SCROLLABLE) !== 0).toBe(true);
-    expect(getComputedStyle).toHaveBeenCalledTimes(9);
+    expect(getComputedStyle).toHaveBeenCalledTimes(8);
 
     const axNodes = domSnapshotToAXNodes(snapshot, "Isolated Title");
     expect(axNodes[0]).toMatchObject({ nodeId: "dom-root", role: { value: "RootWebArea" }, name: { value: "Isolated Title" } });
