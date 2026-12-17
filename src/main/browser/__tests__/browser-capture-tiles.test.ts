@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { captureBrowserPage, captureBrowserViewport } from "../browser-capture.js";
 import { captureScrollParameters } from "../browser-capture-scroll.js";
 import type { CdpSession } from "../browser-action-guard.js";
@@ -362,5 +363,56 @@ describe("browser capture tiles", () => {
     await expect(captureBrowserPage(cdp, new AbortController().signal, { fullPage: true }, 1, 10_000, captureViewport)).rejects.toThrow("Temporary restoration failure");
     await expect(captureBrowserPage(cdp, new AbortController().signal, { fullPage: true }, 1, 10_000, captureViewport)).resolves.toMatchObject({ height: CONTENT_HEIGHT });
     expect(restore).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores sticky elements via document-bound cleanup when tiled capture is cancelled during or after sticky hiding", async () => {
+    // 1. Cancel while hideCaptureStickyElements is still in flight.
+    {
+      const { cdp, send, captureViewport } = tiledSession();
+      const restoreSticky = vi.fn(async () => {});
+      cdp.restoreCaptureSticky = restoreSticky;
+      const abort = new AbortController();
+      const hideEntered = deferred<void>();
+      const hideReply = deferred<unknown>();
+      const original = send.getMockImplementation();
+      if (!original) throw new Error("Tile fixture has no protocol session");
+      send.mockImplementation(async (method, params) => {
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("__aveCaptureHiddenSticky") && !String(params?.functionDeclaration).includes("delete globalThis.__aveCaptureHiddenSticky")) {
+          hideEntered.resolve();
+          return hideReply.promise;
+        }
+        return original(method, params);
+      });
+      const pending = captureBrowserPage(cdp, abort.signal, { fullPage: true }, 1, 10_000, captureViewport);
+      await hideEntered.promise;
+      abort.abort(new Error("cancelled while hiding sticky"));
+      hideReply.resolve({ result: { value: 2 } });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      expect(restoreSticky).toHaveBeenCalledWith(73);
+    }
+
+    // 2. Cancel after hideCaptureStickyElements resolved, during a later tile capture.
+    {
+      const { cdp, send, captureViewport } = tiledSession();
+      const restoreSticky = vi.fn(async () => {});
+      cdp.restoreCaptureSticky = restoreSticky;
+      const abort = new AbortController();
+      let captures = 0;
+      const tileEntered = deferred<void>();
+      const original = send.getMockImplementation();
+      if (!original) throw new Error("Tile fixture has no protocol session");
+      send.mockImplementation(async (method, params) => {
+        if (method === "Page.captureScreenshot" && ++captures === 2) {
+          tileEntered.resolve();
+          return new Promise(() => {});
+        }
+        return original(method, params);
+      });
+      const pending = captureBrowserPage(cdp, abort.signal, { fullPage: true }, 1, 10_000, captureViewport);
+      await tileEntered.promise;
+      abort.abort(new Error("cancelled during second tile"));
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      expect(restoreSticky).toHaveBeenCalledWith(73);
+    }
   });
 });

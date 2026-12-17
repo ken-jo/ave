@@ -4,6 +4,13 @@ export { BROWSER_ACTION_WORLD } from "./browser-select-script.js";
 /** Synchronizes controlled/masked HTML inputs using the host-resolved native value setter in the isolated action world. */
 export const SYNC_CONTROLLED_INPUT_VALUE = `function(expected) {
   if (!(this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) || this.disabled || this.readOnly) return false;
+  const root = typeof this.getRootNode === "function" ? this.getRootNode() : null;
+  const active = root && "activeElement" in root ? root.activeElement : (typeof document === "object" && document ? document.activeElement : null);
+  if (active !== this) return false;
+  if (this instanceof HTMLInputElement && String(this.type || "").trim().toLowerCase() === "password") return false;
+  const autocompleteAttr = typeof this.getAttribute === "function" ? this.getAttribute("autocomplete") : this.autocomplete;
+  const tokens = String(autocompleteAttr || "").toLowerCase().split(/\\s+/).filter(Boolean);
+  if (tokens.some((token) => token.startsWith("cc-") || token === "one-time-code" || token === "current-password" || token === "new-password")) return false;
   const proto = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
   if (!descriptor || typeof descriptor.set !== "function") return false;

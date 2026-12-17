@@ -3,7 +3,7 @@
 import { assertCaptureViewport, captureBrowserPage, captureBrowserViewport, type CaptureViewport } from "./browser-capture.js";
 import { runBrowserCapture, type BrowserCaptureOperation } from "./browser-capture-operation.js";
 import { parseBrowserScreenshotOptions, type BrowserScreenshot, type BrowserScreenshotOptions } from "../../shared/browser-capture.js";
-import { captureContextGone, captureScrollContext, captureScrollParameters, clearCaptureSomOverlay, renderCaptureSomOverlay, type SomBox } from "./browser-capture-scroll.js";
+import { captureContextGone, captureScrollContext, captureScrollParameters, clearCaptureSomOverlay, renderCaptureSomOverlay, restoreCaptureStickyParameters, type SomBox } from "./browser-capture-scroll.js";
 import { detectBrowserChallenge } from "./browser-challenge.js";
 import type { BrowserChallenge } from "../../shared/browser-challenge.js";
 import { browserControlLifecycle } from "./browser-control-lifecycle.js";
@@ -23,13 +23,13 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import type { TouchDeliveryReport } from "./browser-tab-registry.js";
 import { captureAgentPreview, type AgentPreviewHost } from "./browser-agent-preview.js";
 import {
-  BrowserActionError, frameTree, mainDocumentContainsNode, ownPageSession, releasePageSession, throwIfAborted, withGuardedAction, type ActionTarget, type CdpSession,
+  BrowserActionError, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type CdpSession,
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
 import { SELECT_NATIVE_OPTION } from "./browser-select-script.js";
-import { BROWSER_ACTION_WORLD, syncControlledInputParameters } from "./browser-action-scripts.js";
-export { BrowserActionError, DialogOpenError, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
+import { BROWSER_ACTION_WORLD, clearSomOverlayParameters, SYNC_CONTROLLED_INPUT_VALUE, syncControlledInputParameters } from "./browser-action-scripts.js";
+export { BrowserActionError, DialogOpenError, sensitiveFieldReason, type ActionTarget, type CdpSession } from "./browser-action-guard.js";
 
 const MODIFIER_BITS: Readonly<Record<Exclude<BrowserModifierKey, "Primary">, number>> = {
   Alt: 1,
@@ -320,23 +320,24 @@ async function captureScreenshot(
   }
   let overlayContextId: number | undefined;
   let annotatedRefs: number | undefined;
-  if (parsed.annotate === true) {
-    const viewportMetrics = expectedViewport
-      ? { cssVisualViewport: expectedViewport }
-      : await target.cdp.send("Page.getLayoutMetrics") as { cssVisualViewport?: CaptureViewport };
-    assertCaptureViewport(viewportMetrics.cssVisualViewport, expectedViewport);
-    expectedViewport ??= { ...viewportMetrics.cssVisualViewport };
-    const boxes = await collectSomBoxes(target.cdp, target, expectedViewport, refs);
-    if (boxes.length > 0) {
-      const contextId = await captureScrollContext(target.cdp);
-      const rendered = await renderCaptureSomOverlay(target.cdp, contextId, boxes);
-      overlayContextId = contextId;
-      annotatedRefs = rendered;
-    } else {
-      annotatedRefs = 0;
-    }
-  }
   try {
+    if (parsed.annotate === true) {
+      const viewportMetrics = expectedViewport
+        ? { cssVisualViewport: expectedViewport }
+        : await target.cdp.send("Page.getLayoutMetrics") as { cssVisualViewport?: CaptureViewport };
+      assertCaptureViewport(viewportMetrics.cssVisualViewport, expectedViewport);
+      expectedViewport ??= { ...viewportMetrics.cssVisualViewport };
+      const boxes = await collectSomBoxes(target.cdp, target, expectedViewport, refs);
+      if (boxes.length > 0) {
+        const contextId = await captureScrollContext(target.cdp);
+        overlayContextId = contextId;
+        throwIfAborted(operation.signal);
+        const rendered = await renderCaptureSomOverlay(target.cdp, contextId, boxes);
+        annotatedRefs = rendered;
+      } else {
+        annotatedRefs = 0;
+      }
+    }
     const shot = await captureBrowserPage(
       initialTarget.cdp,
       operation.signal,
@@ -462,7 +463,50 @@ const MANUAL_ACTIVATION = /\b(?:pay(?:\s+now)?|buy\s+now|purchase|place\s+(?:an?
 const MANUAL_FORM = /\b(?:checkout|payment|purchase|money\s+transfer)\b|결제|구매|송금|영구\s*삭제|계정\s*삭제|회원\s*탈퇴/iu;
 const ACTIVATION_ROLES: ReadonlySet<string> = new Set(["button", "link", "menuitem"]);
 
-async function assertOrdinaryActivation(cdp: CdpSession, backendNodeId?: number, submitsForm = false, cachedNodes?: readonly AXNode[]): Promise<void> {
+const DOM_BUTTON_INPUT_TYPES: ReadonlySet<string> = new Set(["submit", "button", "image", "reset"]);
+
+interface ActivationDomNode {
+  backendNodeId?: number;
+  nodeName?: string;
+  attributes?: string[];
+  children?: ActivationDomNode[];
+  shadowRoots?: ActivationDomNode[];
+}
+
+function isDomActivationElement(node: ActivationDomNode): boolean {
+  const tag = node.nodeName?.toUpperCase();
+  const attrs = nodeAttributes(node);
+  if (tag === "BUTTON" || tag === "A") return true;
+  if (tag === "INPUT" && DOM_BUTTON_INPUT_TYPES.has((attrs.type ?? "").trim().toLowerCase())) return true;
+  return ACTIVATION_ROLES.has((attrs.role ?? "").trim().toLowerCase());
+}
+
+function findEnclosingActivationBackendIds(root: ActivationDomNode | undefined, targetBackendNodeId: number): number[] {
+  const ids: number[] = [];
+  const walk = (node: ActivationDomNode | undefined): boolean => {
+    if (!node?.nodeName || /^(?:IFRAME|FRAME)$/i.test(node.nodeName)) return false;
+    if (node.backendNodeId === targetBackendNodeId) return true;
+    for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
+      if (walk(child)) {
+        if (node.backendNodeId !== undefined && isDomActivationElement(node)) {
+          ids.push(node.backendNodeId);
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+  walk(root);
+  return ids;
+}
+
+async function assertOrdinaryActivation(
+  cdp: CdpSession,
+  backendNodeId?: number,
+  submitsForm = false,
+  cachedNodes?: readonly AXNode[],
+  extraAncestorBackendIds: readonly number[] = [],
+): Promise<void> {
   const nodes = cachedNodes ?? await fullTree(cdp);
   const node = backendNodeId === undefined
     ? nodes.find((entry) => entry.role?.value !== "RootWebArea" && (entry.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true))
@@ -470,19 +514,50 @@ async function assertOrdinaryActivation(cdp: CdpSession, backendNodeId?: number,
   if (!node || node.backendDOMNodeId === undefined) {
     throw new BrowserActionError("activation-unavailable", "cannot verify the current activation target; select an ordinary control explicitly");
   }
-  const attributes = await attributesOf(cdp, node.backendDOMNodeId);
-  const identity = [node.name?.value, attributes["aria-label"], attributes.title, attributes.value, attributes.name, attributes.id].filter(Boolean).join(" ");
-  let manual = ACTIVATION_ROLES.has(String(node.role?.value)) && MANUAL_ACTIVATION.test(identity);
   const byId = new Map(nodes.map((entry) => [entry.nodeId, entry]));
-  const ancestors = new Set<string>();
-  let ancestor: AXNode | undefined = node;
+  let manual = false;
+  let hasActivationTarget = false;
   let form: AXNode | undefined;
-  while (ancestor && !ancestors.has(ancestor.nodeId)) {
-    ancestors.add(ancestor.nodeId);
-    if (ancestor.role?.value === "form" || ancestor.role?.value === "dialog") { form = ancestor; break; }
-    ancestor = ancestor.parentId === undefined ? undefined : byId.get(ancestor.parentId);
+  const checkedBackendIds = new Set<number>();
+
+  const inspectBackendNode = async (id: number, axNode?: AXNode): Promise<void> => {
+    if (checkedBackendIds.has(id)) return;
+    checkedBackendIds.add(id);
+    const attributes = await attributesOf(cdp, id);
+    const identity = [axNode?.name?.value, attributes["aria-label"], attributes.title, attributes.value, attributes.name, attributes.id]
+      .filter(Boolean)
+      .join(" ");
+    if (MANUAL_ACTIVATION.test(identity)) manual = true;
+  };
+
+  const inspectAxChain = async (start: AXNode): Promise<void> => {
+    const visited = new Set<string>();
+    let current: AXNode | undefined = start;
+    while (current && !visited.has(current.nodeId)) {
+      visited.add(current.nodeId);
+      const role = String(current.role?.value ?? "");
+      if (role === "form" || role === "dialog") form ??= current;
+      if (ACTIVATION_ROLES.has(role)) {
+        hasActivationTarget = true;
+        if (current.backendDOMNodeId !== undefined) {
+          await inspectBackendNode(current.backendDOMNodeId, current);
+        } else if (MANUAL_ACTIVATION.test(String(current.name?.value ?? ""))) {
+          manual = true;
+        }
+      }
+      current = current.parentId === undefined ? undefined : byId.get(current.parentId);
+    }
+  };
+
+  await inspectAxChain(node);
+  for (const extraId of extraAncestorBackendIds) {
+    hasActivationTarget = true;
+    const matched = nodes.find((entry) => entry.backendDOMNodeId === extraId);
+    if (matched) await inspectAxChain(matched);
+    await inspectBackendNode(extraId, matched);
   }
-  if (form && (submitsForm || ACTIVATION_ROLES.has(String(node.role?.value)))) {
+
+  if (form && (submitsForm || hasActivationTarget)) {
     const children = new Map<string, AXNode[]>();
     for (const entry of nodes) {
       if (entry.parentId === undefined) continue;
@@ -571,15 +646,17 @@ export async function clickAt(
       throw new BrowserActionError("wrong-input-target", "the target coordinates fall in another frame or have no element; take a new snapshot");
     }
     const document = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as {
-      root?: Parameters<typeof mainDocumentContainsNode>[0];
+      root?: ActivationDomNode;
     };
     if (!mainDocumentContainsNode(document.root, hit.backendNodeId)) {
       throw new BrowserActionError("wrong-input-target", "the target coordinates fall outside the main document");
     }
-    target.expectNode(hit.backendNodeId);
+    const hitBackendNodeId = hit.backendNodeId;
+    const enclosingActivationIds = findEnclosingActivationBackendIds(document.root, hitBackendNodeId);
+    target.expectNode(hitBackendNodeId);
     throwIfAborted(target.signal);
-    await target.injectInput(() => withPageFocus(target, async (initialNodes) => {
-      await assertOrdinaryActivation(target.cdp, hit.backendNodeId, false, initialNodes);
+    await target.injectInput(() => withPageFocus(target, async () => {
+      await assertOrdinaryActivation(target.cdp, hitBackendNodeId, false, undefined, enclosingActivationIds);
       return pressAt(target, vx, vy, target.finishWithInput, modifiers);
     }));
   });
@@ -648,16 +725,6 @@ async function pressAt(
     await target.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }], ...modifierParam });
     await finish(() => target.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], ...modifierParam }));
   });
-}
-
-// Why a field is refused for agent typing, or null when it is not sensitive.
-export function sensitiveFieldReason(attributes: Readonly<Record<string, string>>): string | null {
-  if ((attributes.type ?? "").trim().toLowerCase() === "password") return "a password field";
-  const tokens = (attributes.autocomplete ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (tokens.some((token) => token.startsWith("cc-"))) return "a payment card field";
-  if (tokens.includes("one-time-code")) return "a one-time code field";
-  if (tokens.includes("current-password") || tokens.includes("new-password")) return "a password field";
-  return null;
 }
 
 async function attributesOf(cdp: CdpSession, backendNodeId: number): Promise<Record<string, string>> {
@@ -734,6 +801,11 @@ export async function type(
         });
         if (landed) break;
         if (lastObserved !== null && lastObserved !== "" && lastObserved !== collapse(value)) {
+          const liveAttributes = await attributesOf(target.cdp, backendNodeId);
+          const liveSensitive = sensitiveFieldReason(liveAttributes);
+          if (liveSensitive) {
+            throw new BrowserActionError("sensitive-field", `refused: ${ref} is ${liveSensitive}; the user types those themselves`);
+          }
           const synced = await syncControlledInput(target, backendNodeId, value);
           if (synced && (await fieldValue(target.cdp, backendNodeId)) === collapse(value)) break;
         }
@@ -861,12 +933,12 @@ export async function pressKey(
       }
       await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", initialTree.nodes);
     }
-    await target.injectInput(() => withPageFocus(target, async (focusNodes) => {
+    await target.injectInput(() => withPageFocus(target, async () => {
       if (point) {
         await pressForFocus(target, point.x, point.y);
         await target.cdp.send("DOM.focus", { backendNodeId: point.backendNodeId });
       }
-      if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter", point ? undefined : focusNodes);
+      if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter");
       await target.finishWithInput(() => dispatchKey(target.cdp, key, modifiers));
     }, initialTree));
   });
@@ -1027,12 +1099,6 @@ interface SelectNode {
   nodeValue?: string;
   attributes?: string[];
   children?: SelectNode[];
-}
-
-function nodeAttributes(node: SelectNode): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (let index = 0; index + 1 < (node.attributes?.length ?? 0); index += 2) values[node.attributes![index]!.toLowerCase()] = node.attributes![index + 1]!;
-  return values;
 }
 
 function nativeOptions(node: SelectNode | undefined): { id: number; value: string; label: string; disabled: boolean }[] {
@@ -1678,10 +1744,20 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
       try { await session.send("Runtime.callFunctionOn", captureScrollParameters(position)); }
       catch (error) { if (!captureContextGone(error)) throw error; }
     },
+    restoreCaptureSticky: async (executionContextId) => {
+      if (guest.isDestroyed() || live.tab.guest !== guest || live.tab.documentId !== captureDocumentId || live.tab.controlGeneration !== captureControlGeneration) return;
+      try { await session.send("Runtime.callFunctionOn", restoreCaptureStickyParameters(executionContextId)); }
+      catch (error) { if (!captureContextGone(error)) throw error; }
+    },
+    clearCaptureSomOverlay: async (executionContextId) => {
+      if (guest.isDestroyed() || live.tab.guest !== guest || live.tab.documentId !== captureDocumentId || live.tab.controlGeneration !== captureControlGeneration) return;
+      try { await session.send("Runtime.callFunctionOn", clearSomOverlayParameters(executionContextId)); }
+      catch (error) { if (!captureContextGone(error)) throw error; }
+    },
     clearDeviceMetrics: session.clearDeviceMetrics,
     onEvent: (listener) => session.onEvent(listener),
     send: async (method, params) => {
-      assertCurrent(method === "Input.dispatchKeyEvent" || method === "Input.insertText");
+      assertCurrent(method === "Input.dispatchKeyEvent" || method === "Input.insertText" || (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE));
       if (method === "DOM.focus" && emulatedFocus) {
         const document = await session.send("DOM.getDocument", { depth: -1, pierce: true }) as { root?: Parameters<typeof mainDocumentContainsNode>[0] };
         const nodeId = params?.backendNodeId;

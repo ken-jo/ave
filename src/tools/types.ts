@@ -73,6 +73,11 @@ export interface ToolExecutionContext {
     stepInput: Record<string, unknown>,
     signal?: AbortSignal,
   ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
+  /** Host-built single-path invocation runner for a trailing browser_batch returnDelta snapshot. */
+  runBrowserBatchDeltaSnapshot?: (
+    tabId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
    * every native file/shell tool reuses the same extra scope for its internal sandbox check. The full allow-list is `cwd ∪ extraAllowedDirectories`. */

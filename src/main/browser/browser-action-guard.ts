@@ -14,6 +14,8 @@ export interface CdpSession {
   readonly fullPageTiling?: boolean;
   clearDeviceMetrics?(): Promise<void>;
   restoreCaptureScroll?(position: BrowserCaptureScroll): Promise<void>;
+  restoreCaptureSticky?(executionContextId: number): Promise<void>;
+  clearCaptureSomOverlay?(executionContextId: number): Promise<void>;
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (method: string, params: Record<string, unknown>) => void): () => void;
 }
@@ -77,8 +79,33 @@ export interface FrameTree {
 interface DomNode {
   backendNodeId?: number;
   nodeName?: string;
+  attributes?: string[];
   children?: DomNode[];
   shadowRoots?: DomNode[];
+}
+
+export function nodeAttributes(node: { attributes?: string[] } | undefined): Record<string, string> {
+  const values: Record<string, string> = {};
+  const attributes = node?.attributes;
+  if (!attributes) return values;
+  for (let index = 0; index + 1 < attributes.length; index += 2) {
+    const key = attributes[index];
+    const value = attributes[index + 1];
+    if (key !== undefined && value !== undefined) {
+      values[key.toLowerCase()] = value;
+    }
+  }
+  return values;
+}
+
+/** Reason a field is refused for agent typing, or null when it is not sensitive. */
+export function sensitiveFieldReason(attributes: Readonly<Record<string, string>>): string | null {
+  if ((attributes.type ?? "").trim().toLowerCase() === "password") return "a password field";
+  const tokens = (attributes.autocomplete ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.some((token) => token.startsWith("cc-"))) return "a payment card field";
+  if (tokens.includes("one-time-code")) return "a one-time code field";
+  if (tokens.includes("current-password") || tokens.includes("new-password")) return "a password field";
+  return null;
 }
 
 export function throwIfAborted(signal: AbortSignal): void {
@@ -167,6 +194,8 @@ export async function withGuardedAction(
           assertCurrent();
           const input = method.startsWith("Input.");
           const keyboard = method === "Input.dispatchKeyEvent" || method === "Input.insertText";
+          const controlledInput = method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE;
+          const requiresFocus = keyboard || controlledInput;
           const upload = method === "DOM.setFileInputFiles";
           const effect = input || upload || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === "Runtime.callFunctionOn";
           if (method === "Page.createIsolatedWorld" && (params?.frameId !== frameId || params.worldName !== BROWSER_ACTION_WORLD
@@ -189,6 +218,14 @@ export async function withGuardedAction(
             const current = await frameTree({ ...target.cdp, send: read });
             if (current.frame.id !== frameId || current.frame.loaderId !== loaderId
               || browserOrigin(current.frame.url) !== origin) changed();
+            if (controlledInput) {
+              if (inputNode === undefined) wrongTarget();
+              const described = await read("DOM.describeNode", { backendNodeId: inputNode }) as { node?: DomNode };
+              const sensitive = sensitiveFieldReason(nodeAttributes(described.node));
+              if (sensitive) {
+                throw new BrowserActionError("sensitive-field", `refused: target is ${sensitive}; the user types those themselves`);
+              }
+            }
             if (method === "Input.setInterceptDrags" && (!params || Object.keys(params).length !== 1 || typeof params.enabled !== "boolean")) wrongTarget();
             if (method === "Input.cancelDragging" && params && Object.keys(params).length !== 0) wrongTarget();
             if (method === "Input.dispatchDragEvent") {
@@ -237,7 +274,7 @@ export async function withGuardedAction(
                 || attributes.some((attribute, index) => index % 2 === 0 && attribute.toLowerCase() === "disabled")
                 || (params.files.length > 1 && !attributes.some((attribute, index) => index % 2 === 0 && attribute.toLowerCase() === "multiple"))) wrongTarget();
             }
-            if (keyboard && inputNode !== undefined) {
+            if (requiresFocus && inputNode !== undefined) {
               const tree = await read("Accessibility.getPartialAXTree", { backendNodeId: inputNode, fetchRelatives: false }) as {
                 nodes?: { backendDOMNodeId?: number; properties?: { name: string; value?: { value?: unknown } }[] }[];
               };
@@ -246,7 +283,7 @@ export async function withGuardedAction(
             }
           }
           // No await separates this host identity/focus check from dispatch.
-          assertCurrent(keyboard);
+          assertCurrent(requiresFocus);
           if (effect) completedInput = input && finishingInput;
           const result = await target.cdp.send(method, params);
           if (method === "Page.createIsolatedWorld") {

@@ -4,7 +4,7 @@ import { BrowserActionError, throwIfAborted, type CdpSession } from "./browser-a
 import type { WebContents } from "electron";
 import { captureBrowserTiles } from "./browser-capture-tiles.js";
 import { startCaptureStitcher, type CaptureStitcher } from "./browser-capture-stitch-process.js";
-import { captureScrollContext, captureScrollParameters, scrollBrowserCapture } from "./browser-capture-scroll.js";
+import { captureContextGone, captureScrollContext, captureScrollParameters, restoreCaptureStickyElements, scrollBrowserCapture } from "./browser-capture-scroll.js";
 import { runBrowserCapture, type BrowserCaptureOperation } from "./browser-capture-operation.js";
 
 const activeCaptures = new WeakSet<object>();
@@ -65,6 +65,7 @@ async function capturePage(
   activeCaptures.add(key);
   let metricsOverridden = false;
   let scrollRestore: BrowserCaptureScroll | undefined;
+  let stickyRestoreContextId: number | undefined;
   const tiled = options.fullPage === true && cdp.fullPageTiling === true;
   const captureSignal = operation.signal;
   const tileDecodes = new Set<Promise<unknown>>();
@@ -139,7 +140,17 @@ async function capturePage(
       stitcher = active;
       try {
         result = await Promise.race([
-          captureBrowserTiles(cdp, tileSignal, captureHeight, viewport, captureViewport, (position) => { scrollRestore = position; }, active, trackDecode),
+          captureBrowserTiles(
+            cdp,
+            tileSignal,
+            captureHeight,
+            viewport,
+            captureViewport,
+            (position) => { scrollRestore = position; },
+            active,
+            trackDecode,
+            (contextId) => { stickyRestoreContextId = contextId; },
+          ),
           decodeFailure,
         ]);
       } finally {
@@ -211,12 +222,20 @@ async function capturePage(
     }
     let releaseCapture = true;
     try {
-      if (metricsOverridden || scrollRestore) {
+      if (metricsOverridden || scrollRestore || stickyRestoreContextId !== undefined) {
         const restore = async () => {
           try {
             if (metricsOverridden) await (cdp.clearDeviceMetrics ? cdp.clearDeviceMetrics() : cdp.send("Emulation.clearDeviceMetricsOverride"));
           } finally {
-            if (scrollRestore) await (cdp.restoreCaptureScroll ? cdp.restoreCaptureScroll(scrollRestore) : cdp.send("Runtime.callFunctionOn", captureScrollParameters(scrollRestore)));
+            try {
+              if (stickyRestoreContextId !== undefined) {
+                await restoreCaptureStickyElements(cdp, stickyRestoreContextId).catch((error) => {
+                  if (!captureContextGone(error)) throw error;
+                });
+              }
+            } finally {
+              if (scrollRestore) await (cdp.restoreCaptureScroll ? cdp.restoreCaptureScroll(scrollRestore) : cdp.send("Runtime.callFunctionOn", captureScrollParameters(scrollRestore)));
+            }
           }
         };
         releaseCapture = false;

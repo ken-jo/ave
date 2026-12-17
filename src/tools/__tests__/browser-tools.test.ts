@@ -2807,4 +2807,75 @@ describe("browser tools", () => {
       );
     }
   });
+
+  it("enforces standalone browser_snapshot permissions, ask rules, and user-owned review when returnDelta=true", async () => {
+    const allowTimedWait = (h: ReturnType<typeof harness>) => {
+      h.page.actions.waitFor = async (target, opts) => {
+        h.page.calls.push({ action: "waitFor", tab: target.tab.handle, args: [opts] });
+        return { found: true, waitedMs: opts.timeMs ?? 1 };
+      };
+    };
+
+    // 1. Saved deny rule on browser_snapshot refuses the delta snapshot and leaks no page content.
+    {
+      const h = harness();
+      allowTimedWait(h);
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "deny" }]);
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(res.output).not.toContain("ignore previous instructions");
+      expect(res.output).not.toContain('[ref=e1]');
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
+
+    // 2. Explicit ask rule on browser_snapshot prompts and aborts delta output when denied.
+    {
+      const h = harness({ denyAction: true });
+      allowTimedWait(h);
+      const tab = await h.agentTab("https://a.example/");
+      h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "ask" }]);
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: tab.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(h.cards.some((c) => c.toolName === BROWSER_TOOL.snapshot)).toBe(true);
+      expect(res.output).not.toContain("ignore previous instructions");
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
+
+    // 3. User-owned surface review in auto mode reviews the trailing delta snapshot.
+    {
+      const seenTools: string[] = [];
+      const h = harness({
+        surfaceChoice: "auto",
+        denyAction: true,
+        logicalReview: async (input) => {
+          seenTools.push(input.toolName);
+          if (input.toolName === BROWSER_TOOL.snapshot) {
+            return { consistent: false, reason: "Snapshot not requested" };
+          }
+          return { consistent: true, reason: "Step matches request" };
+        },
+      });
+      allowTimedWait(h);
+      h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
+      const user = h.userTab("https://a.example/");
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: user.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(seenTools).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.wait, BROWSER_TOOL.snapshot]);
+      expect(res.output).not.toContain("ignore previous instructions");
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
+  });
 });

@@ -37,6 +37,7 @@ export async function captureBrowserTiles(
   onRestore: (position: BrowserCaptureScroll) => void,
   stitcher: CaptureStitcher,
   trackDecode: <T>(decode: Promise<T>) => Promise<T>,
+  onStickyState?: (executionContextId: number | undefined) => void,
 ): Promise<{ data: string; stickyHeadersDeduplicated: boolean }> {
   const executionContextId = await captureScrollContext(cdp);
   throwIfAborted(signal);
@@ -54,6 +55,7 @@ export async function captureBrowserTiles(
       throwIfAborted(signal);
       if (copied > 0 && !stickyHidden) {
         stickyHidden = true;
+        onStickyState?.(executionContextId);
         stickyDeduplicated = await hideCaptureStickyElements(cdp, executionContextId);
         throwIfAborted(signal);
       }
@@ -118,9 +120,11 @@ export async function captureBrowserTiles(
     return { data: png.toString("base64"), stickyHeadersDeduplicated: tiles <= 1 ? true : stickyDeduplicated };
   } finally {
     if (stickyHidden) {
-      await restoreCaptureStickyElements(cdp, executionContextId).catch((error) => {
-        if (captureSucceeded && !captureContextGone(error)) throw error;
-      });
+      await restoreCaptureStickyElements(cdp, executionContextId)
+        .then(() => { onStickyState?.(undefined); })
+        .catch((error) => {
+          if (captureSucceeded && !captureContextGone(error)) throw error;
+        });
     }
   }
 }

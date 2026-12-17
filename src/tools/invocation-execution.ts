@@ -875,61 +875,72 @@ export async function executeAuthorizedToolInvocation(
         siteSignal.throwIfAborted();
         manager.browserSites.allow(sessionId, url, choice);
       },
-      ...(tool.name === BROWSER_TOOL.batch ? {
-        runBrowserBatchStep: (() => {
-          let batchStepIndex = 0;
-          const stepCallbacks = callbacks
-            ? {
-                ...(callbacks.onPermissionReview ? { onPermissionReview: callbacks.onPermissionReview } : {}),
-                ...(callbacks.onToolOutput ? { onToolOutput: callbacks.onToolOutput } : {}),
-              }
-            : undefined;
-          return async (
+      ...(tool.name === BROWSER_TOOL.batch ? (() => {
+        let batchStepIndex = 0;
+        const stepCallbacks = callbacks
+          ? {
+              ...(callbacks.onPermissionReview ? { onPermissionReview: callbacks.onPermissionReview } : {}),
+              ...(callbacks.onToolOutput ? { onToolOutput: callbacks.onToolOutput } : {}),
+            }
+          : undefined;
+        const replaySubInvocation = async (
+          id: string,
+          stepToolName: BrowserToolName,
+          stepInput: Record<string, unknown>,
+          stepLifecycleSignal?: AbortSignal,
+        ): Promise<{ content: string; isError: boolean; hostRefused?: true }> => {
+          const stepSignal = AbortSignal.any([
+            ...(abortSignal ? [abortSignal] : []),
+            ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
+          ]);
+          const stepResult = await services.executeReplay(
+            { id, name: stepToolName, input: stepInput },
+            {
+              ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
+              ...(sessionId === undefined ? {} : { sessionId }),
+              ...(overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin }),
+              ...(spawnDepth === undefined ? {} : { spawnDepth }),
+              ...(stageSubAgents === undefined ? {} : { stageSubAgents }),
+              ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
+              ...(turnMessageId === undefined ? {} : { turnMessageId }),
+              ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
+              ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
+              abortSignal: stepSignal,
+              ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
+              ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
+              ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
+              executionCwd,
+              ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
+            },
+          );
+          return {
+            content: stepResult.content,
+            isError: stepResult.is_error === true,
+            ...(stepResult.hostRefused ? { hostRefused: true as const } : {}),
+          };
+        };
+        return {
+          runBrowserBatchStep: async (
             stepToolName: BrowserToolName,
             stepInput: Record<string, unknown>,
             stepLifecycleSignal?: AbortSignal,
-          ): Promise<{ content: string; isError: boolean; hostRefused?: true }> => {
+          ) => {
             if (!BROWSER_BATCH_STEP_TOOLS.has(stepToolName)) {
               throw new Error(`Tool ${stepToolName} is not allowed inside browser_batch`);
             }
             const stepIndex = batchStepIndex++;
-            const stepSignal = AbortSignal.any([
-              ...(abortSignal ? [abortSignal] : []),
-              ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
-            ]);
-            const stepResult = await services.executeReplay(
-              {
-                id: `${toolUse.id}:step:${stepIndex}`,
-                name: stepToolName,
-                input: stepInput,
-              },
-              {
-                ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
-                ...(sessionId === undefined ? {} : { sessionId }),
-                ...(overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin }),
-                ...(spawnDepth === undefined ? {} : { spawnDepth }),
-                ...(stageSubAgents === undefined ? {} : { stageSubAgents }),
-                ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
-                ...(turnMessageId === undefined ? {} : { turnMessageId }),
-                ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
-                ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
-                ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
-                abortSignal: stepSignal,
-                ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
-                ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
-                ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
-                executionCwd,
-                ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
-              },
-            );
-            return {
-              content: stepResult.content,
-              isError: stepResult.is_error === true,
-              ...(stepResult.hostRefused ? { hostRefused: true as const } : {}),
-            };
-          };
-        })(),
-      } : {}),
+            return replaySubInvocation(`${toolUse.id}:step:${stepIndex}`, stepToolName, stepInput, stepLifecycleSignal);
+          },
+          runBrowserBatchDeltaSnapshot: (tabId: string, stepLifecycleSignal?: AbortSignal) =>
+            replaySubInvocation(
+              `${toolUse.id}:delta`,
+              BROWSER_TOOL.snapshot,
+              { tabId, interactive: false, delta: true },
+              stepLifecycleSignal,
+            ),
+        };
+      })() : {}),
     } : {}),
     ...(isCanonicalWebFetchTool(tool) && services.permissionManager && typeof finalInput.url === "string" ? {
       authorizeNetworkTarget: (() => {

@@ -154,6 +154,23 @@ export function fenceBrowserReadContent(header: Record<string, unknown>, body: s
   return render(low);
 }
 
+function parseFencedBrowserResult(output: string): { header: Record<string, unknown>; body: string } | null {
+  const expectedPrefix = `${BROWSER_CONTENT_FENCE_OPEN}\n${t("be_browserTools.untrusted")}\n`;
+  const expectedSuffix = "\n</browser-content>";
+  if (!output.startsWith(expectedPrefix) || !output.endsWith(expectedSuffix)) return null;
+  const inner = output.slice(expectedPrefix.length, output.length - expectedSuffix.length);
+  const nl = inner.indexOf("\n");
+  const headerJson = nl < 0 ? inner : inner.slice(0, nl);
+  const body = nl < 0 ? "" : inner.slice(nl + 1);
+  try {
+    const parsed = JSON.parse(headerJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return { header: parsed as Record<string, unknown>, body };
+  } catch {
+    return null;
+  }
+}
+
 async function previewOf<G extends BrowserGuest>(actions: BrowserPageActions<G>, target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined> {
   try { return await actions.capturePreview?.(target, png); } catch { return undefined; }
 }
@@ -824,7 +841,6 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return failure("The user changed this page; take a snapshot first. Call browser_snapshot and use its refs.");
       }
       const steps = input.steps as readonly BrowserToolInput[];
-      const sessionId = actor.sessionId;
       const tabHandle = target.resolved.tab.handle;
       const initialGuest = target.resolved.tab.guest;
       const initialDocumentId = target.resolved.tab.documentId;
@@ -927,13 +943,43 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             && finalLive.resolved.tab.controlGeneration === initialControlGeneration
             && finalLive.resolved.origin === initialOrigin
             && unchangedSinceApproval(ctx, finalLive.resolved) === null) {
-            const shot = await actions.snapshot(pageTarget(ctx, finalLive), {
-              interactive: false,
-              delta: true,
-              conversationId: sessionId,
-            });
-            deltaBody = shot.text;
-            deltaMeta = { delta: shot.delta, refs: shot.refCount, ...(shot.truncated ? { truncated: true } : {}) };
+            if (!ctx.runBrowserBatchDeltaSnapshot) {
+              return {
+                output: fenceBrowserContent(withDismissedDialogs(guestId, {
+                  tabId: tabHandle,
+                  done: BROWSER_TOOL.batch,
+                  completedSteps,
+                  error: "Missing browser batch delta snapshot runner",
+                })),
+                isError: true,
+              };
+            }
+            const deltaStep = await ctx.runBrowserBatchDeltaSnapshot(tabHandle, combinedSignal);
+            if (deltaStep.isError) {
+              return {
+                output: fenceBrowserContent(withDismissedDialogs(guestId, {
+                  tabId: tabHandle,
+                  done: BROWSER_TOOL.batch,
+                  completedSteps,
+                  url: outcome.url,
+                  origin: browserOrigin(outcome.url),
+                  title: finalLive.resolved.tab.guest?.getTitle() ?? "",
+                  error: deltaStep.content,
+                })),
+                isError: true,
+                ...(deltaStep.hostRefused ? { hostRefused: true as const } : {}),
+              };
+            }
+            const parsedDelta = parseFencedBrowserResult(deltaStep.content);
+            if (!parsedDelta) {
+              return failure("browser_batch delta snapshot returned an invalid result envelope");
+            }
+            deltaBody = parsedDelta.body;
+            deltaMeta = {
+              ...(typeof parsedDelta.header.delta === "boolean" ? { delta: parsedDelta.header.delta } : {}),
+              ...(typeof parsedDelta.header.refs === "number" ? { refs: parsedDelta.header.refs } : {}),
+              ...(parsedDelta.header.truncated === true ? { truncated: true } : {}),
+            };
           }
           const header = withDismissedDialogs(guestId, {
             tabId: tabHandle,

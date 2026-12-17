@@ -47,6 +47,10 @@ export function captureScrollParameters(position: BrowserCaptureScroll): Record<
     arguments: [{ value: position.x }, { value: position.y }] };
 }
 
+export function restoreCaptureStickyParameters(executionContextId: number): Record<string, unknown> {
+  return { executionContextId, functionDeclaration: CAPTURE_RESTORE_STICKY, returnByValue: true, arguments: [] };
+}
+
 export async function captureScrollContext(cdp: CdpSession): Promise<number> {
   const tree = await cdp.send("Page.getFrameTree") as { frameTree?: { frame?: { id?: string } } };
   if (!tree.frameTree?.frame?.id) throw new BrowserActionError("screenshot-unavailable", "the page has no capture frame");
@@ -73,9 +77,11 @@ export async function hideCaptureStickyElements(cdp: CdpSession, executionContex
 }
 
 export async function restoreCaptureStickyElements(cdp: CdpSession, executionContextId: number): Promise<void> {
-  await cdp.send("Runtime.callFunctionOn", {
-    executionContextId, functionDeclaration: CAPTURE_RESTORE_STICKY, returnByValue: true, arguments: [],
-  });
+  if (cdp.restoreCaptureSticky) {
+    await cdp.restoreCaptureSticky(executionContextId);
+    return;
+  }
+  await cdp.send("Runtime.callFunctionOn", restoreCaptureStickyParameters(executionContextId));
 }
 
 export interface SomBox {
@@ -96,5 +102,9 @@ export async function renderCaptureSomOverlay(cdp: CdpSession, executionContextI
 }
 
 export async function clearCaptureSomOverlay(cdp: CdpSession, executionContextId: number): Promise<void> {
+  if (cdp.clearCaptureSomOverlay) {
+    await cdp.clearCaptureSomOverlay(executionContextId);
+    return;
+  }
   await cdp.send("Runtime.callFunctionOn", clearSomOverlayParameters(executionContextId));
 }
