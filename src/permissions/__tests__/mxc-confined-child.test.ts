@@ -194,7 +194,11 @@ vi.mock("../shell-working-directory-identity.js", async (original) => {
   const actual = await original<typeof import("../shell-working-directory-identity.js")>();
   return { ...actual, pinShellWorkingDirectory: vi.fn(async () => ({ isHeld: () => true, release: async () => {} })) };
 });
-vi.mock("../../main/managed-child-processes.js", () => ({ assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen }));
+vi.mock("../../main/managed-child-processes.js", async original => ({
+  ...await original<typeof import("../../main/managed-child-processes.js")>(),
+  assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen,
+  forceKillManagedChildProcesses: vi.fn(() => 0),
+}));
 vi.mock("../mxc-holder-lifetime.js", async original => {
   const actual = await original<typeof import("../mxc-holder-lifetime.js")>();
   return { ...actual, assertMxcHolderLifetimeAdmissionOpen: (scope?: string) => {
@@ -218,7 +222,7 @@ vi.mock("node:fs", async (original) => {
   };
   const realpathSync = Object.assign(canonical, { native: canonical });
   const lstatSync = (path: string, options?: { throwIfNoEntry?: boolean }) => {
-    if (state.nativeRoot !== undefined && path.startsWith(state.nativeRoot)) return actual.lstatSync(path);
+    if (state.nativeRoot !== undefined && path.startsWith(state.nativeRoot)) return actual.lstatSync(path, options);
     if (options?.throwIfNoEntry === false && path === PREFLIGHT_PROTECTED_NAME && state.missing.has(path)) return undefined;
     canonical(path);
     const directory = !path.endsWith(".exe") && path !== "D:\\work\\entry.js";
@@ -1997,4 +2001,213 @@ describe("co-holder nesting and executable identity", () => {
       .rejects.toThrow(/HOME or temp lies at or inside another live holder's writable root/);
     await parent.release();
   });
+});
+
+it.each([
+  { scenario: "waits for a delegated worker before retiring its plugin generation", quit: false },
+  { scenario: "hands an active Disable retry to the holder drain and Quit backstop", quit: true },
+])("delegated worker retirement ($scenario)", async ({ quit }) => {
+  const { makeTestPluginRuntime, makeTestTreeWritable, writeTestPlugin, writeTestPluginRegistry, untrackTestPluginRuntime } = await import("../../plugins/__tests__/test-helpers.js");
+  const { buildInstallReceipt, writeInstallReceipt } = await import("../../plugins/plugin-install-receipt.js");
+  const { PluginBundleLifecycle } = await import("../../plugins/plugin-bundle-lifecycle.js");
+  const { ScriptHookManager } = await import("../../hooks/script-hook-manager.js");
+  const { SkillStore } = await import("../../main/skill-store.js");
+  const { PersonaPromptStore } = await import("../../main/persona-prompt-store.js");
+  const { PluginLoopbackManager } = await import("../../mcp/plugin-loopback-manager.js");
+  const { consumePluginChildInput } = await import("../../__tests__/support/plugin-child-input.js");
+  const { servePluginChild } = await import("../../plugins/isolation/plugin-child-main.js");
+  const { spawnWorker } = await import("../worker-spawn.js");
+  const root = mkdtempSync(join(tmpdir(), "ave-worker-retirement-"));
+  state.nativeRoot = root;
+  const paths = { rootDir: root, pluginsRoot: join(root, "plugins"), registryPath: join(root, "registry.json") };
+  const pluginId = "worker-retirement";
+  const entry = "entry.mjs";
+  const stopEntered = deferred<void>();
+  const stop = vi.fn(async () => {});
+  const hooks = globalThis as { __workerRetirementStop?: typeof stop };
+  hooks.__workerRetirementStop = stop;
+  const { manifest, manifestPath, pluginDir } = await writeTestPlugin(paths, {
+    id: pluginId, entry,
+    entrySource: `export default async ({ hostApi }) => {
+      await hostApi.spawnWorker({ workerId: "indexer", command: "runtime.exe", control: "output-only-v1" });
+      return { handlers: {}, stop: () => globalThis.__workerRetirementStop() };
+    };`,
+  });
+  await writeTestPluginRegistry(paths, [{ id: pluginId, manifestPath, enabled: true }]);
+  const { receipt } = await buildInstallReceipt(pluginDir, {
+    pluginId, version: manifest.version, installSource: "marketplace", artifactSha256: "a".repeat(64),
+    signerKeyId: "fixture", files: [entry, "plugin.json"],
+  });
+  await writeInstallReceipt(root, receipt);
+  const writerReleased = deferred<void>();
+  const workerDeadline = new MxcProcessCleanupError("Extension supervisor cleanup deadline exceeded");
+  const workerCleanup = vi.fn(() => quit
+    ? new Promise<void>((_, reject) => setTimeout(() => reject(workerDeadline), TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs))
+    : writerReleased.promise);
+  const retryWorkerCleanup = vi.fn(() => writerReleased.promise);
+  const makeNative = (dispose: () => Promise<void>, pluginChild: boolean, retryDisposal = dispose) => {
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      const stdin = new PassThrough(), stdout = new PassThrough();
+      const completion = deferred<{ exitCode: number; timedOut: boolean }>();
+      const service = pluginChild ? servePluginChild(consumePluginChildInput(stdin, stdout), stdout) : undefined;
+      const child = { id: 42, stdin, stdout, stderr: new PassThrough(), completion: completion.promise, startEvidence: started(request),
+        dispose: async () => { service?.hostGone(); await dispose(); completion.resolve({ exitCode: 0, timedOut: false }); },
+        retryDisposal: async () => { await retryDisposal(); completion.resolve({ exitCode: 0, timedOut: false }); } };
+      options.onOwned(child);
+      options.beforeSpawn();
+      return child;
+    });
+  };
+  makeNative(async () => {}, true);
+  makeNative(workerCleanup, false, retryWorkerCleanup);
+  makeNative(async () => {}, true);
+  makeNative(async () => {}, false);
+
+  // Give the real adapters synthetic Windows paths. Native creation and proof use the injected processes above.
+  const nativeAdapter = await vi.importActual<typeof import("../../plugins/isolation/mxc-plugin-child.js")>("../../plugins/isolation/mxc-plugin-child.js");
+  state.spawnPluginChild.mockImplementation((launch, intent, onTerminating, admission) =>
+    nativeAdapter.spawnMxcPluginChild(launch, { ...intent, command: spec().command, cwd: spec().cwd, args: [], baseEnv: spec().baseEnv,
+      envelope: { read: ["D:\\work"], write: ["D:\\work"] } }, onTerminating, admission));
+  state.admit.mockImplementation(request => ({
+    model: mxcPolicyModel({ allowRead: request.allowRead, allowWrite: request.allowWrite, denyRead: [], denyWrite: [], protectedFloor: [] }),
+    assertStillValid: state.validate,
+  }));
+  state.spawnBundledHolder.mockImplementation(async (input: Parameters<typeof spawnMxcBundledHolder>[0]) => {
+    if (!input.parent || !input.workerTransport) throw new Error("Missing worker admission from delegation");
+    const worker = await spawnMxcConfinedChild({
+      ...spec(), cwd: "D:\\worker", home: "D:\\worker\\home", temp: "D:\\worker\\temp",
+      allowWrite: ["D:\\worker"], filesystemOwnership: { readRoots: [], writeRoots: ["D:\\worker"], hostStorageRoots: [] },
+      egressOwner: input.egressOwner, parent: input.parent, workerTransport: input.workerTransport,
+      ...(input.onLifetimeRegistered ? { onLifetimeRegistered: input.onLifetimeRegistered } : {}),
+    });
+    return { ...worker, quarantined: false };
+  });
+  const launchReleased = vi.fn();
+  const factory = createOutOfProcessPluginFactory({
+    manifest, launch: { kind: "entry", entryPath: join(pluginDir, entry) }, prepareMxcChild: async () => {
+      const launch = nativePluginLaunch({ release: launchReleased });
+      return { ...launch, filesystemOwnership: { ...launch.filesystemOwnership, writeRoots: [...launch.filesystemOwnership.writeRoots, "D:\\work"] } };
+    },
+    registerSandboxEnvelope: () => ({ assertCurrent() {}, dispose() {}, quarantine() {}, terminating() {} }),
+  });
+  let delegateFailure: unknown;
+  const delegated = vi.fn((worker: Parameters<NonNullable<ReturnType<typeof createNoopHostApiForTests>["spawnWorker"]>>[0]) =>
+    spawnWorker({ ...worker, pluginId }).catch((error: unknown) => { delegateFailure = error; throw error; }));
+  const runtime = makeTestPluginRuntime(paths, { installReceiptCacheRoot: root });
+  const lifecycle = new PluginBundleLifecycle({
+    pluginRuntime: runtime,
+    receiptCacheRoot: root,
+    skillStore: new SkillStore({ userDir: join(root, "skills") }),
+    personaPromptStore: new PersonaPromptStore({ userDir: join(root, "prompts") }),
+    hookManager: new ScriptHookManager(),
+    loopbackManager: new PluginLoopbackManager(runtime, new ToolRegistry(), vi.fn()),
+    mcpManager: {
+      bundledServerIdsForPlugin: () => [],
+      prepareBundledGeneration: async () => ({ published: false }),
+      publishBundledGeneration: (prepared: { published: boolean }) => { prepared.published = true; },
+      retirePublishedMcpReplacement: async () => {},
+      discardBundledGeneration: async () => {},
+      disconnectBundledGeneration: async () => {},
+    } as never,
+    revokeOperationGeneration: vi.fn(),
+    skillOverlay: { clearPluginGeneration: vi.fn() },
+    onContributionsUpdated: vi.fn(),
+  });
+  runtime.setGenerationAccess(lifecycle);
+  const loader = vi.spyOn(runtime as unknown as {
+    importPluginFactoryForLifecycle(): Promise<{ arm: string; createPlugin: typeof factory }>;
+  }, "importPluginFactoryForLifecycle").mockResolvedValue({
+    arm: "child", createPlugin: context => factory({ ...context, hostApi: { ...context.hostApi, spawnWorker: delegated } }),
+  });
+  let quitting: Promise<unknown> | undefined;
+  try {
+    await runtime.startAll();
+    if (delegateFailure) throw delegateFailure;
+    const incumbent = lifecycle.getActive(pluginId)?.generationId;
+    expect(incumbent).toBeDefined();
+    expect(delegated).toHaveBeenCalledOnce();
+    expect(state.spawn).toHaveBeenCalledTimes(2);
+    stop.mockImplementationOnce(() => {
+      stopEntered.resolve();
+      return new Promise<void>(() => {});
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const disabling = runtime.setPluginEnabled(pluginId, false);
+    void disabling.catch(() => {});
+    await Promise.race([stopEntered.promise, disabling.then(() => { throw new Error("Disable settled before the stop hook"); })]);
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
+    expect(workerCleanup).toHaveBeenCalledOnce();
+    expect(launchReleased).not.toHaveBeenCalled();
+    expect(runtime.listPluginCards().find(card => card.id === pluginId)?.stopping).toBe(true);
+    expect(state.spawn).toHaveBeenCalledTimes(2);
+    if (quit) {
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs + 100);
+      expect(retryWorkerCleanup).toHaveBeenCalledOnce();
+      expect(workerCleanup).toHaveBeenCalledOnce();
+      const { runAppShutdownCleanup } = await import("../../main/app-shutdown.js");
+      const { setServices } = await import("../../main/app-state.js");
+      const { forceKillManagedChildProcesses } = await import("../../main/managed-child-processes.js");
+      const lifetimes = await import("../mxc-holder-lifetime.js");
+      const drain = vi.spyOn(lifetimes, "drainMxcHolderLifetimes");
+      const stopAllStarted = deferred<void>();
+      const stopAll = runtime.stopAll.bind(runtime);
+      const stopRuntime = vi.spyOn(runtime, "stopAll").mockImplementation(options => {
+        stopAllStarted.resolve();
+        return stopAll(options);
+      });
+      setServices({ pluginRuntime: runtime, settingsService: { get: () => undefined } } as never);
+      try {
+        let outcome: unknown;
+        quitting = runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false }).then(result => { outcome = result; });
+        await Promise.race([stopAllStarted.promise, quitting.then(() => { throw new Error("Quit settled before stopping the runtime"); })]);
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+        expect(outcome).toBe("failed");
+        await expect(stopRuntime.mock.results[0]?.value).resolves.toEqual({ unfinished: expect.any(Array) });
+        await expect(drain.mock.results[0]?.value).rejects.toThrow("Container holder cleanup is unverified");
+        expect(forceKillManagedChildProcesses).toHaveBeenCalledWith("before-quit cleanup failed");
+        expect(drain).toHaveBeenCalledBefore(vi.mocked(forceKillManagedChildProcesses));
+        expect(workerCleanup).toHaveBeenCalledOnce();
+        expect(stop).toHaveBeenCalledOnce();
+        expect(launchReleased).not.toHaveBeenCalled();
+        writerReleased.resolve();
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(disabling).rejects.toThrow();
+        expect(launchReleased).toHaveBeenCalledOnce();
+        expect(runtime.listPluginCards().find(card => card.id === pluginId)?.installFailureMessage).toMatch(/cleanup is unconfirmed/);
+        expect(lifecycle.getActive(pluginId)).toBeUndefined();
+        expect(state.spawn).toHaveBeenCalledTimes(2);
+      } finally {
+        setServices(null);
+        stopRuntime.mockRestore();
+        drain.mockRestore();
+      }
+      return;
+    }
+    writerReleased.resolve();
+    await vi.advanceTimersByTimeAsync(300);
+    await expect(disabling).resolves.toBeUndefined();
+    expect(launchReleased).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+    await runtime.setPluginEnabled(pluginId, true);
+    expect(delegated).toHaveBeenCalledTimes(2);
+    expect(state.spawn).toHaveBeenCalledTimes(4);
+    expect(lifecycle.getActive(pluginId)?.generationId).not.toBe(incumbent);
+  } finally {
+    writerReleased.resolve();
+    if (quitting) {
+      await vi.advanceTimersByTimeAsync(300);
+      await quitting;
+    }
+    vi.useRealTimers();
+    await drainMxcHolderLifetimes();
+    await runtime.stopAll();
+    untrackTestPluginRuntime(runtime);
+    loader.mockRestore();
+    state.spawnPluginChild.mockReset();
+    state.spawnBundledHolder.mockReset();
+    delete hooks.__workerRetirementStop;
+    await makeTestTreeWritable(root);
+    await cleanupTmpDir(root);
+  }
 });

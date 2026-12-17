@@ -391,7 +391,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
       process: {
         id: 1, stdin, stdout, stderr, completion, dispose: vi.fn(async () => {}),
         diagnostics: { nodeVersion: process.version, nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "fixture" },
-        startEvidence: undefined, fenceInput: vi.fn(),
+        startEvidence: undefined, fenceInput: vi.fn(), retryDisposal: vi.fn(async () => {}),
       },
       confinement: "windows-mxc", release, quarantined: false,
     });

@@ -17,6 +17,6 @@ export function nativePluginLaunch(overrides: Partial<MxcPluginChildLaunch> = {}
 }
 
 /** What row 2's `spawnMxcConfinedChild` returns for an owned process; `release` is a spy. */
-export function admittedMxcChild(process: OwnedMxcExtensionProcess, release = vi.fn(async () => {})): MxcConfinedChildSpawn {
-  return { process, confinement: "windows-mxc", release };
+export function admittedMxcChild(process: Omit<OwnedMxcExtensionProcess, "retryDisposal">, release = vi.fn(async () => {})): MxcConfinedChildSpawn {
+  return { process: Object.assign(process, { retryDisposal: () => process.dispose() }), confinement: "windows-mxc", release };
 }

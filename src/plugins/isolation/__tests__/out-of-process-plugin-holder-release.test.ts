@@ -84,7 +84,7 @@ const MANIFEST: PluginManifest = {
 };
 
 /** The child end of the protocol: answers `construct` and ignores EOF, so only termination or its own exit ends it. */
-function childPipes(): { hostToChild: PassThrough; childToHost: PassThrough } {
+function childPipes(lifecycleHooks: readonly string[] = []): { hostToChild: PassThrough; childToHost: PassThrough } {
   const hostToChild = new PassThrough();
   const childToHost = new PassThrough();
   const decoder = new StdioFrameDecoder(FRAME_BYTES_MAX);
@@ -94,7 +94,7 @@ function childPipes(): { hostToChild: PassThrough; childToHost: PassThrough } {
       childToHost.write(frameMessage({
         jsonrpc: "2.0",
         id: message.id,
-        result: { implementedToolNames: [], servesUiResources: false, lifecycleHooks: [], pluginProtocol: { requires: [] } },
+        result: { implementedToolNames: [], servesUiResources: false, lifecycleHooks, pluginProtocol: { requires: [] } },
       }));
     }
   });
@@ -276,6 +276,35 @@ it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine 
   expect(holder.dispose).not.toHaveBeenCalled();
   expect(dispatchManaged).toHaveBeenCalledOnce();
   expect(prepareMxcChild).toHaveBeenCalledOnce();
+  expect(spawnNativeChild).not.toHaveBeenCalled();
+});
+
+it("keeps the stop RPC deadline as a failure on the ordinary Windows route", async () => {
+  const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
+  const denied = join(root, "protected");
+  const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
+    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }]);
+  const pipes = childPipes(["stop"]);
+  const exit = deferred<{ kind: "verified"; code: number }>();
+  const stop = vi.fn(() => exit.promise);
+  dispatchManaged.mockResolvedValue({ route: "ordinary-windows", process: {
+    pid: 42, stdin: pipes.hostToChild, stdout: pipes.childToHost, stderr: new PassThrough(), exit: exit.promise, stop,
+  } });
+  const { holder, register } = registration();
+  const factory = createOutOfProcessPluginFactory(spec({
+    prepareMxcChild: async () => { throw limitation; }, registerSandboxEnvelope: register,
+  }));
+  const instance = await factory(runtimeContext({
+    pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+  }));
+  const stopping = track(instance.stop?.());
+  await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(stopping.settled()).toBe(false);
+  exit.resolve({ kind: "verified", code: 0 });
+  expect(await stopping.outcome).toMatchObject({ message: /call .* exceeded \d+ms/ });
+  expect(holder.dispose).toHaveBeenCalledOnce();
+  expect(holder.quarantine).not.toHaveBeenCalled();
   expect(spawnNativeChild).not.toHaveBeenCalled();
 });
 

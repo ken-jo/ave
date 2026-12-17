@@ -811,6 +811,7 @@ export function createOutOfProcessPluginFactory(
         ...(hostApi.spawnWorker && spec.managedPython ? { managedPython: spec.managedPython } : {}),
       });
     // Both launch paths receive the same captured envelope used by the effect boundary.
+    let recoveringStopDeadline = false;
     let child: ConfinedPluginChild | MxcPluginChild | undefined;
     // A native child's `windows-mxc` marker is published only after the handshake and withdrawn when it begins terminating.
     let nativeRevoked = false;
@@ -888,7 +889,9 @@ export function createOutOfProcessPluginFactory(
         // registration learns at once, and an unverified result quarantines it without waiting for onClosed,
         // which a fault-driven termination never reaches.
         native.waitForExit().catch((cleanupError: unknown) => {
-          registration?.quarantine(new PluginChildTerminationUnverifiedError(pluginId, { cause: cleanupError }).message);
+          if (!recoveringStopDeadline) {
+            registration?.quarantine(new PluginChildTerminationUnverifiedError(pluginId, { cause: cleanupError }).message);
+          }
         });
       } else child = await spawnConfinedPluginChild({
         pluginId,
@@ -980,7 +983,7 @@ export function createOutOfProcessPluginFactory(
           } catch (cleanupError) {
             // Unverified termination keeps the registration quarantined with its launch lease.
             const failure = new PluginChildTerminationUnverifiedError(pluginId, { cause: cleanupError });
-            registration?.quarantine(failure.message);
+            if (!recoveringStopDeadline) registration?.quarantine(failure.message);
             throw failure;
           }
           registration?.dispose();
@@ -1009,6 +1012,43 @@ export function createOutOfProcessPluginFactory(
       // The channel and `teardown` stay here: the lifecycle gets the instance, whose `stop` is its one hand on the child's lifetime.
       nativeInstances.add(session.instance);
     }
+    const recovery = "deadlineRecovery" in spawned ? spawned.deadlineRecovery : undefined;
+    if (recovery) {
+      let initialStop: Promise<void> | undefined;
+      let retryRelease = false;
+      let unverified: PluginChildTerminationUnverifiedError | undefined;
+      const verify = async () => {
+        try {
+          await recovery.retryRelease();
+          registration?.dispose();
+        } catch (cause) {
+          throw new PluginChildTerminationUnverifiedError(pluginId, { cause });
+        }
+      };
+      mxcRetirements.set(session.instance, {
+        get recovering() { return recoveringStopDeadline; },
+        stop: () => {
+          if (unverified) return Promise.reject(unverified);
+          if (retryRelease) return verify();
+          if (!initialStop) {
+            initialStop = session.stopForRetirement(() => {
+              recoveringStopDeadline = true;
+              recovery.begin();
+            }).catch((error: unknown) => {
+              retryRelease = recoveringStopDeadline;
+              throw error;
+            });
+          }
+          return initialStop;
+        },
+        quarantine: (cause) => {
+          unverified ??= new PluginChildTerminationUnverifiedError(pluginId, { cause });
+          recovery.quarantine();
+          registration?.quarantine(unverified.message);
+          return unverified;
+        },
+      });
+    }
     return session.instance;
   };
   if (spec.prepareMxcChild || (spec.launch.kind === "entry" && windowsExtensionPlatformCandidate())) nativeFactories.add(factory);
@@ -1017,6 +1057,15 @@ export function createOutOfProcessPluginFactory(
 
 const nativeFactories = new WeakSet<RuntimePluginFactory>();
 const nativeInstances = new WeakSet<RuntimePlugin>();
+const mxcRetirements = new WeakMap<RuntimePlugin, {
+  readonly recovering: boolean;
+  stop(): Promise<void>;
+  quarantine(cause: unknown): PluginChildTerminationUnverifiedError;
+}>();
+
+export function getMxcPluginRetirement(instance: RuntimePlugin) {
+  return mxcRetirements.get(instance);
+}
 
 /** Include the holder setup, construction and disposal budget for native factories. */
 export function pluginFactoryDeadlineMs(factory: RuntimePluginFactory, fallbackMs: number): number {

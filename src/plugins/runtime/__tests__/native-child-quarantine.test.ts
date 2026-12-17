@@ -22,6 +22,7 @@ import { containerHolderStartMs, containerHolderStopMs, nativePluginChildFactory
 import type { PluginRuntime } from "../../runtime.js";
 import * as confinedChild from "../../../permissions/confined-child.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
+import { registerMxcHolderLifetime } from "../../../permissions/mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../../../permissions/mxc-extension-readiness.js";
 import { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } from "../../../__tests__/support/mxc-supervisor.js";
 import { mxcHolderCommand } from "../../../permissions/mxc-holder-command.js";
@@ -70,6 +71,7 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../permissions/confined-child.js")>(),
   spawnMxcConfinedChild: async (spec: unknown) => {
     const result = await spawnNativeChild(spec);
+    if (result.confinement === "windows-mxc") return result;
     return admittedMxcChild(result, result.releaseHolder);
   },
   spawnConfinedChild: () => accountRoute(),
@@ -107,7 +109,7 @@ function ownedChild(disposeAfterMs?: number) {
     return disposal;
   });
   return {
-    owned: { id: 4242, stdin: hostToChild, stdout: childToHost, stderr: new PassThrough(), completion, dispose,
+    owned: { id: 4242, stdin: hostToChild, stdout: childToHost, stderr: new PassThrough(), completion, dispose, retryDisposal: dispose,
       diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" } },
     dispose, disposing: disposing.promise, verifyDisposal: resolveDisposal, failCompletion, finish, eof,
     failCleanup: () => rejectDisposal(new MxcProcessCleanupError("Termination unverified")),
@@ -495,6 +497,134 @@ describe("native plugin child quarantine through the runtime", () => {
       card: () => runtime.listPluginCards().find((card) => card.id === PLUGIN_ID),
     };
   }
+
+  it.each(["verified", "late proof", "unverified"] as const)(
+    "retires a confined generation after a stop deadline with %s",
+    async (verdict) => {
+      const { runtime, lifecycle, stop, card } = await restartFixture();
+      const incumbent = ownedChild();
+      const replacement = ownedChild(0);
+      const enteredStop = deferred<void>();
+      stop.mockImplementationOnce(() => {
+        enteredStop.resolve();
+        return new Promise<never>(() => {});
+      });
+      const workerProof = deferred<void>();
+      const workerCleanup = vi.fn(async () => {
+        if (verdict === "unverified" || (verdict === "late proof" && workerCleanup.mock.calls.length === 1)) {
+          throw new MxcProcessCleanupError("Worker holder exit is unverified");
+        }
+        await workerProof.promise;
+      });
+      const worker = registerMxcHolderLifetime("delegated worker", workerCleanup);
+      let parent!: ReturnType<typeof registerMxcHolderLifetime>;
+      // Row 2 tracks the worker lifetime under its owning generation, even though
+      // its native supervisor and streams are separate from the plugin's.
+      spawnNativeChild.mockReset().mockImplementationOnce(async (spec: MxcConfinedChildSpec) => {
+        const childProof = incumbent.owned.dispose;
+        // The native primitive adopts the same process settlement across calls.
+        let disposal: Promise<void> | undefined;
+        const process = { ...incumbent.owned, dispose: () => disposal ??= childProof() };
+        parent = registerMxcHolderLifetime("plugin child", async () => {
+          const results = await Promise.allSettled([process.dispose(), worker.release()]);
+          for (const result of results) if (result.status === "rejected") throw result.reason;
+        }, spec.deferUnverifiedTermination ? { deferUnverified: spec.deferUnverifiedTermination } : undefined);
+        return { confinement: "windows-mxc", process, release: parent.release, quarantineRelease: parent.quarantine };
+      }).mockResolvedValueOnce(replacement.owned);
+      const release = vi.fn();
+      routeNative(runtime, release);
+      await runtime.startAll();
+      const oldGeneration = lifecycle.getActive(PLUGIN_ID)?.generationId;
+      expect(oldGeneration).toBeDefined();
+      const errors = vi.spyOn(console, "error");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const disabling = runtime.setPluginEnabled(PLUGIN_ID, false);
+      void disabling.catch(() => undefined);
+      try {
+        await enteredStop.promise;
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
+        await incumbent.disposing;
+        incumbent.verifyDisposal();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(release).not.toHaveBeenCalled();
+        expect(lifecycle.getActive(PLUGIN_ID)).toBeUndefined();
+        expect(spawnNativeChild).toHaveBeenCalledOnce();
+
+        if (verdict === "unverified") {
+          await expect(disabling).rejects.toThrow(/retirement failed/);
+          expect(workerCleanup).toHaveBeenCalledTimes(3);
+          await expect(parent.termination).resolves.toBe(false);
+          expect(card()?.lifecycleQuarantined).toEqual({ grantsRetained: true });
+          expect(errors).toHaveBeenCalledWith("[plugin-lifecycle] plugin stop failed", expect.objectContaining({
+            err: expect.objectContaining({ code: "plugin-child-termination-unverified" }),
+          }));
+          await expect(runtime.setPluginEnabled(PLUGIN_ID, true)).rejects.toThrow(/host restart is required/);
+        } else {
+          workerProof.resolve();
+          await vi.advanceTimersByTimeAsync(300);
+          await expect(disabling).resolves.toBeUndefined();
+          expect(workerCleanup).toHaveBeenCalledTimes(verdict === "late proof" ? 2 : 1);
+          await expect(parent.termination).resolves.toBe(true);
+          expect(release).toHaveBeenCalledOnce();
+          vi.useRealTimers();
+          await runtime.setPluginEnabled(PLUGIN_ID, true);
+          await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
+          expect(lifecycle.getActive(PLUGIN_ID)?.generationId).not.toBe(oldGeneration);
+          expect(spawnNativeChild).toHaveBeenCalledTimes(2);
+        }
+        expect(stop).toHaveBeenCalledOnce();
+        expect(incumbent.dispose).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+        workerProof.resolve();
+        incumbent.verifyDisposal();
+        await Promise.allSettled([disabling]);
+        stop.mockImplementation(() => {});
+        await runtime.stopAll();
+      }
+    },
+  );
+
+  it("keeps disable pending until the retried retirement resolves", async () => {
+    const { runtime, lifecycle, card } = await restartFixture();
+    spawnNativeChild.mockReset().mockResolvedValueOnce(ownedChild(0).owned);
+    routeNative(runtime, vi.fn());
+    const retire = runtime.prepareRuntimeRetirement.bind(runtime);
+    const drain = vi.spyOn(runtime, "prepareRuntimeRetirement").mockImplementation((...args) =>
+      retire(...args).filter(step => step.phase !== "runtime.stop").map(step => step.phase === "runtime.drain" ? {
+        ...step, run: async () => { throw new Error("generation drain failed"); },
+      } : step));
+    await runtime.startAll();
+    await expect(runtime.setPluginEnabled(PLUGIN_ID, false)).rejects.toThrow(/retirement failed/);
+    drain.mockRestore();
+    const finished = deferred<void>();
+    const failed = deferred<Error>();
+    const retirement = Promise.race([finished.promise, failed.promise.then(error => { throw error; })]);
+    void retirement.catch(() => undefined);
+    const returned = deferred<void>();
+    vi.spyOn(lifecycle, "deactivateWithCommit").mockImplementationOnce(async (_id, commit) => {
+      await commit();
+      returned.resolve();
+      return { result: undefined as never, retirement, completion: retirement, retirementDeferred: false };
+    });
+    let settled = false;
+    const retry = runtime.setPluginEnabled(PLUGIN_ID, false).finally(() => { settled = true; });
+    void retry.catch(() => undefined);
+    try {
+      await Promise.race([returned.promise, retry.then(() => { throw new Error("Retry settled before retirement was returned"); })]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(card()?.stopping).toBe(true);
+      expect(settled).toBe(false);
+      failed.resolve(new Error("Retirement proof still pending"));
+      await expect(retry).rejects.toThrow("Retirement proof still pending");
+      await expect(runtime.retryStartPlugin(PLUGIN_ID)).rejects.toThrow(/shutdown is unconfirmed/);
+      await expect(runtime.setPluginEnabled(PLUGIN_ID, false)).resolves.toBeUndefined();
+    } finally {
+      finished.resolve();
+      await Promise.allSettled([retry]);
+      await runtime.stopAll();
+    }
+  });
 
   it("drains admitted calls and proves leader, descendant and footprint release before constructing once", async () => {
     const fixture = await restartFixture();

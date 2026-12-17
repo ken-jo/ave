@@ -63,7 +63,7 @@ import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../pe
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
-import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
+import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, readPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
 import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
@@ -2622,14 +2622,27 @@ abstract class PluginRuntimeState {
     instance: RuntimePlugin,
     lifecycleHookScope?: PluginLifecycleHookScope,
     quarantineOnTimeout = true,
+    retirementAttempt?: { readonly finalAttempt: boolean },
   ): Promise<boolean> {
-    if (!instance.stop) return true;
+    const stopInstance = instance.stop;
+    if (!stopInstance) return true;
     // A native child's stop includes its owned process's disposal deadline; a shorter race would
     // quarantine a normal, verified shutdown until host restart.
     const stopBudgetMs = pluginStopBudgetMs(instance, START_FAILURE_STOP_TIMEOUT_MS);
+    const mxcRetirement = retirementAttempt && getMxcPluginRetirement(instance);
+    const retryingMxcStop = mxcRetirement?.recovering === true;
+    if (retryingMxcStop && this.isShuttingDown()) return false;
     let stop = this.pluginStopSettlements.get(instance);
-    if (!stop) {
-      stop = Promise.resolve().then(() => this.runPluginLifecycleHook(lifecycleHookScope, () => instance.stop!()));
+    if (!stop || retryingMxcStop) {
+      const work = Promise.resolve().then(() => {
+        if (retryingMxcStop && this.isShuttingDown()) throw new PluginRuntimeShutdownError(pluginId, "stop retry");
+        return this.runPluginLifecycleHook(lifecycleHookScope,
+          () => mxcRetirement ? mxcRetirement.stop() : stopInstance.call(instance));
+      });
+      // Quit abandons the retry wait. The holder still owns the process and drain sees its cached failure.
+      stop = retryingMxcStop
+        ? this.untilRuntimeShutdown(pluginId, "stop retry", work, this.runtimeShutdownAdmission.signal)
+        : work;
       this.pluginStopSettlements.set(instance, stop);
       if (!quarantineOnTimeout) this.disabledStopSettlements.set(pluginId, stop);
     }
@@ -2644,8 +2657,17 @@ abstract class PluginRuntimeState {
       logPluginLifecycle("debug", { pluginId, phase: PluginPhase.STOP_OK }, "plugin stopped");
       return true;
     } catch (err) {
-      if (settled || quarantineOnTimeout) this.quarantinePluginLifecycle(pluginId, (err as Error).message);
-      logPluginLifecycle("error", { pluginId, phase: PluginPhase.STOP_FAIL, err }, "plugin stop failed");
+      if (err instanceof PluginRuntimeShutdownError) return false;
+      let failure = err;
+      if (mxcRetirement?.recovering) {
+        if (retirementAttempt?.finalAttempt) {
+          failure = mxcRetirement.quarantine(err);
+          this.quarantinePluginLifecycle(pluginId, errorMessage(failure));
+        }
+      } else if (settled || quarantineOnTimeout) {
+        this.quarantinePluginLifecycle(pluginId, (err as Error).message);
+      }
+      logPluginLifecycle("error", { pluginId, phase: PluginPhase.STOP_FAIL, err: failure }, "plugin stop failed");
       return false;
     }
   }
@@ -3156,6 +3178,7 @@ abstract class PluginRuntimeState {
 
   prepareRuntimeRetirement(
     runtime: PluginRuntimeRetirementView,
+    attempt?: { readonly finalAttempt: boolean },
   ): readonly PluginRuntimeRetirementStep[] {
     if (this.committedUnmappedGenerations.get(runtime.manifest.id) === runtime) {
       this.committedUnmappedGenerations.delete(runtime.manifest.id);
@@ -3193,6 +3216,7 @@ abstract class PluginRuntimeState {
           runtime.instance,
           runtime.lifecycleHookScope,
           !this.pendingDisabledRetirements.has(runtime.manifest.id),
+          attempt,
         );
         if (!stopped) {
           throw new Error(
@@ -7867,13 +7891,15 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
             }
             this.stoppingPluginIds.add(canonicalPluginId);
             try {
-              await generationLifecycle.deactivateWithCommit(canonicalPluginId, async () => undefined);
+              const { retirement } = await generationLifecycle.deactivateWithCommit(canonicalPluginId, async () => undefined);
+              await retirement;
             } catch (error) {
               if (enabled) this.assertPluginDisableShutdownConfirmed(canonicalPluginId);
               throw error;
             } finally {
               this.stoppingPluginIds.delete(canonicalPluginId);
             }
+            if (this.isShuttingDown()) throw new PluginRuntimeShutdownError(canonicalPluginId, "disable retirement");
             this.pendingDisabledRetirements.delete(canonicalPluginId);
             this.disabledStopSettlements.delete(canonicalPluginId);
             this.notifyPluginStateChange(canonicalPluginId);
@@ -7996,7 +8022,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               } finally {
                 this.stoppingPluginIds.delete(canonicalPluginId);
               }
-              if (retirementError === undefined) {
+              if (retirementError === undefined && !this.isShuttingDown()) {
                 this.pendingDisabledRetirements.delete(canonicalPluginId);
                 this.disabledStopSettlements.delete(canonicalPluginId);
                 if (retiredForRestart) this.confinedRestartClaims.delete(canonicalPluginId);

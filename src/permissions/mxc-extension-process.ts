@@ -55,6 +55,7 @@ export interface OwnedMxcExtensionProcess {
   /** Binds every later stdin frame to the caller's admission, checked in the step that writes the frame. */
   fenceInput(admit: () => void): void;
   dispose(): Promise<void>;
+  retryDisposal(): Promise<void>;
 }
 
 class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
@@ -80,6 +81,9 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   private stopping = false;
   private stopped = false;
   private cleanup: Promise<void> | undefined;
+  private retry: Promise<void> | undefined;
+  private disposalTimedOut = false;
+  private verification: Promise<void> | undefined;
   private closedAlready = false;
   private admitInput: (() => void) | undefined;
   // Taken before the supervisor starts measuring the backend, so its failure reaches only that evidence.
@@ -258,7 +262,38 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     return this.cleanup;
   }
 
+  retryDisposal(): Promise<void> {
+    if (!this.disposalTimedOut) return this.dispose();
+    this.retry ??= this.stop().finally(() => { this.retry = undefined; });
+    return this.retry;
+  }
+
   private async stop(): Promise<void> {
+    const firstAttempt = this.verification === undefined;
+    this.verification ??= this.beginStop();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.verification,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            if (firstAttempt) {
+              this.disposalTimedOut = true;
+              this.liveness.destroy();
+              this.child.kill();
+            }
+            reject(this.failure instanceof MxcProcessCleanupError || (this.creationStarted && !this.result && !this.stopped && !this.failureReceipt)
+              ? new MxcProcessCleanupError("Extension supervisor cleanup deadline exceeded")
+              : new MxcSupervisorLostError("Extension supervisor shutdown deadline exceeded"));
+          }, TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async beginStop(): Promise<void> {
     this.stopping = true;
     let gateFailure: unknown;
     try { this.release?.revoke(); } catch (error) { gateFailure = error; }
@@ -275,25 +310,12 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         if (!this.liveness.destroyed && !this.liveness.writableEnded) this.liveness.end();
       });
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        this.closed,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            this.liveness.destroy(); this.child.kill();
-            reject(this.failure instanceof MxcProcessCleanupError || (this.creationStarted && !this.result && !this.stopped && !this.failureReceipt)
-              ? new MxcProcessCleanupError("Extension supervisor cleanup deadline exceeded")
-              : new MxcSupervisorLostError("Extension supervisor shutdown deadline exceeded"));
-          }, TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs);
-        }),
-      ]);
-      if (this.failure instanceof MxcProcessCleanupError) throw this.failure;
-      if (this.creationStarted && !this.result && !this.stopped && !this.failureReceipt) {
-        throw new MxcProcessCleanupError("Extension termination is unverified", { cause: this.failure });
-      }
-      if (gateFailure !== undefined) throw gateFailure;
-    } finally { clearTimeout(timer); }
+    await this.closed;
+    if (this.failure instanceof MxcProcessCleanupError) throw this.failure;
+    if (this.creationStarted && !this.result && !this.stopped && !this.failureReceipt) {
+      throw new MxcProcessCleanupError("Extension termination is unverified", { cause: this.failure });
+    }
+    if (gateFailure !== undefined) throw gateFailure;
   }
 }
 

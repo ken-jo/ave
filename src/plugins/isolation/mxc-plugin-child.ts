@@ -50,11 +50,17 @@ export interface MxcPluginChild {
   waitForExit(): Promise<void>;
   /** Told synchronously, once, when termination begins for any reason; replayed to late listeners. */
   onTerminating(handler: () => void): void;
+  readonly deadlineRecovery?: {
+    begin(): void;
+    retryRelease(): Promise<void>;
+    quarantine(): void;
+  };
 }
 
 /** Adapt the owned streams without letting stream payloads or the supervisor PID select the recipient. */
 export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPluginChildLaunch, "signal" | "release">, pluginId: string,
-  confinement: MxcPluginChild["containerConfinement"], sensitiveValues?: readonly string[]): MxcPluginChild {
+  confinement: MxcPluginChild["containerConfinement"], sensitiveValues?: readonly string[],
+  holder?: { isRecovering(): boolean; beginRecovery(): void; retryRelease(): Promise<void>; quarantine(): void }): MxcPluginChild {
   // Always take diagnostics, even when protocol construction has not begun.
   capturePluginStderr(owned.stderr, pluginId, sensitiveValues);
   let cleanup: Promise<void> | undefined;
@@ -62,32 +68,29 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
   const terminatingHandlers = new Set<() => void>();
   let fault: string | undefined;
   let resolveExit!: (reason: string) => void;
-  let rejectExit!: (error: unknown) => void;
-  const exited = new Promise<string>((resolve, reject) => { resolveExit = resolve; rejectExit = reject; });
+  const exited = new Promise<string>((resolve) => { resolveExit = resolve; });
+  let settleFirstRelease!: (result: Promise<void>) => void;
+  const firstRelease = new Promise<void>((resolve) => { settleFirstRelease = resolve; });
   const faults = new Set<(reason: string) => void>();
   const reportFault = (error: unknown): void => {
     if (fault !== undefined) return;
     fault = errorMessage(error);
     for (const handler of faults) handler(fault);
   };
+  const release = (reason: string, retry = false) => Promise.resolve().then(async () => {
+    // After a stop deadline, the parent lifetime starts and verifies both releases.
+    if (!holder?.isRecovering()) await owned.dispose();
+    await (retry && holder ? holder.retryRelease() : launch.release());
+    resolveExit(reason);
+  });
   const stop = (reason: string): Promise<void> => {
-    if (!terminating) {
-      terminating = true;
-      log.debug("terminating native child %s: %s", pluginId, reason);
-      for (const handler of terminatingHandlers) handler();
-    }
-    // Publish cleanup before invoking disposal: a synchronous fault callback
-    // may reenter termination. Disposal, rather than signal delivery, proves death.
-    cleanup ??= Promise.resolve().then(() => owned.dispose()).then(async () => {
-      await launch.release();
-      resolveExit(reason);
-    }, (error: unknown) => {
-      rejectExit(error);
-      throw error;
-    });
-    // Resource release can fail after process death; retain that failure too.
-    void cleanup.catch(rejectExit);
-    void cleanup.catch(reportFault);
+    if (cleanup) return cleanup;
+    terminating = true;
+    log.debug("terminating native child %s: %s", pluginId, reason);
+    // Publish cleanup before a listener can reenter termination.
+    cleanup = release(reason);
+    settleFirstRelease(cleanup);
+    for (const handler of terminatingHandlers) handler();
     return cleanup;
   };
   // A failed completion is a fault, never death evidence. Disposal must still
@@ -96,13 +99,13 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
     (result) => stop(`Plugin child exited code=${result.exitCode} timedOut=${result.timedOut}`),
     (error: unknown) => { reportFault(error); return stop("Plugin child terminated after a stream fault"); },
   ).catch(reportFault);
-  void exited.catch(reportFault);
+  void firstRelease.catch(reportFault);
   const abort = (): void => {
     reportFault(new MxcProcessContractError("Plugin child admission was revoked"));
     void stop("Plugin child admission was revoked");
   };
   launch.signal.addEventListener("abort", abort, { once: true });
-  void exited.finally(() => launch.signal.removeEventListener("abort", abort)).catch(() => {});
+  void firstRelease.finally(() => launch.signal.removeEventListener("abort", abort)).catch(() => {});
   if (launch.signal.aborted) abort();
   // Process-kind programs speak the wire directly over their own standard streams.
   const transport = sensitiveValues === undefined ? pacePluginChildInput(owned.stdout, owned.stdin)
@@ -110,7 +113,12 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
   return {
     pid: owned.id,
     containerConfinement: confinement,
-    waitForExit: async () => { await exited; },
+    waitForExit: () => firstRelease,
+    ...(holder ? { deadlineRecovery: {
+      begin: holder.beginRecovery,
+      retryRelease: () => release("Plugin child retired after its stop deadline", true),
+      quarantine: holder.quarantine,
+    } } : {}),
     onTerminating: (handler) => {
       terminatingHandlers.add(handler);
       if (terminating) handler();
@@ -211,6 +219,7 @@ export async function spawnMxcPluginChild(
 ): Promise<MxcPluginChild> {
   const admitStart = bindAveHomeAuthority();
   let admitted: MxcConfinedChildSpawn;
+  let recoveringDeadline = false;
   try {
     launch.assertCurrent();
     if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
@@ -241,6 +250,7 @@ export async function spawnMxcPluginChild(
       baseEnv: intent.baseEnv,
       ...(intent.processEnv ? { holderEnv: intent.processEnv } : {}),
       signal: launch.signal,
+      deferUnverifiedTermination: () => recoveringDeadline,
       assertStillValid: () => {
         launch.assertCurrent();
         if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
@@ -264,12 +274,20 @@ export async function spawnMxcPluginChild(
   }
   const child = attachMxcPluginChild(admitted.process, {
     signal: launch.signal,
-    // Row 2's release is idempotent and retained on failure; the planner's state goes only after it.
     release: async () => {
       await admitted.release();
       await launch.release();
     },
-  }, intent.pluginId, admitted.confinement, intent.processEnv && Object.values(intent.processEnv));
+  }, intent.pluginId, admitted.confinement, intent.processEnv && Object.values(intent.processEnv),
+  admitted.confinement === "windows-mxc" ? {
+    isRecovering: () => recoveringDeadline,
+    beginRecovery: () => { recoveringDeadline = true; },
+    retryRelease: async () => {
+      await (admitted.retryRelease ?? admitted.release)();
+      await launch.release();
+    },
+    quarantine: () => admitted.quarantineRelease?.(),
+  } : undefined);
   // This plugin's contained workers bind to this incarnation, and to none once its termination begins.
   child.onTerminating(registerMxcPluginChildHolder(intent.pluginId, admitted, () => isMxcConfinedChildLive(admitted)));
   if (onTerminating) child.onTerminating(onTerminating);

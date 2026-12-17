@@ -4,6 +4,7 @@ import { createLogger } from "../../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { RAW_RESULT_META } from "../../mcp/protocol-constants.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { ChildStreamCallTimeoutError } from "./child-stream-multiplex.js";
 import type {
   PluginManifest,
   PluginRuntimeContext,
@@ -62,7 +63,7 @@ export interface PluginProtocolChannel {
   ): Promise<unknown>;
   probe(method: string, params?: Record<string, unknown>): Promise<PluginChildProbeReply>;
   /** Stop invokes the optional hook without closing the channel or terminating. */
-  runStopHook(): Promise<void>;
+  runStopHook(onDeadline?: () => void): Promise<void>;
   /** End only stdin to simulate host loss. */
   closeInput(): void;
   /** Only observed terminal exit settles exited; timeout, fault and close do not. */
@@ -74,6 +75,8 @@ export interface PluginProtocolSession {
   readonly capabilities: readonly string[];
   readonly construction: PluginConstructResult;
   readonly channel: PluginProtocolChannel;
+  /** For an owner that verifies holder release after a stop RPC deadline. */
+  stopForRetirement(onDeadline: () => void): Promise<void>;
   /** Teardown ends calls and watchers and terminates at most once; natural exit requires no signal. */
   teardown(reason: string): Promise<void>;
 }
@@ -387,13 +390,14 @@ export async function openPluginProtocolSession(
     const channel: PluginProtocolChannel = {
       requestMcp: (method, params, timeoutMs) => transport.requestMcp(method, params, timeoutMs),
       probe: (method, params) => transport.probe(method, params),
-      runStopHook: async () => {
+      runStopHook: async (onDeadline) => {
         if (transport.channelClosing || !construction.lifecycleHooks.includes("stop")) return;
         await transport.request(
           PLUGIN_INSTANCE_METHODS.stop,
           {},
           // Bound child shutdown handlers so they cannot hang host shutdown forever.
           TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs,
+          onDeadline,
         );
       },
       closeInput: () => {
@@ -415,22 +419,25 @@ export async function openPluginProtocolSession(
       };
     }
 
+    const stop = async (onDeadline?: () => void): Promise<void> => {
+      try {
+        stopHostWatchers();
+        await channel.runStopHook(onDeadline);
+      } catch (error) {
+        if (!onDeadline || !(error instanceof ChildStreamCallTimeoutError)) throw error;
+      } finally {
+        // EOF gives the child time to release its own resources before signal-based termination.
+        try {
+          await transport.closeInput(stopReason);
+        } finally {
+          await teardown(stopReason);
+        }
+      }
+    };
     const instance: RuntimePlugin = {
       handlers,
       /** Always expose stop as the host lifetime control, even without a plugin stop hook. */
-      stop: async () => {
-        try {
-          stopHostWatchers();
-          await channel.runStopHook();
-        } finally {
-          // EOF gives the child time to release its own resources before signal-based termination.
-          try {
-            await transport.closeInput(stopReason);
-          } finally {
-            await teardown(stopReason);
-          }
-        }
-      },
+      stop: () => stop(),
     };
     if (construction.lifecycleHooks.includes("start")) {
       instance.start = async () => {
@@ -449,7 +456,7 @@ export async function openPluginProtocolSession(
     }
     // Abort racing construction must tear down the result instead of return it.
     if (signal?.aborted) throw signal.reason;
-    return { instance, capabilities, construction, channel, teardown };
+    return { instance, capabilities, construction, channel, teardown, stopForRetirement: stop };
   } catch (error) {
     // Any bring-up failure releases child, transport and watchers without delaying the original refusal.
     teardown(`[out-of-process-plugin] ${pluginId}: startup failed`).catch(reportClosedFailure);

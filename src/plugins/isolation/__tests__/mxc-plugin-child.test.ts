@@ -55,6 +55,7 @@ function fixture() {
     startEvidence: undefined,
     fenceInput: () => {},
     dispose: vi.fn(async () => { resolve({ exitCode: 0, timedOut: false }); }),
+    retryDisposal: async () => owned.dispose(),
   };
   const controller = new AbortController();
   const staging = winPath.join(SYNTHETIC_MXC_STAGING_PARENT, STAGING_ID);

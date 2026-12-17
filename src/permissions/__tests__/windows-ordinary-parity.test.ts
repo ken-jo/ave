@@ -157,6 +157,7 @@ vi.mock("../mxc-extension-process.js", async importActual => {
       completion,
       diagnostics: { nodeVersion: "fixture", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "fixture" },
       fenceInput() {},
+      retryDisposal: async () => {},
       startEvidence: {
         requestDigest: mxcRequestDigest(request),
         evidence: { installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,

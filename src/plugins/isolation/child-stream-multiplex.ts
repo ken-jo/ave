@@ -241,6 +241,12 @@ interface PendingCall<T> {
 }
 
 /** Peer loss must reject every pending call in each direction. */
+export class ChildStreamCallTimeoutError extends Error {
+  constructor(key: string, timeoutMs: number) {
+    super(`[child-stream-multiplex] call '${key}' exceeded ${timeoutMs}ms`);
+  }
+}
+
 export class PendingCallTable<T> {
   private readonly pending = new Map<string, PendingCall<T>>();
   private closedReason: string | undefined;
@@ -270,11 +276,7 @@ export class PendingCallTable<T> {
           : setTimeout(() => {
               this.pending.delete(key);
               onTimeout(key);
-              reject(
-                new Error(
-                  `[child-stream-multiplex] call '${key}' exceeded ${timeoutMs}ms`,
-                ),
-              );
+              reject(new ChildStreamCallTimeoutError(key, timeoutMs));
             }, timeoutMs);
       timer?.unref?.();
       this.pending.set(key, { resolve, reject, timer });

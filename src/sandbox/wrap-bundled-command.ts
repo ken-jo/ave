@@ -669,6 +669,7 @@ export interface MxcBundledHolderInput {
   readonly workerTransport?: MxcConfinedChildSpec["workerTransport"];
   /** The live holder this one descends from: row 2 refuses the start once it is gone and ends this holder with it. */
   readonly parent?: MxcConfinedChildSpawn;
+  readonly onLifetimeRegistered?: MxcConfinedChildSpec["onLifetimeRegistered"];
   readonly signal?: AbortSignal;
 }
 
@@ -729,6 +730,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
   const cwd = input.cwd ?? staging.home;
+  const scoped = input.replacementScope !== undefined;
+  // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
+  const lifetimeOwnsStaging = scoped || input.parent?.confinement === "windows-mxc";
   let spawned: Awaited<ReturnType<typeof spawnMxcConfinedChild>>;
   try {
     if (![...allowRead, ...allowWrite].some((root) => atOrUnderOnHost(cwd, root))) {
@@ -756,8 +760,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {
-        replacementScope: input.replacementScope, releaseStaging: () => removeHolderStaging(staging.root, true),
+        replacementScope: input.replacementScope,
       }),
+      ...(lifetimeOwnsStaging ? { releaseStaging: () => removeHolderStaging(staging.root, scoped) } : {}),
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
@@ -767,6 +772,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
+      ...(input.onLifetimeRegistered ? { onLifetimeRegistered: input.onLifetimeRegistered } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
       ...(posixLaunch && posixLaunch.files.length > 1 ? { interpretedFiles: posixLaunch.files.filter(file => file !== executable) } : {}),
     });
@@ -782,7 +788,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ? { process: spawned.process, confinement: spawned.confinement }
       : { process: spawned.process, confinement: spawned.confinement }),
     get quarantined() { return quarantined; },
-    release: () => releasing ??= spawned.release().then(() => input.replacementScope === undefined ? removeHolderStaging(staging.root) : undefined, (error: unknown) => {
+    release: () => releasing ??= spawned.release().then(() => lifetimeOwnsStaging ? undefined : removeHolderStaging(staging.root), (error: unknown) => {
       quarantined = true;
       if (input.replacementScope === undefined) releasing = undefined;
       throw error;

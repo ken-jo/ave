@@ -122,11 +122,11 @@ function reserveWrappedWorker(pluginId: string, workerId: string): (keepReserved
   activeWrappedWorkerKeys.add(key);
   let resolveExit!: () => void;
   workerExitWaiters.set(key, new Promise<void>((resolve) => { resolveExit = resolve; }));
-  let released = false;
+  let state: "active" | "unverified" | "released" = "active";
   // `keepReserved` ends the wait without freeing the identity: its termination is unverified.
   return (keepReserved = false) => {
-    if (released) return;
-    released = true;
+    if (state === "released" || (state === "unverified" && keepReserved)) return;
+    state = keepReserved ? "unverified" : "released";
     if (!keepReserved) activeWrappedWorkerKeys.delete(key);
     workerExitWaiters.delete(key);
     resolveExit();
@@ -377,6 +377,7 @@ async function spawnContainedWorker(
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
   let holder: MxcBundledHolder;
+  let released: Promise<void> | undefined;
   const managedPython = process.platform === "win32" ? windowsWorkerParent.getStore()?.managedPython : undefined;
   try {
     holder = await spawnMxcBundledHolder({
@@ -396,10 +397,13 @@ async function spawnContainedWorker(
       egressOwner: { kind: "worker", role: "worker", pluginId: spec.pluginId, instanceId: spec.workerId },
       workerTransport: control,
       parent,
+      ...(parent.confinement === "windows-mxc" ? { onLifetimeRegistered: proof => { released = proof; } } : {}),
       ...(spec.floorPierces !== undefined ? { floorPierces: spec.floorPierces } : {}),
     });
   } catch (error) {
-    releaseWorkerReservation(error instanceof MxcProcessCleanupError);
+    const unverified = error instanceof MxcProcessCleanupError;
+    releaseWorkerReservation(unverified);
+    if (unverified) void released?.then(() => releaseWorkerReservation());
     throw error;
   }
   const events = new EventEmitter();
@@ -420,6 +424,16 @@ async function spawnContainedWorker(
     cleanupUnverified = true;
     unmarkPluginWorkerWrapped(ids.plugin, ids.worker);
     releaseWorkerReservation(true);
+    if (holder.confinement === "windows-mxc") {
+      // Verified parent release covers every registered worker lifetime. Finish
+      // the worker adapter's staging cleanup after a late proof.
+      void parent.released?.then(() => {
+        releaseWorkerReservation();
+        return holder.release();
+      }).catch((cleanupError: unknown) => {
+        log.warn(`[worker-spawn] ${label}: worker release failed: ${errorMessage(cleanupError)}`);
+      });
+    }
     ended = true;
     exitCode = workloadResult?.exitCode ?? null;
     events.emit("exit", exitCode, null);
