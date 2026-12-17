@@ -178,6 +178,11 @@ async function run(action: NativeAction): Promise<NativeActionResult> {
         case "drag": await actions.drag(live, ref("Drag source"), ref("Drop target")); break;
         case "slider": await actions.drag(live, ref("Native slider"), ref("Slider end")); break;
         case "select": await actions.select(live, ref("Native choice"), "b"); break;
+        case "select-nbsp": await actions.select(live, ref("Native choice"), "B\u00a0C"); break;
+        case "select-oversized":
+          await guest.executeJavaScript("document.getElementById('choice').options[0].label = 'x'.repeat(50001); void 0");
+          await actions.select(live, ref("Native choice"), "b");
+          break;
         case "select-navigation": await actions.select(live, ref("Navigation choice"), "b"); break;
         case "scroll": await actions.scroll(live, ref("Nested scroll target"), "down", 500); break;
         case "navigate": await actions.click(live, ref("Navigate fixture")); await actions.settle({ tab, signal: new AbortController().signal }); break;

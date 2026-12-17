@@ -3225,7 +3225,7 @@ describe("Stage 1 performance and accuracy refinements", () => {
     expect(projectPointIntoQuad([-200, 10, -10, 10, -10, 30, -200, 30], { width: 100, height: 100 })).toBeNull();
   });
 
-  it("avoids duplicate full-AX-tree walks on click and verifies select via partial AX tree", async () => {
+  it("avoids duplicate full-AX-tree walks on click and verifies select without any accessibility read", async () => {
     const cdp = new FakeCdp();
     cdp.nodes = page([
       ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
@@ -3264,7 +3264,10 @@ describe("Stage 1 performance and accuracy refinements", () => {
     });
     const selectCallStart = cdp.calls.length;
     await expect(select(target(cdp), "e2", "b", refs)).resolves.toBeUndefined();
-    expect(cdp.calls.slice(selectCallStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+    const selection = cdp.calls.slice(selectCallStart);
+    expect(selection.filter(call => call.method.startsWith("Accessibility."))).toEqual([]);
+    expect(selection.filter(call => call.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(2);
+    expect(selection.some(call => call.method === "DOM.getDocument" || call.method === "DOM.describeNode")).toBe(false);
   });
 
   it("tracks duplicate sibling lines accurately in multiset snapshot deltas", async () => {
@@ -4251,6 +4254,24 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(cdp.calls.filter(call => call.method === "Runtime.releaseObject")).toHaveLength(2);
     expect(cdp.calls.some(call => call.method === "DOM.getDocument" || (call.method === "DOM.describeNode" && call.params?.depth))).toBe(false);
     expect(cdp.calls.some(call => call.params?.functionDeclaration === SELECT_NATIVE_OPTION)).toBe(false);
+  });
+
+  it("refuses a detached select without looking for a replacement in the accessibility tree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Choice", { backendDOMNodeId: 33 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    cdp.calls.length = 0;
+    cdp.nodes = page([ax("new", "combobox", "Choice", { backendDOMNodeId: 34 })]);
+    cdp.nativeOptions = () => "wrong-input-target";
+    await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "wrong-input-target" });
+    expect(cdp.calls.some(call => call.method.startsWith("Accessibility."))).toBe(false);
+    expect(cdp.calls.filter(call => call.method === "DOM.resolveNode").map(call => call.params?.backendNodeId)).toEqual([33]);
+    expect(cdp.calls.some(call => call.params?.functionDeclaration === SELECT_NATIVE_OPTION)).toBe(false);
+    expect(refs.get("e1")?.backendNodeId).toBe(33);
+    cdp.frameTree.frame.loaderId = "changed";
+    await expect(select(target(cdp), "e1", "b", refs)).rejects.toMatchObject({ code: "stale-ref" });
+    expect(cdp.calls.filter(call => call.method === "DOM.resolveNode")).toHaveLength(1);
   });
 
   it("rejects a changed option list after the input events", async () => {

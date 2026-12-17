@@ -175,6 +175,16 @@ test("@cdp pointer drag changes a native range value", async ({ sharedApp: app }
   expect(Number(result.oracle.slider)).toBeGreaterThan(75);
 });
 
+test("@cdp selects an implicit nonbreaking space value and refuses oversized attributes without changing it", async ({ sharedApp: app }) => {
+  const selected = await run(app, "select-nbsp");
+  expect(selected.ok, resultMessage(selected)).toBe(true);
+  expect(selected.oracle.selected).toBe("B\u00a0C");
+  const oversized = await run(app, "select-oversized");
+  expect(oversized.ok, resultMessage(oversized)).toBe(false);
+  expect(oversized.error?.code).toBe("ambiguous-select");
+  expect(oversized.oracle.selected).toBe("B\u00a0C");
+});
+
 test("@cdp isolated native option reads verify a grouped selection and stop across navigation", async ({ sharedApp: app }) => {
   const selected = await run(app, "select");
   expect(selected.ok, resultMessage(selected)).toBe(true);

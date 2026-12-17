@@ -70,6 +70,65 @@ describe("bounded native option reader", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it.each(["value", "label"])("refuses an oversized %s before retrieving either attribute", attribute => {
+    const select = nativeSelect('<optgroup><option value="a">A</option></optgroup><option>B</option>');
+    const option = select.options[1];
+    if (!option) throw new Error("Missing option");
+    option.setAttribute(attribute, "x".repeat(SNAPSHOT_MAX_CHARS + 1));
+    const attributeRead = vi.spyOn(option, "getAttribute");
+    const valueRead = vi.spyOn(option, "value", "get");
+    const labelRead = vi.spyOn(option, "label", "get");
+    expect(readOptions.call(select)).toBe("ambiguous-select");
+    expect(selectOption.call(select, "a")).toBe(false);
+    expect(attributeRead).not.toHaveBeenCalled();
+    expect(valueRead).not.toHaveBeenCalled();
+    expect(labelRead).not.toHaveBeenCalled();
+  });
+
+  it("checks both attribute lengths against the budget left by previous groups", () => {
+    const select = nativeSelect('<optgroup><option value="a">A</option></optgroup><option value="b"></option>');
+    const option = select.options[1];
+    if (!option) throw new Error("Missing option");
+    option.label = "x".repeat(SNAPSHOT_MAX_CHARS - 2);
+    const label = vi.spyOn(option, "label", "get");
+    expect(readOptions.call(select)).toBe("ambiguous-select");
+    expect(label).not.toHaveBeenCalled();
+  });
+
+  it("selects an implicit native value with a nonbreaking space by exact index", () => {
+    const select = nativeSelect("<option>A</option><optgroup><option> B&nbsp;C </option></optgroup>");
+    const events: string[] = [];
+    for (const name of ["input", "change"]) select.addEventListener(name, () => events.push(name, select.value));
+    expect(readOptions.call(select)).toMatchObject({ options: [{ value: "A" }, { value: "B\u00a0C" }] });
+    expect(selectOption.call(select, "B C")).toBe(false);
+    expect(select.selectedIndex).toBe(0);
+    expect(events).toEqual([]);
+    expect(selectOption.call(select, "B\u00a0C")).toBe(true);
+    expect(select.selectedIndex).toBe(1);
+    expect(events).toEqual(["input", "B\u00a0C", "change", "B\u00a0C"]);
+  });
+
+  it.each(["clear", "throw"])("restores a failed assignment without dispatching any event (%s)", failure => {
+    const select = nativeSelect("<option>A</option><option selected>B</option><option>C</option>");
+    const event = vi.fn();
+    select.addEventListener("input", event);
+    select.addEventListener("change", event);
+    const original = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex")?.set;
+    if (!original) throw new Error("Missing native setter");
+    const setter = vi.spyOn(HTMLSelectElement.prototype, "selectedIndex", "set").mockImplementationOnce(() => {
+      original.call(select, -1);
+      if (failure === "throw") throw new Error("assignment failed");
+    });
+    try {
+      expect(selectOption.call(select, "C")).toBe(false);
+      expect(select.selectedIndex).toBe(1);
+      expect(select.value).toBe("B");
+      expect(event).not.toHaveBeenCalled();
+    } finally {
+      setter.mockRestore();
+    }
+  });
+
   it("limits collected and returned characters and stops before copying excess text", () => {
     const select = nativeSelect('<option value="a"></option>');
     const text = document.createTextNode("x".repeat(SNAPSHOT_MAX_CHARS - 1));
@@ -79,7 +138,12 @@ describe("bounded native option reader", () => {
     const read = vi.spyOn(text, "data", "get");
     expect(readOptions.call(select)).toBe("ambiguous-select");
     expect(read).not.toHaveBeenCalled();
-    expect(readOptions.call(nativeSelect(`<option>${"a".repeat(SNAPSHOT_MAX_CHARS / 2 + 1)}</option>`))).toBe("ambiguous-select");
+    const implicit = nativeSelect(`<option>${"a".repeat(SNAPSHOT_MAX_CHARS / 2 + 1)}</option>`);
+    const first = implicit.options[0];
+    if (!first) throw new Error("Missing implicit option");
+    const valueRead = vi.spyOn(first, "value", "get");
+    expect(readOptions.call(implicit)).toBe("ambiguous-select");
+    expect(valueRead).not.toHaveBeenCalled();
   });
 
   it.each(['<option value="a">A</option><option value="a">B</option>', '<option value="a"> A </option><option value="b">A</option>'])(

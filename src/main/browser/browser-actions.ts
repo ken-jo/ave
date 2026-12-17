@@ -591,9 +591,8 @@ async function tryWaitForTextMutation(target: ActionTarget, query: string, limit
   }
 }
 
-// The live DOM node a ref names. Fails clearly when the ref is from another tab or page, or its element is gone; follows a re-render that replaced the
-// element with an identical one (same role and accessible name, unique).
-export async function resolveRef(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs): Promise<number> {
+// Validate snapshot ownership and document identity without reading the accessibility tree.
+async function boundRef(target: ActionTarget, ref: string, refs: BrowserRefTable) {
   const entry = refs.get(ref);
   if (!entry || entry.tabId !== target.tabId) {
     throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser_snapshot of it first`);
@@ -625,6 +624,13 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   if (entry.documentId !== undefined && entry.documentId !== target.documentId?.()) {
     throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
   }
+  return entry;
+}
+
+// The live DOM node a ref names. Fails clearly when the ref is from another tab or page, or its element is gone; follows a re-render that replaced the
+// element with an identical one (same role and accessible name, unique).
+export async function resolveRef(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs): Promise<number> {
+  const entry = await boundRef(target, ref, refs);
   const current = await nodeRoleAndName(target.cdp, entry.backendNodeId);
   if (current && current.role === entry.role && current.name === entry.name) return entry.backendNodeId;
   const full = await fullTree(target.cdp, entry.frameId);
@@ -1683,8 +1689,8 @@ async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal:
 // Select the exact native option without borrowing the window's keyboard focus.
 export async function select(target: ActionTarget, ref: string, value: string, refs: BrowserRefTable = browserRefs): Promise<void> {
   return withGuardedAction(target, async (target) => {
-    const id = await resolveRef(target, ref, refs);
-    const targetFrameId = refs.get(ref)?.frameId;
+    // Pin the original node. A replacement needs a new snapshot, never an AX search.
+    const { backendNodeId: id, frameId: targetFrameId } = await boundRef(target, ref, refs);
     target.expectNode(id, targetFrameId, "native-select");
     const frameId = targetFrameId ?? target.initialFrameId;
     const readOptions = () => readNativeOptions(target.cdp, id, target.signal, frameId);
@@ -1705,8 +1711,7 @@ export async function select(target: ActionTarget, ref: string, value: string, r
       }
       const current = await readOptions();
       if (JSON.stringify(current.options) !== JSON.stringify(options)) throw new BrowserActionError("select-changed", "the options changed while selecting; take a new snapshot");
-      const currentValue = await fieldValue(target.cdp, id);
-      if (current.selected !== index || currentValue !== desired.label) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");
+      if (current.selected !== index) throw new BrowserActionError("select-unverified", "the requested option did not become the final selected value");
     });
   });
 }

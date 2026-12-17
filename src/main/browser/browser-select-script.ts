@@ -4,7 +4,6 @@ export const READ_NATIVE_OPTIONS = `function() {
   if (!(this instanceof HTMLSelectElement) || this.matches(":disabled") || this.multiple) return "not-native-select";
   let remaining = 800, chars = 50000, selected = -1;
   const options = [], labels = new Set(), values = new Set();
-  const collapse = text => text.replace(/\\s+/g, " ").trim();
   const visit = (parent, group) => {
     for (let node = parent.firstChild; node; node = node.nextSibling) {
       if (--remaining < 0) return false;
@@ -14,19 +13,21 @@ export const READ_NATIVE_OPTIONS = `function() {
         continue;
       }
       if (!(node instanceof HTMLOptionElement) || options.length >= 200) return false;
-      const rawValue = node.getAttribute("value"), rawLabel = node.getAttribute("label");
-      chars -= (rawValue?.length ?? 0) + (rawLabel?.length ?? 0);
-      if (chars < 0) return false;
-      let text = "";
+      // Only a number crosses into this world before the attribute budget
+      // passes. Attr.value and getAttribute would first return the whole string.
+      const size = document.evaluate("string-length(@value) + string-length(@label)",
+        node, null, XPathResult.NUMBER_TYPE, null).numberValue;
+      if (!Number.isSafeInteger(size) || size < 0 || size > chars) return false;
+      chars -= size;
+      // When both fields are implicit the text supplies two output strings.
+      const copies = !node.hasAttribute("value") && !node.hasAttribute("label") ? 2 : 1;
       for (let part = node.firstChild; part; part = part.nextSibling) {
-        if (--remaining < 0 || part.nodeType !== 3 || part.length > chars) return false;
-        chars -= part.length;
-        text += part.data;
+        if (--remaining < 0 || part.nodeType !== 3 || copies * part.length > chars) return false;
+        chars -= copies * part.length;
       }
-      const label = collapse(rawLabel ?? text);
-      const value = rawValue ?? collapse(text);
-      if (rawValue === null && rawLabel === null) chars -= value.length;
-      if (chars < 0 || labels.has(label) || values.has(value)) return false;
+      // Both getters are bounded now. Native implicit values preserve nonbreaking spaces.
+      const value = node.value, label = node.label;
+      if (labels.has(label) || values.has(value)) return false;
       labels.add(label);
       values.add(value);
       if (node.selected) selected = options.length;
@@ -45,7 +46,18 @@ export const SELECT_NATIVE_OPTION = `function(value) {
   const index = before.options.findIndex(option => option.value === value && !option.disabled);
   if (index < 0) return false;
   const nodes = Array.from(this.options);
-  this.value = value;
+  const desired = nodes[index];
+  if (!desired) return false;
+  try {
+    this.selectedIndex = index;
+    if (this.selectedIndex !== index || this.options[index] !== desired || !desired.selected) {
+      this.selectedIndex = before.selected;
+      return false;
+    }
+  } catch {
+    this.selectedIndex = before.selected;
+    return false;
+  }
   this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   this.dispatchEvent(new Event("change", { bubbles: true }));
   const after = read.call(this);
