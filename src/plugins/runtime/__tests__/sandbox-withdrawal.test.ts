@@ -24,7 +24,7 @@ import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-pr
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
-import { readPluginDirectoryReadGrants } from "../../../permissions/permission-settings-store.js";
+import { readPluginDirectoryReadGrants } from "../../../permissions/plugin-directory-read-grant-store.js";
 import { capturePluginDirectoryReadGrants } from "../../../permissions/plugin-directory-read-grants.js";
 import { liveDirectoryReadSupervisor } from "../../../permissions/windows-directory-read-supervisor.js";
 import { bindTestPluginRuntimeGeneration, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";

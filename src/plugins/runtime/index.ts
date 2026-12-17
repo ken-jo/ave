@@ -61,9 +61,7 @@ import {
 } from "../../permissions/extension-start-consent.js";
 import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../permissions/os-sandbox.js";
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
-import { capturePluginDirectoryReadGrants, declaredPluginDirectoryReadWorker, holdVerifiedPluginDirectoryReadRoot, samePluginDirectoryReadPrincipal } from "../../permissions/plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
-import { beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocations, readPluginDirectoryReadGrants } from "../../permissions/permission-settings-store.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
@@ -5502,14 +5500,16 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     if (source.kind !== pluginEntryKind(manifest)) {
       throw new Error(`plugin '${pluginId}' factory source is '${source.kind}' but its manifest declares '${pluginEntryKind(manifest)}'`);
     }
-    const directoryReadWorker = process.platform === "win32"
-      ? declaredPluginDirectoryReadWorker(manifest.capabilities) : undefined;
+    const directoryRead = process.platform === "win32" && manifest.capabilities?.length
+      ? await import("../../permissions/plugin-directory-read-grants.js") : undefined;
+    const directoryReadWorker = directoryRead?.declaredPluginDirectoryReadWorker(manifest.capabilities);
     if (this.directoryReadRevocationFences.has(manifest.id)) {
       throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
     }
     const directoryReadPrincipal = directoryReadWorker === undefined
       ? undefined
-      : readPluginDirectoryReadGrants().some(grant => grant.pluginId === manifest.id)
+      : (await import("../../permissions/plugin-directory-read-grant-store.js")).readPluginDirectoryReadGrants()
+          .some(grant => grant.pluginId === manifest.id)
         ? await this.resolvePluginDirectoryReadPrincipal(manifest, directoryReadWorker, verified?.artifactSha256 ?? null)
         : { pluginId: manifest.id };
     const outOfProcess = {
@@ -5519,9 +5519,9 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       auditLog: this.auditLog,
       childEntryPath: this.childEntryPath,
       requireNativeConfinement,
-      ...(directoryReadPrincipal === undefined ? {} : {
+      ...(directoryReadPrincipal === undefined || directoryRead === undefined ? {} : {
         captureDirectoryReadGrants: () => {
-          const snapshot = capturePluginDirectoryReadGrants(directoryReadPrincipal);
+          const snapshot = directoryRead.capturePluginDirectoryReadGrants(directoryReadPrincipal);
           return {
             grants: snapshot.grants,
             assertCurrent: () => {
@@ -7314,6 +7314,9 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     principal: PluginDirectoryReadGrantPrincipal;
     assertCurrent(path: string): void;
   }> {
+    const { declaredPluginDirectoryReadWorker, loadVerifiedPluginDirectoryReadRoot, samePluginDirectoryReadPrincipal } =
+      await import("../../permissions/plugin-directory-read-grants.js");
+    const { readPluginDirectoryReadGrants } = await import("../../permissions/plugin-directory-read-grant-store.js");
     const plugin = this.plugins.get(pluginId);
     const workerId = declaredPluginDirectoryReadWorker(plugin?.manifest.capabilities);
     const envelope = plugin && this.liveDirectoryReadEnvelope(plugin);
@@ -7324,6 +7327,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     const artifact = readPluginInstanceIntegrity(plugin.instance)?.integrity.artifactSha256;
     if (!artifact) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
     const { assertInstallCurrent, ...principal } = await this.resolvePluginDirectoryReadPrincipal(plugin.manifest, workerId, artifact);
+    const holdVerifiedPluginDirectoryReadRoot = await loadVerifiedPluginDirectoryReadRoot();
     const assertEligible = () => {
       if (this.plugins.get(pluginId) !== plugin || this.liveDirectoryReadEnvelope(plugin) !== envelope || !isMxcExtensionBackendSelected()) {
         throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
@@ -7349,6 +7353,8 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
   }
 
   async revokeDirectoryReadGrant(pluginId: string, grantId: string): Promise<void> {
+    const { beginPluginDirectoryReadRevocation, readPluginDirectoryReadGrants } =
+      await import("../../permissions/plugin-directory-read-grant-store.js");
     const matching = readPluginDirectoryReadGrants().find(grant => grant.pluginId === pluginId && grant.grantId === grantId);
     if (!matching) throw new PluginDirectoryReadGrantError("plugin-read-root-unapproved");
     await beginPluginDirectoryReadRevocation(grantId);
@@ -7364,6 +7370,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
   }
 
   protected async replayPendingDirectoryReadRevocations(): Promise<void> {
+    const { readPluginDirectoryReadGrants } = await import("../../permissions/plugin-directory-read-grant-store.js");
     let pending: readonly { pluginId: string; grantId: string }[];
     try {
       pending = readPluginDirectoryReadGrants().filter(grant => grant.revocationPending);
@@ -7388,6 +7395,8 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     try {
       this.assertPluginLifecycleAvailable(pluginId);
       await this.retireSandboxGrantIncarnation(pluginId, this.directoryReadHolderSettlement(pluginId), false);
+      const { finishPluginDirectoryReadRevocations, readPluginDirectoryReadGrants } =
+        await import("../../permissions/plugin-directory-read-grant-store.js");
       await finishPluginDirectoryReadRevocations(grantIds);
       if (!readPluginDirectoryReadGrants().some(grant => grant.pluginId === pluginId && grant.revocationPending)) {
         this.directoryReadRevocationFences.delete(pluginId);

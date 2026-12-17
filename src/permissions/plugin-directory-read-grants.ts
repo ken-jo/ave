@@ -1,12 +1,12 @@
 import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
-import { readPluginDirectoryReadGrants } from "./permission-settings-store.js";
+import { readPluginDirectoryReadGrants } from "./plugin-directory-read-grant-store.js";
 import {
   PluginDirectoryReadGrantError,
   type PluginDirectoryReadGrant,
   type PluginDirectoryReadGrantDirectory,
   type PluginDirectoryReadGrantPrincipal,
 } from "./plugin-directory-read-grant-types.js";
-import { holdPluginDirectoryReadRoot, type HeldPluginDirectoryReadRoot } from "./windows-plugin-directory-read-hold.js";
+import type { HeldPluginDirectoryReadRoot } from "./windows-plugin-directory-read-hold.js";
 
 const DIRECTORY_READ_CAPABILITY = "host:approved-directory-read:";
 
@@ -69,13 +69,16 @@ export function capturePluginDirectoryReadGrants(
   };
 }
 
-export function holdVerifiedPluginDirectoryReadRoot(grant: PluginDirectoryReadGrantDirectory): HeldPluginDirectoryReadRoot {
-  const hold = holdPluginDirectoryReadRoot(grant.canonicalPath);
-  if (!samePluginDirectoryReadIdentity(grant, hold.directory)) {
-    hold.release();
-    throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
-  }
-  return hold;
+export async function loadVerifiedPluginDirectoryReadRoot(): Promise<(grant: PluginDirectoryReadGrantDirectory) => HeldPluginDirectoryReadRoot> {
+  const { holdPluginDirectoryReadRoot } = await import("./windows-plugin-directory-read-hold.js");
+  return grant => {
+    const hold = holdPluginDirectoryReadRoot(grant.canonicalPath);
+    if (!samePluginDirectoryReadIdentity(grant, hold.directory)) {
+      hold.release();
+      throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
+    }
+    return hold;
+  };
 }
 
 /** A separately approved read root supplies no authority for a containing root or a descendant grant. */

@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { ApprovalPersistenceError, refreshApprovalPersistence, type ApprovalPersistenceGuard } from "../../../permissions/approval-persistence-guard.js";
 import { PluginDirectoryReadGrantError } from "../../../permissions/plugin-directory-read-grant-types.js";
-import { registerPluginDirectoryReadGrants } from "../plugin-directory-read-grants.js";
+import { registerPluginDirectoryReadGrants } from "../plugin-directory-read-grants-handler.js";
 
 const fixture = vi.hoisted(() => ({
   register: vi.fn(),
@@ -27,7 +27,7 @@ vi.mock("../../../main/desktop-approval-presentation.js", () => ({
 }));
 vi.mock("../../../permissions/windows-plugin-directory-read-hold.js", () => ({ holdPluginDirectoryReadRoot: fixture.verify }));
 vi.mock("../../../permissions/os-sandbox.js", () => ({ assertPluginDirectoryReadBoundary: vi.fn() }));
-vi.mock("../../../permissions/permission-settings-store.js", () => ({
+vi.mock("../../../permissions/plugin-directory-read-grant-store.js", () => ({
   approvePluginDirectoryReadGrant: fixture.persist,
   readPluginDirectoryReadGrants: fixture.grants,
 }));

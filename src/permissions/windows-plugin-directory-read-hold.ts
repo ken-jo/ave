@@ -3,7 +3,6 @@ import { win32 } from "node:path";
 import type * as Ffi from "koffi";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../shared/windows-drive-type.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
-import { holdMxcApprovedReadChild } from "./mxc-supervisor-approved-child.js";
 import { proveMxcFixedVolume } from "./mxc-supervisor-image-hold.js";
 import {
   PluginDirectoryReadGrantError,
@@ -14,7 +13,7 @@ export interface HeldPluginDirectoryReadRoot {
   readonly directory: PluginDirectoryReadGrantDirectory;
   readonly source: WindowsDirectoryHandleSource;
   assertCurrent(): void;
-  holdEligibleChild(): void;
+  holdEligibleChild(): Promise<void>;
   release(): void;
 }
 
@@ -120,7 +119,8 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
         creationTime: creationTime.readBigUInt64LE().toString(),
         handles: Object.freeze(handles.map(handle => String(handle))),
       }),
-      holdEligibleChild() {
+      async holdEligibleChild() {
+        const { holdMxcApprovedReadChild } = await import("./mxc-supervisor-approved-child.js");
         if (handles.length === 0) throw unverified();
         releaseChild ??= holdMxcApprovedReadChild(ffi, kernel, BigInt(leaf.handle));
       },

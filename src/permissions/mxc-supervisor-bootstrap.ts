@@ -11,7 +11,6 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mx
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { assertMxcSupervisorRuntimeSupported } from "./mxc-supervisor-transport.js";
 import { adoptMxcApprovedReadHold, adoptMxcSupervisorDirectoryHold, type MxcApprovedReadHold } from "./mxc-supervisor-cwd-hold.js";
-import { holdMxcApprovedReadChild } from "./mxc-supervisor-approved-child.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
@@ -21,7 +20,7 @@ export interface MxcSupervisorRuntime {
   holdExecutable(command: string, managedPythonImage?: string, managedPythonImageSha256?: string): MxcHeldSupervisorImage;
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
-  holdApprovedReadDirectory?(source: WindowsDirectoryHandleSource): MxcApprovedReadHold;
+  prepareApprovedReadDirectoryHold?(): Promise<(source: WindowsDirectoryHandleSource) => MxcApprovedReadHold>;
   isLifetimeJobDrained?(): boolean;
   auditModules(): string[];
 }
@@ -162,7 +161,10 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
       return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage, managedPythonImageSha256);
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
-    holdApprovedReadDirectory: source => adoptMxcApprovedReadHold(kernel, source, leaf => holdMxcApprovedReadChild(ffi, kernel, leaf)),
+    async prepareApprovedReadDirectoryHold() {
+      const { holdMxcApprovedReadChild } = await import("./mxc-supervisor-approved-child.js");
+      return source => adoptMxcApprovedReadHold(kernel, source, leaf => holdMxcApprovedReadChild(ffi, kernel, leaf));
+    },
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");
       // Retain only query/synchronize rights; observing termination must not

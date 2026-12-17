@@ -49,7 +49,7 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
 
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-  it.each(["empty", "junction-only"] as const)("refuses a %s leaf and releases its handles", scenario => {
+  it.each(["empty", "junction-only"] as const)("refuses a %s leaf and releases its handles", async scenario => {
     if (scenario === "junction-only") {
       const target = join(root, "target");
       mkdirSync(target);
@@ -59,7 +59,7 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
     expect(adopt).toThrow(code);
     const host = holdPluginDirectoryReadRoot(leaf);
     try {
-      expect(() => host.holdEligibleChild()).toThrow(code);
+      await expect(host.holdEligibleChild()).rejects.toThrow(code);
     } finally {
       host.release();
     }
@@ -81,12 +81,12 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
     held.release();
   });
 
-  it("retains the eligible child through approval and refuses launch if the folder is later emptied", () => {
+  it("retains the eligible child through approval and refuses launch if the folder is later emptied", async () => {
     const child = join(leaf, "child");
     writeFileSync(child, "fixture");
     const approval = holdPluginDirectoryReadRoot(leaf);
     try {
-      approval.holdEligibleChild();
+      await approval.holdEligibleChild();
       const deleted = deleteFile(child);
       expect(deleted ? 0 : lastError()).toBe(32); // ERROR_SHARING_VIOLATION
     } finally {

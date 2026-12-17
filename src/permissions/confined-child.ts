@@ -34,11 +34,9 @@ import { mxcHeldImageIdentity } from "./mxc-held-image-identity.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
-import { holdVerifiedPluginDirectoryReadRoot } from "./plugin-directory-read-grants.js";
-import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
+import { PluginDirectoryReadGrantError, type DirectoryReadSupervisorIdentity, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
 import type { HeldPluginDirectoryReadRoot } from "./windows-plugin-directory-read-hold.js";
-import { onPluginDirectoryReadGrantsChanged, recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease } from "./permission-settings-store.js";
-import { liveDirectoryReadSupervisor } from "./windows-directory-read-supervisor.js";
+import { onPluginDirectoryReadGrantsChanged } from "./permission-settings-store.js";
 import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "./windows-data-directory.js";
 import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
@@ -320,7 +318,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   if (approvedDirectoryReads.length > 0 && process.platform !== "win32") {
     throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
   }
-  for (const grant of approvedDirectoryReads) holdVerifiedPluginDirectoryReadRoot(grant).release();
+  const holdVerifiedPluginDirectoryReadRoot = approvedDirectoryReads.length === 0 ? undefined
+    : await (await import("./plugin-directory-read-grants.js")).loadVerifiedPluginDirectoryReadRoot();
+  if (holdVerifiedPluginDirectoryReadRoot) {
+    for (const grant of approvedDirectoryReads) holdVerifiedPluginDirectoryReadRoot(grant).release();
+  }
   const managedPython = spec.managedPython;
   if (managedPython && (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent
     || spec.command !== managedPython.image)) throw new ManagedPythonUnverifiedError();
@@ -679,7 +681,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   let cwdHold: HeldWindowsDirectory | undefined;
   let dataHold: HeldWindowsDirectory | undefined;
   const approvedReadHolds: HeldPluginDirectoryReadRoot[] = [];
-  let directoryReadSupervisor: ReturnType<typeof liveDirectoryReadSupervisor>;
+  let directoryReadSupervisor: DirectoryReadSupervisorIdentity | undefined;
   const watchedClaim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: egress.token });
   let binding: NativeHolderBinding | undefined;
   let starting: Promise<unknown> | undefined;
@@ -712,9 +714,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       for (const hold of approvedReadHolds.splice(0).reverse()) hold.release();
       if (directoryReadSupervisor) {
         // A failed write leaves the durable fence in place even though this host verified cleanup.
-        await recordPluginDirectoryReadSupervisorRelease(directoryReadSupervisor).catch((error: unknown) => {
+        try {
+          const { recordPluginDirectoryReadSupervisorRelease } = await import("./plugin-directory-read-grant-store.js");
+          await recordPluginDirectoryReadSupervisorRelease(directoryReadSupervisor);
+        } catch (error) {
           log.warn(`Extension directory read release could not be recorded: ${errorMessage(error)}`);
-        });
+        }
       }
       const staging = linuxStaging;
       if (staging) {
@@ -885,7 +890,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const hold = await pinShellWorkingDirectory(windowsCwd(), true);
         if (hold === undefined) throw cwdRefusal();
         cwdHold = hold;
-        for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
+        if (holdVerifiedPluginDirectoryReadRoot) {
+          for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
+        }
         if (spec.beforeCreate) {
           withLocalityDecision(() => {
             recheck("before native creation");
@@ -903,8 +910,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           ...(approvedReadHolds.length === 0 ? {} : {
             approvedReadHolds,
             recordDirectoryReadSupervisor: async (pid: number) => {
+              const { liveDirectoryReadSupervisor } = await import("./windows-directory-read-supervisor.js");
               const supervisor = liveDirectoryReadSupervisor(pid);
               if (!supervisor) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+              const { recordPluginDirectoryReadSupervisor } = await import("./plugin-directory-read-grant-store.js");
               await recordPluginDirectoryReadSupervisor(approvedDirectoryReads.map(grant => grant.grantId), supervisor);
               directoryReadSupervisor = supervisor;
             },

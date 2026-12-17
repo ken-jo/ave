@@ -758,7 +758,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           throw new Error(`Unexpected native call: ${signature}`);
         },
       } as unknown as Ffi.LibraryHandle;
-      f.runtime.holdApprovedReadDirectory = input => adoptMxcApprovedReadHold(ffi, input, () => {
+      f.runtime.prepareApprovedReadDirectoryHold = async () => input => adoptMxcApprovedReadHold(ffi, input, () => {
         if (scenario === "empty") throw new PluginDirectoryReadGrantError("plugin-read-root-empty");
         return () => {};
       });

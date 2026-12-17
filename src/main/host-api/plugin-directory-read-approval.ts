@@ -2,7 +2,6 @@ import type { BaseWindow, MessageBoxOptions } from "electron";
 import { t } from "../../i18n/index.js";
 import { assertPluginDirectoryReadBoundary } from "../../permissions/os-sandbox.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantDirectory } from "../../permissions/plugin-directory-read-grant-types.js";
-import { holdPluginDirectoryReadRoot } from "../../permissions/windows-plugin-directory-read-hold.js";
 import { pickNativeFiles, showNativeMessage } from "../desktop-approval-presentation.js";
 
 export async function confirmPluginDirectoryRead(
@@ -18,6 +17,7 @@ export async function confirmPluginDirectoryRead(
   if (selection.canceled || selection.filePaths.length === 0) return undefined;
   if (selection.filePaths.length !== 1) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
   const path = selection.filePaths[0];
+  const { holdPluginDirectoryReadRoot } = await import("../../permissions/windows-plugin-directory-read-hold.js");
   assertPluginDirectoryReadBoundary(path);
   assertCurrent(path);
   const held = holdPluginDirectoryReadRoot(path);

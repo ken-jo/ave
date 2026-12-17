@@ -42,7 +42,7 @@ import { assertOrdinaryManagedPythonPath, selectManagedPythonWorker } from "../m
 import {
   approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, readPluginDirectoryReadGrants,
   recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease,
-} from "../permission-settings-store.js";
+} from "../plugin-directory-read-grant-store.js";
 import { capturePluginDirectoryReadGrants } from "../plugin-directory-read-grants.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
 import { holdPluginDirectoryReadRoot, type HeldPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
@@ -65,8 +65,8 @@ vi.mock("../mxc-extension-process.js", async (original) => ({
   spawnMxcExtensionProcess: vi.fn(),
 }));
 
-vi.mock("../permission-settings-store.js", async original => ({
-  ...await original<typeof import("../permission-settings-store.js")>(),
+vi.mock("../plugin-directory-read-grant-store.js", async original => ({
+  ...await original<typeof import("../plugin-directory-read-grant-store.js")>(),
   recordPluginDirectoryReadSupervisor: vi.fn(async () => {}),
   recordPluginDirectoryReadSupervisorRelease: vi.fn(async () => {}),
 }));
@@ -215,7 +215,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const pluginId = "fixture-indexer";
       const workerId = "index-worker";
       const settingsPath = join(root, "settings.json");
-      const store = await vi.importActual<typeof import("../permission-settings-store.js")>("../permission-settings-store.js");
+      const store = await vi.importActual<typeof import("../plugin-directory-read-grant-store.js")>("../plugin-directory-read-grant-store.js");
       const registrations = vi.mocked(recordPluginDirectoryReadSupervisor);
       registrations.mockReset().mockImplementation((ids, supervisor) =>
         store.recordPluginDirectoryReadSupervisor(ids, supervisor, settingsPath));

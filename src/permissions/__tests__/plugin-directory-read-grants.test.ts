@@ -6,9 +6,9 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import {
   approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocations,
-  readPluginDirectoryReadGrants, readPermissionSettings, recordPluginDirectoryReadSupervisor,
-  recordPluginDirectoryReadSupervisorRelease, writePermissionSettings,
-} from "../permission-settings-store.js";
+  readPluginDirectoryReadGrants, recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease,
+} from "../plugin-directory-read-grant-store.js";
+import { readPermissionSettings, writePermissionSettings } from "../permission-settings-store.js";
 import {
   capturePluginDirectoryReadGrants, partitionPluginDirectoryReadPaths, samePluginDirectoryReadIdentity,
 } from "../plugin-directory-read-grants.js";

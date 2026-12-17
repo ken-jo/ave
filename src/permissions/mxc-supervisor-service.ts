@@ -186,6 +186,11 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             const requestDigest = mxcRequestDigest(frame.request);
             let nativePending!: ReturnType<MxcSupervisorRuntime["sdk"]["spawn"]>;
             try {
+              const authorization = release === true ? undefined : assertMxcStartAuthorization(release);
+              const holdApprovedReadDirectory = authorization?.approvedReadHolds?.length
+                ? await runtime.prepareApprovedReadDirectoryHold?.()
+                : undefined;
+              if (stopping) return null;
               commitUnderAdmission(() => {
                 if (release === true) {
                   if (requireRelease) throw new MxcProcessContractError("Missing extension authorization at native creation");
@@ -201,7 +206,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (releaseDataDirectory === undefined) throw new MxcProcessContractError("Missing supervisor marketplace data hold");
                 }
                 for (const source of approvedReadHolds ?? []) {
-                  const directory = runtime.holdApprovedReadDirectory?.(source);
+                  const directory = holdApprovedReadDirectory?.(source);
                   if (!directory) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
                   approvedReadDirectories.push(directory);
                   isLifetimeJobDrained = runtime.isLifetimeJobDrained;

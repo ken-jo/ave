@@ -43,7 +43,7 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { writePermissionSettingsFixture } from "../../../__tests__/support/permission-settings-fixture.js";
 import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
-import * as permissionSettings from "../../../permissions/permission-settings-store.js";
+import * as directoryReadGrantStore from "../../../permissions/plugin-directory-read-grant-store.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 
 const HOST_ROOT = "/tmp/ave-out-of-process-routing";
@@ -177,9 +177,9 @@ describe("(i) every entry manifest routes to a child", () => {
       process.env.AVE_HOME = home;
       await initializeAveHomeFixture(home);
       writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [grant] } }));
-      expect(permissionSettings.readPluginDirectoryReadGrants()).toEqual([grant]);
+      expect(directoryReadGrantStore.readPluginDirectoryReadGrants()).toEqual([grant]);
 
-      const readGrants = vi.spyOn(permissionSettings, "readPluginDirectoryReadGrants").mockImplementation(() => {
+      const readGrants = vi.spyOn(directoryReadGrantStore, "readPluginDirectoryReadGrants").mockImplementation(() => {
         throw new Error("Unexpected directory read grant store access");
       });
       try {
