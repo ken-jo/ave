@@ -1493,9 +1493,9 @@ jobs:
         run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
 
   macos-permission-tests:
-    name: macOS permission path tests
+    name: macOS permission path tests (${{ matrix.shard }})
     concurrency:
-      group: ci-platform-${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}
+      group: ci-platform-${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     # Selected backend/global patches and full runs keep the complete native
     # list. Renderer-only patches do not allocate a platform runner.
@@ -1505,6 +1505,10 @@ jobs:
     # The adversarial suite's Electron control runs the dev Electron binary
     # (never the packaged app), so the runner needs a logged-in GUI session.
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       # Keep bun's package cache and Electron's download cache in the
       # workspace, under the cache keys below.
@@ -1643,14 +1647,22 @@ jobs:
       - name: Show the git the regressions run against
         if: steps.docs-impact.outputs.docs_only != 'true'
         run: git --version
+      - name: Cache LibreOffice macOS archive
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/libreoffice-download
+          key: macos-libreoffice-v1-26.8.3.1-66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454
       - name: Install LibreOffice as a user would
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         shell: bash
+        env:
+          LIBREOFFICE_CACHE_DMG: ${{ runner.temp }}/libreoffice-download/LibreOffice_26.8.3.1_MacOS_aarch64.dmg
         run: bash .github/scripts/install-macos-libreoffice.sh
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
-        if: steps.docs-impact.outputs.docs_only != 'true'
+        if: steps.docs-impact.outputs.docs_only != 'true' && (needs.build.outputs.test_only != 'true' || matrix.shard == 1)
         working-directory: ave
         env:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
@@ -1658,6 +1670,7 @@ jobs:
           AVE_REQUIRE_PUBLISHER_FIXTURES: "1"
         run: >
           bun run test --
+          ${{ needs.build.outputs.test_only != 'true' && format('--shard={0}/2', matrix.shard) || '' }}
           src/shared/__tests__/container-platform.test.ts
           src/permissions/__tests__/container-route-unswitched.test.ts
           src/permissions/__tests__/host-shell-execution-plan.test.ts

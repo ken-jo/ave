@@ -1581,13 +1581,13 @@ describe("installer smoke and packaging discipline", () => {
       expect(workflow.jobs[job]!.concurrency).toBeUndefined();
     }
     const scopes = [
-      ["macos-permission-tests", "macos"],
-      ["linux-confinement-tests", "linux"],
-      ["linux-confinement-x64", "linux-x64"],
+      ["macos-permission-tests", "macos", "-${{ matrix.shard }}"],
+      ["linux-confinement-tests", "linux", ""],
+      ["linux-confinement-x64", "linux-x64", ""],
     ];
-    for (const [job, platform] of scopes) {
+    for (const [job, platform, suffix] of scopes) {
       const concurrency = workflow.jobs[job!]!.concurrency!;
-      expect(concurrency.group).toBe("ci-platform-${{ github.workflow }}-" + platform + "-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}");
+      expect(concurrency.group).toBe("ci-platform-${{ github.workflow }}-" + platform + "-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}" + suffix);
       expect(concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}");
     }
   });
