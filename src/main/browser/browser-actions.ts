@@ -14,7 +14,15 @@ import { createBrowserTabActivity } from "./browser-tab-activity.js";
 import { gateBrowserSiteNavigation, type BrowserSiteNavigationGate } from "./browser-site-navigation.js";
 import { stageBrowserUpload, type BrowserUploadPickerRequest, type BrowserUploadResult, type BrowserUploadSelection } from "./browser-upload.js";
 import type { WebContents } from "electron";
-import type { BrowserActionTab, BrowserPageActions, BrowserSnapshotOptions } from "../../tools/browser-tools.js";
+import type {
+  BrowserActionTab,
+  BrowserEvalResult,
+  BrowserPageActions,
+  BrowserPageFetchOptions,
+  BrowserSnapshotOptions,
+} from "../../tools/browser-tools.js";
+import { evaluateBrowserExpression } from "./browser-eval.js";
+import { executeBrowserPageFetch } from "./browser-page-fetch.js";
 import { OBSERVATION_LIMITS, type BrowserObservationElement } from "../../shared/agent-observation.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import { browserOrigin, type BrowserModifierKey, type BrowserPageReadiness, type BrowserPageSnapshot } from "../../shared/browser-tools.js";
@@ -1686,6 +1694,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
   };
   const assertCurrent = (keyboard: boolean) => {
     assertGuest();
+    live.assertGrantCurrent?.();
     if (input && (!live.leaseId || live.tab.lease?.id !== live.leaseId)) throw new BrowserActionError("control-revoked", "the browser control lease changed; nothing more was done");
     if (input && live.tab.controlMode === "human-paused") throw new BrowserActionError("control-paused", "browser control is paused; ask the user to resume this tab");
     if ((input || approval) && (!approval || approval.tabId !== live.tab.handle || approval.origin !== browserOrigin(guest.getURL())
@@ -2012,6 +2021,8 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     iframeOrigins: () => guest.mainFrame.framesInSubtree
       .filter((frame) => frame !== guest.mainFrame)
       .map((frame) => browserOrigin(frame.url) ?? "opaque origin"),
+    // Revalidate host identity and site grant in the same turn that dispatches the command.
+    assertGrantCurrent: () => live.assertGrantCurrent?.(),
     assertCurrent: (keyboard) => { session.assertCurrent(); assertCurrent(keyboard); },
   };
 }
@@ -2161,6 +2172,27 @@ export function createBrowserPageActions(
       tracked(live, async (session) => type(await targetFor(live, attribution, hostContentOrigin, true, session), ref, text, options, browserRefs, live.onObservationTarget)),
     pressKey: async (live: LiveTab, key: string, ref?: string, modifiers?: readonly BrowserModifierKey[]) =>
       tracked(live, async (session) => pressKey(await targetFor(live, attribution, hostContentOrigin, true, session), key, ref, browserRefs, modifiers)),
+    evalPage: async (live: LiveTab, expression: string, args: readonly unknown[] | undefined, timeoutMs: number) => {
+      let result!: BrowserEvalResult;
+      await tracked(live, async (session) => {
+        const target = await targetFor(live, attribution, hostContentOrigin, true, session);
+        result = await evaluateBrowserExpression(target, live.tab, expression, args, timeoutMs);
+      });
+      return result;
+    },
+    fetchPage: async (live: LiveTab, options: BrowserPageFetchOptions) =>
+      awake(live, async () => {
+        throwIfAborted(live.signal);
+        live.assertGrantCurrent?.();
+        options.assertAuthorized?.();
+        const guest = live.tab.guest;
+        if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
+        if (live.approval && (live.approval.tabId !== live.tab.handle || live.approval.origin !== browserOrigin(guest.getURL())
+          || live.approval.documentId !== live.tab.documentId || live.approval.controlGeneration !== live.tab.controlGeneration)) {
+          throw new BrowserActionError("document-changed", "this tab or document is no longer the approved target; nothing more was done");
+        }
+        return executeBrowserPageFetch(live.tab, options, live.signal);
+      }),
     navigate: async (live: LiveTab, url: string, approvedOrigin: string) => awake(live, async () => {
       const guest = live.tab.guest;
       if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");

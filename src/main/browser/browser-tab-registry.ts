@@ -118,6 +118,12 @@ export interface BrowserGuest {
   isFocused?(): boolean;
   focus?(): void;
   blur?(): void;
+  readonly session?: {
+    resolveProxy(url: string): Promise<string>;
+    readonly cookies: {
+      get(filter: { url: string }): Promise<ReadonlyArray<{ name: string; value: string }>>;
+    };
+  };
 }
 
 /** Every tab a layout keeps: shown in a pane, hidden but still open (`openSurfaces`), or in a side panel — each once. A hidden tab

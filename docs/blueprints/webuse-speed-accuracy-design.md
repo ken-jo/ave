@@ -1,6 +1,6 @@
 # Browser Automation Speed, Accuracy, and Scoped Execution Design
 
-Status: In Progress. Stages 1–2 cover host-internal latency, accuracy, batching, frame/shadow traversal, and coordinate grounding under existing permission boundaries. Stage 3 (`browser_eval` and same-origin credentialed `browser_fetch`) requires an explicit owner decision on `docs/architecture/permission-decision-tree.md` and `src/main/browser/__tests__/browser-tools-source.test.ts` before implementation begins.
+Status: Stages 1–3 Implemented (`owner decision 2026-12-17` reflected in `docs/architecture/permission-decision-tree.md` and `src/main/browser/__tests__/browser-tools-source.test.ts`).
 
 ## Context and Motivation
 
@@ -92,52 +92,21 @@ All changes across Stages 1–3 MUST uphold these invariants:
 
 ---
 
-## Stage 3: Scoped `browser_eval` & Same-Origin Credentialed `browser_fetch` (Requires Owner Decision)
-
-> **GATE**: Implementation of Stage 3 MUST NOT start until the owner explicitly approves the updated rules in `docs/architecture/permission-decision-tree.md` and the source-guard posture in `src/main/browser/__tests__/browser-tools-source.test.ts`.
+## Stage 3: Scoped `browser_eval` & Read-Only Same-Origin `browser_fetch` (Owner Decision 2026-12-17)
 
 ### 3.1 `browser_eval` Capability
-- Allows the model to evaluate JavaScript in the currently bound browser tab against the approved `origin` (`pageScope` + `unchangedSinceApproval` + `withGuardedAction`), returning JSON-serialized primitive/bounded output inside `fenceBrowserContent`.
-- Rejects execution on unapproved origins, cross-origin transitions during approval, headless/unattended runs, non-web schemes, or oversized results; aborts cleanly on `TOOL_TIMEOUT_POLICY.browserEvalMs`.
-- Preserves `hardenRemoteWebPreferences` (`javascript: true`) across all browser panel tabs and side webviews so page scripts execute naturally without weakening Electron isolation.
+- Allowed in attended modes (`strict` / `auto` / `allow`) under an exact-origin `this-site` grant in non-popup agent-opened tabs (`any-site` never covers it; popup tabs with `openerTabId !== null` or `targetKind === "popup"` are excluded). User-owned tabs follow the conversation's shared surface choice; headless and unattended runs deny.
+- Preserves `pageScope`, `unchangedSinceApproval`, `withGuardedAction`, site-consent and popup navigation gates, untrusted fence wrapping (`fenceBrowserReadContent`), and `TOOL_TIMEOUT_POLICY.browserEvalMs`.
+- Applies `screenBrowserEvalInput` (secret literals, embedded suspicious URLs, network egress primitives combined with external origins or credential storage) to both `expression` and `args`, routing screened hits to `ask-human`. Page-context JS can reach any network and non-HttpOnly storage. It can also click, submit forms and trigger other page actions without the manual-submit guard used by the dedicated click and type tools. Both grant cards and the tool description disclose this scope.
 
-### 3.2 `browser_fetch` Capability (Same-Origin Credentialed Browser Request)
-- Dedicated host helper (`src/main/browser/browser-page-fetch.ts`) issuing HTTP requests via the tab's Chromium partition (`guest.session.fetch` with `redirect: "manual"`), **strictly pinned to the approved tab origin** (`browserOrigin(requestUrl) === approvedOrigin`).
-- **Cookie & Exfiltration Boundaries**:
-  - Uses the active tab session's partition network stack (so authenticated cookies for that exact origin apply automatically in the browser network layer), while **never exposing raw `Cookie` / `Set-Cookie` header values or `session.cookies` store reads** to host tool results or the model.
-  - Validates every redirect hop before following and refuses any cross-origin redirect or non-HTTP(S) scheme.
-  - Enforces SSRF / private-network destination checks (`validateExternalUrl`, host network rules, `screenEgressRequest` exfiltration signal checks).
-  - Bounded response size and timeout (`TOOL_TIMEOUT_POLICY`), returned strictly inside `fenceBrowserReadContent` / `fenceBrowserContent`.
+### 3.2 `browser_fetch` Capability (Read-Only Same-Origin GET/HEAD)
+- Implemented in `src/main/browser/browser-page-fetch.ts` using `guest.session.fetch` with `redirect: "manual"`, strictly supporting read-only `GET` and `HEAD` only (mutating methods are not offered by schema and are rejected with a clear error with no mode path and no card).
+- Requires an exact-origin `this-site` grant (`any-site` excluded; non-popup tabs only; headless/unattended denied; user-owned tabs retain shared surface choice).
+- Pins initial request and every redirect hop to the tab's exact approved origin (`allowPrivateNetworks: false`, `allowLoopback: false`, `allowCarrierGradeNat: false`, `screenEgressRequest`, host network rules), strips credential headers (`Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `WWW-Authenticate`, `Proxy-Authenticate`), bounds body size to 256 KiB, and wraps results in `fenceBrowserReadContent`.
 
-### 3.3 Proposed `docs/architecture/permission-decision-tree.md` Changes (Owner Decision Required)
-
-#### Proposal 1 — Line 174 (`Agent browser sites`)
-- **BEFORE**:
-  > - **Agent browser sites (owner decision 2026-11-08):** builtin tool use in agent-opened tabs is allowed. Opening a new HTTP(S) origin asks the human to allow that exact scheme, host and port for this session, allow any HTTP(S) site for this session, or deny. Dismissal denies. Grants are memory-only, never inherited by children, and end with the session. One grant covers opening and fetching (owner decision 2026-12-11, "fetch 는 두개를 묶도록하자. 그게맞겠다"): a this-site grant answers `web_fetch` to that exact origin (scheme, host and port) in the same conversation at `R`, and a `web_fetch` "Allow for this conversation" remembered by origin lets the agent browser open that origin. No subdomain, scheme or port variant is implied, as in VS Code. Any-site stays a browser-only grant, allow-once grants nothing, and revoking the site ends both. Deny and ask rules, 질문†, the exfiltration and egress screens, the private-network and cross-origin redirect checks of `web_fetch` and headless denial keep their order and still apply. A fetch the site grant answers gets browser-level checks (owner decision 2026-12-11, "브라우저 수준"): only the egress and exfiltration screens run before the grant, and the reviewer is not asked, in auto mode too, as for a page the person allowed in the browser. A headless fetch never uses the grant. Top-level requests, including click/submit navigation, redirects and new windows, must pass site consent before loading. Non-web schemes and embedded credentials stay denied. Admission, deny rules, explicit asks, human-only exfiltration checks, sensitive input and irreversible-submit guards remain authoritative. User-owned tabs retain the shared surface choice; headless actions deny.
-
-- **AFTER (Recommended — Option A)**:
-  > - **Agent browser sites (owner decision 2026-11-08):** builtin interaction and observation tool use in agent-opened tabs is allowed, excluding `browser_upload`, `browser_eval`, and state-mutating or cross-origin `browser_fetch` (which follow normal mode/ask checks below after admission, rules, and floors). Opening a new HTTP(S) origin asks the human to allow that exact scheme, host and port for this session, allow any HTTP(S) site for this session, or deny. Dismissal denies. Grants are memory-only, never inherited by children, and end with the session. One grant covers opening and fetching (owner decision 2026-12-11, "fetch 는 두개를 묶도록하자. 그게맞겠다"): a this-site grant answers `web_fetch` and safe (`GET`/`HEAD`) same-origin `browser_fetch` on that exact origin (scheme, host and port) in the same conversation at `R`, and a `web_fetch` "Allow for this conversation" remembered by origin lets the agent browser open that origin. No subdomain, scheme or port variant is implied, as in VS Code. Any-site stays a browser-opening-only grant and never authorizes `web_fetch`, `browser_fetch`, or `browser_eval`; allow-once grants nothing, and revoking the site ends all shared exact-origin grants. `browser_fetch` MUST match the active tab's approved exact origin (blocking cross-origin URLs and cross-origin redirects) and never exposes raw `Cookie` or `Set-Cookie` values to tool outputs. `browser_eval` is bound to the active approved origin (`pageScope` + `unchangedSinceApproval` + `withGuardedAction`), excludes `agent-browser-tool` auto-allow, and enters mode `Q` (`기본`: ask card, `auto`: reviewer, `허용`: allow) in agent-opened tabs. Deny and ask rules, 질문†, the exfiltration and egress screens, the private-network and cross-origin redirect checks of `web_fetch` / `browser_fetch`, and headless denial keep their order and still apply. A `web_fetch` or safe same-origin `browser_fetch` that the exact-origin site grant answers gets browser-level checks (owner decision 2026-12-11, "브라우저 수준"): only the egress and exfiltration screens run before the grant, and the reviewer is not asked, in auto mode too, as for a page the person allowed in the browser. A headless fetch or eval never uses any grant and denies. Top-level requests, including click/submit navigation, redirects and new windows, must pass site consent before loading. Non-web schemes and embedded credentials stay denied. Admission, deny rules, explicit asks, human-only exfiltration checks, sensitive input and irreversible-submit guards remain authoritative. User-owned tabs retain the shared surface choice (with exfiltration guardrails always asking human and cross-origin `browser_fetch` refused); headless actions deny.
-
-  *(Alternative Option B for owner choice: require explicit human card or per-origin confirmation even for `GET`/`HEAD` `browser_fetch` and/or `browser_eval` in `auto` and `허용` modes instead of `this-site` reuse / mode `Q`.)*
-
-#### Proposal 2 — Lines 398–399 (Mode behaviour matrix)
-- **BEFORE**:
-  ```markdown
-  | builtin browser in agent-opened tab | tool use allow; new origin ask (this-site / any-site) | same | same | owner decision 2026-11-08; session only, no child inheritance; headless deny. A this-site grant and a web_fetch conversation allow for the same exact origin are one grant (owner decision 2026-12-11) |
-  | network / web fetch | ask | reviewer | allow | Codex sandbox network off, Claude WebFetch rules. An attended fetch to an origin the agent browser was allowed for this conversation passes at `R` (owner decision 2026-12-11) |
-  ```
-- **AFTER (Recommended — Option A)**:
-  ```markdown
-  | builtin browser interaction/read in agent-opened tab (excl. upload, eval, mutating fetch) | tool use allow; new origin ask (this-site / any-site) | same | same | owner decision 2026-11-08; session only, no child inheritance; headless deny. A this-site grant and a web_fetch / safe same-origin browser_fetch conversation allow for the same exact origin are one grant (owner decision 2026-12-11) |
-  | builtin `browser_eval` (agent-opened tab) / state-mutating `browser_fetch` (`POST`/`PUT`/`PATCH`/`DELETE`) | ask | reviewer | allow (unless deny/ask/질문†/exfil) | Bound to active approved exact origin (`pageScope` + `unchangedSinceApproval` + `withGuardedAction`); headless deny; user-owned tabs follow shared surface choice; exfil asks human |
-  | network / `web_fetch` and safe same-origin `browser_fetch` (`GET`/`HEAD`) | ask (`this-site` grant allows at `R` after egress/exfil screen) | reviewer (`this-site` grant allows at `R`) | allow | Codex sandbox network off, Claude WebFetch rules. An attended fetch to an exact origin with a live `this-site` grant passes at `R`; `any-site` never allows fetch; `browser_fetch` stays strict same-origin |
-  ```
-
-### 3.4 `browser-tools-source.test.ts` Guard Posture
-- **Stages 1–2**: Aligns strictly with existing source guards (no new permissive patterns; all isolated-world scripts live in host-fixed constants via `Page.createIsolatedWorld` + `Runtime.callFunctionOn`). Zero loosening.
-- **Stage 3 (Requires Owner Decision)**:
-  - `browser_fetch` (`browser-page-fetch.ts`): Uses `guest.session.fetch` (never CDP `Fetch.*` and never `session.cookies`) with strict same-origin + manual redirect checks. Updating `browser-tools-source.test.ts` to keep banning `Fetch.*`, `\.cookies\b`, and `Runtime.evaluate` while pinning `browser-page-fetch.ts`'s same-origin guard aligns cleanly without weakening CDP/cookie bans.
-  - `browser_eval`: By definition requires evaluating caller-provided JS code on the bound page (`browser-eval.ts` isolated module). Allowing dynamic JS evaluation in `browser-eval.ts` under the explicit approval gate modifies the current invariant that forbids arbitrary `Runtime.evaluate` outside `browser-layout-probe.ts`, so **this specific source-guard change MUST receive owner approval alongside Proposal 1 & 2 before Stage 3 starts**.
+### 3.3 `docs/architecture/permission-decision-tree.md` & `browser-tools-source.test.ts`
+- `docs/architecture/permission-decision-tree.md` Line 174 (`Agent browser sites`) and Line 398 (`builtin browser in agent-opened tab`) record the exact rules decided in owner decision 2026-12-17 while keeping decision-tree order and Line 399 unchanged.
+- `src/main/browser/__tests__/browser-tools-source.test.ts` permits `Runtime.evaluate` solely inside `src/main/browser/browser-eval.ts` (blocking any other `Runtime.` method and pinning `withGuardedAction` and non-popup guards), while pinning `browser-page-fetch.ts`'s `fetchPublicHttpResponse`, private-network/loopback bans, same-origin redirect pinning, and credential header stripping.
 
 ---
 

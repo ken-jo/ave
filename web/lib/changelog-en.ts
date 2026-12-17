@@ -231,6 +231,13 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "Ave shows home-permission problems and how to repair them. Download destinations are checked again before files are moved, and MCP views can use only capabilities declared by their resource. App logs mask encoded credentials and personal home paths. (#567, #598, #608, #619, #639, #649, #650, #684, #780, #853, #858)"
           ]
+        },
+        {
+          title: "Scoped script evaluation and read-only page fetch on allowed sites",
+          points: [
+            "In attended conversations, agent-opened tabs with an exact-origin `this-site` grant can run `browser_eval` and same-origin `GET`/`HEAD` `browser_fetch`.",
+            "Neither tool is covered by `any-site` grants, popup tabs, or headless and unattended runs. Mutating HTTP methods and cross-origin redirects are rejected, and credential headers are stripped from results."
+          ]
         }
       ]
     },

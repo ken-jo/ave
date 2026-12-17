@@ -19,6 +19,8 @@ const ACTION_KEYS: Record<BrowserObservationAction, string> = {
   upload: "agentBrowser.observationUpload",
   "press-key": "agentBrowser.observationPressKey",
   batch: "agentBrowser.observationBatch",
+  eval: "agentBrowser.observationEval",
+  fetch: "agentBrowser.observationFetch",
   snapshot: "agentBrowser.observationSnapshot",
   screenshot: "agentBrowser.observationScreenshot",
   wait: "agentBrowser.observationWait",

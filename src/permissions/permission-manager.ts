@@ -1,6 +1,7 @@
 import { isStageReportFailureTool } from "../shared/workflow-template-types.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { BrowserSitePermissions } from "./browser-site-permissions.js";
+import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { inspectShellPermissionPaths } from "./rules/literal-shell-inspection.js";
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
@@ -75,6 +76,7 @@ import {
   isDestructiveShellText,
   type LlmRiskClassificationTrace,
   screenEgressRequest,
+  screenBrowserEvalInput,
   type RiskClassifier,
   type RiskVerdict,
   type ToolInvocationContext,
@@ -290,6 +292,7 @@ export interface PermissionCheckContext {
   ownerUnattended?: boolean;
   // Permission policy — full approval-cache identity for authority-sensitive tools. When present, user allow rules / allow-always entries match this key instead of the bare tool name so a benign prior approval cannot silently authorize a later call with a broader argument scope.
   approvalCacheKey?: string;
+  approvalMemory?: ApprovalMemory;
   // Host-owned authenticated controller provenance, bound to this session.
   remoteControllerAuthority?: RemoteControllerAuthority;
   // Tool-author `decisionOverride` for `meta`-category builtin tools, carried from the executor so the post-computation guard owns re-elevation (V1 SOT). A foreground `"ask"` meta invocation uses the same reviewer route as write/shell/network in automatic execution mode; otherwise it remains a per-invocation `forceModal` ask. `"always-allow-with-audit"` is short-circuited before checkDetailed runs. Non-meta callers pass `undefined`.
@@ -2207,6 +2210,23 @@ export class PermissionManager {
     if (scopedRules?.exfiltration) exfiltration ??= scopedRules.exfiltration;
     const networkScreen = scopedSubject?.kind === "webfetch" ? screenEgressRequest({ url: scopedSubject.url, allowPrivateNetwork: scopedSubject.privateNetwork }) : undefined;
     if (networkScreen?.outcome === "screened") exfiltration ??= { reason: `Network request carries an exfiltration signal: ${networkScreen.signal}` };
+    const subject = context.invocationSubject !== null && typeof context.invocationSubject === "object" && !Array.isArray(context.invocationSubject)
+      ? context.invocationSubject as Record<string, unknown>
+      : undefined;
+    if (source === "builtin" && toolName === BROWSER_TOOL.eval && subject) {
+      const tabOrigin = context.userOwnedBrowser?.origin
+        ?? (context.approvalMemory?.kind === "key" && context.approvalMemory.scope.kind === "browser-origin"
+          ? context.approvalMemory.scope.origin : undefined);
+      const evalScreen = screenBrowserEvalInput(subject, tabOrigin);
+      if (evalScreen.outcome === "screened") {
+        exfiltration ??= { reason: `Browser evaluation carries an exfiltration or secret signal: ${evalScreen.signal}` };
+      }
+    } else if (source === "builtin" && toolName === BROWSER_TOOL.fetch && !networkScreen && typeof subject?.url === "string") {
+      const fetchScreen = screenEgressRequest({ url: subject.url, allowPrivateNetwork: false });
+      if (fetchScreen.outcome === "screened") {
+        exfiltration ??= { reason: `Network request carries an exfiltration signal: ${fetchScreen.signal}` };
+      }
+    }
     const command = ruleSubject?.command;
     let floorInput: ShellFloorInput | null | undefined;
     const ruleProofLimited = command !== undefined && command.length > MAX_LITERAL_COMMAND_LENGTH;
@@ -2926,6 +2946,9 @@ export class PermissionManager {
       input.hostShellExecutionPlan, input.disposableSubstrate,
     );
     const generation = reviewedRequest && unattendedGenerationTool(reviewedRequest);
+    const browserTabOrigin = input.approvalMemory?.kind === "key" && input.approvalMemory.scope.kind === "browser-origin"
+      ? input.approvalMemory.scope.origin
+      : undefined;
     const invocation: ToolInvocationContext = {
       toolName, source: input.source, category: input.category, pathFields: input.pathFields,
       trustOrigin: input.trustOrigin, finalInput: input.finalInput, executionCwd: input.executionCwd,
@@ -2935,6 +2958,7 @@ export class PermissionManager {
       ...(generation ? { unattendedGeneration: { effect: generation.effect, dataSent: generation.dataSent } } : {}),
       ...(input.conversationContext ? { conversationContext: input.conversationContext } : {}),
       ...(input.ownerPluginSandboxRoot ? { ownerPluginSandboxRoot: input.ownerPluginSandboxRoot } : {}),
+      ...(browserTabOrigin ? { browserTabOrigin } : {}),
     };
     const ruleVerdict = new RuleBasedRiskClassifier().classify(invocation);
     let reviewer: ReviewerAssessmentResult | undefined;

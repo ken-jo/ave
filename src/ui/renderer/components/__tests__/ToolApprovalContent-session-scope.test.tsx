@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 import { renderApproval } from "./support/render-approval.js";
 import type { ApprovalRequest } from "../../types.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../../../i18n/index.js";
 
 const REQUEST: ApprovalRequest = {
   id: "site", category: "tool", toolName: "browser_navigate", source: "builtin", toolCategory: "network",
@@ -29,12 +29,32 @@ describe("ToolApprovalContent site scope", () => {
     const card = screen.getByTestId("browser-site-approval-card");
     expect(card.textContent).toContain(t("toolApprovalDialog.siteRequest"));
     expect(screen.getByTestId("browser-site-approval-origin").textContent).toBe("https://a.example");
+    expect(screen.getByTestId("browser-site-approval-this-consequence").textContent).toBe(
+      t("toolApprovalDialog.siteAllowThisConsequence"),
+    );
     expect(screen.getByTestId("browser-site-approval-any-consequence").textContent).toBe(t("toolApprovalDialog.siteAllowAnyConsequence"));
     // The tool's internal name is not what the user is deciding about.
     expect(card.textContent).not.toContain("browser_navigate");
     // The choices and their order are unchanged.
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([t("toolApprovalDialog.siteAllow"), t("toolApprovalDialog.siteAllowAny"), t("toolApprovalDialog.decisionDeny")]);
   });
+
+  it.each([
+    ["en", /JavaScript.*network.*non-HttpOnly.*click, submit forms and trigger other page actions/i],
+    ["ko", /JavaScript.*네트워크.*HttpOnly.*클릭.*양식 제출.*페이지 동작/],
+  ] as const)("discloses network, storage and page actions on the %s site card and tool", async (locale, disclosure) => {
+    const prev = getLocale();
+    try {
+      await loadLocaleMessages(locale);
+      setLocale(locale);
+      renderApproval(REQUEST, vi.fn());
+      expect(screen.getByTestId("browser-site-approval-this-consequence").textContent).toMatch(disclosure);
+      expect(t("be_browserTools.evalDescription")).toMatch(disclosure);
+    } finally {
+      setLocale(prev);
+    }
+  });
+
   it("denies dismissal by default", () => {
     const decide = vi.fn();
     renderApproval(REQUEST, decide);

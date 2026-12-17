@@ -29,6 +29,7 @@ export function BrowserSiteApprovalCard({ request, conversationLabel, interactio
     <p className="text-body-sm">{t("toolApprovalDialog.siteRequest")}</p>
     <p className="break-all font-mono text-body-sm" data-testid="browser-site-approval-origin">{origin}</p>
     <p className="text-micro text-muted-foreground">{t("toolApprovalDialog.siteSessionOnly")}</p>
+    <p className="text-micro text-muted-foreground" data-testid="browser-site-approval-this-consequence">{t("toolApprovalDialog.siteAllowThisConsequence")}</p>
     <p className="text-micro text-muted-foreground" data-testid="browser-site-approval-any-consequence">{t("toolApprovalDialog.siteAllowAnyConsequence")}</p>
     <div className="flex flex-wrap gap-2">
       <Button disabled={interactionLocked || submitted} onClick={() => answer("this-site")}>{t("toolApprovalDialog.siteAllow")}</Button>

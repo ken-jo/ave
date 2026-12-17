@@ -34,7 +34,7 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { browserApprovalCardFacts, isCanonicalBrowserTool } from "./browser-tools.js";
+import { browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
 const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
@@ -875,6 +875,16 @@ export async function executeAuthorizedToolInvocation(
         siteSignal.throwIfAborted();
         manager.browserSites.allow(sessionId, url, choice);
       },
+      hasExactBrowserSiteGrant: (url: string) => Boolean(sessionId && services.permissionManager?.browserSites.hasExactOriginGrant(sessionId, url)),
+      onBrowserSiteRevoked: (targetUrl: string, listener: () => void) => {
+        const manager = services.permissionManager;
+        const targetOrigin = browserOrigin(targetUrl) ?? targetUrl;
+        if (!sessionId || !manager) return () => {};
+        return manager.browserSites.onRevoked((revokedSession, revokedOrigin) => {
+          if (revokedSession !== sessionId) return;
+          if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
+        });
+      },
       ...(tool.name === BROWSER_TOOL.batch ? (() => {
         let batchStepIndex = 0;
         const stepCallbacks = callbacks
@@ -941,6 +951,23 @@ export async function executeAuthorizedToolInvocation(
             ),
         };
       })() : {}),
+    } : {}),
+    ...(isCanonicalBrowserFetchTool(tool) && services.permissionManager ? {
+      checkBrowserFetchTarget: async (url: URL, signal?: AbortSignal): Promise<void> => {
+        signal?.throwIfAborted();
+        const permissionManager = services.permissionManager;
+        if (!permissionManager) {
+          throw new Error("Permission manager unavailable for browser fetch");
+        }
+        const egress = screenEgressRequest({ url: url.href, allowPrivateNetwork: false });
+        if (egress.outcome === "screened") {
+          throw new Error(`Browser fetch blocked by egress screen (${egress.signal})`);
+        }
+        const rules = await permissionManager.checkNetworkRules(url.href, executionCwd, false);
+        signal?.throwIfAborted();
+        if (rules.admissionDenial) throw new Error(rules.admissionDenial);
+        if (rules.decision === "deny") throw new Error("Network destination requires a new permission decision");
+      },
     } : {}),
     ...(isCanonicalWebFetchTool(tool) && services.permissionManager && typeof finalInput.url === "string" ? {
       authorizeNetworkTarget: (() => {

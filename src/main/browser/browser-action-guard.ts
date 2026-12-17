@@ -67,7 +67,8 @@ export interface ActionTarget {
   readonly initialFrameId?: string;
   readonly initialLoaderId?: string;
   captureViewport?(): Promise<BrowserViewportImage>;
-  // Revalidate host identity in the same turn that dispatches the command.
+  // Revalidate host identity and site grant in the same turn that dispatches the command.
+  assertGrantCurrent?(): void;
   assertCurrent?(keyboard: boolean): void;
 }
 
@@ -162,6 +163,7 @@ export async function withGuardedAction(
   const assertCurrent = (keyboard = false) => {
     throwIfAborted(target.signal);
     if (invalidated || browserOrigin(target.url()) !== origin) changed();
+    target.assertGrantCurrent?.();
     target.assertCurrent?.(keyboard);
   };
   const read = async (method: string, params?: Record<string, unknown>) => {
@@ -197,7 +199,15 @@ export async function withGuardedAction(
           const controlledInput = method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE;
           const requiresFocus = keyboard || controlledInput;
           const upload = method === "DOM.setFileInputFiles";
-          const effect = input || upload || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === "Runtime.callFunctionOn";
+          const runtimeEval = method === "Runtime.evaluate";
+          const runtimeToggle = method === "Runtime.enable" || method === "Runtime.disable";
+          const effect = input || upload || runtimeEval || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === "Runtime.callFunctionOn";
+          if (runtimeToggle && params !== undefined && Object.keys(params).length > 0) wrongTarget();
+          if (runtimeEval) {
+            const hasUniqueContextId = typeof params?.uniqueContextId === "string" && params.uniqueContextId.length > 0;
+            const hasContextId = typeof params?.contextId === "number" && Number.isInteger(params.contextId);
+            if (hasUniqueContextId === hasContextId) wrongTarget();
+          }
           if (method === "Page.createIsolatedWorld" && (params?.frameId !== frameId || params.worldName !== BROWSER_ACTION_WORLD
             || Object.keys(params).some(key => key !== "frameId" && key !== "worldName"))) wrongTarget();
           if (method === "DOM.resolveNode") {

@@ -44,7 +44,7 @@ import { SHELL_EXFIL_VERDICT_REASON } from "../rules/shell-exfiltration.js";
 import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, parsePowerShellCommand } from "../rules/powershell-exfiltration.js";
 import { ShellFloorContext, shellFloorInputExceeded } from "../rules/shell-floor-policy.js";
-import { isBrowserToolName, isBrowserUrlToolName } from "../../shared/browser-tools.js";
+import { BROWSER_TOOL, browserOrigin, isBrowserToolName, isBrowserUrlToolName } from "../../shared/browser-tools.js";
 import { reviewUserOwnedSurface, type UserOwnedSurfaceReviewInput, type UserOwnedSurfaceReviewResult } from "./user-owned-surface-reviewer.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 
@@ -115,6 +115,8 @@ export interface ToolInvocationContext {
   };
   // Only the host-computed plugin DATA root plus verified containment earns sandbox-write LOW; never trust manifest attestations or permit bundle-root self-rewrites. Include the root in cache identity and leave it absent for unqualified tools.
   ownerPluginSandboxRoot?: string;
+  // Current approved tab origin for browser_eval egress classification.
+  browserTabOrigin?: string;
 }
 
 export interface RiskClassifier {
@@ -340,6 +342,90 @@ export function screenEgressRequest(input: Record<string, unknown>): EgressScree
   // A public address literal is a destination nobody named. That is not by itself a signal of data leaving, so it does not reach HIGH; it is also not the ordinary documentation fetch this lane exists for, so it does not reach LOW.
   if (address.literal) return { outcome: "public-raw-ip" };
   return { outcome: "public-benign" };
+}
+
+const EVAL_URL_PATTERN = /https?:\/\/[^\s"'`<>()[\]{}]+/gi;
+const EVAL_WS_URL_PATTERN = /wss?:\/\/[^\s"'`<>()[\]{}]+/gi;
+const EVAL_SCHEME_RELATIVE_LITERAL_PATTERN = /["'`](\/\/[^"'`\s<>()[\]{}]+)["'`]/g;
+const EVAL_EGRESS_PRIMITIVE_PATTERN = /\b(?:fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\.\s*src\s*=|\bnew\s+Image\b/i;
+const EVAL_STORAGE_CREDENTIAL_PATTERN = /\b(?:document\.cookie|localStorage|sessionStorage)\b/;
+const EVAL_STATIC_SINGLE_ARG_FETCH = /\bfetch\s*\(\s*(?:"([^"\\\r\n$]*)"|'([^'\\\r\n$]*)'|`([^`\\\r\n$]*)`)\s*\)/g;
+
+type BrowserEvalScreenResult = { outcome: "clean" } | { outcome: "screened"; signal: string };
+
+/** Screen caller-provided browser_eval expression and args for secrets or cross-origin/unverified egress. */
+export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin?: string): BrowserEvalScreenResult {
+  const normalizedTabOrigin = tabOrigin ? (browserOrigin(tabOrigin) ?? null) : null;
+  const expression = typeof input.expression === "string" ? input.expression : "";
+  const parts: string[] = [];
+  if (expression) parts.push(expression);
+  if (input.args !== undefined) {
+    try {
+      parts.push(JSON.stringify(input.args));
+    } catch {
+      parts.push(String(input.args));
+    }
+  }
+  const combined = parts.join("\n");
+  if (!combined) return { outcome: "clean" };
+  if (scrubSecretsForLLM(combined) !== combined) {
+    return { outcome: "screened", signal: "secret-literal" };
+  }
+  const httpUrls = [...combined.matchAll(EVAL_URL_PATTERN)].map((m) => m[0].replace(/[,;]+$/, ""));
+  for (const url of httpUrls) {
+    const egress = screenEgressRequest({ url });
+    if (egress.outcome === "screened") {
+      return { outcome: "screened", signal: egress.signal };
+    }
+  }
+  const wsUrls = [...combined.matchAll(EVAL_WS_URL_PATTERN)].map((m) => m[0].replace(/[,;]+$/, ""));
+  if (wsUrls.length > 0) {
+    return { outcome: "screened", signal: "cross-origin-egress-in-eval" };
+  }
+  for (const match of combined.matchAll(EVAL_SCHEME_RELATIVE_LITERAL_PATTERN)) {
+    const rawRelative = match[1]?.replace(/[,;]+$/, "");
+    if (!rawRelative || rawRelative.includes("${") || !normalizedTabOrigin || !URL.canParse(rawRelative, normalizedTabOrigin)) {
+      return { outcome: "screened", signal: "cross-origin-egress-in-eval" };
+    }
+    const resolved = new URL(rawRelative, normalizedTabOrigin);
+    if (browserOrigin(resolved.href) !== normalizedTabOrigin) {
+      return { outcome: "screened", signal: "cross-origin-egress-in-eval" };
+    }
+    if (screenEgressRequest({ url: resolved.href }).outcome === "screened") {
+      return { outcome: "screened", signal: "cross-origin-egress-in-eval" };
+    }
+  }
+  if (EVAL_EGRESS_PRIMITIVE_PATTERN.test(expression)) {
+    if (EVAL_STORAGE_CREDENTIAL_PATTERN.test(expression)) {
+      return { outcome: "screened", signal: "credential-exfil-in-eval" };
+    }
+    if (!normalizedTabOrigin) {
+      return { outcome: "screened", signal: "unverified-egress-in-eval" };
+    }
+    let blocked: BrowserEvalScreenResult | undefined;
+    const stripped = expression.replace(EVAL_STATIC_SINGLE_ARG_FETCH, (_full, d: string | undefined, s: string | undefined, t: string | undefined) => {
+      const literal = d ?? s ?? t;
+      if (literal === undefined || literal.includes("${") || !/^https?:\/\//i.test(literal) || !URL.canParse(literal)) {
+        blocked ??= { outcome: "screened", signal: "unverified-egress-in-eval" };
+        return "";
+      }
+      const resolved = new URL(literal);
+      if (
+        (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
+        browserOrigin(resolved.href) !== normalizedTabOrigin ||
+        screenEgressRequest({ url: resolved.href }).outcome === "screened"
+      ) {
+        blocked ??= { outcome: "screened", signal: "cross-origin-egress-in-eval" };
+        return "";
+      }
+      return " ";
+    });
+    if (blocked) return blocked;
+    if (EVAL_EGRESS_PRIMITIVE_PATTERN.test(stripped)) {
+      return { outcome: "screened", signal: "unverified-egress-in-eval" };
+    }
+  }
+  return { outcome: "clean" };
 }
 
 // Guest isolation covers filesystem/process effects, never network: LOW requires positively understood local work or plain downloads. Reject expansions anywhere, env assignments, xargs, device-network paths, unknown/abbreviated options and remote option values; local positionals exclude colons, clone/fetch sources use separate predicates, toolchain flags cannot carry programs, and wrappers recursively grade their command.
@@ -1419,7 +1505,13 @@ const RULES: Array<(ctx: ToolInvocationContext) => RiskVerdict | null> = [
   // Navigation URLs use the fetch request screen and escalate credentials/opaque data/oversized tails/userinfo. Other page actions are MEDIUM with session-only origin memory, never persistent authority.
   (ctx) => {
     if (ctx.source !== "builtin" || !isBrowserToolName(ctx.toolName)) return null;
-    if (!isBrowserUrlToolName(ctx.toolName)) {
+    if (ctx.toolName === BROWSER_TOOL.eval) {
+      const screen = screenBrowserEvalInput(ctx.finalInput, ctx.browserTabOrigin);
+      return screen.outcome !== "clean"
+        ? { level: "high", reason: `${EXFIL_VERDICT_REASON_PREFIX} (${screen.signal})` }
+        : { level: "medium", reason: "browser page evaluation" };
+    }
+    if (!isBrowserUrlToolName(ctx.toolName) && ctx.toolName !== BROWSER_TOOL.fetch) {
       return { level: "medium", reason: "browser page action" };
     }
     const screen = screenEgressRequest(ctx.finalInput);
@@ -1429,9 +1521,13 @@ const RULES: Array<(ctx: ToolInvocationContext) => RiskVerdict | null> = [
       case "public-raw-ip":
         return { level: "medium", reason: PUBLIC_RAW_IP_FETCH_REASON };
       case "public-benign":
-        return { level: "low", reason: "browser navigation to a public page" };
+        return ctx.toolName === BROWSER_TOOL.fetch
+          ? { level: "medium", reason: "same-origin browser fetch" }
+          : { level: "low", reason: "browser navigation to a public page" };
       case "not-public":
-        return { level: "medium", reason: "browser navigation to a local or private address" };
+        return ctx.toolName === BROWSER_TOOL.fetch
+          ? { level: "high", reason: "browser fetch to a non-public destination" }
+          : { level: "medium", reason: "browser navigation to a local or private address" };
     }
   },
 

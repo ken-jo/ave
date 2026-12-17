@@ -67,6 +67,12 @@ export interface ToolExecutionContext {
   headless?: boolean;
   /** Host-built per-hop permission gate for mediated network requests. */
   authorizeBrowserSite?: (url: string, signal?: AbortSignal) => Promise<void>;
+  /** Host-built TOCTOU exact-origin this-site grant check for browser_eval and browser_fetch. */
+  hasExactBrowserSiteGrant?: (url: string) => boolean;
+  /** Subscribe to live session-site grant revocations matching an exact origin (or clear). */
+  onBrowserSiteRevoked?: (urlOrOrigin: string, listener: () => void) => () => void;
+  /** Host-built per-hop egress & network-rule check for read-only same-origin browser_fetch. */
+  checkBrowserFetchTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** Host-built single-path invocation runner for browser_batch sub-actions (delegates to the standalone runToolInvocation pipeline). */
   runBrowserBatchStep?: (
     stepToolName: import("../shared/browser-tools.js").BrowserToolName,

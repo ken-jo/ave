@@ -25,15 +25,20 @@ it("retains the existing confined-read, attended host and general headless rows"
   );
 });
 
-// The retained-row digest changed only for the owner's 2026-12-11 decisions: the Allow writes column merged into Default,
+// The retained-row digest covers the 2026-12-11 decisions: the Allow writes column merged into Default,
 // Default's chat-turn in-folder cells, and the one exact-origin grant for the browser and web_fetch.
+// The 2026-12-17 decision scopes browser evaluation and same-origin reads to an exact site grant.
 // It also covers the PowerShell variable-path row (lead decision 2026-12-12, owner away), pinned below.
 it("records both unattended decisions and retains every other table row", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const rows = tree.split("\n").filter(line => line.startsWith("|"));
+  const agentBrowser = rows.find(line => line.startsWith("| builtin browser in agent-opened tab |"));
+  expect(agentBrowser).toContain("under an exact-origin `this-site` grant, never `any-site`");
+  expect(agentBrowser).toContain("`browser_eval` (non-popup agent-opened tabs only");
+  expect(agentBrowser).toContain("read-only `GET`/`HEAD` `browser_fetch`");
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("af541ebc6d4a39be38b4fc997b88ee6bae37c8c6a865d7a7fc1ad5492fc45bdd");
+    .toBe("1f8344d123916e36c4b9c8b93d44e89e3f87d8c865b006e93e27df39ffd075ec");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });
