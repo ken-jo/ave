@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { resolvePluginPaths } from "../../plugins/plugin-paths.js";
 import { PLUGIN_WORKER_STATE_DIR_NAME } from "../../plugins/plugin-storage-layout.js";
 import type { MxcConfinedChildSpawn } from "../confined-child.js";
@@ -244,6 +245,29 @@ describe("contained plugin worker", () => {
 
     await expect(spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" })).rejects.toBeInstanceOf(WorkerAlreadyRunningError);
     expect(holders).toHaveLength(1);
+  });
+
+  it("frees the worker identity once its retiring parent verifies release", async () => {
+    const parentRelease = deferred<void>();
+    withdrawParent();
+    const retiringParent = { ...parent, released: parentRelease.promise };
+    withdrawParent = registerMxcPluginChildHolder("example-plugin", retiringParent, () => true);
+    const request = { ...spec("D:\\work\\a"), control: "output-only-v1" as const };
+    const worker = await spawnWorker(request);
+    worker.stop();
+    holder(0).finishRelease(new MxcProcessCleanupError("Worker release has no proof yet"));
+    await vi.waitFor(() => expect(marks.unmark).toHaveBeenCalled());
+    await expect(spawnWorker(request)).rejects.toBeInstanceOf(WorkerAlreadyRunningError);
+
+    holder(0).release.mockResolvedValueOnce(undefined);
+    withdrawParent();
+    parentRelease.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(holder(0).release).toHaveBeenCalledTimes(2);
+    withdrawParent = registerMxcPluginChildHolder("example-plugin", parent, () => true);
+    const replacement = await spawnWorker(request);
+    replacement.stop();
+    holder(1).finishRelease();
   });
 
   it("keeps the identity reserved when startup cleanup is unverified, and frees it on any other refusal", async () => {

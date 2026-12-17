@@ -122,11 +122,11 @@ function reserveWrappedWorker(pluginId: string, workerId: string): (keepReserved
   activeWrappedWorkerKeys.add(key);
   let resolveExit!: () => void;
   workerExitWaiters.set(key, new Promise<void>((resolve) => { resolveExit = resolve; }));
-  let released = false;
+  let state: "active" | "unverified" | "released" = "active";
   // `keepReserved` ends the wait without freeing the identity: its termination is unverified.
   return (keepReserved = false) => {
-    if (released) return;
-    released = true;
+    if (state === "released" || (state === "unverified" && keepReserved)) return;
+    state = keepReserved ? "unverified" : "released";
     if (!keepReserved) activeWrappedWorkerKeys.delete(key);
     workerExitWaiters.delete(key);
     resolveExit();
@@ -420,6 +420,16 @@ async function spawnContainedWorker(
     cleanupUnverified = true;
     unmarkPluginWorkerWrapped(ids.plugin, ids.worker);
     releaseWorkerReservation(true);
+    if (holder.confinement === "windows-mxc") {
+      // Verified parent release covers every registered worker lifetime. Finish
+      // the worker adapter's staging cleanup after a late proof.
+      void parent.released?.then(() => {
+        releaseWorkerReservation();
+        return holder.release();
+      }).catch((cleanupError: unknown) => {
+        log.warn(`[worker-spawn] ${label}: worker release failed: ${errorMessage(cleanupError)}`);
+      });
+    }
     ended = true;
     exitCode = workloadResult?.exitCode ?? null;
     events.emit("exit", exitCode, null);

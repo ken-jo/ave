@@ -139,6 +139,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly dataOnlyDirectory?: string;
   readonly replacementScope?: string;
   readonly releaseStaging?: () => Promise<void>;
+  /** Keep the native lifecycle pending while the owner is retrying a release. */
+  readonly deferUnverifiedTermination?: () => boolean;
   readonly holder: object;
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
@@ -170,6 +172,9 @@ export type MxcHolderIncarnation =
 export type MxcConfinedChildSpawn = MxcHolderIncarnation & {
   /** Release only after native termination; failed cleanup retains the listener and token. */
   release(): Promise<void>;
+  /** Resolves only once the lifetime, including delegated holders, is verified released. */
+  readonly released?: Promise<void>;
+  quarantineRelease?(): void;
 };
 
 // Both declared modes run over the container's own pipes; an undeclared or socket-based worker has no carrier.
@@ -749,6 +754,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (spec.parent) nativeHolderBindings.get(spec.parent)?.children.delete(lifetime);
     }, {
       ...(spec.replacementScope === undefined ? {} : { replacementScope: spec.replacementScope }),
+      ...(spec.deferUnverifiedTermination ? { deferUnverified: spec.deferUnverifiedTermination } : {}),
       revoke: () => {
         if (binding) binding.active = false;
         controller.abort();
@@ -1004,7 +1010,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     binding = { plan: backend as object, active: true, descendantAdmission, children: new Set(), footprint: ownRoots };
     const incarnation: MxcHolderIncarnation = windowsProcess !== undefined ? { process: windowsProcess, confinement: "windows-mxc" }
       : linux ? { process: child, confinement: "linux-container" } : { process: child, confinement: "macos-seatbelt" };
-    const result: MxcConfinedChildSpawn = Object.freeze({ ...incarnation, release: lifetime.release });
+    const result: MxcConfinedChildSpawn = Object.freeze({
+      ...incarnation, release: lifetime.release, released: lifetime.released, quarantineRelease: lifetime.quarantine,
+    });
     nativeHolderBindings.set(result, binding);
     spec.signal?.addEventListener("abort", releaseOnAbort, { once: true });
     // Revocation closes descendant admission even when termination cannot be established.

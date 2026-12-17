@@ -235,6 +235,7 @@ export class PluginChildTransport {
     method: PluginInstanceMethod,
     params: Record<string, unknown>,
     timeoutMs?: number,
+    onDeadline?: () => void,
   ): Promise<unknown> {
     if (!PLUGIN_INSTANCE_METHOD_SET.has(method)) {
       throw new Error(
@@ -242,7 +243,7 @@ export class PluginChildTransport {
           + "MCP requests go through requestMcp",
       );
     }
-    return await this.send(method, params, timeoutMs);
+    return await this.send(method, params, timeoutMs, onDeadline);
   }
 
   /** Stamp metadata once and preserve caller fields; tool calls use the existing ceiling cancellation. */
@@ -323,10 +324,12 @@ export class PluginChildTransport {
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number | undefined,
+    onDeadline?: () => void,
   ): Promise<unknown> {
     if (this.closedReason !== undefined) throw new Error(this.closedReason);
     const id = randomUUID();
     const settled = this.pending.register(id, timeoutMs, () => {
+      onDeadline?.();
       // Terminate a child that outlives its request bound rather than leave unwatched plugin code running.
       this.close(`[plugin-child-transport] '${method}' timed out after ${String(timeoutMs)}ms`);
     });

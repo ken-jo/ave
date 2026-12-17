@@ -125,6 +125,33 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
+  it("rechecks supervisor exit after the disposal wait expires", async () => {
+    const f = transportFixture();
+    const process = await f.launch();
+    const close = deferred<unknown[]>();
+    const emit = f.child.emit.bind(f.child);
+    vi.spyOn(f.child, "emit").mockImplementation((event, ...args) => {
+      if (event !== "close") return emit(event, ...args);
+      close.resolve(args);
+      return true;
+    });
+    vi.mocked(f.child.kill).mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const first = process.dispose().catch((error: unknown) => error);
+      const receipt = await close.promise;
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs);
+      expect(await first).toBeInstanceOf(MxcSupervisorLostError);
+      const retry = process.dispose();
+      emit("close", ...receipt);
+      await expect(retry).resolves.toBeUndefined();
+      expect(f.child.kill).toHaveBeenCalledOnce();
+      expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.runIf(process.platform === "win32").each([
     "protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive", "off boot drive",
     "missing native name", "different native volume", "different native suffix", "different native image identity",

@@ -1170,7 +1170,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     }
   }
 
-  private async retire(generation: ActivePluginGeneration<HostPluginGenerationState>): Promise<void> {
+  private async retire(generation: ActivePluginGeneration<HostPluginGenerationState>, finalAttempt: boolean): Promise<void> {
     this.retirementJournal.record(generation.pluginId, generation.generationId);
     const progressKey = `${generation.pluginId}\0${generation.generationId}`;
     const completed = this.retirementProgress.get(progressKey) ?? new Set<RetirementPhase>();
@@ -1218,6 +1218,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       ));
     for (const step of this.deps.pluginRuntime.prepareRuntimeRetirement(
       generation.state.runtime,
+      { finalAttempt },
     )) {
       await runPhase(step.phase, step.run);
     }
@@ -1276,7 +1277,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     this.incompleteRetirements.set(key, generation);
     for (let attempt = 1; ; attempt += 1) {
       try {
-        await this.retire(generation);
+        await this.retire(generation, attempt === MAX_RETIREMENT_ATTEMPTS);
         this.incompleteRetirements.delete(key);
         return;
       } catch (error) {

@@ -6,6 +6,7 @@ interface MxcHolderLifetime {
   readonly cleanup: () => Promise<void>;
   readonly replacementScope?: string;
   readonly revoke?: () => void;
+  readonly deferUnverified?: () => boolean;
   readonly settle: (verified: boolean) => void;
   pending?: Promise<void>;
 }
@@ -37,7 +38,7 @@ function releaseHolder(holder: MxcHolderLifetime): Promise<void> {
     if (holder.replacementScope !== undefined) replacementScopes.delete(holder.replacementScope);
     holder.settle(true);
   }, (error: unknown) => {
-    holder.settle(false);
+    if (!holder.deferUnverified?.()) holder.settle(false);
     throw error;
   }).finally(() => {
     if (holder.replacementScope === undefined) holder.pending = undefined;
@@ -59,14 +60,19 @@ export function assertMxcHolderReplacementScopeAvailable(replacementScope: strin
 
 /** Register before native creation; the closure also owns resources allocated by a failed start. */
 export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>,
-  options?: { readonly replacementScope?: string; readonly revoke?: () => void }): { release(): Promise<void>; readonly termination: Promise<boolean> } {
+  options?: { readonly replacementScope?: string; readonly revoke?: () => void; readonly deferUnverified?: () => boolean }) {
   assertMxcHolderLifetimeAdmissionOpen(options?.replacementScope);
   let settle!: (verified: boolean) => void;
   const termination = new Promise<boolean>(resolve => { settle = resolve; });
-  const holder: MxcHolderLifetime = { label, cleanup, settle, ...options };
+  let confirmRelease!: () => void;
+  const released = new Promise<void>(resolve => { confirmRelease = resolve; });
+  const holder: MxcHolderLifetime = { label, cleanup, settle: (verified) => {
+    if (verified) confirmRelease();
+    settle(verified);
+  }, ...options };
   if (holder.replacementScope !== undefined) replacementScopes.add(holder.replacementScope);
   holders.add(holder);
-  return { release: () => releaseHolder(holder), termination };
+  return { release: () => releaseHolder(holder), termination, released, quarantine: () => holder.settle(false) };
 }
 
 /** Failed releases remain owned. Unscoped lifetimes may retry on the next drain. */
