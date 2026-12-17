@@ -274,6 +274,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   if (combinedSignal.aborted) throw new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution aborted");
 
   let child: SpawnedCodeSandboxChild | undefined;
+  // Child messages stop at done, but the caller can still cancel during release.
   let settled = false;
   let ready = false;
   let runSent = false;
@@ -290,15 +291,16 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   };
 
   return new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
+    const detachAbort = (): void => options.signal?.removeEventListener("abort", onExternalAbort);
     const cleanupTimers = (): void => {
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
       if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = undefined; }
-      options.signal?.removeEventListener("abort", onExternalAbort);
     };
     const fail = (err: Error): void => {
       if (settled) return;
       settled = true;
       cleanupTimers();
+      detachAbort();
       stopChild();
       reject(err);
     };
@@ -306,7 +308,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       if (settled) return;
       settled = true;
       cleanupTimers();
-      void verifyRelease(completed).then(() => resolve(outcome), reject);
+      void verifyRelease(completed).then(() => resolve(outcome), reject).finally(detachAbort);
     };
     const pauseBudget = (): void => {
       if (budgetTimer) {
@@ -340,7 +342,10 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       });
     };
     const onExternalAbort = (): void => {
-      fail(new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution was cancelled"));
+      const error = new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution was cancelled");
+      // After done, cleanup already owns the holder. Cancel only the pending result.
+      if (settled) reject(error);
+      else fail(error);
     };
 
     options.signal?.addEventListener("abort", onExternalAbort, { once: true });

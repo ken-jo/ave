@@ -542,7 +542,7 @@ describe("browser-code-sandbox child process confinement", () => {
     }
   });
 
-  it.each(["verified", "rejected"])("holds the Windows replacement scope through a %s release", async result => {
+  it.each(["verified", "rejected", "cancelled during release"])("holds the Windows replacement scope until verified cleanup (%s)", async result => {
     // A failed scoped cleanup stays owned for the app lifetime. Isolate the registry per case.
     vi.resetModules();
     const { registerMxcHolderLifetime } = await import("../../../permissions/mxc-holder-lifetime.js");
@@ -558,9 +558,11 @@ describe("browser-code-sandbox child process confinement", () => {
       if (result === "rejected") throw new Error("native exit not verified");
     });
     let launches = 0;
+    let termination: Promise<boolean> | undefined;
     holders.mockMxc = async input => {
       const { label, replacementScope } = input as { label: string; replacementScope: string };
       const lifetime = registerMxcHolderLifetime(label, cleanup, { replacementScope });
+      termination = lifetime.termination;
       launches++;
       const stdin = new PassThrough(), stdout = new PassThrough();
       stdin.once("data", () => stdout.write(encodeCodeSandboxFrame({ type: "done", value: 1, logs: [] })));
@@ -573,9 +575,16 @@ describe("browser-code-sandbox child process confinement", () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     process.env.SystemRoot = "C:\\Windows";
     try {
-      const execute = () => run({ code: "return 1", dispatch: vi.fn() });
-      const first = execute();
+      const execute = (signal?: AbortSignal) => run({ code: "return 1", dispatch: vi.fn(), signal });
+      const controller = new AbortController();
+      const first = execute(controller.signal);
       await releasing.promise;
+      if (result === "cancelled during release") {
+        controller.abort();
+        // Cancellation must win by the next event-loop turn, with cleanup still pending.
+        const nextTurn = new Promise<void>(resolve => setImmediate(resolve));
+        await expect(Promise.race([first, nextTurn])).rejects.toMatchObject({ code: "sandbox-aborted" });
+      }
       await expect(execute()).rejects.toMatchObject({ code: "sandbox-unavailable" });
       expect(launches).toBe(1);
       stopped.resolve();
@@ -586,7 +595,9 @@ describe("browser-code-sandbox child process confinement", () => {
         expect(cleanup).toHaveBeenCalledOnce();
         expect(runtime.mxcCalls).toBe(1);
       } else {
-        await expect(first).resolves.toMatchObject({ value: 1 });
+        await expect(termination).resolves.toBe(true);
+        expect(cleanup).toHaveBeenCalledOnce();
+        if (result === "verified") await expect(first).resolves.toMatchObject({ value: 1 });
         await expect(execute()).resolves.toMatchObject({ value: 1 });
         expect(launches).toBe(2);
       }
