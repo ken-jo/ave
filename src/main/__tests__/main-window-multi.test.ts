@@ -22,7 +22,7 @@ const electronMock = vi.hoisted(() => {
     readonly listeners = new Map<string, Listener[]>();
     readonly contentsListeners = new Map<string, Listener[]>();
     destroyed = false;
-    visible = true;
+    visible: boolean;
     readonly hide = vi.fn(() => { this.visible = false; });
     readonly show = vi.fn(() => { this.visible = true; });
     readonly showInactive = vi.fn(() => { this.visible = true; });
@@ -50,7 +50,7 @@ const electronMock = vi.hoisted(() => {
       if (this.destroyed) throw new TypeError("Object has been destroyed");
       return this.contents;
     }
-    constructor(readonly options: unknown) {}
+    constructor(readonly options: { show?: boolean; webPreferences?: unknown }) { this.visible = options.show ?? true; }
     private pushContents(name: string, fn: Listener) {
       this.contentsListeners.set(name, [...(this.contentsListeners.get(name) ?? []), fn]);
     }
@@ -140,8 +140,9 @@ const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
 type FakeWindow = InstanceType<typeof electronMock.FakeBrowserWindow>;
 
-function open(): FakeWindow {
-  return createWindow() as unknown as FakeWindow;
+function open(launchHidden = false): FakeWindow {
+  const options = { headless: false, launchHidden };
+  return createWindow(options) as unknown as FakeWindow;
 }
 
 function readAppearance(win: FakeWindow, frameUrl = rendererIndexUrl(), subframe = false): unknown {
@@ -194,6 +195,70 @@ describe("main windows", () => {
     electronMock.savedAppearance = undefined;
     electronMock.themeListeners.clear();
     electronMock.app.quit.mockClear();
+  });
+
+  it.each(["bootstrap-complete", "bootstrap-recovery"])("keeps a hidden launch out of the foreground through %s", async (reason) => {
+    setIsPackaged(true);
+    try {
+      const win = open(true);
+      await showStartupSplash(win as never);
+      for (const listener of win.contentsListeners.get("did-finish-load") ?? []) listener();
+      await loadMainInterface(win as never, reason);
+
+      expect(win.loadURL).toHaveBeenCalledOnce();
+      expect(win.loadFile).toHaveBeenCalledOnce();
+      expect(win.show).not.toHaveBeenCalled();
+      expect(win.showInactive).not.toHaveBeenCalled();
+      expect(win.focus).not.toHaveBeenCalled();
+      expect(win.webContents.focus).not.toHaveBeenCalled();
+      expect(win.moveTop).not.toHaveBeenCalled();
+      expect(win.hide).not.toHaveBeenCalled();
+      expect(win.options).toMatchObject({ show: false, focusable: true });
+      expect(win.isVisible()).toBe(false);
+    } finally { _resetForTest(); }
+  });
+
+  it("shows and focuses a hidden launch on relaunch and presents subsequent renderer recovery", async () => {
+    setIsPackaged(true);
+    appState.setRendererReloadReady(true);
+    appState.setLastRendererReloadAt(0);
+    try {
+      const win = open(true);
+      await loadMainInterface(win as never, "bootstrap-complete");
+      showOrCreatePrimaryMainWindow("second-instance");
+
+      expect(win.show).toHaveBeenCalledOnce();
+      expect(win.focus).toHaveBeenCalledOnce();
+      expect(win.webContents.focus).toHaveBeenCalledOnce();
+      expect(win.moveTop).toHaveBeenCalledOnce();
+      expect(win.isVisible()).toBe(true);
+
+      for (const listener of win.contentsListeners.get("render-process-gone") ?? []) listener({}, { reason: "crashed" });
+      await vi.waitFor(() => expect(win.show).toHaveBeenCalledTimes(2));
+      expect(win.loadFile).toHaveBeenCalledTimes(2);
+      expect(win.focus).toHaveBeenCalledTimes(2);
+    } finally {
+      appState.setRendererReloadReady(false);
+      appState.setLastRendererReloadAt(0);
+      _resetForTest();
+    }
+  });
+
+  it("shows and focuses a normal window while a hidden launch still waits to be opened", async () => {
+    setIsPackaged(true);
+    try {
+      const hidden = open(true);
+      const normal = open();
+      for (const listener of normal.contentsListeners.get("did-finish-load") ?? []) listener();
+      await loadMainInterface(normal as never, "bootstrap-complete");
+
+      expect(normal.options).toMatchObject({ show: true, focusable: true });
+      expect(normal.show).toHaveBeenCalledTimes(2);
+      expect(normal.focus).toHaveBeenCalledTimes(2);
+      expect(normal.webContents.focus).toHaveBeenCalledTimes(2);
+      expect(normal.moveTop).toHaveBeenCalledTimes(2);
+      expect(hidden.isVisible()).toBe(false);
+    } finally { _resetForTest(); }
   });
 
   it("sets the saved startup factor for primary and secondary shell windows", () => {

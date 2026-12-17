@@ -3,6 +3,7 @@ import { onEvent } from "../boot/types.js";
 import type { SafeThemePayload } from "../shared/host-theme-replay.js";
 import { app, ipcMain, nativeTheme, screen, shell, type IpcMainEvent, type WebContents } from "electron";
 import { createMainWindowHost, closeMainWindowUi, type MainWindow } from "./main-window-host.js";
+import { holdMainWindowForExplicitShow, showMainWindow, showMainWindowAfterLoad } from "./main-window-presentation.js";
 import { zoomLevelToZoomFactor } from "../shared/app-zoom.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { bindAppWindowZoom } from "./app-zoom.js";
@@ -54,6 +55,8 @@ import {
 } from "./app-state.js";
 
 const log = createLogger("ave");
+
+export { showMainWindow } from "./main-window-presentation.js";
 
 export const rendererIndexUrl = () => pathToFileURL(resolve(mainDir, "..", "index.html")).toString();
 
@@ -129,7 +132,7 @@ function registerInitialAppearance(): void {
 // Open one main app window. Several may be open at once; the first live one owns the primary conversation (see `app-state.ts`). Returns the window, or
 // `null` for a headless run.
 export function createWindow(
-  options: { headless?: boolean } = {},
+  options: { headless?: boolean; launchHidden?: boolean } = {},
 ): MainWindow | null {
   // One-shot runs have no desktop surface and must not allocate a renderer.
   if (options.headless) return null;
@@ -149,7 +152,7 @@ export function createWindow(
     ...initialMainWindowBounds(),
     minWidth: MAIN_WINDOW_MIN_WIDTH,
     minHeight: MAIN_WINDOW_MIN_HEIGHT,
-    show: !isBackgroundWindowRuntime(),
+    show: !options.launchHidden && !isBackgroundWindowRuntime(),
     focusable: !isBackgroundWindowRuntime(),
     icon: resolveAppIconPath(),
     title: app.name,
@@ -162,6 +165,7 @@ export function createWindow(
   }, {
     zoomFactor: zoomLevelToZoomFactor(appearance.zoomLevel ?? 0),
   });
+  if (options.launchHidden) holdMainWindowForExplicitShow(win);
   glassStates.set(win.webContents, glass ? "on" : glassMaterial === null ? "unsupported" : "reduced");
   registerMainWindow(win, nextMainWindowRole());
   bindAppWindowZoom(win);
@@ -211,7 +215,7 @@ export function createWindow(
 
   win.webContents.once("did-finish-load", () => {
     log.info("window document ready");
-    showMainWindow(win);
+    showMainWindowAfterLoad(win);
   });
   win.on("close", (event) => {
     if (win.isDestroyed()) return;
@@ -335,24 +339,11 @@ export async function loadMainInterface(win: MainWindow, reason: string) {
       isPrimary ? undefined : { query: { [MAIN_WINDOW_ROLE_QUERY_KEY]: "secondary" } },
     );
     setPendingRendererReload(false);
-    showMainWindow(win);
+    showMainWindowAfterLoad(win);
     log.info({ reason }, "main interface loaded");
   } catch (err) {
     log.error({ reason, err }, "failed to load index.html");
   }
-}
-
-export function showMainWindow(win: MainWindow): void {
-  if (win.isDestroyed()) return;
-  if (win.isMinimized()) win.restore();
-  if (isBackgroundWindowRuntime()) {
-    win.showInactive();
-    return;
-  }
-  win.show();
-  win.focus();
-  win.webContents.focus();
-  win.moveTop();
 }
 
 // Raise hidden or unfocused windows; hide only a visible focused window so the first shortcut press always brings the app forward.

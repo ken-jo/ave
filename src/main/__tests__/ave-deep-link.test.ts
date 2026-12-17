@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { findAveProtocolUri } from "../ave-protocol.js";
 import { releaseDeferredGitMarketplaceLink, setPendingGitMarketplaceLink, takePendingGitMarketplaceLink } from "../app-state.js";
+import { holdMainWindowForExplicitShow, showMainWindowAfterLoad, showMainWindow as showWindow } from "../main-window-presentation.js";
+import type { MainWindow } from "../main-window-host.js";
 
 const electronApp = vi.hoisted(() => ({ isPackaged: false }));
 vi.mock("electron", () => ({ app: electronApp }));
@@ -53,28 +55,37 @@ describe("second-instance deep links", () => {
   const marketplaceUri = `ave://marketplace/add?url=${encodeURIComponent(marketplaceUrl)}`;
   const marketplaceLink = { action: "add", url: marketplaceUrl };
 
-  async function relaunch(url: string | undefined, additionalData: unknown, packaged = false) {
+  async function relaunch(argv: string[], additionalData: unknown, packaged = false) {
     const { handleAveUri, aveDevLog } = await import("../ave-deep-link.js");
     const on = vi.fn<(event: string, handler: (...args: unknown[]) => void) => void>();
-    const win = { show: vi.fn(), focus: vi.fn(), moveTop: vi.fn() };
-    const showMainWindow = vi.fn(() => { win.show(); win.focus(); win.moveTop(); });
-    const showOrCreatePrimaryMainWindow = vi.fn();
+    const win = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus: vi.fn(),
+      moveTop: vi.fn(),
+      webContents: { focus: vi.fn() },
+    };
+    const mainWindow = win as unknown as MainWindow;
+    holdMainWindowForExplicitShow(mainWindow);
+    const showMainWindow = vi.fn(showWindow);
+    const showOrCreatePrimaryMainWindow = vi.fn(() => showWindow(mainWindow));
     electronApp.isPackaged = packaged;
     getServices.mockReturnValue({});
     getMainWindow.mockReturnValue(win);
     // Run the actual registration with the real parser and dispatcher without booting the entry point.
     const register = new Function("app", "bootLaunch", "aveDevLog", "findAveProtocolUri", "handleAveUri",
-      "getMainWindow", "showMainWindow", "showOrCreatePrimaryMainWindow", registration);
+      "getMainWindow", "showMainWindow", "showOrCreatePrimaryMainWindow", "HIDDEN_LAUNCH_ARG", registration);
     register({ ...electronApp, on }, "interactive", aveDevLog, findAveProtocolUri, handleAveUri,
-      getMainWindow, showMainWindow, showOrCreatePrimaryMainWindow);
+      getMainWindow, showMainWindow, showOrCreatePrimaryMainWindow, "--hidden");
     const callback = on.mock.calls[0]?.[1];
     if (!callback) throw new Error("Second-instance listener was not registered");
-    callback({}, url ? ["--example", url] : [], "", additionalData);
-    return { win, showMainWindow, showOrCreatePrimaryMainWindow };
+    callback({}, argv, "", additionalData);
+    return { win, finishLoad: () => showMainWindowAfterLoad(mainWindow), showMainWindow, showOrCreatePrimaryMainWindow };
   }
 
   it.each([undefined, authUri, marketplaceUri])("dispatches a flagged source relaunch without presenting a window (%s)", async (uri) => {
-    const { win, showMainWindow, showOrCreatePrimaryMainWindow } = await relaunch(uri, { backgroundWindows: true });
+    const { win, showMainWindow, showOrCreatePrimaryMainWindow } = await relaunch(uri ? ["ave", uri] : ["ave"], { backgroundWindows: true });
     expect(emitEvent.mock.calls).toEqual(uri === authUri ? [["plugin.auth.code.received", { pluginId: "calendar", code }]] : []);
     expect(vi.mocked(setPendingGitMarketplaceLink).mock.calls).toEqual(uri === marketplaceUri
       ? [[marketplaceLink, { deferredUntilFocus: true }]] : []);
@@ -105,7 +116,7 @@ describe("second-instance deep links", () => {
     [false, { backgroundWindows: false }],
     [false, {}],
   ])("uses ordinary presentation when the primary is packaged or intent is absent (%s, %j)", async (packaged, data) => {
-    const { win, showMainWindow, showOrCreatePrimaryMainWindow } = await relaunch(marketplaceUri, data, packaged);
+    const { win, showMainWindow, showOrCreatePrimaryMainWindow } = await relaunch(["ave", marketplaceUri], data, packaged);
     expect(takePendingGitMarketplaceLink()).toEqual(marketplaceLink);
     expect(activateInlineSettings).toHaveBeenCalledExactlyOnceWith("marketplace");
     expect(showMainWindow).toHaveBeenCalledExactlyOnceWith(win);
@@ -114,8 +125,28 @@ describe("second-instance deep links", () => {
   });
 
   it("brings a packaged primary forward for a flagged relaunch with no URI", async () => {
-    const { showOrCreatePrimaryMainWindow } = await relaunch(undefined, { backgroundWindows: true }, true);
+    const { showOrCreatePrimaryMainWindow } = await relaunch(["ave.exe"], { backgroundWindows: true }, true);
     expect(showOrCreatePrimaryMainWindow).toHaveBeenCalledExactlyOnceWith("second-instance");
+  });
+
+  it("keeps a hidden login invocation from presenting or releasing a held window", async () => {
+    const { win, finishLoad } = await relaunch(["ave.exe", "--hidden"], {}, true);
+    finishLoad();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(win.focus).not.toHaveBeenCalled();
+  });
+
+  it("shows and focuses a held window on a plain second invocation", async () => {
+    const { win } = await relaunch(["ave.exe"], {}, true);
+    expect(win.show).toHaveBeenCalledOnce();
+    expect(win.focus).toHaveBeenCalledOnce();
+  });
+
+  it("presents a marketplace deep link even when the invocation carries the hidden login flag", async () => {
+    const { win } = await relaunch(["ave.exe", "--hidden", marketplaceUri], {}, true);
+    expect(takePendingGitMarketplaceLink()).toEqual(marketplaceLink);
+    expect(win.show).toHaveBeenCalledOnce();
+    expect(win.focus).toHaveBeenCalledOnce();
   });
 });
 

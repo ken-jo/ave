@@ -158,7 +158,8 @@ describe("main.ts — headless exec branch", () => {
     expect(mainSource).toContain(
       'const bootLaunch = execRequest === null ? "interactive" : "headless";',
     );
-    expect(mainSource).toContain('const win = createWindow({ headless: bootLaunch === "headless" });');
+    expect(mainSource).toContain('const headless = bootLaunch === "headless";');
+    expect(mainSource).toContain("const win = createWindow({ headless, launchHidden });");
     expect(mainSource).toContain("if (win) await showStartupSplash(win);");
     // Both consumers must use the same derived execution-mode value.
     expect(mainSource).toContain(

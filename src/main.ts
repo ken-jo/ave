@@ -49,6 +49,7 @@ import { refreshApplicationMenu } from "./main/app-menu.js";
 import { ensureTray, openNewMainWindow, refreshTrayMenu, showOrCreateMainWindow, showOrCreatePrimaryMainWindow } from "./main/app-tray.js";
 import { configureNativeWindowCoordinator } from "./main/native-window-coordinator.js";
 import { readStartupLaunchState } from "./main/startup-launch.js";
+import { HIDDEN_LAUNCH_ARG } from "./shared/startup-launch-args.js";
 import { reconcileOsIntegrationOnBoot } from "./main/reconcile-os-integration.js";
 import { maybeStartLocalApiServer } from "./main/local-api-server.js";
 import { createConversationSurfaceRuntime } from "./engine/conversation-surface-runtime.js";
@@ -196,7 +197,9 @@ async function main() {
       refreshApplicationMenu();
       refreshTrayMenu();
     });
-    const win = createWindow({ headless: bootLaunch === "headless" });
+    const headless = bootLaunch === "headless";
+    const launchHidden = !headless && readStartupLaunchState().wasOpenedAsHidden;
+    const win = createWindow({ headless, launchHidden });
     if (win) await showStartupSplash(win);
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
@@ -560,22 +563,12 @@ async function main() {
   // testable without a full main() startup.
   const initialSettings = services.settingsService.getAll();
   reconcileOsIntegrationOnBoot(initialSettings);
-  // Detect a hidden (tray-only) auto-launch so the first window show is
-  // suppressed. Login launches use the persisted minimized preference on
-  // macOS; Windows uses the --hidden launch argument.
-  const launchedHidden = readStartupLaunchState().wasOpenedAsHidden;
 
   // 실 UI 로드 — 이 시점부터 렌더러의 IPC 호출이 항상 handler와 매칭됨
   const mainWindow = getMainWindow();
   if (mainWindow) {
     if (!isPendingRendererReload()) await waitForMinimumBootstrapSplash(mainWindow);
     await loadMainInterface(mainWindow, isPendingRendererReload() ? "bootstrap-recovery" : "bootstrap-complete");
-    // Hidden auto-launch: loadMainInterface shows the window; hide it back so
-    // the app starts in the tray. A user-initiated launch (launchedHidden
-    // false) is unaffected.
-    if (launchedHidden && !mainWindow.isDestroyed()) {
-      mainWindow.hide();
-    }
   }
 
   // Process any ave:// URI that arrived before services were ready.
@@ -686,6 +679,7 @@ if (!gotSingleInstanceLock) {
       }
       return;
     }
+    if (argv.includes(HIDDEN_LAUNCH_ARG)) return;
     // Launching the app again (dock/taskbar/launcher) brings the primary
     // window back; only an explicit "New Window" action opens another.
     showOrCreatePrimaryMainWindow("second-instance");

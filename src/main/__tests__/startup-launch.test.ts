@@ -1,22 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ app: {} }));
+const app = vi.hoisted(() => ({
+  isPackaged: true,
+  getLoginItemSettings: () => ({ openAtLogin: true, wasOpenedAtLogin: true }),
+  getPath: () => "/test/user-data",
+}));
+vi.mock("electron", () => ({ app }));
 vi.mock("../../lib/logger.js", () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 const notificationFire = vi.fn();
-const getServices = vi.fn(() => ({ notificationService: { fire: notificationFire } }));
-vi.mock("../app-state.js", () => ({ getServices: (...a: unknown[]) => getServices(...a) }));
+const getServices = vi.fn<() => { notificationService: { fire: typeof notificationFire } } | null>(
+  () => ({ notificationService: { fire: notificationFire } }),
+);
+const readPersistedSystemBooleanSync = vi.hoisted(() => vi.fn(() => true));
+vi.mock("../app-state.js", () => ({ getServices: () => getServices() }));
+vi.mock("../persisted-settings-sync.js", () => ({ readPersistedSystemBooleanSync }));
 vi.mock("../../i18n/index.js", () => ({ t: (k: string) => k }));
 
 import {
   reconcileStartupLaunch,
   readStartupLaunchState,
   notifyStartupLaunchFailureIfNeeded,
-  HIDDEN_LAUNCH_ARG,
   type StartupLaunchDeps,
   type StartupLaunchState,
 } from "../startup-launch.js";
+import { HIDDEN_LAUNCH_ARG } from "../../shared/startup-launch-args.js";
 
 function makeDeps(overrides: Partial<StartupLaunchDeps> = {}): {
   deps: StartupLaunchDeps;
@@ -105,6 +114,15 @@ describe("reconcileStartupLaunch", () => {
 });
 
 describe("readStartupLaunchState", () => {
+  it("reads the persisted macOS minimized preference before services are available", () => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
+    getServices.mockReturnValueOnce(null);
+    try {
+      expect(readStartupLaunchState().wasOpenedAsHidden).toBe(true);
+      expect(readPersistedSystemBooleanSync).toHaveBeenCalledExactlyOnceWith("/test/user-data", "launchMinimized");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("Windows: detects a hidden cold-start from argv --hidden", () => {
     const { deps } = makeDeps({
       platform: () => "win32",
