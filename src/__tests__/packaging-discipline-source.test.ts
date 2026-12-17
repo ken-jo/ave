@@ -1581,7 +1581,7 @@ describe("installer smoke and packaging discipline", () => {
       expect(workflow.jobs[job]!.concurrency).toBeUndefined();
     }
     const scopes = [
-      ["macos-permission-tests", "macos", "-${{ matrix.shard }}"],
+      ["macos-permission-tests", "macos", `-${githubExpression("matrix.shard")}`],
       ["linux-confinement-tests", "linux", ""],
       ["linux-confinement-x64", "linux-x64", ""],
     ];
