@@ -258,7 +258,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "The managed Python worker runs in a container on Windows",
           points: [
-            "Ave uses the verified base interpreter and refuses to start the worker if verification fails. (#975)"
+            "Ave uses the verified base interpreter and refuses to start the worker if verification fails. It also runs when the Ave home is on another fixed drive. (#975)"
           ]
         },
         {
