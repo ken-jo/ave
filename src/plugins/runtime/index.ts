@@ -2624,15 +2624,25 @@ abstract class PluginRuntimeState {
     quarantineOnTimeout = true,
     retirementAttempt?: { readonly finalAttempt: boolean },
   ): Promise<boolean> {
-    if (!instance.stop) return true;
+    const stopInstance = instance.stop;
+    if (!stopInstance) return true;
     // A native child's stop includes its owned process's disposal deadline; a shorter race would
     // quarantine a normal, verified shutdown until host restart.
     const stopBudgetMs = pluginStopBudgetMs(instance, START_FAILURE_STOP_TIMEOUT_MS);
     const mxcRetirement = retirementAttempt && getMxcPluginRetirement(instance);
+    const retryingMxcStop = mxcRetirement?.recovering === true;
+    if (retryingMxcStop && this.isShuttingDown()) return false;
     let stop = this.pluginStopSettlements.get(instance);
-    if (!stop || mxcRetirement?.recovering) {
-      stop = Promise.resolve().then(() => this.runPluginLifecycleHook(lifecycleHookScope,
-        () => mxcRetirement ? mxcRetirement.stop() : instance.stop!()));
+    if (!stop || retryingMxcStop) {
+      const work = Promise.resolve().then(() => {
+        if (retryingMxcStop && this.isShuttingDown()) throw new PluginRuntimeShutdownError(pluginId, "stop retry");
+        return this.runPluginLifecycleHook(lifecycleHookScope,
+          () => mxcRetirement ? mxcRetirement.stop() : stopInstance.call(instance));
+      });
+      // Quit abandons the retry wait. The holder still owns the process and drain sees its cached failure.
+      stop = retryingMxcStop
+        ? this.untilRuntimeShutdown(pluginId, "stop retry", work, this.runtimeShutdownAdmission.signal)
+        : work;
       this.pluginStopSettlements.set(instance, stop);
       if (!quarantineOnTimeout) this.disabledStopSettlements.set(pluginId, stop);
     }
@@ -2647,6 +2657,7 @@ abstract class PluginRuntimeState {
       logPluginLifecycle("debug", { pluginId, phase: PluginPhase.STOP_OK }, "plugin stopped");
       return true;
     } catch (err) {
+      if (err instanceof PluginRuntimeShutdownError) return false;
       let failure = err;
       if (mxcRetirement?.recovering) {
         if (retirementAttempt?.finalAttempt) {
@@ -7888,6 +7899,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
             } finally {
               this.stoppingPluginIds.delete(canonicalPluginId);
             }
+            if (this.isShuttingDown()) throw new PluginRuntimeShutdownError(canonicalPluginId, "disable retirement");
             this.pendingDisabledRetirements.delete(canonicalPluginId);
             this.disabledStopSettlements.delete(canonicalPluginId);
             this.notifyPluginStateChange(canonicalPluginId);
@@ -8010,7 +8022,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               } finally {
                 this.stoppingPluginIds.delete(canonicalPluginId);
               }
-              if (retirementError === undefined) {
+              if (retirementError === undefined && !this.isShuttingDown()) {
                 this.pendingDisabledRetirements.delete(canonicalPluginId);
                 this.disabledStopSettlements.delete(canonicalPluginId);
                 if (retiredForRestart) this.confinedRestartClaims.delete(canonicalPluginId);

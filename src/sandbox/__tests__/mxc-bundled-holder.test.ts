@@ -45,6 +45,7 @@ vi.mock("../../permissions/confined-child.js", () => ({
   spawnMxcConfinedChild: (spec: unknown) => state.spawn(spec),
   spawnConfinedChild: vi.fn(),
   liveMxcHolderWritableRoots: () => state.live,
+  assertMxcDescendantOutsideParent: () => {},
 }));
 vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
@@ -850,6 +851,57 @@ describe("teardown", () => {
     await expect(spawnMxcBundledHolder(input())).rejects.toBeInstanceOf(MxcProcessContractError);
     const removed = (state.spawn.mock.calls[1]![0] as Spec).home;
     expect(state.dirs.has(removed)).toBe(false);
+  });
+
+  it("retires failed worker staging on verified parent release across re-enables", async () => {
+    const { registerMxcHolderLifetime, registerMxcPluginChildHolder } = await import("../../permissions/mxc-holder-lifetime.js");
+    const { spawnWorker, WorkerAlreadyRunningError } = await import("../../permissions/worker-spawn.js");
+    const request = { pluginId: "worker-staging", workerId: "indexer", command: NODE, control: "output-only-v1" } as const;
+    const registerParent = () => {
+      const parent = { confinement: "windows-mxc" } as NonNullable<Parameters<typeof spawnMxcBundledHolder>[0]["parent"]>;
+      return registerMxcPluginChildHolder(request.pluginId, parent, () => true);
+    };
+    let withdrawParent = registerParent();
+    try {
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        const cleanupError = new MxcProcessCleanupError("Startup cleanup is unverified");
+        const children: ReturnType<typeof registerMxcHolderLifetime>[] = [];
+        const parent = registerMxcHolderLifetime("plugin", async retry => {
+          await Promise.all(children.map(child => retry ? child.retryRelease() : child.release()));
+        });
+        state.spawn.mockImplementationOnce(async spec => {
+          const child = registerMxcHolderLifetime("starting worker", async retry => {
+            if (!retry) throw cleanupError;
+            await spec.releaseStaging?.();
+          });
+          children.push(child);
+          spec.onLifetimeRegistered(child.released);
+          await child.release();
+        });
+        await expect(spawnWorker(request)).rejects.toBe(cleanupError);
+        await expect(parent.release()).rejects.toBe(cleanupError);
+        const { home, temp } = lastSpec();
+        const marker = `${winPath.dirname(home)}.owner`;
+        expect(state.dirs.has(home)).toBe(true);
+        expect(state.dirs.has(temp)).toBe(true);
+        expect(state.files.has(marker)).toBe(true);
+
+        withdrawParent();
+        withdrawParent = registerParent();
+        await expect(spawnWorker(request)).rejects.toBeInstanceOf(WorkerAlreadyRunningError);
+        await parent.retryRelease();
+        expect(state.dirs.has(home)).toBe(false);
+        expect(state.dirs.has(temp)).toBe(false);
+        expect(state.files.has(marker)).toBe(false);
+        expect([...state.dirs].filter(dir => STAGING_TREE_PATTERN.test(dir))).toEqual([]);
+        expect([...state.files].filter(file => file.startsWith(STAGING_PATH_PREFIX))).toEqual([]);
+      }
+      const refusal = new MxcProcessContractError("Replacement reached native start");
+      state.spawn.mockRejectedValueOnce(refusal);
+      await expect(spawnWorker(request)).rejects.toBe(refusal);
+    } finally {
+      withdrawParent();
+    }
   });
 
   it("removes preflight staging before returning a typed limitation", async () => {

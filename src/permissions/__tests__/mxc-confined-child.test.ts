@@ -194,7 +194,11 @@ vi.mock("../shell-working-directory-identity.js", async (original) => {
   const actual = await original<typeof import("../shell-working-directory-identity.js")>();
   return { ...actual, pinShellWorkingDirectory: vi.fn(async () => ({ isHeld: () => true, release: async () => {} })) };
 });
-vi.mock("../../main/managed-child-processes.js", () => ({ assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen }));
+vi.mock("../../main/managed-child-processes.js", async original => ({
+  ...await original<typeof import("../../main/managed-child-processes.js")>(),
+  assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen,
+  forceKillManagedChildProcesses: vi.fn(() => 0),
+}));
 vi.mock("../mxc-holder-lifetime.js", async original => {
   const actual = await original<typeof import("../mxc-holder-lifetime.js")>();
   return { ...actual, assertMxcHolderLifetimeAdmissionOpen: (scope?: string) => {
@@ -1999,7 +2003,10 @@ describe("co-holder nesting and executable identity", () => {
   });
 });
 
-it("waits for a delegated worker's native release before retiring its plugin generation", async () => {
+it.each([
+  { scenario: "waits for a delegated worker before retiring its plugin generation", quit: false },
+  { scenario: "hands an active Disable retry to the holder drain and Quit backstop", quit: true },
+])("delegated worker retirement ($scenario)", async ({ quit }) => {
   const { makeTestPluginRuntime, makeTestTreeWritable, writeTestPlugin, writeTestPluginRegistry, untrackTestPluginRuntime } = await import("../../plugins/__tests__/test-helpers.js");
   const { buildInstallReceipt, writeInstallReceipt } = await import("../../plugins/plugin-install-receipt.js");
   const { PluginBundleLifecycle } = await import("../../plugins/plugin-bundle-lifecycle.js");
@@ -2033,21 +2040,26 @@ it("waits for a delegated worker's native release before retiring its plugin gen
   });
   await writeInstallReceipt(root, receipt);
   const writerReleased = deferred<void>();
-  const workerCleanup = vi.fn(() => writerReleased.promise);
-  const makeNative = (dispose: () => Promise<void>, pluginChild: boolean) => {
+  const workerDeadline = new MxcProcessCleanupError("Extension supervisor cleanup deadline exceeded");
+  const workerCleanup = vi.fn(() => quit
+    ? new Promise<void>((_, reject) => setTimeout(() => reject(workerDeadline), TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs))
+    : writerReleased.promise);
+  const retryWorkerCleanup = vi.fn(() => writerReleased.promise);
+  const makeNative = (dispose: () => Promise<void>, pluginChild: boolean, retryDisposal = dispose) => {
     state.spawn.mockImplementationOnce(async (request, options) => {
       const stdin = new PassThrough(), stdout = new PassThrough();
       const completion = deferred<{ exitCode: number; timedOut: boolean }>();
       const service = pluginChild ? servePluginChild(consumePluginChildInput(stdin, stdout), stdout) : undefined;
       const child = { id: 42, stdin, stdout, stderr: new PassThrough(), completion: completion.promise, startEvidence: started(request),
-        dispose: async () => { service?.hostGone(); await dispose(); completion.resolve({ exitCode: 0, timedOut: false }); } };
+        dispose: async () => { service?.hostGone(); await dispose(); completion.resolve({ exitCode: 0, timedOut: false }); },
+        retryDisposal: async () => { await retryDisposal(); completion.resolve({ exitCode: 0, timedOut: false }); } };
       options.onOwned(child);
       options.beforeSpawn();
       return child;
     });
   };
   makeNative(async () => {}, true);
-  makeNative(workerCleanup, false);
+  makeNative(workerCleanup, false, retryWorkerCleanup);
   makeNative(async () => {}, true);
   makeNative(async () => {}, false);
 
@@ -2107,6 +2119,7 @@ it("waits for a delegated worker's native release before retiring its plugin gen
   }, "importPluginFactoryForLifecycle").mockResolvedValue({
     arm: "child", createPlugin: context => factory({ ...context, hostApi: { ...context.hostApi, spawnWorker: delegated } }),
   });
+  let quitting: Promise<unknown> | undefined;
   try {
     await runtime.startAll();
     if (delegateFailure) throw delegateFailure;
@@ -2127,6 +2140,49 @@ it("waits for a delegated worker's native release before retiring its plugin gen
     expect(launchReleased).not.toHaveBeenCalled();
     expect(runtime.listPluginCards().find(card => card.id === pluginId)?.stopping).toBe(true);
     expect(state.spawn).toHaveBeenCalledTimes(2);
+    if (quit) {
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs + 100);
+      expect(retryWorkerCleanup).toHaveBeenCalledOnce();
+      expect(workerCleanup).toHaveBeenCalledOnce();
+      const { runAppShutdownCleanup } = await import("../../main/app-shutdown.js");
+      const { setServices } = await import("../../main/app-state.js");
+      const { forceKillManagedChildProcesses } = await import("../../main/managed-child-processes.js");
+      const lifetimes = await import("../mxc-holder-lifetime.js");
+      const drain = vi.spyOn(lifetimes, "drainMxcHolderLifetimes");
+      const stopAllStarted = deferred<void>();
+      const stopAll = runtime.stopAll.bind(runtime);
+      const stopRuntime = vi.spyOn(runtime, "stopAll").mockImplementation(options => {
+        stopAllStarted.resolve();
+        return stopAll(options);
+      });
+      setServices({ pluginRuntime: runtime, settingsService: { get: () => undefined } } as never);
+      try {
+        let outcome: unknown;
+        quitting = runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false }).then(result => { outcome = result; });
+        await Promise.race([stopAllStarted.promise, quitting.then(() => { throw new Error("Quit settled before stopping the runtime"); })]);
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+        expect(outcome).toBe("failed");
+        await expect(stopRuntime.mock.results[0]?.value).resolves.toEqual({ unfinished: expect.any(Array) });
+        await expect(drain.mock.results[0]?.value).rejects.toThrow("Container holder cleanup is unverified");
+        expect(forceKillManagedChildProcesses).toHaveBeenCalledWith("before-quit cleanup failed");
+        expect(drain).toHaveBeenCalledBefore(vi.mocked(forceKillManagedChildProcesses));
+        expect(workerCleanup).toHaveBeenCalledOnce();
+        expect(stop).toHaveBeenCalledOnce();
+        expect(launchReleased).not.toHaveBeenCalled();
+        writerReleased.resolve();
+        await vi.advanceTimersByTimeAsync(300);
+        await expect(disabling).rejects.toThrow();
+        expect(launchReleased).toHaveBeenCalledOnce();
+        expect(runtime.listPluginCards().find(card => card.id === pluginId)?.installFailureMessage).toMatch(/cleanup is unconfirmed/);
+        expect(lifecycle.getActive(pluginId)).toBeUndefined();
+        expect(state.spawn).toHaveBeenCalledTimes(2);
+      } finally {
+        setServices(null);
+        stopRuntime.mockRestore();
+        drain.mockRestore();
+      }
+      return;
+    }
     writerReleased.resolve();
     await vi.advanceTimersByTimeAsync(300);
     await expect(disabling).resolves.toBeUndefined();
@@ -2139,6 +2195,10 @@ it("waits for a delegated worker's native release before retiring its plugin gen
     expect(lifecycle.getActive(pluginId)?.generationId).not.toBe(incumbent);
   } finally {
     writerReleased.resolve();
+    if (quitting) {
+      await vi.advanceTimersByTimeAsync(300);
+      await quitting;
+    }
     vi.useRealTimers();
     await drainMxcHolderLifetimes();
     await runtime.stopAll();
