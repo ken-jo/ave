@@ -1103,7 +1103,7 @@ export function ToolApprovalContent({
 
   return (
     <div
-      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 flex-1 flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
+      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 ${help.scrollDock ? "flex-none" : "flex-1"} flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
       data-testid="tool-approval-panel"
       data-pending-count={pendingCount}
       data-approval-request-id={request.id}
@@ -1115,7 +1115,9 @@ export function ToolApprovalContent({
       onKeyDown={handlePanelKeyDown}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="tool-approval-card">
-        <section ref={help.scrollRef} className={`${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
+        <section ref={help.scrollRef} className={`min-w-0 px-3 py-2 sm:px-4 sm:py-3 ${help.scrollDock
+          ? "flex-none"
+          : `${keepEvidenceViewport ? "min-h-20 overscroll-auto" : "min-h-0 overscroll-contain"} flex-1 overflow-y-auto overflow-x-hidden ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}`}>
           <div className="space-y-2">
             {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
             {action.primary ? <pre ref={help.commandRef} className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}
@@ -1542,7 +1544,7 @@ export function ToolApprovalContent({
           </div>
 
         </section>
-          <footer className="min-w-0 shrink-0 space-y-1.5 border-t bg-card px-3 py-2 sm:px-4">
+          <footer ref={help.footerRef} className={`min-w-0 shrink-0 space-y-1.5 border-t bg-card px-3 py-2 sm:px-4 ${help.scrollDock ? "sticky bottom-0 z-10" : ""}`}>
             {shellRule && (shellRule.gitBashPrefixRule === undefined || shellRule.persistentAllowed) ? (
               <div className="space-y-1" data-testid="approval-shell-rule-context">
                 {/* Only unconfined runs display the outside-sandbox warning. */}

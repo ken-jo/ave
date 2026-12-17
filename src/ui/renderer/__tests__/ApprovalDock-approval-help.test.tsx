@@ -235,6 +235,103 @@ describe("approval help on docked and lane cards", () => {
   });
 
   it.each([
+    { label: "already visible", dockHeight: 371, footerHeight: 25, commandTop: 288.1, reasonTop: 549.7, reasonHeight: 17.1, expectedOffset: 0 },
+    { label: "outer scroll", dockHeight: 371, footerHeight: 25, commandTop: 288.1, reasonTop: 614, reasonHeight: 17.1, expectedOffset: 40 },
+    { label: "native rounding at a 45.5 px clamp", dockTop: 232.53125, dockHeight: 371, footerHeight: 25, commandTop: 278.03125, reasonTop: 560.25, reasonHeight: 91, expectedOffset: 45 },
+    { label: "reason covered by the footer", dockHeight: 371, footerHeight: 60, commandTop: 288.1, reasonTop: 600, reasonHeight: 17.1, expectedOffset: null },
+    { label: "tiny dock", dockHeight: 245, footerHeight: 25, commandTop: 288.1, reasonTop: 549.7, reasonHeight: 17.1, expectedOffset: null },
+  ])("reveals Help in the nested dock only when it fits ($label)", async ({ dockTop = 245.4, dockHeight, footerHeight, commandTop, reasonTop, reasonHeight, expectedOffset }) => {
+    const claim = vi.fn(async () => ({ token: "nested-dock-help" }));
+    const ackShown = vi.fn();
+    const dock = () => screen.queryByTestId(TEST_IDS.approvalDock);
+    const body = () => dock()?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
+    const footer = () => dock()?.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > footer');
+    const evidenceHeight = () => body()?.classList.contains("overflow-y-auto") ? Math.min(250, dockHeight - 121) : 420;
+    const footerTop = dockTop + dockHeight - footerHeight;
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(776);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const dockOffset = dock()?.scrollTop ?? 0;
+      const offset = dockOffset + (body()?.scrollTop ?? 0);
+      if (this === dock()) return new DOMRect(0, dockTop, 400, dockHeight);
+      if (this === body()) return new DOMRect(0, 277.6 - dockOffset, 400, evidenceHeight());
+      if (this === footer()) return new DOMRect(0, footerTop, 400, footerHeight);
+      if (this.dataset.testid === "conversation-scrollport") return new DOMRect(0, 77, 400, 690);
+      if (this.dataset.testid === "approval-action-primary") return new DOMRect(0, commandTop - offset, 400, 28);
+      if (this.dataset.testid === "approval-help-why") return new DOMRect(0, reasonTop - offset, 400, reasonHeight);
+      return new DOMRect();
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this.getBoundingClientRect().height;
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      if (this === body()) return 420;
+      return this === dock() && evidenceHeight() === 420 ? 541 : this.clientHeight;
+    });
+
+    render(
+      <div data-testid="conversation-scrollport" style={{ overflowY: "hidden" }}>
+        <button type="button">Conversation</button>
+        <ApprovalHelpContext.Provider value={{ claim, release: vi.fn(), ackShown, revision: 0 }}>
+          <ApprovalDock conversationLabel="Conversation" queue={[{
+            ...request("nested-dock"), toolName: "bash", toolCategory: "shell", args: { command: "echo line" },
+          }]} onDecide={vi.fn()} />
+        </ApprovalHelpContext.Provider>
+      </div>,
+    );
+    const outer = dock();
+    const evidence = body();
+    assert(outer && evidence);
+    let dockOffset = 0;
+    Object.defineProperty(outer, "scrollTop", {
+      get: () => dockOffset,
+      set: (value: number) => { dockOffset = Math.round(value); },
+    });
+    outer.style.overflowY = "auto";
+    const conversation = screen.getByTestId("conversation-scrollport");
+    const focus = screen.getByRole("button", { name: "Conversation" });
+    focus.focus();
+    conversation.scrollTop = 42;
+    const windowScrollY = window.scrollY;
+    const reason = await screen.findByTestId("approval-help-why");
+    const command = within(evidence).getByTestId("approval-action-primary");
+    const visibleRatio = (...clips: DOMRect[]) => {
+      const { top, bottom, height } = reason.getBoundingClientRect();
+      return Math.max(0, Math.min(bottom, ...clips.map((clip) => clip.bottom)) -
+        Math.max(top, ...clips.map((clip) => clip.top))) / height;
+    };
+    const root = evidence.classList.contains("overflow-y-auto") ? evidence : outer;
+    const rootRatio = visibleRatio(root.getBoundingClientRect(), evidence.getBoundingClientRect());
+    const windowRatio = visibleRatio(root.getBoundingClientRect(), evidence.getBoundingClientRect(),
+      outer.getBoundingClientRect(), conversation.getBoundingClientRect(), new DOMRect(0, 0, 1250, window.innerHeight));
+    expect(evidence.scrollTop).toBe(0);
+    act(() => {
+      expect(triggerIntersection(reason, rootRatio, root)).toBe(1);
+      expect(triggerIntersection(reason, windowRatio, null)).toBe(1);
+    });
+    expect(ackShown).not.toHaveBeenCalled();
+    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    if (expectedOffset !== null) {
+      expect(ackShown).toHaveBeenCalledExactlyOnceWith("nested-dock-help");
+      expect(root).toBe(outer);
+      expect(visibleRatio(root.getBoundingClientRect(), new DOMRect(0, 0, 1250, footerTop))).toBeGreaterThanOrEqual(0.5);
+      expect(outer.scrollTop).toBe(expectedOffset);
+    } else {
+      if (dockHeight === 245) expect(windowRatio).toBe(0);
+      else expect(windowRatio).toBeGreaterThanOrEqual(0.5);
+      expect(ackShown).not.toHaveBeenCalled();
+      expect(outer.scrollTop).toBe(0);
+    }
+    const { top, bottom } = command.getBoundingClientRect();
+    expect(top).toBeGreaterThanOrEqual(Math.max(root.getBoundingClientRect().top, outer.getBoundingClientRect().top));
+    expect(bottom).toBeLessThanOrEqual(Math.min(root.getBoundingClientRect().bottom, outer.getBoundingClientRect().bottom));
+    if (root === outer) expect(bottom).toBeLessThanOrEqual(footerTop);
+    expect(claim).toHaveBeenCalledOnce();
+    expect(conversation.scrollTop).toBe(42);
+    expect(window.scrollY).toBe(windowScrollY);
+    expect(document.activeElement).toBe(focus);
+  });
+
+  it.each([
     "clipped reason", "ack", "ancestor moves", "wheel then ancestor moves", "scrollTop changes then ancestor moves", "close",
     "dock wheel then ancestor moves", "dock scroll then ancestor moves", "composer keydown then ancestor moves", "attention loss",
     "dock scroll pending at attention loss",
