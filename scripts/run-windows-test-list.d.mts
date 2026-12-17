@@ -1,4 +1,4 @@
-export const WINDOWS_TEST_SHARDS: readonly [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+export const WINDOWS_TEST_SHARDS: readonly [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
 export const WINDOWS_BATCH_FILE_BUDGET: number;
 export const WINDOWS_TEST_WORKERS: 2;
 export const WINDOWS_TIER_TEST_SHARDS: readonly [1, 2];

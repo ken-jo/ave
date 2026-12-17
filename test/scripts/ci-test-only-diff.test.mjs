@@ -272,7 +272,7 @@ it("preserves the shell boundary report check whenever a selected suite runs", a
 
 it("lets an empty Windows shard succeed only after validating the full assignment", (t) => {
   const repo = fixture(t);
-  const extra = Array.from({ length: 18 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
+  const extra = Array.from({ length: 26 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
   for (const path of extra) repo.file(path, "// unrelated suite\n");
   repo.git("add", ".");
   const windowsPlan = join(repo.root, "windows.json");
@@ -322,7 +322,7 @@ for (const { name, tier, declaration, error } of [
   },
 ]) it(name, (t) => {
   const repo = fixture(t);
-  const extra = Array.from({ length: 18 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
+  const extra = Array.from({ length: 26 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
   const files = [suite, mustRun, ...extra];
   const shards = paths => paths.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
   const native = [
@@ -413,7 +413,7 @@ for (const [label, command, contents] of [
 
 it("rejects an empty-tier Windows artifact when the build selected native", (t) => {
   const repo = fixture(t);
-  const defaultFiles = [suite, mustRun, ...Array.from({ length: 18 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
+  const defaultFiles = [suite, mustRun, ...Array.from({ length: 26 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
   const native = "src/permissions/__tests__/mxc-linux-boundary.native.test.ts";
   const shards = files => files.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
   for (const path of [...defaultFiles, native]) repo.file(path, "// suite\n");

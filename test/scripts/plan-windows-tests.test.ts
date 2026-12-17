@@ -18,7 +18,7 @@ const committedPlan = () => planWindowsTests(collected, windowsTestDurations(tim
 const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native"]);
 
 describe("Windows shard planning", () => {
-  it("assigns every collected suite outside the native tier to exactly one of twenty shards", () => {
+  it("assigns every collected suite outside the native tier to exactly one of twenty-eight shards", () => {
     const plan = committedPlan();
     expect(plan.shards.map(shard => shard.id)).toEqual([...WINDOWS_TEST_SHARDS]);
     expect(plan.suites).toBe(defaultSuites.length);
@@ -58,9 +58,9 @@ describe("Windows shard planning", () => {
   it("weighs concurrent regular workers separately", () => {
     const shardCount = WINDOWS_TEST_SHARDS.length;
     const files = defaultSuites.slice(0, shardCount * 2);
-    const plan = planWindowsTests(files, file => 4000 - 100 * files.indexOf(file));
+    const plan = planWindowsTests(files, file => 10000 - 100 * files.indexOf(file));
     expect(plan.shards.map(shard => shard.files)).toEqual(files.slice(0, shardCount).map((file, index) => [file, files[shardCount * 2 - 1 - index]]));
-    for (const shard of plan.shards) expect(shard.elapsedMs).toBe(2000 + 5000 - 100 * (shard.id - 1));
+    for (const shard of plan.shards) expect(shard.elapsedMs).toBe(2000 + 11000 - 100 * (shard.id - 1));
   });
 
   it("keeps every shard but the one holding the longest suite within ten percent on the committed timings", () => {
@@ -200,7 +200,7 @@ it.each([
 
   const shards: number[] = job.strategy.matrix.shard;
   expect(shards).toEqual([...WINDOWS_TEST_SHARDS]);
-  expect(shards).toHaveLength(20);
+  expect(shards).toHaveLength(28);
   expect(job.env.AVE_VITEST_MAX_WORKERS).toBe("2");
   const tierShards: number[] = workflow.jobs["windows-tier-tests"].strategy.matrix.shard;
   expect(tierShards).toEqual([...WINDOWS_TIER_TEST_SHARDS]);
