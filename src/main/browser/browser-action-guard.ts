@@ -236,6 +236,7 @@ export async function withGuardedAction(
   let finishingInput = false;
   let completedInput = false;
   let inputNode: number | undefined;
+  let pressedNode: number | undefined;
   let touchPoint: { x: number; y: number } | undefined;
   let selectionContextId: number | undefined;
   let selectionContextFrameId: string | undefined;
@@ -403,6 +404,10 @@ export async function withGuardedAction(
               }) as { backendNodeId?: number; frameId?: string };
               // Cross-origin or unregistered child frames stay outside expectedFrameId and therefore fail closed.
               if (point.frameId !== expectedFrameId || !point.backendNodeId) wrongTarget();
+              if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
+                if (params.clickCount === 2 && pressedNode !== point.backendNodeId) wrongTarget();
+                pressedNode = point.backendNodeId;
+              }
               const subtree = await read("DOM.describeNode", { backendNodeId: inputNode, depth: -1, pierce: true }) as { node?: DomNode };
               if (!mainDocumentContainsNode(subtree.node, point.backendNodeId)) wrongTarget();
             }

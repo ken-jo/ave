@@ -133,7 +133,7 @@ class FakeCdp implements CdpSession {
         return {};
       case "DOM.getDocument":
         return { root: { nodeName: "#document", children: this.nodes.filter(node => node.backendDOMNodeId !== undefined)
-          .map(node => ({ nodeName: node.role?.value === "Iframe" ? "IFRAME" : "INPUT", backendNodeId: node.backendDOMNodeId })) } };
+          .map(node => ({ nodeName: node.role?.value === "Iframe" ? "IFRAME" : "INPUT", backendNodeId: node.backendDOMNodeId, attributes: Object.entries(this.attributes.get(node.backendDOMNodeId ?? 0) ?? {}).flat() })) } };
       case "Page.createIsolatedWorld": return { executionContextId: 23 };
       case "DOM.resolveNode": return { object: { objectId: `select-${params?.backendNodeId}` } };
       case "Runtime.callFunctionOn": return { result: { value: true } };
@@ -4231,6 +4231,44 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(tail).not.toHaveBeenCalled();
   });
 
+  it("projects scalar outline fields without retaining nested AX sources or related nodes", async () => {
+    const cdp = new FakeCdp();
+    const refs = new BrowserRefTable();
+    const rendered = vi.spyOn(refs, "render");
+    const nested = [{ text: "NESTED_SENTINEL" }];
+    const name = { value: "Continue", sources: nested };
+    const checked = { value: true, relatedNodes: nested };
+    const properties = [{ name: "checked", value: checked }, { name: "expanded", value: { value: nested } }];
+    const entry = ax("item", "button", "ignored", { backendDOMNodeId: 12, properties, name });
+    cdp.nodes = page([{ ...entry, ...{ relatedNodes: nested } }]);
+    await snapshot(target(cdp), {}, refs);
+    const kept = rendered.mock.calls[0]?.[2][1];
+    expect(kept?.name).toEqual({ value: "Continue" });
+    expect(kept?.properties).toEqual([{ name: "checked", value: { value: true } }]);
+    expect(kept?.properties?.[0]?.value).not.toBe(checked);
+    expect(JSON.stringify(kept)).not.toContain("NESTED_SENTINEL");
+    expect(kept).not.toHaveProperty("relatedNodes");
+  });
+
+  it("rejects the combined size of many small groups before requesting descendants", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Grouped", { backendDOMNodeId: 33 })]);
+    const send = cdp.send.bind(cdp);
+    const depths: unknown[] = [];
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.describeNode") {
+        depths.push(params?.depth);
+        const children = [{ nodeName: "OPTION", childNodeCount: 1 },
+          ...Array.from({ length: 40 }, () => ({ nodeName: "OPTGROUP", childNodeCount: 5 }))];
+        return { node: { nodeName: "SELECT", backendNodeId: 33, childNodeCount: children.length, children } };
+      }
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).not.toContain("options=");
+    expect(depths).toEqual([1]);
+  });
+
   it("rejects huge select lists before requesting their text descendants", async () => {
     const cdp = new FakeCdp();
     cdp.nodes = page([ax("field", "combobox", "Choices", { backendDOMNodeId: 33 })]);
@@ -4433,6 +4471,44 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     cdp.frameTree.childFrames = [{ frame: { id: "child-same", loaderId: "child-loader-2", url: "https://a.example/embed", securityOrigin: "https://a.example" } }];
     await expect(resolveRef(target(cdp), "f1e2", refs)).rejects.toMatchObject({ code: "stale-ref" });
   });
+
+  for (const entry of ["ref", "coordinates"]) {
+    it.each(["omitted", "invalid", "form attribute", "moved into form", "new enclosing control", "replaced form", "different hit"])(
+      `refuses a ${entry} repeat after a change to %s`, async change => {
+        const cdp = new FakeCdp();
+        cdp.nodes = page([ax("item", "button", "Continue", { backendDOMNodeId: 12 })]);
+        cdp.hit = { backendNodeId: 12, frameId: "main" };
+        const send = cdp.send.bind(cdp);
+        let released = false;
+        vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+          if (method === "DOM.getDocument") {
+            const defaultType = change === "omitted" || change === "invalid";
+            const attributes = defaultType
+              ? !released ? ["type", "button"] : change === "invalid" ? ["type", "unknown"] : []
+              : ["type", "submit"];
+            if (change === "form attribute" && released) attributes.push("form", "details");
+            const button = { nodeName: "BUTTON", backendNodeId: 12, attributes };
+            const nested = defaultType || change === "replaced form" || (change === "moved into form" && released);
+            const form = { nodeName: "FORM", backendNodeId: change === "replaced form" && released ? 32 : 31,
+              attributes: ["id", "details"], children: nested ? [button] : [] };
+            const current = change === "new enclosing control" && released
+              ? { nodeName: "A", backendNodeId: 44, children: [button] } : button;
+            return { root: { nodeName: "#document", children: nested ? [form] : [form, current] } };
+          }
+          if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+            released = true;
+            if (change === "different hit") cdp.hit.backendNodeId = 90;
+          }
+          return send(method, params);
+        });
+        const refs = new BrowserRefTable();
+        await snapshot(target(cdp), {}, refs);
+        const action = entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
+          : clickAt(target(cdp), 20, 15, { clickCount: 2 });
+        await expect(action).rejects.toMatchObject({ code: change === "different hit" ? "wrong-input-target" : "manual-submit-required" });
+        expect(cdp.calls.filter(c => c.params?.type === "mousePressed")).toHaveLength(1);
+      });
+  }
 
   it.each(["ref", "coordinates"] as const)("rechecks a %s double-click after the first release turns the same node into a submit control", async entry => {
     const cdp = new FakeCdp();

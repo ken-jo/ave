@@ -70,6 +70,37 @@ const SHOWN_PROPERTIES: ReadonlySet<string> = new Set([
   "invalid",
 ]);
 
+// The protocol also includes computed name sources, related node lists and
+// other nested records. Retain only the scalar data used by the outline.
+export function projectSnapshotNode(raw: AXNode, remainingEdges: number): { node: AXNode; chars: number; truncated: boolean } {
+  let chars = raw.nodeId.length + (raw.parentId?.length ?? 0);
+  const scalar = (field: AXValue | undefined): AXValue => {
+    const value = field?.value;
+    if (typeof value === "string") chars += value.length;
+    return typeof value === "string" || typeof value === "boolean" || typeof value === "number" ? { value } : {};
+  };
+  const properties: AXProperty[] = [];
+  const seen = new Set<string>();
+  const propertyLimit = 64;
+  for (let i = 0; i < Math.min(propertyLimit, raw.properties?.length ?? 0); i++) {
+    const prop = raw.properties?.[i];
+    if (!prop || !SHOWN_PROPERTIES.has(prop.name) || seen.has(prop.name)) continue;
+    seen.add(prop.name);
+    const value = scalar(prop.value);
+    if (value.value !== undefined) properties.push({ name: prop.name, value });
+  }
+  const childIds = raw.childIds?.slice(0, remainingEdges) ?? [];
+  for (const id of childIds) chars += id.length;
+  const node: AXNode = {
+    nodeId: raw.nodeId, role: scalar(raw.role), name: scalar(raw.name), value: scalar(raw.value),
+    ...(raw.parentId !== undefined ? { parentId: raw.parentId } : {}),
+    ...(raw.backendDOMNodeId !== undefined ? { backendDOMNodeId: raw.backendDOMNodeId } : {}),
+    ...(raw.ignored ? { ignored: true } : {}),
+    childIds, properties,
+  };
+  return { node, chars, truncated: (raw.childIds?.length ?? 0) > remainingEdges || (raw.properties?.length ?? 0) > propertyLimit };
+}
+
 // Snapshot character ceiling, shared with the result fence.
 export const SNAPSHOT_MAX_NODES = 2_000;
 export const SNAPSHOT_MAX_CHARS = BROWSER_OUTPUT_MAX_CHARS;

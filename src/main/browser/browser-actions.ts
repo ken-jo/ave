@@ -75,6 +75,7 @@ import {
   browserRefs,
   SNAPSHOT_MAX_NODES,
   SNAPSHOT_MAX_CHARS,
+  projectSnapshotNode,
   findByFingerprint,
   otherMatchesInfo,
   pageKey,
@@ -298,15 +299,12 @@ export async function snapshot(
     for (let index = 0; index < limit; index++) {
       const node = raw[index];
       if (!node) { collectionTruncated = true; break; }
-      for (const field of [node.name, node.role, node.value, node.description]) {
-        if (typeof field?.value === "string") textBudget -= field.value.length;
-      }
+      const projected = projectSnapshotNode(node, remainingEdges);
+      textBudget -= projected.chars;
       if (textBudget < 0) { collectionTruncated = true; remaining = 0; break; }
-      const childCount = node.childIds?.length ?? 0;
-      if (childCount > remainingEdges) collectionTruncated = true;
-      const childIds = node.childIds?.slice(0, remainingEdges);
-      remainingEdges -= childIds?.length ?? 0;
-      kept.push({ ...node, ...(childIds ? { childIds } : {}) });
+      collectionTruncated ||= projected.truncated;
+      remainingEdges -= projected.node.childIds?.length ?? 0;
+      kept.push(projected.node);
       remaining--;
     }
     return kept;
@@ -776,42 +774,90 @@ function isDomActivationElement(node: ActivationDomNode): boolean {
   return ACTIVATION_ROLES.has((attrs.role ?? "").trim().toLowerCase());
 }
 
-function findEnclosingActivationBackendIds(root: ActivationDomNode | undefined, targetBackendNodeId: number, allowedFrames: ReadonlySet<string>): number[] {
-  const ids: number[] = [];
-  const walk = (node: ActivationDomNode | undefined): boolean => {
-    if (!node?.nodeName) return false;
-    if (/^(?:IFRAME|FRAME)$/i.test(node.nodeName)) {
-      return node.frameId !== undefined && allowedFrames.has(node.frameId) && walk(node.contentDocument);
+function activationPath(root: ActivationDomNode, id: number, allowed: ReadonlySet<string>): ActivationDomNode[] {
+  const path: ActivationDomNode[] = [];
+  const visit = (node: ActivationDomNode): boolean => {
+    if (/^(?:IFRAME|FRAME)$/i.test(node.nodeName ?? "")) {
+      return !!node.frameId && allowed.has(node.frameId) && !!node.contentDocument && visit(node.contentDocument);
     }
-    if (node.backendNodeId === targetBackendNodeId) return true;
-    for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
-      if (walk(child)) {
-        if (node.backendNodeId !== undefined && isDomActivationElement(node)) {
-          ids.push(node.backendNodeId);
-        }
-        return true;
-      }
+    if (node.backendNodeId === id || node.children?.some(visit) || node.shadowRoots?.some(visit)) {
+      path.push(node);
+      return true;
     }
     return false;
   };
-  walk(root);
-  return ids;
+  visit(root);
+  return path;
 }
 
-async function currentActivationAncestors(
+// Form association uses the control's own tree. Neither a shadow boundary
+// nor a frame boundary allows an ancestor or ID from a different tree.
+function formOwner(path: ActivationDomNode[], index: number, formId: string | undefined): ActivationDomNode | undefined {
+  let scope = path[index];
+  for (let i = index + 1; i < path.length; i++) {
+    const parent = path[i];
+    if (!parent || !scope || !parent.children?.includes(scope)) break;
+    scope = parent;
+    if (formId === undefined && parent.nodeName === "FORM") return parent;
+  }
+  if (!formId || !scope) return undefined;
+  const firstById = (node: ActivationDomNode): ActivationDomNode | undefined => {
+    if (nodeAttributes(node).id === formId) return node;
+    for (const child of node.children ?? []) {
+      const match = firstById(child);
+      if (match) return match;
+    }
+    return undefined;
+  };
+  const matched = firstById(scope);
+  return matched?.nodeName === "FORM" ? matched : undefined;
+}
+
+function refuseManualSubmission(): never {
+  throw new BrowserActionError("manual-submit-required", "refused: payment or irreversible submission is a user action; the user completes it themselves");
+}
+
+// One live classification for every press, whether a single click or part
+// of a sequence. A repeat additionally requires the same activation identity.
+async function classifyClick(
   target: GuardedActionTarget, id: number, childFrameId: string | undefined, x: number, y: number,
-): Promise<number[]> {
+  initialNodes?: readonly AXNode[],
+): Promise<string> {
   const { root } = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root?: ActivationDomNode };
   const allowed = new Set(target.sameOriginFrames.keys());
   const present = childFrameId === undefined
     ? mainDocumentContainsNode(root, id)
     : sameOriginFrameContainsNode(root, childFrameId, id, allowed);
-  if (!present) {
+  if (!root || !present) {
     const hitDetail = await describeObscuringHit(target, x, y);
     throw new BrowserActionError("wrong-input-target",
       `the target coordinates fall outside the main document${hitDetail ? ` (${hitDetail})` : ""}`);
   }
-  return findEnclosingActivationBackendIds(root, id, allowed);
+  const path = activationPath(root, id, allowed);
+  const controls: { id: number; submit: boolean; form: number | null; formId?: string }[] = [];
+  for (const [index, node] of path.entries()) {
+    if (node.nodeName === "#document") break;
+    if (index !== 0 && !isDomActivationElement(node)) continue;
+    if (node.backendNodeId === undefined) refuseManualSubmission();
+    const attrs = nodeAttributes(node);
+    const type = attrs.type?.toLowerCase();
+    const button = node.nodeName === "BUTTON";
+    const input = node.nodeName === "INPUT";
+    const submit = button
+      ? type === "submit" || (type !== "button" && type !== "reset" && !("command" in attrs)
+        && !("commandfor" in attrs) && path[index + 1]?.nodeName !== "SELECT")
+      : input && (type === "submit" || type === "image");
+    const owner = button || input ? formOwner(path, index, attrs.form) : undefined;
+    if (owner && owner.backendNodeId === undefined) refuseManualSubmission();
+    if (submit && owner) {
+      const form = nodeAttributes(owner);
+      if (MANUAL_FORM.test([form["aria-label"], form.title, form.name, form.id].join(" "))) refuseManualSubmission();
+    }
+    controls.push({ id: node.backendNodeId, submit, form: owner?.backendNodeId ?? null,
+      ...(attrs.form !== undefined ? { formId: attrs.form } : {}) });
+  }
+  await assertOrdinaryActivation(target.cdp, id, false, initialNodes, childFrameId, controls.slice(1).map(control => control.id));
+  return JSON.stringify(controls);
 }
 
 async function assertOrdinaryActivation(
@@ -821,7 +867,6 @@ async function assertOrdinaryActivation(
   cachedNodes?: readonly AXNode[],
   frameId?: string,
   extraAncestorBackendIds: readonly number[] = [],
-  submits?: { ids: Set<number>; repeat: boolean },
 ): Promise<number> {
   let nodes = cachedNodes;
   let node: AXNode | undefined;
@@ -850,10 +895,6 @@ async function assertOrdinaryActivation(
     if (checkedBackendIds.has(id)) return;
     checkedBackendIds.add(id);
     const attributes = await attributesOf(cdp, id);
-    if (submits && attributes.type?.trim().toLowerCase() === "submit") {
-      if (submits.repeat && !submits.ids.has(id)) manual = true;
-      submits.ids.add(id);
-    }
     const identity = [axNode?.name?.value, attributes["aria-label"], attributes.title, attributes.value, attributes.name, attributes.id]
       .filter(Boolean)
       .join(" ");
@@ -905,9 +946,7 @@ async function assertOrdinaryActivation(
       pending.push(...(children.get(entry.nodeId) ?? []));
     }
   }
-  if (manual) {
-    throw new BrowserActionError("manual-submit-required", "refused: payment or irreversible submission is a user action; the user completes it themselves");
-  }
+  if (manual) refuseManualSubmission();
   return node.backendDOMNodeId;
 }
 
@@ -1002,13 +1041,12 @@ export async function clickAt(
     }
     const hitBackendNodeId = hit.backendNodeId;
     const childFrameId = hitFrameId === target.initialFrameId ? undefined : hitFrameId;
-    const enclosingActivationIds = await currentActivationAncestors(target, hitBackendNodeId, childFrameId, vx, vy);
     target.expectNode(hitBackendNodeId, hitFrameId);
     throwIfAborted(target.signal);
     await target.injectInput(() => withPageFocus(target, async () => {
       try {
         return await desktopMouseClick(target, vx, vy, clickOptions, {
-          id: hitBackendNodeId, frameId: childFrameId, ancestors: enclosingActivationIds,
+          id: hitBackendNodeId, frameId: childFrameId,
         });
       } catch (err) {
         if (err instanceof BrowserActionError && err.code === "wrong-input-target") {
@@ -1104,15 +1142,13 @@ async function desktopMouseClick(
   x: number,
   y: number,
   options: BrowserClickOptions,
-  activation: { id: number; frameId: string | undefined; initialNodes?: readonly AXNode[] | undefined; ancestors?: number[] },
+  activation: { id: number; frameId: string | undefined; initialNodes?: readonly AXNode[] | undefined },
 ): Promise<void> {
   const button = options.button ?? "left";
   const clickCount = options.clickCount ?? 1;
   const finish = target.finishWithInput;
   const { id, frameId, initialNodes } = activation;
-  const submits = clickCount > 1 ? { ids: new Set<number>(), repeat: false } : undefined;
-  const ancestors = activation.ancestors ?? (submits ? await currentActivationAncestors(target, id, frameId, x, y) : []);
-  await assertOrdinaryActivation(target.cdp, id, false, initialNodes, frameId, ancestors, submits);
+  const initial = await classifyClick(target, id, frameId, x, y, initialNodes);
   if (button === "left" && clickCount === 1) {
     return pressAt(target, x, y, finish, options.modifiers);
   }
@@ -1123,11 +1159,7 @@ async function desktopMouseClick(
   for (let count = 1; count <= clickCount; count++) {
     await runClick.call(target, async () => {
       // The first release can change the same node or move it into a new control.
-      if (count > 1 && submits) {
-        submits.repeat = true;
-        const live = await currentActivationAncestors(target, id, frameId, x, y);
-        await assertOrdinaryActivation(target.cdp, id, false, undefined, frameId, live, submits);
-      }
+      if (count > 1 && await classifyClick(target, id, frameId, x, y) !== initial) refuseManualSubmission();
       if (count === 1) {
         await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, ...modifierParam });
       }
@@ -1672,10 +1704,17 @@ async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal:
   const shallow = await describeSelect(1);
   if ((shallow.childNodeCount ?? 0) > MAX_SELECT_NODES || (shallow.children?.length ?? 0) > MAX_SELECT_NODES) selectTooLarge();
   let optionCount = 0;
+  let nodeCount = shallow.childNodeCount ?? shallow.children?.length ?? 0;
   for (const child of shallow.children ?? []) {
     if (child.nodeName === "OPTION") optionCount++;
-    if (child.nodeName === "OPTGROUP" && (child.childNodeCount ?? 0) > MAX_SELECT_NODES) selectTooLarge();
-    if (optionCount > MAX_SELECT_OPTIONS) selectTooLarge();
+    if (child.nodeName === "OPTGROUP") {
+      // At depth one the protocol reports the group size, not its options.
+      const size = child.childNodeCount ?? child.children?.length;
+      if (size === undefined || !Number.isSafeInteger(size) || size < 0) selectTooLarge();
+      optionCount += size;
+      nodeCount += size;
+    }
+    if (optionCount > MAX_SELECT_OPTIONS || nodeCount + optionCount > MAX_SELECT_NODES) selectTooLarge();
   }
   const node = await describeSelect(3);
   const options: { id: number; value: string; label: string; disabled: boolean }[] = [];
