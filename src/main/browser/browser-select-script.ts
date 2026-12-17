@@ -19,8 +19,9 @@ export const READ_NATIVE_OPTIONS = `function() {
         node, null, XPathResult.NUMBER_TYPE, null).numberValue;
       if (!Number.isSafeInteger(size) || size < 0 || size > chars) return false;
       chars -= size;
-      // When both fields are implicit the text supplies two output strings.
-      const copies = !node.hasAttribute("value") && !node.hasAttribute("label") ? 2 : 1;
+      // An empty label can fall back to text just like an absent label.
+      const textLabel = !node.hasAttribute("label") || node.matches('[label=""]');
+      const copies = !node.hasAttribute("value") && textLabel ? 2 : 1;
       for (let part = node.firstChild; part; part = part.nextSibling) {
         if (--remaining < 0 || part.nodeType !== 3 || copies * part.length > chars) return false;
         chars -= copies * part.length;

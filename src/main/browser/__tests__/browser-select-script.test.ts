@@ -129,6 +129,21 @@ describe("bounded native option reader", () => {
     }
   });
 
+  it("budgets an empty label and implicit value before reading either fallback", () => {
+    const select = nativeSelect('<option label=""></option>');
+    const option = select.options[0];
+    if (!option) throw new Error("Missing option");
+    option.textContent = "x".repeat(30_000);
+    const valueRead = vi.spyOn(option, "value", "get");
+    const labelRead = vi.spyOn(option, "label", "get");
+    expect(readOptions.call(select)).toBe("ambiguous-select");
+    expect(selectOption.call(select, "x")).toBe(false);
+    expect(valueRead).not.toHaveBeenCalled();
+    expect(labelRead).not.toHaveBeenCalled();
+    option.textContent = "x".repeat(SNAPSHOT_MAX_CHARS / 2);
+    expect(typeof readOptions.call(select)).toBe("object");
+  });
+
   it("limits collected and returned characters and stops before copying excess text", () => {
     const select = nativeSelect('<option value="a"></option>');
     const text = document.createTextNode("x".repeat(SNAPSHOT_MAX_CHARS - 1));
