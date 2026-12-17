@@ -4,11 +4,9 @@ import { join } from "node:path";
 import { afterAll, beforeAll } from "vitest";
 import { PermissionManager, type PermissionRule } from "../../permissions/permission-manager.js";
 import { encodedPowerShellExecutionReason } from "../../permissions/rules/powershell-encoded-command.js";
-import { parsePowerShellCommand, proveLiteralPowerShell } from "../../permissions/rules/powershell-exfiltration.js";
-import { parseShellCommand } from "../../permissions/rules/shell-prefix-policy.js";
+import { proveLiteralPowerShell } from "../../permissions/rules/powershell-exfiltration.js";
 import { proveLiteralShell } from "../../permissions/rules/shell-rule-matcher.js";
 import { canonicalRuleSpecifier, RuleSpecifierError } from "../../permissions/rules/rule-specifier.js";
-import { evaluatePowerShellSubject, evaluateShellSubject } from "../../permissions/rules/rule-scopes.js";
 import { buildShellRuleApproval, exactShellRuleFor } from "../../permissions/rules/shell-rule-approval.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -74,6 +72,14 @@ function lexicalRejection(dialect: Dialect, option: string): { failure: string |
   return { failure: null, key: `${launcher} | ${proof.reason}` };
 }
 
+export function splitCodePointChunks(chunks: number, points: readonly number[] = assignedRejectedCodePoints): readonly { chunk: number; points: readonly number[] }[] {
+  const size = Math.ceil(points.length / chunks);
+  return Array.from({ length: chunks }, (_, index) => ({
+    chunk: index + 1,
+    points: points.slice(index * size, (index + 1) * size),
+  })).filter((entry) => entry.points.length > 0);
+}
+
 export function createEncodedUnicodeFixture() {
   let cwd: string;
   let manager: PermissionManager;
@@ -112,16 +118,20 @@ export function createEncodedUnicodeFixture() {
 
   /**
    * Verify all four layers (launcher proof, literal proof, exact-rule approval
-   * refusal, and raw-rule permission evaluation refusal) across every code
-   * point in `points` for `(dialect, position)` inside one locality decision.
+   * refusal, and the strict headless PermissionManager.checkDetailed decision)
+   * across every code point in `points` for `(dialect, position)` inside one
+   * locality decision. When canonicalization refuses the raw rule, clear rules
+   * and still assert the final checkDetailed refusal.
    */
   function assertExhaustiveDecisionRejection(dialect: Dialect, position: Position, points: readonly number[] = assignedRejectedCodePoints): void {
     const rulePrefix = dialect === "bash" ? "Bash" : "PowerShell";
+    const shellExecution = { runsSandboxed: false } as const;
     withLocalityDecision(() => {
       for (const point of points) {
         const option = optionWith(point, position);
-        if (encodedPowerShellExecutionReason(["pwsh", option, PAYLOAD]) === null) {
-          throw new Error(`${hex(point)} ${dialect} ${position}: launcher character proof succeeded`);
+        const lexical = lexicalRejection(dialect, option);
+        if (lexical.failure !== null) {
+          throw new Error(`${hex(point)} ${dialect} ${position}: ${lexical.failure}`);
         }
         const command = `pwsh '${option}' ${PAYLOAD}`;
         if (exactShellRuleFor(dialect, command, cwd) !== null) {
@@ -133,22 +143,14 @@ export function createEncodedUnicodeFixture() {
         } catch (error) {
           if (!(error instanceof RuleSpecifierError)) throw error;
         }
-        if (dialect === "bash") {
-          const parsed = parseShellCommand(command);
-          if (proveLiteralShell(parsed, cwd).proven) {
-            throw new Error(`${hex(point)} bash ${position}: literal proof succeeded`);
-          }
-          if (rules.length > 0 && evaluateShellSubject({ command: parsed, cwd, exactAllowOnly: false }, rules).decision === "allow") {
-            throw new Error(`${hex(point)} bash ${position}: raw allow rule matched`);
-          }
-        } else {
-          const parsed = parsePowerShellCommand(command);
-          if (proveLiteralPowerShell(parsed).proven) {
-            throw new Error(`${hex(point)} powershell ${position}: literal proof succeeded`);
-          }
-          if (rules.length > 0 && evaluatePowerShellSubject({ command: parsed, cwd, exactAllowOnly: false }, rules).decision === "allow") {
-            throw new Error(`${hex(point)} powershell ${position}: raw allow rule matched`);
-          }
+        manager.setRules(rules);
+        const result = manager.checkDetailed(dialect, "builtin", "shell", null, {
+          ruleSubject: { kind: "shell", dialect, command, cwd },
+          shellExecution,
+          headless: true,
+        });
+        if (result.decision === "allow") {
+          throw new Error(`${hex(point)} ${dialect} ${position}: headless allow (${result.reasonCode})`);
         }
       }
     });
