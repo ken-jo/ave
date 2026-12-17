@@ -2457,6 +2457,50 @@ describe("tap placement", () => {
     expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
   });
 
+  it.each(["caller cancel", "layout stall", "tracking stall", "monitor stall", "focus cleanup stall"])("unwinds click painting on %s and ignores late replies", async phase => {
+    const { cdp, actions, guest, approve } = adapterFixture();
+    cdp.nodes = page([ax("link", "link", "Next", { backendDOMNodeId: 5 })]);
+    const live = await approve("browser_click");
+    const caller = new AbortController();
+    const blocked = deferred<void>();
+    const send = cdp.send.bind(cdp);
+    let stalled = false;
+    let moveSent = false;
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      const result = await send(method, params);
+      if (stalled) return result;
+      if (phase === "focus cleanup stall" && params?.type === "mouseMoved") {
+        moveSent = true;
+        await blocked.promise;
+      }
+      const stall = phase === "tracking stall" ? method === "Page.getFrameTree"
+        : phase === "monitor stall" ? method === "Network.enable"
+        : phase === "focus cleanup stall" ? moveSent && method === "Runtime.callFunctionOn"
+        : method === "Page.getLayoutMetrics";
+      if (stall) {
+        stalled = true;
+        if (phase === "caller cancel") caller.abort(new Error("cancel click"));
+        await blocked.promise;
+      }
+      return result;
+    });
+    const cancelled = phase === "caller cancel";
+    await expect(onFakeClock(() => actions.clickAt({ ...live, callerSignal: caller.signal }, 93, 126, { clickCount: 2 }),
+      cancelled ? 100 : 20_000)).rejects.toMatchObject({ code: cancelled ? "cancelled" : "input-not-delivered" });
+    expect(stalled).toBe(true);
+    expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+    expect(cdp.inputs()).toEqual(moveSent ? ["Input.dispatchMouseEvent"] : []);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(guest.listenerCount("did-start-navigation")).toBe(0);
+    if (phase === "monitor stall") expect(cdp.calls.some(call => call.method === "Network.disable")).toBe(true);
+    await onFakeClock(() => actions.clickAt(live, 93, 126, { clickCount: 2 }));
+    expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true], [false], [true]]);
+    const inputs = cdp.inputs();
+    blocked.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(cdp.inputs()).toEqual(inputs);
+  });
+
   it("restores user tab throttling when the first hit refuses a double-click", async () => {
     const { cdp, actions, guest, approve } = adapterFixture();
     cdp.nodes = page([ax("submit", "button", "Pay now", { backendDOMNodeId: 5 })]);
@@ -2643,6 +2687,17 @@ describe("one press at a time in a window", () => {
     expect(c.cdp.calls.slice(before).filter((call) => call.method.startsWith("Input."))).toEqual([]);
     expect(c.guest.touches).toEqual([]);
   }, 20_000);
+
+  it("returns the named busy error before any stalled renderer setup on retry", async () => {
+    const { pages: [a] } = await wedgedByA();
+    a.guest.setBackgroundThrottling.mockClear();
+    const send = vi.spyOn(a.guest.debugger, "sendCommand").mockImplementation(() => new Promise<never>(() => {}));
+    await expect(onFakeClock(() => a.click(), 300)).rejects.toMatchObject({
+      code: "window-input-busy", message: expect.stringContaining(a.tab.handle),
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(a.guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+  });
 
   it("lets the same tab drain a late touch cancel before a new click without replaying the old press", async () => {
     const { pages: [a], router } = await wedgedByA();

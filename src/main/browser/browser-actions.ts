@@ -1920,6 +1920,8 @@ function responseAsksToBeSaved(response: { status?: unknown; mimeType?: unknown;
   return type !== "" && !SHOWN_RESPONSE_TYPE.test(type);
 }
 
+type WaitForRead = <T>(pending: Promise<T>) => Promise<T>;
+
 // Watch the main frame for a navigation the action is about to start. A link activation reaches the page after its input is acknowledged, so the
 // browser learns of the navigation only after the action returns: the request (CDP Page.frameRequestedNavigation, renderer side) is the signal, and
 // commit (did-navigate / did-navigate-in-page) or its end (did-fail-load / did-stop-loading / tab gone) settles it. Electron 45 emits no
@@ -1928,10 +1930,18 @@ function responseAsksToBeSaved(response: { status?: unknown; mimeType?: unknown;
 // asks to be saved and then ends in an aborted load without committing; a link the page asks to download is one too. Its loading stops
 // before the download is recorded, so such a navigation ends when this page records a download whose URL chain holds that response's URL
 // (and the action's result can name it), not when loading stops. Any other download leaves the navigation to its own commit, failure or stop.
-export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSession): Promise<ActionNavigation> {
-  const mainFrameId = (await frameTree(cdp)).frame.id;
+export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSession, wait: WaitForRead = pending => pending): Promise<ActionNavigation> {
+  const mainFrameId = (await wait(frameTree(cdp))).frame.id;
   // Only response headers are read here, so no response body is kept.
-  await cdp.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
+  const disableNetwork = () => {
+    void Promise.resolve().then(() => cdp.send("Network.disable")).catch((err: unknown) => {
+      if (!(err instanceof BrowserActionError && err.code === "debugger-unavailable")) {
+        console.warn("[browser-actions] failed to disable network monitor", err);
+      }
+    });
+  };
+  try { await wait(cdp.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })); }
+  catch (error) { disableNetwork(); throw error; }
   let requested = false;
   // The current navigation's download candidate: its document request, that request's response when it asked to be saved, and the URL of the
   // download it became (or of the link the page asked to download). All three belong to one navigation: a newer request in the main frame, or
@@ -2003,11 +2013,7 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
     for (const [event, listener] of listeners) guest.removeListener(event, listener);
     if (!networkDisabled) {
       networkDisabled = true;
-      void Promise.resolve().then(() => cdp.send("Network.disable")).catch((err: unknown) => {
-        if (!(err instanceof BrowserActionError && err.code === "debugger-unavailable")) {
-          console.warn("[browser-actions] failed to disable network monitor", err);
-        }
-      });
+      disableNetwork();
     }
   };
   return {
@@ -2108,6 +2114,8 @@ const INPUT_DISPATCH_MAX_MS = 3_000;
 const PRESS_MAX_MS = 5_000;
 // How long the tap derived from a press may take to be reported back.
 const TAP_ECHO_MAX_MS = 1_000;
+// Bound the entire painting hold, including setup, both presses, cancellation and focus cleanup.
+const CLICK_MAX_MS = 2 * PRESS_MAX_MS + INPUT_DISPATCH_MAX_MS + RELEASE_MAX_MS;
 const TAP_POLL_MS = 20;
 
 // Serialize the entire touch sequence per window and always end a started press; overlapping page sessions join the same native sequence.
@@ -2277,7 +2285,18 @@ function createTouchPositionGuard(guest: WebContents, hostContentOrigin: HostCon
 }
 
 // One live registry tab and the signal that cancels its action.
-type LiveTab = BrowserActionTab<WebContents>;
+type LiveTab = BrowserActionTab<WebContents> & { readonly waitForRead?: WaitForRead };
+
+function assertPageAuthority(live: LiveTab, guest: WebContents, input: boolean): void {
+  const approval = live.approval;
+  live.assertGrantCurrent?.();
+  if (input && (!live.leaseId || live.tab.lease?.id !== live.leaseId)) throw new BrowserActionError("control-revoked", "the browser control lease changed; nothing more was done");
+  if (input && live.tab.controlMode === "human-paused") throw new BrowserActionError("control-paused", "browser control is paused; ask the user to resume this tab");
+  if ((input || approval) && (!approval || approval.tabId !== live.tab.handle || approval.origin !== browserOrigin(guest.getURL())
+    || approval.documentId !== live.tab.documentId || approval.controlGeneration !== live.tab.controlGeneration)) {
+    throw new BrowserActionError("document-changed", "this tab or document is no longer the approved target; nothing more was done");
+  }
+}
 
 async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget> {
   const guest = live.tab.guest;
@@ -2291,13 +2310,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
   };
   const assertCurrent = (keyboard: boolean) => {
     assertGuest();
-    live.assertGrantCurrent?.();
-    if (input && (!live.leaseId || live.tab.lease?.id !== live.leaseId)) throw new BrowserActionError("control-revoked", "the browser control lease changed; nothing more was done");
-    if (input && live.tab.controlMode === "human-paused") throw new BrowserActionError("control-paused", "browser control is paused; ask the user to resume this tab");
-    if ((input || approval) && (!approval || approval.tabId !== live.tab.handle || approval.origin !== browserOrigin(guest.getURL())
-      || approval.documentId !== live.tab.documentId || approval.controlGeneration !== live.tab.controlGeneration)) {
-      throw new BrowserActionError("document-changed", "this tab or document is no longer the approved target; nothing more was done");
-    }
+    assertPageAuthority(live, guest, input);
     if (keyboard && !isAllowedFocusedFrame(guest, approval?.origin)
       && !(emulatedFocus && guest.focusedFrame === null && emulatedFocusNode !== undefined)) {
       throw new BrowserActionError("wrong-input-target", "keyboard focus belongs to another frame; nothing more was done");
@@ -2423,7 +2436,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
         if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") mouseRelease = sent;
         const result = pressDeadline !== null
           ? await within(sent, Math.min(INPUT_DISPATCH_MAX_MS, pressDeadline - Date.now()), live.callerSignal)
-          : pointer ? await within(sent, INPUT_DISPATCH_MAX_MS) : await sent;
+          : pointer ? await within(sent, INPUT_DISPATCH_MAX_MS) : await (live.waitForRead?.(sent) ?? sent);
         if (method === "Input.cancelDragging" && nativeDrag) { nativeDrag.cancelled = true; mouseOpen = false; }
         if (method === "Input.setInterceptDrags" && params?.enabled === false && nativeDrag) {
           nativeDrag.enabled = false; nativeDrag.disabled = true; nativeDrag.stop();
@@ -2726,19 +2739,23 @@ export function createBrowserPageActions(
   };
   // Run one input action with its tab's main frame watched, so the settle after it waits for a navigation the input started. The closing Page.enable
   // is a renderer round trip: navigation requests the page made while handling the input arrive before its reply (the same epilogue Playwright uses).
-  const tracked = async (live: LiveTab, act: (session: PageSession, guest: WebContents) => Promise<void>): Promise<void> => awake(live, async () => {
+  const tracked = async (live: LiveTab, act: (session: PageSession) => Promise<void>): Promise<void> => awake(live, async () => {
     const guest = live.tab.guest;
     if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
     const session = await cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id));
     const lifecycle = browserControlLifecycle(live, guest, listener => subscribeBrowserGuestDestroyed(guest, listener));
     actionNavigations.get(guest)?.stop();
     actionNavigations.delete(guest);
-    const navigation = await watchActionNavigation(guest as unknown as NavigationGuest, session);
+    const navigation = await watchActionNavigation(guest as unknown as NavigationGuest, session, live.waitForRead)
+      .catch(error => { lifecycle.cancel(); throw error; });
     try {
       await installSiteGate(live, guest, session, lifecycle.signal);
       session.assertCurrent();
-      await act(session, guest);
-      try { await session.send("Page.enable"); } catch (err) {
+      await act(session);
+      try {
+        const enabled = session.send("Page.enable");
+        await (live.waitForRead?.(enabled) ?? enabled);
+      } catch (err) {
         throw new BrowserActionError("tab-gone", `the action was sent, but the tab stopped answering: ${(err as Error).message.slice(0, 200)}`, true);
       }
     } catch (err) {
@@ -2752,25 +2769,53 @@ export function createBrowserPageActions(
       stop: () => { navigation.stop(); lifecycle.cancel(); },
     });
   });
-  const trackedClick = (live: LiveTab, act: (target: ActionTarget) => Promise<void>) => tracked(live, async (session, guest) => {
-    const target = await targetFor(live, attribution, hostContentOrigin, true, session);
-    // User tabs skip the agent layout wake. A throttled guest can echo the
-    // native move while the renderer stalls before acknowledging it.
-    const release = live.tab.opener === "user" && live.tab.targetKind === "embedded" ? holdBrowserTabPainting(guest) : undefined;
-    try {
-      // Give this page's original cancel or release a bounded chance to drain
-      // while it can paint, before resolving a fresh target or sending input.
+  const trackedClick = async (live: LiveTab, act: (target: ActionTarget) => Promise<void>) => {
+    const guest = live.tab.guest;
+    if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
+    throwIfAborted(live.signal);
+    if (live.callerSignal) throwIfAborted(live.callerSignal);
+    assertPageAuthority(live, guest, true);
+    const run = async (current: LiveTab) => {
+      // A busy page may never answer even the first navigation-watcher read.
       const host = hostContentOrigin(guest);
       if (host) {
         const mark = wedgedWindows.get(host.windowId);
-        if (mark?.guest === guest && mark.pending) {
-          await pollUntil(live.signal, INPUT_DRAIN_MS, async () => !mark.pending || wedgedWindows.get(host.windowId) !== mark || undefined);
+        if (mark?.pending && mark.guest !== guest) {
+          // Let an acknowledgement already queued by the other page settle.
+          await sleep(0, current.signal);
+        } else if (mark?.pending) {
+          await pollUntil(current.signal, INPUT_DRAIN_MS, async () => !mark.pending || wedgedWindows.get(host.windowId) !== mark || undefined);
         }
         refuseIfWedged(host.windowId);
       }
-      await act(target);
-    } finally { release?.(); }
-  });
+      throwIfAborted(current.signal);
+      await tracked(current, async session => act(await targetFor(current, attribution, hostContentOrigin, true, session)));
+    };
+    if (live.tab.opener !== "user" || live.tab.targetKind !== "embedded") return run(live);
+
+    // A document commit can be the outcome of this click. Only caller or
+    // control loss should interrupt the wait across that transition.
+    const control = browserControlLifecycle(live, guest, listener => subscribeBrowserGuestDestroyed(guest, listener));
+    const stop = new AbortController();
+    const callerSignal = live.callerSignal ? AbortSignal.any([stop.signal, live.callerSignal]) : stop.signal;
+    // Unwind stalled reads as well as the outer wait so an abandoned click
+    // does not retain its navigation watcher or input attribution scope.
+    const deadline = Date.now() + CLICK_MAX_MS;
+    const waitForRead: WaitForRead = pending => within(pending, deadline - Date.now(), callerSignal);
+    const current = { ...live, callerSignal, signal: AbortSignal.any([live.signal, callerSignal]), waitForRead };
+    let release: (() => void) | undefined;
+    try {
+      release = holdBrowserTabPainting(guest);
+      await within(run(current), deadline - Date.now(), control.signal);
+    } catch (error) {
+      // Invalidate late continuations even when the original command never settles.
+      stop.abort(error);
+      throw error;
+    } finally {
+      control.stop();
+      release?.();
+    }
+  };
   return {
     prepare: async (live) => {
       const guest = live.tab.guest;
