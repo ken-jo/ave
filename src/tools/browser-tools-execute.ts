@@ -42,6 +42,7 @@ import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import { t } from "../i18n/index.js";
 import { parseBrowserScreenshotOptions } from "../shared/browser-capture.js";
 import { estimateTokens } from "../shared/token-estimate.js";
+import { errorMessage } from "../shared/error-message.js";
 import { MAX_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
 const MAX_TYPED_CHARS = 10_000;
@@ -927,7 +928,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
               completedSteps++;
             } catch (err) {
               if (browserApprovalErrorOf(err)) throw err;
-              const message = err instanceof Error ? err.message : String(err);
+              const message = errorMessage(err);
               return failStep(index, actionName, message);
             }
           }
