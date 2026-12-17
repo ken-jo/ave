@@ -578,9 +578,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
       throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
     }
-    const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path, cwd,
-      grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
     const measured = measureWindowsImages();
+    const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path,
+      imageIdentity: measured.images[1].identity, cwd,
+      grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
     if (managedPython === undefined) return { request, cwd, ...measured, managedPythonPin: undefined };
     try {
       // Capture the admitted bytes for comparison through the supervisor's image handle.

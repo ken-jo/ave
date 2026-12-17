@@ -14,6 +14,7 @@ import { PassThrough } from "node:stream";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
+import { mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
@@ -26,6 +27,7 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEn
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
@@ -396,13 +398,14 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
-  it("passes one helper leaf through ranked admission without adding its directory", async () => {
+  it("passes the measured inner image identity and grants only the helper leaf", async () => {
     const input = spec();
     const holder = await spawnMxcConfinedChild(input);
     try {
       if (input.allowRead === undefined) throw new Error("Expected fixture read grants");
       expect(state.admit.mock.calls[0]?.[0].allowRead).toEqual([...input.allowRead, BOOTSTRAP]);
       const request = state.spawn.mock.calls[0]?.[0];
+      expect(parseMxcHolderCommand(request.command)?.imageIdentity).toBe(mxcFixtureImageIdentity(input.command));
       const helperDirectory = win32.dirname(BOOTSTRAP);
       expect(request.filesystem.readonlyPaths.filter((path: string) => path.startsWith(helperDirectory))).toEqual([BOOTSTRAP]);
       expect(request.containment.config.filesystem.enumeratePaths).toEqual([]);
@@ -1724,7 +1727,8 @@ describe("co-holder nesting and executable identity", () => {
     const identity = (path: string) => mxcHeldImageIdentity("0x0000000000000007",
       `0x${createHash("md5").update(path.toLowerCase()).digest("hex")}`);
     const nativeCreate = vi.fn();
-    state.spawn.mockImplementationOnce(async (_request, options) => {
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      expect(parseMxcHolderCommand(request.command)?.imageIdentity).toBe(identity(managedPython.image));
       expect(options.managedPythonImage).toBe(managedPython.image);
       expect(options.managedPythonImageSha256).toBe(createHash("sha256").update("fixture executable").digest("hex"));
       options.onLifecycle({

@@ -14,7 +14,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
-import { mxcFixtureBootstrapPath } from "../../__tests__/support/mxc-supervisor.js";
+import { mxcFixtureBootstrapPath, mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { pluginChildEntryPath } from "../../__tests__/support/plugin-child-entry.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -139,7 +139,7 @@ vi.mock("../mxc-extension-process.js", async importActual => {
     if (!observed.positiveMxc) return actual.spawnMxcExtensionProcess(...args);
     const [request, options] = args;
     const bootstrap = fixtureBootstrap();
-    expect(request.command).toBe(mxcHolderCommand(bootstrap,
+    expect(request.command).toBe(mxcHolderCommand(bootstrap, mxcFixtureImageIdentity(fixtureExecutable()),
       windowsCommandLine(fixtureExecutable(), [observed.mxcMcp ? "parity-mcp" : "fixture"])));
     expect(request.filesystem?.readonlyPaths).toContain(bootstrap);
     options.beforeSupervisor();

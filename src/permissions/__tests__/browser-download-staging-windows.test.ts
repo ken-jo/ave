@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkSandboxStampTargets } from "../../__tests__/support/ave-home-isolation-guard.js";
 import { withProvidedContext } from "../../__tests__/support/provided-context.js";
-import { mxcFixtureBootstrapPath } from "../../__tests__/support/mxc-supervisor.js";
+import { mxcFixtureBootstrapPath, mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { claimRunDir, STALE_RUN_DIR_AGE_MS, sweepStaleRunDirs } from "../../__tests__/support/test-run-dirs.js";
 import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -800,7 +800,7 @@ describe("the browser download staging folder in a container holder's native req
     });
     try {
       const sent = lastCall(runtime.nativeSpawn)[0] as { command: string; filesystem: ContainerFilesystem; environment?: Record<string, string> };
-      expect(sent.command).toBe(mxcHolderCommand(bootstrapPath, windowsCommandLine(nodePath, ["server.js"])));
+      expect(sent.command).toBe(mxcHolderCommand(bootstrapPath, mxcFixtureImageIdentity(nodePath), windowsCommandLine(nodePath, ["server.js"])));
       expect(sent.filesystem.readonlyPaths.map(fold)).toContain(fold(bootstrapPath));
       // The control: the server's own sandbox root is the container's to write.
       expect(containerAccess(sent.filesystem, `${sandboxRoot}\\cache.db`)).toBe("readwrite");

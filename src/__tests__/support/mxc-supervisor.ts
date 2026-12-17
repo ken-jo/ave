@@ -4,9 +4,19 @@ import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../../permissions/mxc-extension-protocol.js";
 import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
+import { mxcHeldImageIdentity } from "../../permissions/mxc-held-image-identity.js";
+import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 
 export const MXC_FIXTURE_BOOTSTRAP = "C:\\Program Files\\Ave\\resources\\windows-job\\x64\\ave-job.exe";
+
+export const MXC_FIXTURE_IMAGE_IDENTITY = `${"0".repeat(47)}1`;
+
+export function mxcFixtureImageIdentity(path: string): string {
+  const [row] = pinWindowsPaths([path]);
+  if (!row?.volumeSerial || !row.fileId || row.directory !== false) throw new Error("Expected fixture image identity");
+  return mxcHeldImageIdentity(row.volumeSerial, row.fileId);
+}
 
 /** The fixture only replaces package resolution and hashing. Holder admission still checks the file identity. */
 export function mxcHolderBootstrapFixture(path: () => string) {
@@ -51,7 +61,7 @@ export function createMxcNativeProcess() {
 
 export const MXC_FIXTURE_IMAGE_CHAIN = [
   { path: "C:\\runtime", identity: "0".repeat(48) },
-  { path: "C:\\runtime\\fixture.exe", identity: `${"0".repeat(47)}1` },
+  { path: "C:\\runtime\\fixture.exe", identity: MXC_FIXTURE_IMAGE_IDENTITY },
 ];
 
 export function createMxcExtensionRequest(): ContainerRequest {
@@ -73,7 +83,7 @@ export function createMxcHolderRequest(command = "C:\\Ave\\runtime.exe", args: r
   const temp = "C:\\Ave\\staging\\temp";
   const filesystem = request.filesystem;
   if (filesystem?.readonlyPaths === undefined) throw new Error("Expected fixture read-only paths");
-  return { ...request, command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(command, args)), workingDirectory: cwd,
+  return { ...request, command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY, windowsCommandLine(command, args)), workingDirectory: cwd,
     environment: { ...request.environment, HOME: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp, TMPDIR: temp },
     filesystem: { ...filesystem, readonlyPaths: [...filesystem.readonlyPaths, MXC_FIXTURE_BOOTSTRAP] },
   };

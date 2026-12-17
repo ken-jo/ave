@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildMxcConfinedChildRequest, type MxcConfinedChildRequestInput } from "../mxc-confined-child-request.js";
-import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
+import { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
+import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import { requireMxcHolderRequest } from "../mxc-extension-request.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLine } from "../../shared/windows-command-line.js";
 
 function input(): MxcConfinedChildRequestInput {
   return {
-    bootstrap: MXC_FIXTURE_BOOTSTRAP,
+    bootstrap: MXC_FIXTURE_BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY,
     command: "C:\\runtime\\runtime.exe", args: ["D:\\staging\\entry.js", "", "a b", 'a"b', "tail\\"],
     cwd: "D:\\staging", home: "D:\\staging\\home", temp: "D:\\staging\\temp",
     grants: { readwrite: ["D:\\staging"], readonly: ["C:\\runtime", "C:\\Windows", MXC_FIXTURE_BOOTSTRAP], denied: ["D:\\staging\\private"] },
@@ -53,21 +54,37 @@ describe("per-holder native request", () => {
     expect(request.filesystem?.readonlyPaths).toEqual(input().grants.readonly);
     expect(request.filesystem?.clearPolicyOnExit).toBe(true);
     expect(requireMxcHolderRequest(request)).toEqual({
-      bootstrap: MXC_FIXTURE_BOOTSTRAP, originalImage: input().command,
+      bootstrap: MXC_FIXTURE_BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY, originalImage: input().command,
       originalLine: 'C:\\runtime\\runtime.exe D:\\staging\\entry.js "" "a b" "a\\"b" tail\\',
     });
     expect(request).not.toHaveProperty("telemetry");
     expect(request).not.toHaveProperty("timeoutMs");
   });
 
-  it("keeps the original argument string verbatim inside the exact bootstrap wrapper", () => {
+  it("round-trips the holder image identity and preserves the original arguments verbatim", () => {
     const spec = { ...input(), command: "C:\\runtime\\runtime with spaces.exe", args: ["", "a b\\", 'a\\"b', "한글", "&|<>^%"] };
     const request = buildMxcConfinedChildRequest(spec);
     const original = windowsCommandLine(spec.command, spec.args);
-    expect(request.command).toBe(`${windowsCommandLine(MXC_FIXTURE_BOOTSTRAP, ["--mxc-holder"])} ${original}`);
-    expect(requireMxcHolderRequest(request).originalLine).toBe(original);
+    expect(request.command).toBe(`${windowsCommandLine(MXC_FIXTURE_BOOTSTRAP, ["--mxc-holder", "--image-id", spec.imageIdentity])} ${original}`);
+    expect(parseMxcHolderCommand(request.command)).toEqual({
+      bootstrap: spec.bootstrap, imageIdentity: spec.imageIdentity, originalImage: spec.command, originalLine: original,
+    });
     request.command = request.command.replace(" --mxc-holder ", "  --mxc-holder ");
     expect(() => requireMxcHolderRequest(request)).toThrow(/bootstrap request/);
+  });
+
+  it.each([
+    ["missing option and token", ""],
+    ["missing token", "--image-id "],
+    ["short token", `--image-id ${"a".repeat(47)} `],
+    ["long token", `--image-id ${"a".repeat(49)} `],
+    ["uppercase token", `--image-id ${"A".repeat(48)} `],
+    ["non-hex token", `--image-id ${"g".repeat(48)} `],
+    ["quoted token", `--image-id "${"a".repeat(48)}" `],
+  ])("refuses a holder command with %s", (_label, option) => {
+    const spec = input();
+    const prefix = windowsCommandLine(spec.bootstrap, ["--mxc-holder"]);
+    expect(parseMxcHolderCommand(`${prefix} ${option}${windowsCommandLine(spec.command, spec.args)}`)).toBeUndefined();
   });
 
   it("requires the exact helper leaf and refuses a hard deny over it", () => {

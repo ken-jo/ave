@@ -64,6 +64,14 @@ under one lock: a loss seen first ends the run with the command still
 suspended, and a later one reaps the job. Older launchers reject the mode before starting a
 command. Legacy `--hold` admits inline requests and refuses pipe-backed requests.
 
+The MXC holder takes `--mxc-holder --image-id <48 lowercase hex digits>`.
+After checking job membership, it queries the suspended child’s mapped image
+by process handle and opens its native device path through `GLOBALROOT`. It
+compares the volume serial and 128-bit file ID with the supervisor-held image
+before reporting success or resuming. A mismatch or failed identity check
+terminates the child with exit code 125 and reports `ERROR_FILE_INVALID` (1006)
+in the `AVEMXC01` startup record.
+
 Call `spawnWindowsJobProcess` with an absolute executable path already selected
 by the shell resolver. Keep its stdin open until disposal; never expose that pipe
 as command input. The helper forwards the original command-line tail without
@@ -91,6 +99,8 @@ Native verification from the repository root:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -FailureFixture
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -QueryFailureFixture
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -PolicyReaderFixture
+node scripts/build-windows-path-kind.mjs
 node scripts/test-windows-job.mjs
 ```
 

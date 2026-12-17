@@ -23,7 +23,7 @@ import { containerHolderStartMs, containerHolderStopMs, nativePluginChildFactory
 import type { PluginRuntime } from "../../runtime.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
 import { planWindowsExtensionHolder } from "../../../permissions/mxc-extension-readiness.js";
-import { MXC_FIXTURE_BOOTSTRAP } from "../../../__tests__/support/mxc-supervisor.js";
+import { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } from "../../../__tests__/support/mxc-supervisor.js";
 import { mxcHolderCommand } from "../../../permissions/mxc-holder-command.js";
 import { windowsCommandLine } from "../../../shared/windows-command-line.js";
 
@@ -249,7 +249,7 @@ describe("native plugin child quarantine through the runtime", () => {
       expect(spec.floorPierces).toEqual([]);
       expect(spec).not.toHaveProperty("probe");
       expect(spec.assertRequest).toBeTypeOf("function");
-      const command = mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(spec.command, spec.args));
+      const command = mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY, windowsCommandLine(spec.command, spec.args));
       expect(() => spec.assertRequest?.({ command, workingDirectory: spec.cwd } as never, spec.cwd)).not.toThrow();
       expect(() => spec.assertRequest?.({ command, workingDirectory: winPath.dirname(spec.cwd) } as never, spec.cwd))
         .toThrow(/^Admitted plugin request does not/u);

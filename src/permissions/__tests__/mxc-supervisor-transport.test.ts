@@ -547,6 +547,32 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.runtime.holdExecutable).toHaveBeenCalledWith(createMxcExtensionRequest().command);
   });
 
+  it.each([
+    ["bootstrap image", "image-path-unverified"],
+    ["managed image", "managed-python-unverified"],
+  ])("refuses a holder token that differs from the held %s before SDK probe or spawn", async (kind, code) => {
+    const image = kind === "managed image" ? "C:\\Ave\\python.exe" : "C:\\Ave\\runtime.exe";
+    const preparation = kind === "managed image"
+      ? { managedPythonImage: image, managedPythonImageSha256: "a".repeat(64) }
+      : undefined;
+    const f = transportFixture(createMxcHolderRequest(image));
+    const release = vi.fn();
+    const heldIdentity = "b".repeat(48);
+    f.runtime.holdExecutable = vi.fn(command => ({
+      command, chain: [{ path: image, identity: heldIdentity }], release,
+    }));
+
+    f.fixture.stderr.end(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
+    f.fixture.stdout.end();
+    f.fixture.resolve({ exitCode: 0, timedOut: false });
+    await expect(f.launch(undefined, undefined, undefined, undefined, preparation)).rejects.toMatchObject({ code });
+    await expect(f.service).rejects.toMatchObject({ code });
+    expect(f.runtime.holdExecutable).toHaveBeenCalledTimes(2);
+    expect(f.probe).not.toHaveBeenCalled();
+    expect(f.spawn).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
   it("holds both images until a split bootstrap record and preserves the following binary stderr", async () => {
     const request = createMxcHolderRequest();
     const f = transportFixture(request);
