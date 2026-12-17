@@ -10,8 +10,11 @@ import { mkdir } from "node:fs/promises";
 import { lstatSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { stripVTControlCharacters, TextDecoder } from "node:util";
 
+import { maskSensitiveData, redactHomePathsInText } from "../audit/dlp-filter.js";
 import { aveHome } from "../shared/ave-home.js";
+import { scrubDiagnosticSecrets } from "../shared/dlp.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   PLUGIN_WORKER_STATE_DIR_NAME,
@@ -323,6 +326,7 @@ interface WorkerProcess {
   readonly stderr: Readable | null;
   readonly exitCode: number | null;
   readonly signalCode: NodeJS.Signals | null;
+  completionDetail?(): string;
   once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   once(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
 }
@@ -365,20 +369,24 @@ async function spawnContainedWorker(
   }
   const events = new EventEmitter();
   let exitCode: number | null = null;
+  let workloadResult: { exitCode: number; timedOut: boolean } | undefined;
+  let cleanupUnverified = false;
   let ended = false;
   let finishing: Promise<void> | undefined;
-  const observed = holder.process.completion.then((result) => { exitCode = result.exitCode; }, () => {});
+  const observed = holder.process.completion.then((result) => { workloadResult = result; }, () => {});
   const finish = (): Promise<void> => finishing ??= holder.release().then(async () => {
     await Promise.race([observed, new Promise<void>((resolve) => setImmediate(resolve))]);
     unmarkPluginWorkerWrapped(ids.plugin, ids.worker);
     ended = true;
-    exitCode ??= 1;
+    exitCode = workloadResult?.exitCode ?? 1;
     releaseWorkerReservation();
     events.emit("exit", exitCode, null);
   }, (error: unknown) => {
+    cleanupUnverified = true;
     unmarkPluginWorkerWrapped(ids.plugin, ids.worker);
     releaseWorkerReservation(true);
     ended = true;
+    exitCode = workloadResult?.exitCode ?? null;
     events.emit("exit", exitCode, null);
     log.error(`[worker-spawn] ${label}: contained termination is unverified; respawn refused until restart: ${errorMessage(error)}`);
   });
@@ -390,12 +398,47 @@ async function spawnContainedWorker(
     stderr: holder.process.stderr,
     get exitCode() { return ended ? exitCode : null; },
     signalCode: null,
+    completionDetail: () => [
+      `exitCode=${workloadResult?.exitCode ?? "unknown"}`,
+      workloadResult?.timedOut ? "supervisorTimedOut=true" : undefined,
+      cleanupUnverified ? "cleanupUnverified=true" : undefined,
+    ].filter(Boolean).join(" "),
     once: (event: "exit" | "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void) => events.once(event, listener),
   };
   const handle = await openHandle(owned, control, label, owned, () => { void finish(); });
   // Only an admitted holder with a ready worker can provide reviewer confinement evidence.
   if (finishing === undefined) markPluginWorkerWrapped(ids.plugin, ids.worker);
   return handle;
+}
+
+const PRE_HELLO_STDERR_BYTES = 16 * 1024;
+const PRE_HELLO_DETAIL_BYTES = 4 * 1024;
+
+function sanitizeWorkerDiagnostic(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: drop untrusted terminal controls before redaction.
+  const plain = stripVTControlCharacters(text).replace(/\r\n/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "");
+  return redactHomePathsInText(maskSensitiveData(scrubDiagnosticSecrets(plain), { pii: true }).masked).trim();
+}
+
+function renderPreHelloStderr(bytes: Buffer, truncated: boolean): string {
+  // A credential assignment can start before the raw window and continue on a later line.
+  if (truncated) return "[pre-hello stderr omitted: redaction context exceeded capture limit]";
+  if (bytes.length === 0) return "[no pre-hello stderr]";
+  let decoded: string;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return "[pre-hello stderr omitted: invalid UTF-8]";
+  }
+  const masked = sanitizeWorkerDiagnostic(decoded);
+  if (!masked) return "[no pre-hello stderr text]";
+  const rendered = Buffer.from(masked, "utf8");
+  const omitted = "[earlier stderr omitted]\n";
+  if (rendered.length <= PRE_HELLO_DETAIL_BYTES) return masked;
+  const cutoff = rendered.length - PRE_HELLO_DETAIL_BYTES + omitted.length;
+  if (rendered[cutoff - 1] === 0x0a) return omitted + rendered.subarray(cutoff).toString("utf8");
+  const newline = rendered.indexOf(0x0a, cutoff);
+  return newline === -1 ? omitted.trimEnd() : omitted + rendered.subarray(newline + 1).toString("utf8");
 }
 
 // Build the SpawnedWorker handle around a spawned child. A stdio-control worker must complete the hello first; when it does not, it is stopped and its exit awaited before the error surfaces, so no failed spawn leaves a process behind.
@@ -413,6 +456,8 @@ async function openHandle(
   let channel: WorkerStdioControl | undefined;
   let terminalExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let completed = false;
+  let preHelloStderr: Buffer | undefined = control === "stdio-control-v1" ? Buffer.alloc(0) : undefined;
+  let preHelloStderrTruncated = false;
   const stopOnce = (reason: PluginWorkerExitReason = "stopped"): void => {
     if (stopped || terminalExit) return;
     stopped = true;
@@ -456,7 +501,13 @@ async function openHandle(
   };
   // A stdio-control worker's stdout belongs to its channel; only an output-only worker's is text.
   if (control === "output-only-v1") io.stdout?.on("data", (chunk: Buffer) => captureOutput(stdout, chunk));
-  child.stderr?.on("data", (chunk: Buffer) => captureOutput(stderr, chunk));
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (preHelloStderr !== undefined && !preHelloStderrTruncated) {
+      preHelloStderrTruncated = preHelloStderr.length + chunk.length > PRE_HELLO_STDERR_BYTES;
+      preHelloStderr = preHelloStderrTruncated ? Buffer.alloc(0) : Buffer.concat([preHelloStderr, chunk]);
+    }
+    captureOutput(stderr, chunk);
+  });
 
   const exitListeners: Array<(info: PluginWorkerExitInfo) => void> = [];
   const exitInfo = (): PluginWorkerExitInfo => ({ ...terminalExit!, reason: endReason ?? "exited" });
@@ -549,16 +600,16 @@ async function openHandle(
     registerWorkerOutputFlow(handle, flowOf());
     return handle;
   }
-  if (!io.stdin || !io.stdout) {
-    stopOnce();
-    await completion;
-    throw new WorkerControlFailedError(`[worker-spawn] ${label} has no stdin/stdout pipe to carry its control channel`);
-  }
   try {
+    if (!io.stdin || !io.stdout) {
+      io.stdout?.resume();
+      throw new WorkerControlFailedError("no stdin/stdout pipe to carry the control channel");
+    }
     channel = await openWorkerStdioControl({
       stdin: io.stdin,
       stdout: io.stdout,
       helloMs: TOOL_TIMEOUT_POLICY.workerControlHelloMs,
+      processCompleted: completion,
       onEnd: (reason) => stopOnce(reason),
     });
   } catch (error) {
@@ -566,10 +617,16 @@ async function openHandle(
     stopOnce("control-violation");
     // Surface the failure only once the process is gone, so a refused spawn leaves nothing running.
     await completion;
-    throw error instanceof WorkerControlFailedError
-      ? error
-      : new WorkerControlFailedError(`[worker-spawn] ${label}: ${errorMessage(error)}`);
+    const exit = child.completionDetail?.() ?? (terminalExit?.signal
+      ? `signal=${terminalExit.signal}`
+      : `exitCode=${terminalExit?.code ?? "unknown"}`);
+    if (preHelloStderr === undefined) throw error;
+    const detail = renderPreHelloStderr(preHelloStderr, preHelloStderrTruncated);
+    const message = `[worker-spawn] ${label}: ${sanitizeWorkerDiagnostic(errorMessage(error))} (${exit}${stopped ? " stopRequested=true" : ""})\nstderr: ${detail}`;
+    log.warn(message);
+    throw new WorkerControlFailedError(message);
   }
+  preHelloStderr = undefined;
   if (terminalExit) channel.processEnded();
   const opened = channel;
   const handle: StdioControlWorker = {

@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import { join, sep } from "node:path";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 // Lifecycle fixtures intercept the launch; real image verification has native tests.
 
@@ -452,6 +453,137 @@ describe("spawnWorker — control mode", () => {
     child.stdout.write("starting up\n");
     await expect(spawning).rejects.toMatchObject({ code: "worker-control-failed" });
     expect(child.killCalls.length).toBeGreaterThan(0);
+  });
+
+  it("reports an early exit with a bounded, redacted stderr tail after the pipes drain", async () => {
+    const child = new StubWorkerChild();
+    spawnMock.mockReturnValueOnce(child);
+    const result = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch((error: unknown) => error);
+    await new Promise((resolve) => setImmediate(resolve));
+    child.stderr.write(`discarded prefix\n${"x".repeat(9 * 1024)}\n`);
+    child.stderr.write("Authorization: Bearer diagnostic-");
+    child.emit("exit", 78, null);
+    child.stdout.end();
+    child.stderr.end("secret-canary\n\x1b[31mstartup failure\x1b[0m\nManagedPythonSelfPipeUnavailable stage=wakeup-fd-owned\n");
+    const error: unknown = await result;
+    expect(error).toMatchObject({ name: "WorkerControlFailedError", code: "worker-control-failed" });
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("exitCode=78");
+    expect(message).toContain("[earlier stderr omitted]");
+    expect(message).toContain("ManagedPythonSelfPipeUnavailable stage=wakeup-fd-owned");
+    expect(message).toContain("REDACTED");
+    expect(message).not.toMatch(/discarded prefix|secret-canary/u);
+    expect(message).not.toContain("\x1b");
+    const [, stderrDetail] = message.split("\nstderr: ");
+    if (stderrDetail === undefined) throw new Error("Expected stderr detail in the worker error");
+    expect(Buffer.byteLength(stderrDetail)).toBeLessThanOrEqual(4096);
+    expect(child.killCalls).toEqual([]);
+  });
+
+  it("redacts a password on the next line before clipping stderr for the log and spawn error", async () => {
+    const child = new StubWorkerChild();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      spawnMock.mockReturnValueOnce(child);
+      const result = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch((error: unknown) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      const key = '"password":\n';
+      const secret = "multiline password canary";
+      const status = "worker stopped during initialization";
+      const tail = `"${secret}"\n${status}\n`;
+      const stderr = key + " ".repeat(8194 - Buffer.byteLength(key + tail)) + tail;
+      expect(Buffer.byteLength(stderr)).toBe(8194);
+      child.emit("exit", 78, null);
+      child.stdout.end();
+      child.stderr.end(stderr);
+
+      const error: unknown = await result;
+      expect(error).toMatchObject({ code: "worker-control-failed", message: expect.stringContaining(status) });
+      expect((error as Error).message).not.toContain(secret);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(status));
+      expect(warn.mock.calls.flat().join("\n")).not.toContain(secret);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("omits pre-hello stderr one byte over the capture limit and retains the exit status", async () => {
+    const child = new StubWorkerChild();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      spawnMock.mockReturnValueOnce(child);
+      const result = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch((error: unknown) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      const canary = "oversized stderr canary";
+      child.stderr.write(Buffer.from(canary.padEnd(16 * 1024)));
+      child.emit("exit", 78, null);
+      child.stdout.end();
+      child.stderr.end("x");
+
+      const diagnostic = /exitCode=78\b[^\n]*\nstderr: \[pre-hello stderr omitted: redaction context exceeded capture limit\]/u;
+      const error: unknown = await result;
+      expect(error).toMatchObject({ code: "worker-control-failed", message: expect.stringMatching(diagnostic) });
+      expect((error as Error).message).not.toContain(canary);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(diagnostic));
+      expect(warn.mock.calls.flat().join("\n")).not.toContain(canary);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("includes the stderr tail and termination signal after a hello timeout", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const child = new StubWorkerChild();
+    child.kill = () => {
+      queueMicrotask(() => {
+        child.emit("exit", null, "SIGTERM");
+        child.stdout.end();
+        child.stderr.end("drained during shutdown\n");
+      });
+      return true;
+    };
+    spawnMock.mockReturnValueOnce(child);
+    const result = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch((error: unknown) => error);
+    await new Promise((resolve) => setImmediate(resolve));
+    child.stderr.write("waiting for worker initialization\n");
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.workerControlHelloMs);
+    expect(await result).toMatchObject({ code: "worker-control-failed",
+      message: expect.stringMatching(/no answer.*signal=SIGTERM stopRequested=true\)\nstderr: waiting for worker initialization\ndrained during shutdown/u),
+    });
+  });
+
+  it("accepts a final hello frame buffered after process exit", async () => {
+    const child = new StubWorkerChild();
+    spawnMock.mockReturnValueOnce(child);
+    const spawning = spawnWorker({ ...workerOptions(), control: "stdio-control-v1" });
+    await new Promise((resolve) => setImmediate(resolve));
+    child.emit("exit", 0, null);
+    child.stdout.end('{"jsonrpc":"2.0","id":0,"result":{"protocol":"ave-worker-stdio-control","version":"1"}}\n');
+    child.stderr.end();
+    const worker = await spawning;
+    await expect(new Promise((resolve) => worker.onExit(resolve))).resolves.toMatchObject({ code: 0, reason: "exited" });
+  });
+
+  it("rejects a hello-less process as soon as its completion drains with the hello clock frozen", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const child = new StubWorkerChild();
+    spawnMock.mockReturnValueOnce(child);
+    const reject = vi.fn();
+    void spawnWorker({ ...workerOptions(), control: "stdio-control-v1" }).catch(reject);
+    await new Promise((resolve) => setImmediate(resolve));
+    child.emit("exit", 78, null);
+    child.stdout.end();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reject).not.toHaveBeenCalled();
+
+    child.stderr.end("drained startup diagnostic\n");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reject).toHaveBeenCalledWith(expect.objectContaining({
+      code: "worker-control-failed",
+      message: expect.stringMatching(/worker incarnation ended.*exitCode=78\)\nstderr: drained startup diagnostic/u),
+    }));
+    expect(child.killCalls).toEqual([]);
   });
 });
 
