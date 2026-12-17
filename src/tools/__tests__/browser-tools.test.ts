@@ -2636,7 +2636,7 @@ describe("browser tools", () => {
       if (toolName === BROWSER_TOOL.type) {
         return { action: "deny", reason: "Hook denied step 2" };
       }
-      return undefined;
+      return { action: "allow" };
     });
     h.hooks.registerPostHook("batch-step-post", ({ toolName }) => {
       postSeen.push(toolName);
@@ -2686,7 +2686,9 @@ describe("browser tools", () => {
     }
     expect(h.page.calls).toEqual([]);
     expect(h.cards).toEqual([]);
-    const events = capture.events.filter((ev): ev is Extract<typeof ev, { event: "permission_decision" }> => ev.event === "permission_decision");
+    const events = capture.events.filter(
+      (ev): ev is Record<string, unknown> & { event: string } => ev.event === "permission_decision",
+    );
     expect(events.length).toBeGreaterThanOrEqual(2);
     for (const ev of events) {
       expect(ev.decision).toBe("deny");
@@ -2695,7 +2697,14 @@ describe("browser tools", () => {
   });
 
   it("produces identical permission decisions for standalone tools and browser_batch steps across modes", async () => {
-    type PermissionDecisionEv = Extract<ReturnType<typeof collectPermissionEvents>["events"][number], { event: "permission_decision" }>;
+    type PermissionDecisionEv = Record<string, unknown> & {
+      event: string;
+      tool?: unknown;
+      decision?: unknown;
+      reasonCode?: unknown;
+      provenance?: unknown;
+      reviewerRisk?: unknown;
+    };
     const captureDecision = async (
       setup: { mode: "strict" | "auto" | "allow"; denyAction?: boolean; surfaceChoice?: UserOwnedSurfaceChoice; logicalReview?: (input: { toolName: string }) => Promise<{ consistent: boolean; reason: string }>; headless?: boolean },
       configure: (h: ReturnType<typeof harness>) => Promise<string> | string,
@@ -2703,7 +2712,7 @@ describe("browser tools", () => {
       stepInput: Record<string, unknown>,
       stepAction: Record<string, unknown>,
     ) => {
-      const checkResultsStandalone: Array<{ decision: string; reasonCode: string }> = [];
+      const checkResultsStandalone: Array<{ decision: string; reasonCode?: string }> = [];
       const origCheckDetailed = PermissionManager.prototype.checkDetailed;
 
       const spy1 = vi.spyOn(PermissionManager.prototype, "checkDetailed").mockImplementation(function (this: PermissionManager, name, source, category, origin, ctx) {
@@ -2725,7 +2734,7 @@ describe("browser tools", () => {
         spy1.mockRestore();
       }
 
-      const checkResultsBatch: Array<{ decision: string; reasonCode: string }> = [];
+      const checkResultsBatch: Array<{ decision: string; reasonCode?: string }> = [];
       const spy2 = vi.spyOn(PermissionManager.prototype, "checkDetailed").mockImplementation(function (this: PermissionManager, name, source, category, origin, ctx) {
         const res = origCheckDetailed.call(this, name, source, category, origin, ctx);
         if (name === toolName) checkResultsBatch.push({ decision: res.decision, reasonCode: res.reasonCode });
