@@ -298,6 +298,26 @@ static const wchar_t* decodeImageIdentity(const wchar_t* token, MxcImageIdentity
   return *token == L' ' ? token + 1 : nullptr;
 }
 
+static HANDLE openImageForIdentity(const wchar_t* path) {
+  return CreateFileW(path, FILE_READ_ATTRIBUTES | FILE_EXECUTE | SYNCHRONIZE, FILE_SHARE_READ, nullptr,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+
+static bool imageSectionMatches(HANDLE process, HANDLE image) {
+  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (!ntdll) return false;
+  const FARPROC entry = GetProcAddress(ntdll, "NtQueryInformationProcess");
+  if (!entry) return false;
+  // Use the native 32-bit class value because the SDK enum omits ProcessImageFileMapping.
+  using QueryInformationProcess = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+  QueryInformationProcess query;
+  static_assert(sizeof(query) == sizeof(entry));
+  memcpy(&query, &entry, sizeof(query));
+
+  constexpr ULONG PROCESS_IMAGE_FILE_MAPPING = 44;
+  return query(process, PROCESS_IMAGE_FILE_MAPPING, &image, sizeof(image), nullptr) == 0;
+}
+
 static bool mappedImageMatches(HANDLE process, const MxcImageIdentity& expected) {
 #ifdef AVE_TEST_POLICY_READER
   if (policyFixtureFault(L"mapped image query")) return false;
@@ -311,17 +331,31 @@ static bool mappedImageMatches(HANDLE process, const MxcImageIdentity& expected)
   if (!QueryFullProcessImageNameW(process, PROCESS_NAME_NATIVE, nativePath, &length) ||
       length <= 8 || _wcsnicmp(nativePath, L"\\Device\\", 8) != 0) return false;
 
-  const HANDLE mappedImage = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
-    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (mappedImage == INVALID_HANDLE_VALUE) return false;
+  HANDLE image = openImageForIdentity(path);
+  if (image == INVALID_HANDLE_VALUE) return false;
   FILE_ID_INFO actual{};
-  const BOOL obtained = GetFileInformationByHandleEx(mappedImage, FileIdInfo, &actual, sizeof(actual));
-  CloseHandle(mappedImage);
+  const BOOL obtained = GetFileInformationByHandleEx(image, FileIdInfo, &actual, sizeof(actual));
   constexpr size_t volumeBytes = sizeof(actual.VolumeSerialNumber);
   static_assert(volumeBytes + sizeof(actual.FileId.Identifier) == sizeof(expected.bytes));
-  return obtained &&
-    memcmp(expected.bytes, &actual.VolumeSerialNumber, volumeBytes) == 0 &&
-    memcmp(expected.bytes + volumeBytes, actual.FileId.Identifier, sizeof(actual.FileId.Identifier)) == 0;
+  if (!obtained || memcmp(expected.bytes, &actual.VolumeSerialNumber, volumeBytes) != 0 ||
+      memcmp(expected.bytes + volumeBytes, actual.FileId.Identifier, sizeof(actual.FileId.Identifier)) != 0) {
+    CloseHandle(image);
+    return false;
+  }
+
+#ifdef AVE_TEST_POLICY_READER
+  if (policyFixtureFault(L"mapped image binding")) {
+    // Substitute only the handle passed to the section check after verifying the real image identity.
+    CloseHandle(image);
+    const DWORD decoyLength = GetEnvironmentVariableW(L"AVE_TEST_MAPPED_IMAGE_DECOY", path, _countof(path));
+    if (decoyLength == 0 || decoyLength >= _countof(path)) return false;
+    image = openImageForIdentity(path);
+    if (image == INVALID_HANDLE_VALUE) return false;
+  }
+#endif
+  const bool matches = imageSectionMatches(process, image);
+  CloseHandle(image);
+  return matches;
 }
 
 // The MXC holder already owns the job. This mode inherits it and retains only

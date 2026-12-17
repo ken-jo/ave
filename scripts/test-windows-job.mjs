@@ -154,9 +154,10 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   const ERROR_FILE_INVALID = 1006;
   const ERROR_INVALID_PARAMETER = 87;
   const ERROR_FILE_NOT_FOUND = 2;
-  for (const [name, identity, otherIdentity, workload, marker] of [
-    ['cmd.exe', cmdIdentity, nodeIdentity, cmdWorkload, cmdMarker],
-    ['Node executable', nodeIdentity, cmdIdentity, nodeWorkload, nodeMarker],
+  assert.ok(existsSync(policyReaderHelper), 'Build -PolicyReaderFixture before running this suite');
+  for (const [name, identity, otherIdentity, workload, marker, decoy] of [
+    ['cmd.exe', cmdIdentity, nodeIdentity, cmdWorkload, cmdMarker, node],
+    ['Node executable', nodeIdentity, cmdIdentity, nodeWorkload, nodeMarker, cmd],
   ]) {
     assert.deepEqual(await runHolder(helper, ['--image-id', identity, ...workload]), startupRecord(37, 0));
     assert.equal(readFileSync(join(directory, marker), 'utf8').trim(), 'started');
@@ -166,6 +167,27 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
     assert.deepEqual(await runHolder(helper, ['--image-id', otherIdentity, ...workload]), startupRecord(125, ERROR_FILE_INVALID));
     assert.equal(existsSync(join(directory, marker)), false);
     console.log(`PASS MXC holder terminates ${name} with a mismatching image identity before it runs`);
+
+    const matchingArgs = ['--image-id', identity, ...workload];
+    assert.deepEqual(await runHolder(policyReaderHelper, matchingArgs, {
+      ...holderEnv, AVE_TEST_POLICY_FAULT: 'mapped image query',
+    }), startupRecord(125, ERROR_FILE_INVALID));
+    assert.equal(existsSync(join(directory, marker)), false);
+    console.log(`PASS MXC holder terminates ${name} on an identity query failure before it runs`);
+
+    // A same-file substitution confirms the fixture can open the supplied path and bind its handle.
+    const bindingEnv = { ...holderEnv, AVE_TEST_POLICY_FAULT: 'mapped image binding' };
+    assert.deepEqual(await runHolder(policyReaderHelper, matchingArgs, {
+      ...bindingEnv, AVE_TEST_MAPPED_IMAGE_DECOY: workload[0],
+    }), startupRecord(37, 0));
+    assert.equal(readFileSync(join(directory, marker), 'utf8').trim(), 'started');
+    rmSync(join(directory, marker));
+
+    assert.deepEqual(await runHolder(policyReaderHelper, matchingArgs, {
+      ...bindingEnv, AVE_TEST_MAPPED_IMAGE_DECOY: decoy,
+    }), startupRecord(125, ERROR_FILE_INVALID));
+    assert.equal(existsSync(join(directory, marker)), false);
+    console.log(`PASS MXC holder terminates ${name} on an image section mismatch before it runs`);
   }
 
   // A valid token reaches CreateProcessW for this absent path. Every malformed
@@ -177,16 +199,6 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
     assert.deepEqual(await runHolder(helper, [...args, missingImage]), startupRecord(125, ERROR_INVALID_PARAMETER));
   }
   console.log('PASS MXC holder rejects malformed or missing image identity before process creation');
-
-  assert.ok(existsSync(policyReaderHelper), 'Build -PolicyReaderFixture before running this suite');
-  assert.deepEqual(await runHolder(policyReaderHelper, ['--image-id', nodeIdentity, ...nodeWorkload]), startupRecord(37, 0));
-  assert.equal(readFileSync(join(directory, nodeMarker), 'utf8'), 'started');
-  rmSync(join(directory, nodeMarker));
-  assert.deepEqual(await runHolder(policyReaderHelper, ['--image-id', nodeIdentity, ...nodeWorkload], {
-    ...holderEnv, AVE_TEST_POLICY_FAULT: 'mapped image query',
-  }), startupRecord(125, ERROR_FILE_INVALID));
-  assert.equal(existsSync(join(directory, nodeMarker)), false);
-  console.log('PASS MXC holder terminates the suspended image on an identity query failure');
 
   const buildRoot = join(directory, '검증 %TEST% path');
   mkdirSync(join(buildRoot, 'scripts'), { recursive: true });

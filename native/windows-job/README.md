@@ -67,10 +67,11 @@ command. Legacy `--hold` admits inline requests and refuses pipe-backed requests
 The MXC holder takes `--mxc-holder --image-id <48 lowercase hex digits>`.
 After checking job membership, it queries the suspended child’s mapped image
 by process handle and opens its native device path through `GLOBALROOT`. It
-compares the volume serial and 128-bit file ID with the supervisor-held image
-before reporting success or resuming. A mismatch or failed identity check
-terminates the child with exit code 125 and reports `ERROR_FILE_INVALID` (1006)
-in the `AVEMXC01` startup record.
+compares the volume serial and 128-bit file ID with the supervisor-held image.
+Before reporting success or resuming, it asks the kernel to verify that the
+same open file handle refers to the file backing the child’s image section.
+A mismatch or failed identity check terminates the child with exit code 125
+and reports `ERROR_FILE_INVALID` (1006) in the `AVEMXC01` startup record.
 
 Call `spawnWindowsJobProcess` with an absolute executable path already selected
 by the shell resolver. Keep its stdin open until disposal; never expose that pipe
