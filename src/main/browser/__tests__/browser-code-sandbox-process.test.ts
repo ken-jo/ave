@@ -1,7 +1,7 @@
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { browserCodeHolderFixture } from "../../../__tests__/support/browser-code-holder.js";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,7 @@ const { runtime, holders } = vi.hoisted(() => ({
     holderReadRoots: [] as string[],
     seatbeltCalls: 0,
     linuxCalls: 0,
+    linuxHolderPid: undefined as number | undefined,
     mxcCalls: 0,
     mxcInputs: [] as Array<Record<string, unknown>>,
   },
@@ -80,7 +81,9 @@ vi.mock("../../../sandbox/wrap-bundled-command.js", async (importOriginal) => {
       runtime.spawnArgs.push([...input.args]);
       runtime.holderReadRoots = [...(input.readRoots ?? [])];
       if (holders.mockLinux) return holders.mockLinux(input) as never;
-      return actual.spawnLinuxOfflineHolder(input);
+      const holder = await actual.spawnLinuxOfflineHolder(input);
+      runtime.linuxHolderPid = holder.process.id;
+      return holder;
     },
     spawnMxcBundledHolder: async (input: Parameters<typeof actual.spawnMxcBundledHolder>[0]) => {
       runtime.mxcCalls += 1;
@@ -139,6 +142,7 @@ describe("browser-code-sandbox child process confinement", () => {
     runtime.holderReadRoots = [];
     runtime.seatbeltCalls = 0;
     runtime.linuxCalls = 0;
+    runtime.linuxHolderPid = undefined;
     runtime.mxcCalls = 0;
     runtime.mxcInputs = [];
     holders.mockSeatbelt = undefined;
@@ -160,12 +164,21 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it.skipIf(process.platform === "win32")("denies listening and connecting inside the actual offline holder", async () => {
+  // Linux may listen only inside its private network namespace. macOS and Windows deny listen itself.
+  // This fixture launches POSIX holders. The Windows check requires a boot-bound native MXC route.
+  it.skipIf(process.platform === "win32")("isolates Linux loopback from the host and external networks, with strict no-listen on macOS and Windows", async () => {
+    const hostConnect = (port: number) => new Promise<string>((resolve, reject) => {
+      const socket = createConnection(port, "127.0.0.1");
+      socket.once("error", error => resolve((error as NodeJS.ErrnoException).code ?? "unknown"));
+      socket.once("connect", () => { socket.destroy(); resolve("connected"); });
+      socket.setTimeout(2_000, () => { socket.destroy(); reject(new Error("Host loopback probe timed out")); });
+    });
     const server = createServer(socket => socket.end());
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Missing host address");
+      expect(await hostConnect(address.port)).toBe("connected");
       const probeDir = mkdtempSync(join(cacheDir, "network-"));
       runtime.mainDir = probeDir;
       writeFileSync(join(probeDir, CODE_SANDBOX_CHILD_FILE), `
@@ -176,23 +189,76 @@ describe("browser-code-sandbox child process confinement", () => {
           prefix.writeUInt32BE(json.length);
           process.stdout.write(Buffer.concat([prefix, json]));
         }
-        process.stdin.once("data", async () => {
-          const listen = new Promise(resolve => {
-            const server = net.createServer();
-            server.once("error", e => resolve(e.code));
-            server.listen(0, "127.0.0.1", () => { server.close(); resolve("allowed"); });
-          });
-          const connect = new Promise(resolve => {
-            const socket = net.createConnection(${address.port}, "127.0.0.1");
+        function connect(host, port) {
+          return new Promise(resolve => {
+            const socket = net.createConnection(port, host);
             socket.once("error", e => resolve(e.code));
-            socket.once("connect", () => { socket.destroy(); resolve("allowed"); });
+            socket.once("connect", () => { socket.destroy(); resolve("connected"); });
+            socket.setTimeout(2000, () => { socket.destroy(); resolve("timeout"); });
           });
-          send({ type: "done", value: await Promise.all([listen, connect]), logs: [] });
+        }
+        process.stdin.once("data", async () => {
+          const listener = net.createServer(socket => socket.end());
+          const listen = await new Promise(resolve => {
+            listener.once("error", e => resolve(e.code));
+            function bind() {
+              listener.listen(0, "127.0.0.1", () => {
+                const port = listener.address().port;
+                if (port === ${address.port}) listener.close(bind);
+                else resolve(port);
+              });
+            }
+            bind();
+          });
+          const host = await connect("127.0.0.1", ${address.port});
+          if (process.platform !== "linux" || typeof listen !== "number") {
+            send({ type: "done", value: { listen, host }, logs: [] });
+            return;
+          }
+          const self = await connect("127.0.0.1", listen);
+          process.stdin.once("data", async () => {
+            listener.close();
+            const [dns, ipv4, ipv6] = await Promise.all([
+              require("node:dns").promises.lookup("example.com").then(() => "resolved", e => e.code),
+              connect("192.0.2.1", 443),
+              connect("2001:db8::1", 443),
+            ]);
+            const external = Object.values(require("node:os").networkInterfaces()).flat().filter(i => !i.internal).length;
+            send({ type: "done", value: { host, self, dns, ipv4, ipv6, external }, logs: [] });
+          });
+          send({ type: "call", id: 1, method: "snapshot", args: { port: listen } });
         });
         send({ type: "ready" });
       `);
-      const result = await runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() });
-      expect(result.value).toEqual([expect.stringMatching(/^E(?:ACCES|PERM)$/), expect.stringMatching(/^E(?:ACCES|PERM|NETUNREACH)$/)]);
+      const result = await runBrowserCodeInChild({
+        code: "return 1",
+        dispatch: async (_method, args) => {
+          // Keep the child's verified listener open until the host has tried that exact port.
+          expect(process.platform).toBe("linux");
+          expect(Number.isInteger(args.port)).toBe(true);
+          const hostNet = readlinkSync("/proc/self/ns/net");
+          const childNet = readlinkSync(`/proc/${runtime.linuxHolderPid}/ns/net`);
+          expect(hostNet).toMatch(/^net:\[\d+\]$/);
+          expect(childNet).toMatch(/^net:\[\d+\]$/);
+          expect(childNet).not.toBe(hostNet);
+          expect(await hostConnect(Number(args.port))).toBe("ECONNREFUSED");
+          return { ok: true, result: { ok: true, isError: false, header: null, body: "", raw: "", hasImage: false } };
+        },
+      });
+      if (process.platform === "linux") {
+        expect(result.calls).toBe(1);
+        expect(result.value).toEqual({
+          host: "ECONNREFUSED", self: "connected", external: 0,
+          dns: expect.stringMatching(/^E(?:NOTFOUND|AI_AGAIN|ACCES|PERM)$/),
+          ipv4: expect.stringMatching(/^E(?:NETUNREACH|HOSTUNREACH|ACCES|PERM)$/),
+          ipv6: expect.stringMatching(/^E(?:NETUNREACH|HOSTUNREACH|ACCES|PERM|AFNOSUPPORT|ADDRNOTAVAIL)$/),
+        });
+      } else {
+        expect(result.value).toEqual({
+          listen: expect.stringMatching(/^E(?:ACCES|PERM)$/),
+          host: expect.stringMatching(/^E(?:ACCES|PERM|NETUNREACH)$/),
+        });
+      }
     } finally { server.close(); }
   }, 20_000);
 

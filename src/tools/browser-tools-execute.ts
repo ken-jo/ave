@@ -7,6 +7,7 @@ import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
 import { observeAgentBrowserCommand } from "./agent-browser-observation.js";
 import type { BrowserObservationAction, BrowserObservationElement } from "../shared/agent-observation.js";
 import { toolSessionId } from "./base.js";
+import { BrowserCaptureTimeout } from "../main/browser/browser-capture-operation.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { searchBrowserCodeCatalog } from "./browser-code-catalog.js";
 import type { BrowserCodeCallPayload } from "../main/browser/browser-code-sandbox-protocol.js";
@@ -373,6 +374,9 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       return await work();
     } catch (err) {
       if (browserApprovalErrorOf(err)) throw err;
+      if (err instanceof BrowserCaptureTimeout && !await err.drained()) {
+        return markHostRefusal(failure("Screenshot timed out and image readback is still pending. Stopped further captures."));
+      }
       const error = err as { name?: string; message?: string };
       if (err instanceof BrowserActionError || error?.name === "BrowserActionError" || error?.name === "DialogOpenError") {
         return failure(error.message ?? "the browser action failed");

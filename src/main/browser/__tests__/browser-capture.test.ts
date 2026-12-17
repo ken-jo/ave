@@ -215,6 +215,20 @@ describe("browser capture", () => {
     await rejected;
     expect(readback).toHaveBeenCalledOnce();
   });
+  it.each(["viewport", "protocol"])("keeps the %s capture lock until a timed-out readback settles", async route => {
+    const { cdp, signal, send } = fixture();
+    const readback = deferred<{ data: string }>();
+    const original = send.getMockImplementation();
+    if (!original) throw new Error("Missing fixture");
+    send.mockImplementation(async (method, params) => method === "Page.captureScreenshot" ? readback.promise : original(method, params));
+    const start = () => captureBrowserPage(cdp, signal, {}, 1, 30, route === "viewport" ? () => readback.promise : undefined);
+    await expect(start()).rejects.toMatchObject({ code: "screenshot-timeout" });
+    await expect(start()).rejects.toMatchObject({ code: "screenshot-busy" });
+    readback.resolve({ data: "" });
+    send.mockImplementation(original);
+    await vi.waitFor(async () => expect(await captureBrowserPage(cdp, signal, {}, 1, 2_000)).toMatchObject({ width: 800, height: 600 }));
+  });
+
   it("bounds viewport readback by the original capture deadline", async () => {
     const { cdp, signal } = fixture();
     const readback = vi.fn(() => new Promise<never>(() => {}));

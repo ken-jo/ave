@@ -55,6 +55,8 @@ import { ToolRegistry } from "../registry.js";
 import { createDynamicTool } from "../base.js";
 import { browserOrigin, createBrowserTools, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
 import { gateBrowserSiteNavigation } from "../../main/browser/browser-site-navigation.js";
+import { captureBrowserPage } from "../../main/browser/browser-capture.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
 import { fenceBrowserContent } from "../browser-tools-execute.js";
@@ -3339,6 +3341,8 @@ describe("browser tools", () => {
       expect(detail.isError).toBe(false);
       expectBrowserFence(detail.output);
       expect(detail.output).toContain("exact-origin this-site grant");
+      expect((await h.run(BROWSER_TOOL.search, { method: "click" })).output).toContain("only for non-interactive content");
+      expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("queued captures are discarded");
 
       const queried = await h.run(BROWSER_TOOL.search, { query: "upload" });
       expect(queried.isError).toBe(false);
@@ -3493,6 +3497,62 @@ describe("browser tools", () => {
       expect(result.output).toContain("Exceeded 30 browser calls");
       expect(h.page.calls.filter(call => call.action === "screenshot")).toHaveLength(1);
     });
+
+    it.skipIf(process.platform === "win32").each(["late", "stuck"])("drains a %s first readback before another SDK screenshot can run", async outcome => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/");
+      h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
+      const cdp: CdpSession = {
+        onEvent: () => () => {},
+        send: async () => ({ cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1, clientHeight: 1 } }),
+      };
+      const { default: sharp } = await import("sharp");
+      const data = (await sharp({ create: { width: 1, height: 1, channels: 3, background: "#fff" } }).png().toBuffer()).toString("base64");
+      const first = deferred<void>();
+      const entered = deferred<void>();
+      let attempts = 0;
+      let pending = 0;
+      let peak = 0;
+      const read = vi.fn(async () => {
+        peak = Math.max(peak, ++pending);
+        try {
+          if (attempts === 1) {
+            entered.resolve();
+            await first.promise;
+          }
+          return { data };
+        } finally { pending--; }
+      });
+      h.page.actions.screenshot = async live => captureBrowserPage(cdp, live.signal, {}, 1, ++attempts === 1 ? 30 : 2_000, read);
+      const run = h.run(BROWSER_TOOL.execute, {
+        code: `try {
+          const results = await Promise.all([1, 2].map(() => browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} })));
+          return results.map(item => item.hasImage);
+        } catch { return "caught"; }`,
+      });
+      try {
+        await Promise.race([entered.promise, run.then(result => { throw new Error(result.output); })]);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(attempts).toBe(1);
+        expect(pending).toBe(1);
+        if (outcome === "late") first.resolve();
+        const result = await run;
+        expect(peak).toBe(1);
+        if (outcome === "late") {
+          expect(result.isError, result.output).toBe(false);
+          expect(result.output).toContain("[false,true]");
+          expect(read).toHaveBeenCalledTimes(2);
+        } else {
+          expect(result.isError, result.output).toBe(true);
+          expect(result.output).toContain("image readback is still pending");
+          expect(result.output).not.toContain("caught");
+          expect(attempts).toBe(1);
+          expect(result.image).toBeUndefined();
+          await expect(captureBrowserPage(cdp, new AbortController().signal, {}, 1, 200, read)).rejects.toMatchObject({ code: "screenshot-busy" });
+          expect(read).toHaveBeenCalledOnce();
+        }
+      } finally { first.resolve(); }
+    }, 20_000);
 
     it.skipIf(process.platform === "win32")("serializes simultaneous screenshots through individual admissions and rejects mutating fetch", async () => {
       const h = harness({ mode: "allow" });

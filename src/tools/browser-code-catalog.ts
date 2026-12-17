@@ -71,7 +71,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "read",
     summary: "Capture a screenshot (or annotated ref overlay) of a tab or specific ref/clip.",
     signature: "browser.screenshot({ tabId?: string, fullPage?: boolean, annotate?: boolean, ref?: string, clip?: { x: number, y: number, width: number, height: number }, format?: 'jpeg' | 'png', quality?: number }): Promise<BrowserCallResult>",
-    notes: "Captures run one at a time in request order within browser_execute and share its 30-call budget. Only the last capture returns an image to the model.",
+    notes: "Captures run one at a time in request order within browser_execute and share its 30-call budget. Only the last capture returns an image to the model. If a timed-out readback stays pending for another second, the script ends and queued captures are discarded.",
     example: "await browser.screenshot({ tabId, annotate: true });",
   },
   {
@@ -89,7 +89,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "write",
     summary: "Click a ref (including same-origin child frame f1e* refs) or guarded viewport CSS coordinates.",
     signature: "browser.click({ tabId?: string, ref?: string, x?: number, y?: number, button?: 'left' | 'right' | 'middle', clickCount?: 1 | 2, modifiers?: ('Alt' | 'Control' | 'Meta' | 'Shift' | 'Primary')[] }): Promise<BrowserCallResult>",
-    notes: "Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards.",
+    notes: "Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. Use clickCount 2 only for non-interactive content. Each press checks the actual hit and its ancestors.",
     example: "await browser.click({ tabId, ref: 'e4' });",
   },
   {
