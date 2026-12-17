@@ -11,6 +11,7 @@ export interface RefreshActiveLlmWildcardDeps {
   setWildcardConfigOverride: (config: Record<string, unknown>) => void;
   clearWildcardConfigOverride: (keys: string[]) => void;
   listPluginIds: () => string[];
+  onRouteChanged?: () => void;
   restartPlugin: (pluginId: string) => Promise<void>;
   /** Cancel in-flight replacements so shutdown prevents candidate publication after timers have fired. */
   cancelPendingRestarts: () => void;
@@ -61,6 +62,7 @@ export function createRefreshActiveLlmWildcard(
     }
 
     if (hasRefreshed && lastWildcardVendor !== activeVendor) {
+      deps.onRouteChanged?.();
       if (restartTimer !== null) {
         clearT(restartTimer as ReturnType<typeof setTimeout>);
       }

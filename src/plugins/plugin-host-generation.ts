@@ -101,8 +101,14 @@ export interface PluginRuntimeGenerationAccess {
 }
 
 export interface PluginRuntimeGenerationLifecycle extends PluginRuntimeGenerationAccess {
+  currentAdmissionGenerationId?(pluginId: string): string | undefined;
+  exactAdmissionRelease?(pluginId: string, generationId: string): Promise<void> | undefined;
+  pauseRestartAdmission(pluginId: string, generationId: string | undefined, reason: Error): {
+    drained: Promise<void>;
+    resume(cancelDrain?: boolean): void;
+  };
   /** Serialize same-plugin transitions; nested lifecycle calls reuse their current slot. */
-  runInLifecycleQueue<T>(pluginId: string, operation: () => Promise<T>): Promise<T>;
+  runInLifecycleQueue<T>(pluginId: string, operation: () => Promise<T>, restart?: boolean): Promise<T>;
   replaceRuntime(runtime: PluginRuntimeGenerationProjection): Promise<void>;
   replaceRuntimeWithCommit<T>(
     runtime: PluginRuntimeGenerationProjection,

@@ -741,6 +741,7 @@ describe("preload contextBridge world shape lock", () => {
           "resumeRoutine": "function",
           "resumeSessionGoal": "function",
           "retryBootstrap": "function",
+          "retryPluginStart": "function",
           "retryWorkStage": "function",
           "retryWorkStageOutput": "function",
           "runWorkBoardBriefing": "function",

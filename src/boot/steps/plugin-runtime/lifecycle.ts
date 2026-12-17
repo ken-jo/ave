@@ -28,7 +28,7 @@ export interface LifecycleDeps {
 
 export function createLifecycleCallbacks(
   deps: LifecycleDeps,
-): Pick<PluginRuntimeOptions, "preparePluginStart" | "onDisable" | "onActiveStateChange" | "onEnable"> {
+): Pick<PluginRuntimeOptions, "preparePluginStart" | "onDisable" | "onActiveStateChange" | "onEnable" | "onRuntimeUpdated"> {
   const {
     lateBinding,
     getMainWindow,
@@ -98,9 +98,8 @@ export function createLifecycleCallbacks(
       }
     },
     // Resync tools on enable; a sync failure must not turn a successful reload into a runtime failure.
-    onEnable: (pluginId) => {
-      reconcileAlerts();
-      // All plugin tool registration goes through loopback discovery.
+    onEnable: () => reconcileAlerts(),
+    onRuntimeUpdated: (pluginId) => {
       // Renderer refresh is best-effort; closed windows must not fail runtime reload.
       fanOutToAllWindows(deps.getAppWindows(), CHANNELS.plugins.runtimeUpdated, { pluginId }, { logger: log });
     },

@@ -355,6 +355,22 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     },
   );
 
+  ipcMain.handle(CHANNELS.plugins.retryStart, async (e, pluginId: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.plugins.retryStart)) return UNAUTHORIZED_FRAME;
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "invalid-plugin-id" };
+    try {
+      return { ok: true, status: await pluginRuntime.retryStartPlugin(pluginId) };
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      return {
+        ok: false,
+        error: code === "plugin-lifecycle-quarantined" || code === "plugin-retry-unavailable"
+          ? code
+          : "plugin-start-failed",
+      };
+    }
+  });
+
   ipcMain.handle(CHANNELS.plugins.uiList, () => pluginRuntime.listUiExtensions());
 
   ipcMain.handle(CHANNELS.plugins.cards, () => handlePluginCards(deps));

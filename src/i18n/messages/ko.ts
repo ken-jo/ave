@@ -1347,6 +1347,8 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_runtimeIndex
   "be_runtimeIndex.preparingRuntimeMessage": "익스텐션 런타임 준비를 시작합니다.",
+  "be_runtimeIndex.pluginRestarting": "익스텐션을 다시 시작하는 중입니다. 준비되면 다시 시도하세요.",
+  "be_runtimeIndex.pluginStartFailed": "익스텐션을 시작하지 못했습니다.",
   "be_runtimeIndex.lifecycleQuarantined": "익스텐션 {pluginId} 는 Ave 를 재시작할 때까지 시작할 수 없습니다. 이전 중지나 시작을 확인하지 못했습니다({reason})({code})",
 
   // be_sandboxCapability
@@ -4909,6 +4911,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigTab.loading": "로딩 중…",
   "pluginConfigTab.noPluginsInstalled": "설치된 익스텐션이 없습니다.",
   "pluginConfigTab.statusLoaded": "로드됨",
+  "pluginConfigTab.retryStart": "시작 재시도",
+  "pluginConfigTab.retryStartFailed": "익스텐션을 시작하지 못했습니다. 진단 정보를 확인한 후 다시 시도하세요.",
+  "pluginConfigTab.statusRestarting": "다시 시작 중",
   "pluginConfigTab.statusPreparing": "준비 중",
   "pluginConfigTab.statusStopping": "중지 중…",
   "pluginConfigTab.statusFailed": "실패",

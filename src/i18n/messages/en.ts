@@ -1345,6 +1345,8 @@ export const en = {
 
   // be_runtimeIndex
   "be_runtimeIndex.preparingRuntimeMessage": "Starting extension runtime preparation.",
+  "be_runtimeIndex.pluginRestarting": "This extension is restarting. Try again when it is ready.",
+  "be_runtimeIndex.pluginStartFailed": "This extension failed to start.",
   "be_runtimeIndex.lifecycleQuarantined": "Extension {pluginId} cannot start until Ave restarts: an earlier stop or start could not be confirmed ({reason}) ({code})",
 
   // be_sandboxCapability
@@ -4907,6 +4909,9 @@ export const en = {
   "pluginConfigTab.loading": "Loading…",
   "pluginConfigTab.noPluginsInstalled": "No extensions installed.",
   "pluginConfigTab.statusLoaded": "Loaded",
+  "pluginConfigTab.retryStart": "Retry start",
+  "pluginConfigTab.retryStartFailed": "The extension did not start. Check its diagnostics and try again.",
+  "pluginConfigTab.statusRestarting": "Restarting",
   "pluginConfigTab.statusPreparing": "Preparing",
   "pluginConfigTab.statusStopping": "Stopping…",
   "pluginConfigTab.statusFailed": "Failed",

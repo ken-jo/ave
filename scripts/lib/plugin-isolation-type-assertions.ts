@@ -33,6 +33,7 @@ export type OutOfProcessPluginSpecKeysAreExact = Expect<
     | "takeExtensionStart"
     | "integrity"
     | "processProvenance"
+    | "requireNativeConfinement"
     | "localCapture"
     | "principal"
   >

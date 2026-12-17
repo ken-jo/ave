@@ -295,6 +295,8 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   const [newValue, setNewValue] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const retryingStartRef = useRef(false);
+  const [retryingStart, setRetryingStart] = useState(false);
   const [doctoringId, setDoctoringId] = useState<string | null>(null);
   const [protocolUpdatePath, setProtocolUpdatePath] = useState<PluginProtocolUpdatePath | null>(null);
   const { show: showNotice, notice: banner, dismiss: dismissBanner } = useInlineNotice();
@@ -734,6 +736,26 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   }
   useSettingsControls(registeredControls);
 
+  const handleRetryPluginStart = useCallback(async (pluginId: string) => {
+    if (retryingStartRef.current) return;
+    retryingStartRef.current = true;
+    setRetryingStart(true);
+    try {
+      const result = await getApi().retryPluginStart(pluginId);
+      if (!result.ok) {
+        showBanner("error", t(result.error === "plugin-lifecycle-quarantined"
+          ? "pluginConfigTab.doctorLifecycleQuarantined"
+          : "pluginConfigTab.retryStartFailed"));
+      }
+    } catch {
+      showBanner("error", t("pluginConfigTab.retryStartFailed"));
+    } finally {
+      await refreshPlugins();
+      retryingStartRef.current = false;
+      setRetryingStart(false);
+    }
+  }, [refreshPlugins, showBanner, t]);
+
   const handleDoctorPlugin = useCallback(async (plugin: PluginCardSummary) => {
     setDoctoringId(plugin.id);
     try {
@@ -905,7 +927,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                           data-testid={`plugin-config:row-status:${p.id}`}
                           className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
                         >
-                          {t("pluginConfigTab.statusPreparing")}
+                          {t(p.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                         </span>
                       )}
                       {p.loadStatus === "failed" && (
@@ -983,7 +1005,9 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
                             className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
                           >
-                            {t(selectedPlugin.stopping ? "pluginConfigTab.statusStopping" : "pluginConfigTab.statusPreparing")}
+                            {t(selectedPlugin.stopping
+                              ? "pluginConfigTab.statusStopping"
+                              : selectedPlugin.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                           </span>
                         ) : selectedPlugin.loadStatus === "failed" ? (
                           <span
@@ -1172,6 +1196,17 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                           </div>
                         )}
                       </div>
+                      {selectedPlugin.retryStartAvailable && !selectedPlugin.lifecycleQuarantined && !selectedPluginRuntimeLoaded && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`plugin-config:retry-start:${selectedPlugin.id}`}
+                          disabled={retryingStart || doctoringId === selectedPlugin.id}
+                          onClick={() => void handleRetryPluginStart(selectedPlugin.id)}
+                        >
+                          {t("pluginConfigTab.retryStart")}
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}

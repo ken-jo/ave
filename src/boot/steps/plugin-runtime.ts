@@ -297,7 +297,7 @@ export async function initPluginRuntime(
     stageInSuggestionsSession: () => stageInSuggestionsSession(input.memoryManager),
     backgroundEffectApprovals,
   });
-  const { preparePluginStart, onDisable, onActiveStateChange, onEnable } =
+  const { preparePluginStart, onDisable, onActiveStateChange, onEnable, onRuntimeUpdated } =
     createLifecycleCallbacks({
       getAlertsService,
       getAppWindows: () => input.host.desktop?.getAppWindows() ?? [],
@@ -325,6 +325,7 @@ export async function initPluginRuntime(
     onDisable,
     onActiveStateChange,
     onEnable,
+    onRuntimeUpdated,
     onPluginUiRevisionChange: input.onPluginUiRevisionChange,
     createHostApi,
   });

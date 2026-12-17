@@ -7,6 +7,7 @@ import { requireDesktopHost, type BootHost } from "../../host-runtime.js";
 import { registerWorkerOutputFlow, workerOutputFlowOf } from "../../../permissions/worker-flow.js";
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeAllowedHosts, urlHostMatchesAllowList } from "../../../main/host-allow-list.js";
 import type { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { resolveMappedDriveRoot } from "../../../main/host-api/mapped-drive-root.js";
@@ -115,6 +116,7 @@ import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import type { AlertsService } from "../../../alerts/service.js";
 import type { LateBindingRefs } from "../plugin-runtime.js";
 import { errorMessage } from "../../../shared/error-message.js";
+import { raceWithAbort } from "../../../shared/abortable-deadline.js";
 import { resolvePluginDisplayName } from "../../../shared/plugin-provenance.js";
 
 const log = createLogger("ave");
@@ -130,11 +132,18 @@ function assertActiveHostApi(
   );
 }
 
+type ConfigPersistenceApi = Omit<PluginHostApi, "config"> & {
+  config: Omit<PluginHostApi["config"], "set"> & {
+    set<T>(key: string, value: T): Promise<boolean>;
+  };
+};
+
 /** Revoke every callable surface of an obsolete HostApi incarnation. */
 function enforceActiveHostApi(
   pluginId: string,
   incarnation: PluginHostApiIncarnation,
-  hostApi: PluginHostApi,
+  hostApi: ConfigPersistenceApi,
+  afterConfigWrite: (key: string, nestedLifecycleMutation: boolean) => Promise<void>,
 ): PluginHostApi {
   const proxies = new WeakMap<object, object>();
   const wrap = (target: object, path: string): object => {
@@ -146,11 +155,22 @@ function enforceActiveHostApi(
         const memberPath = `${path}.${String(property)}`;
         if (typeof value === "function") {
           return (...args: unknown[]) => {
+            if (memberPath === "hostApi.config.set") {
+              // Track permission and persistence together. The reload may itself drain this incarnation.
+              const persist = () => {
+                assertActiveHostApi(pluginId, incarnation, memberPath);
+                return Reflect.apply(value, currentTarget, args) as Promise<boolean>;
+              };
+              const write = incarnation.runConfigWrite?.(persist) ?? incarnation.trackOperation(persist());
+              const operation = write.then((nested) => afterConfigWrite(args[0] as string, nested));
+              // Leave unhandled reentrant failures visible to their lifecycle lock owner.
+              void Promise.prototype.then.call(operation, undefined, () => undefined);
+              return operation;
+            }
             assertActiveHostApi(pluginId, incarnation, memberPath);
             const result = Reflect.apply(value, currentTarget, args) as unknown;
             if (
-              memberPath !== "hostApi.config.set"
-              && result !== null
+              result !== null
               && typeof result === "object"
               && typeof (result as PromiseLike<unknown>).then === "function"
             ) {
@@ -537,8 +557,8 @@ export function createHostApiFactory(
       registerOwnedDisposer(() => deviceAuth.dispose());
       // Record every HostApi effect from the shared path classification; storage instrumentation is idempotent.
       // Enforce outside the recorder so denied mutations are not recorded as observed; hostFetch gates its own verb.
-      boundApi = enforceActiveHostApi(pluginId, hostIncarnation, enforceMutatingEffects<PluginHostApi>(
-        instrumentEffectsByPath<PluginHostApi>({
+      boundApi = enforceActiveHostApi(pluginId, hostIncarnation, enforceMutatingEffects(
+        instrumentEffectsByPath<ConfigPersistenceApi>({
       storage: pluginStorage,
       // Read merged config live so changes from other surfaces are immediately visible.
       // Secret-format keys must use encrypted secret storage, never cleartext pluginConfigs.
@@ -552,16 +572,25 @@ export function createHostApiFactory(
           );
           return merged[key] as T | undefined;
         },
-        set: <T = unknown>(key: string, value: T): Promise<void> => {
+        set: <T = unknown>(key: string, value: T): Promise<boolean> => {
           const schemaProp = manifest.configSchema?.properties?.[key];
           if (schemaProp?.type === "string" && schemaProp.format === "secret") {
             return Promise.reject(new Error(
               `[plugin:${pluginId}] config.set('${key}'): secret fields must be saved via hostApi.setSecret(), not config.set().`,
             ));
           }
-          const nestedLifecycleMutation =
-            isPluginInstallLockHeld(pluginId) || hostIncarnation.isLifecycleHookActive();
+          const holdsInstallLock = isPluginInstallLockHeld(pluginId);
+          const nestedLifecycleMutation = holdsInstallLock || hostIncarnation.isLifecycleHookActive();
+          // Only a restart nested inside a caller-owned install lock suspends config lock waits.
+          const lockWaitSignal = holdsInstallLock ? undefined : pluginRuntime.getPluginConfigLockWaitSignal?.(pluginId);
+          if (lockWaitSignal?.aborted) {
+            return Promise.reject(lockWaitSignal.reason);
+          }
+          let acquired = false;
           const persistence = withPluginInstallLock(pluginId, async () => {
+            // A cancelled waiter may still reach the front of the install queue after restart.
+            lockWaitSignal?.throwIfAborted();
+            acquired = true;
             // Queued writes from retired incarnations must not recreate removed or reinstalled plugin config.
             if (!hostIncarnation.isActive()) {
               throw new Error(
@@ -577,40 +606,29 @@ export function createHostApiFactory(
             await settingsService.setPluginConfig(pluginId, nextRecord);
             // Refresh runtime overrides before publishing changes so reload and existing listeners see the same value.
             pluginRuntime.setConfigOverride(pluginId, nextRecord);
+            if (
+              !local && !nestedLifecycleMutation
+              && pluginRuntime.isPluginRestartPending?.(pluginId) === true
+              && !isDeepStrictEqual(current, nextRecord)
+            ) {
+              pluginRuntime.notePluginConfigChange(pluginId);
+            }
             emitPluginConfigChange(pluginId, key, value);
           });
-          // Return the tracked chain directly; async wrapping can detach rejection and end the owning mutation early.
-          const operation = persistence.then(async () => {
-            // Lifecycle writes persist without recursively restarting the instance whose mutation is being awaited.
-            // Restart policy must avoid reentering lifecycle hooks or an already-running restart.
-            if (
-              !shouldRestartAfterPluginConfigWrite({
-                mutatedCleartextConfig: true,
-                restartUnsafe:
-                  local
-                  || nestedLifecycleMutation
-                  || pluginRuntime.isPluginRestartPending?.(pluginId) === true,
-              })
-            ) {
-              return;
-            }
-            try {
-              const restartResult = await pluginRuntime.restartPlugin(
-                pluginId,
-                { skipPreparation: true },
-              );
-              if (restartResult !== "started") {
-                throw new Error(
-                  `runtime reload returned ${restartResult ?? "not-loaded"}`,
-                );
-              }
-            } catch (err) {
-              throw new Error(
-                `[plugin:${pluginId}] config.set('${key}'): runtime reload failed: ${(err as Error).message}`,
-              );
-            }
-          });
-          return hostIncarnation.trackOperation(operation);
+          const write = lockWaitSignal
+            ? raceWithAbort(persistence, lockWaitSignal).catch((error: unknown) => {
+              // Once a write owns the lock, only its persistence result can settle it.
+              if (acquired) return persistence;
+              throw error;
+            })
+            : persistence;
+          const persisted = write.then(() => nestedLifecycleMutation);
+          if (hostIncarnation.runConfigWrite) {
+            // Retirement waits on the lock work. The pre-lock restart drain also covers authorization.
+            const settled = Promise.prototype.then.call(persisted, () => undefined, () => undefined) as Promise<void>;
+            hostIncarnation.trackOperation(settled);
+          }
+          return persisted;
         },
         onChange: <T = unknown>(
           key: string,
@@ -1270,7 +1288,22 @@ export function createHostApiFactory(
             assertActiveHostApi(pluginId, hostIncarnation, "hostApi.approvedEffect"),
           standaloneScope,
         },
-      ));
+      ), async (key, nestedLifecycleMutation) => {
+        if (!shouldRestartAfterPluginConfigWrite({
+          mutatedCleartextConfig: true,
+          restartUnsafe: local || nestedLifecycleMutation || pluginRuntime.isPluginRestartPending?.(pluginId) === true,
+        })) return;
+        try {
+          const restartResult = await pluginRuntime.restartPlugin(pluginId, { skipPreparation: true });
+          if (restartResult !== "started" && restartResult !== "deferred") {
+            throw new Error(`runtime reload returned ${restartResult ?? "not-loaded"}`);
+          }
+        } catch (err) {
+          throw new Error(
+            `[plugin:${pluginId}] config.set('${key}'): runtime reload failed: ${(err as Error).message}`,
+          );
+        }
+      });
       return boundApi;
   };
 }

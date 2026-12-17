@@ -217,6 +217,11 @@ describe("#1409 contract version + public-surface freeze", () => {
     });
   });
 
+  it("registers plugin retry start as an internal channel", () => {
+    expect(inventory.has(CHANNELS.plugins.retryStart)).toBe(true);
+    expect(new Set<string>(PUBLIC_CHANNELS).has(CHANNELS.plugins.retryStart)).toBe(false);
+  });
+
   it("keeps tour channels internal", () => {
     const publicChannels = new Set<string>(PUBLIC_CHANNELS);
     for (const channel of Object.values(CHANNELS.tour)) {

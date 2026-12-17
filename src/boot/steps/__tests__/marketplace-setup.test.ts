@@ -68,7 +68,12 @@ function makeContext(
     host: { userDataPath: join(root, "userData") },
     pluginPaths: { cacheRoot: join(root, "home", "plugins", ".cache") },
     deploymentGuard: {},
-    pluginRuntime: { cancelAllPendingRestarts: vi.fn(), restartPlugin: vi.fn() },
+    pluginRuntime: {
+      cancelAllPendingRestarts: vi.fn(),
+      restartPlugin: vi.fn(),
+      listWildcardRestartPluginIds: vi.fn(() => ["restarting-extension"]),
+      noteWildcardRouteChange: vi.fn(),
+    },
   } as unknown as BootContext;
 }
 
@@ -121,6 +126,9 @@ describe("setupMarketplace wiring", () => {
     if (!state.refreshDeps) throw new Error("Expected vendor refresh dependencies");
     await state.refreshDeps.restartPlugin("fixture-extension");
     expect(ctx.pluginRuntime.restartPlugin).toHaveBeenCalledWith("fixture-extension", { wildcardConfigOnly: true });
+    expect(state.refreshDeps.listPluginIds()).toEqual(["restarting-extension"]);
+    state.refreshDeps.onRouteChanged?.();
+    expect(ctx.pluginRuntime.noteWildcardRouteChange).toHaveBeenCalledOnce();
   });
 });
 
