@@ -134,23 +134,27 @@ export function controlCalls(): Promise<Record<LifecycleName, string[]>> {
 /** Read-only probes made many times per lifecycle, each from one callsite. */
 const REPEATED_PROBES = ["config --file *", "rev-parse --path-format=absolute --git-common-dir"] as const;
 
-/** Whether `failed` is replayed failing as `kind`. Every call fails in full on POSIX. `drivers` rejects as unavailable for
- * either exit, so its exit-1 row repeats the exit-128 one. On Windows a repeated read-only probe is replayed at its first
- * and last call only; Linux keeps the complete unthinned replay for all three failure kinds. */
+/** Whether `failed` is replayed failing as `kind`. Every call fails with exit 128 everywhere. `drivers` rejects as unavailable for
+ * either exit, so its exit-1 row repeats the exit-128 one. On Windows a repeated probe whose nonzero or thrown answer meets the same
+ * decision as exit 128 at its one callsite is replayed at its first and last call only. */
 export function replayed(kind: FailureKind, failed: string, list: readonly string[], platform = process.platform): boolean {
+  if (kind === "exit 128") return true;
   if (kind === "exit 1 with stderr" && failed.startsWith("drivers #")) return false;
   const probe = platform === "win32" ? REPEATED_PROBES.find(signature => failed.startsWith(`${signature} #`)) : undefined;
-  if (probe === undefined) return true;
+  // Thrown config listings are kept in full, conservatively.
+  if (probe === undefined || (kind === "thrown" && probe === "config --file *")) return true;
   const ordinals = list.filter(call => call.startsWith(`${probe} #`)).map(call => Number(call.slice(probe.length + 2)));
   const nth = Number(failed.slice(probe.length + 2));
   return nth === Math.min(...ordinals) || nth === Math.max(...ordinals);
 }
 
 /** Registers a case for each replayed call of each lifecycle, failing in the way `kind` says; a thrown failure takes each reason in turn. */
-export function replayEach(kind: FailureKind, calls: Record<LifecycleName, readonly string[]>): void {
+export function replayEach(kind: FailureKind, calls: Record<LifecycleName, readonly string[]>, half?: "first" | "second"): void {
   // Reasons rotate over the whole table, so a replayed case keeps its name.
-  const cases = (Object.entries(calls) as [LifecycleName, readonly string[]][]).flatMap(([name, list]) => list.map(failed => [name, failed, list] as const))
+  const allCases = (Object.entries(calls) as [LifecycleName, readonly string[]][]).flatMap(([name, list]) => list.map(failed => [name, failed, list] as const))
     .flatMap(([name, failed, list], index) => replayed(kind, failed, list) ? [{ name, failed, reason: THROWN[index % THROWN.length] as typeof THROWN[number] }] : []);
+  const midpoint = Math.ceil(allCases.length / 2);
+  const cases = half === "first" ? allCases.slice(0, midpoint) : half === "second" ? allCases.slice(midpoint) : allCases;
   it.each(cases)(`${kind}${kind === "thrown" ? " ($reason)" : ""} at $name, $failed: no repository's run becomes a plain folder's, no conflict one of no file, no ignored file is seeded, and no registration's record is lost`, async ({ name, failed, reason }) => {
     const outcome = await lifecycle(copyFixture, name, candidate => candidate === failed, kind, reason);
     if (name !== "folder in a repository") expect.soft(outcome.kind ?? "git").toBe("git");
