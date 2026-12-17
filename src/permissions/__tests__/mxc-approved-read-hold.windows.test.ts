@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
@@ -15,6 +15,10 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
   let deleteFile: (path: string) => number;
   let removeDirectory: (path: string) => number;
   let lastError: () => number;
+  let openFile: (path: string, access: number, share: number, security: null, disposition: number, flags: number, template: null) => number | bigint;
+  let closeFile: (handle: number | bigint) => number;
+  let renameFile: (handle: number | bigint, kind: number, info: Buffer, length: number) => number;
+  let pointerSize: number;
 
   beforeEach(() => {
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-approved-read-hold-")));
@@ -29,6 +33,10 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
     deleteFile = kernel.func("int __stdcall DeleteFileW(str16)");
     removeDirectory = kernel.func("int __stdcall RemoveDirectoryW(str16)");
     lastError = kernel.func("uint32_t __stdcall GetLastError()");
+    openFile = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+    closeFile = kernel.func("int __stdcall CloseHandle(intptr_t)");
+    renameFile = kernel.func("int __stdcall SetFileInformationByHandle(intptr_t, int, void *, uint32_t)");
+    pointerSize = ffi.sizeof("intptr_t");
     adopt = () => {
       const host = holdPluginDirectoryReadRoot(leaf);
       try {
@@ -47,9 +55,84 @@ describe.runIf(process.platform === "win32")("approved read directory holds on N
       mkdirSync(target);
       symlinkSync(target, join(leaf, "link"), "junction");
     }
-    expect(adopt).toThrow("plugin-read-root-empty");
+    const code = scenario === "empty" ? "plugin-read-root-empty" : "plugin-read-root-unverified";
+    expect(adopt).toThrow(code);
+    const host = holdPluginDirectoryReadRoot(leaf);
+    try {
+      expect(() => host.holdEligibleChild()).toThrow(code);
+    } finally {
+      host.release();
+    }
     if (scenario === "junction-only") expect(removeDirectory(join(leaf, "link"))).toBe(1);
     expect(removeDirectory(leaf)).toBe(1);
+  });
+
+  it("reports an existing child that cannot be opened as unverified", () => {
+    const child = join(leaf, "child");
+    writeFileSync(child, "fixture");
+    const exclusive = openFile(child, 0x80000000, 0, null, 3, 0, null); // GENERIC_READ, no sharing
+    expect(exclusive).toBeGreaterThan(0);
+    try {
+      expect(adopt).toThrow("plugin-read-root-unverified");
+    } finally {
+      closeFile(exclusive);
+    }
+    const held = adopt();
+    held.release();
+  });
+
+  it("retains the eligible child through approval and refuses launch if the folder is later emptied", () => {
+    const child = join(leaf, "child");
+    writeFileSync(child, "fixture");
+    const approval = holdPluginDirectoryReadRoot(leaf);
+    try {
+      approval.holdEligibleChild();
+      const deleted = deleteFile(child);
+      expect(deleted ? 0 : lastError()).toBe(32); // ERROR_SHARING_VIOLATION
+    } finally {
+      approval.release();
+    }
+    expect(deleteFile(child)).toBe(1);
+    expect(adopt).toThrow("plugin-read-root-empty");
+  });
+
+  it.each([
+    { mode: "FileRenameInfo", kind: 3, flags: 1, error: 5 },
+    { mode: "FileRenameInfoEx", kind: 22, flags: 1, error: 5 },
+    { mode: "FileRenameInfoEx with POSIX semantics", kind: 22, flags: 3, error: 32 },
+  ])("blocks replacement of a held child with $mode until release", ({ kind, flags, error }) => {
+    const child = join(leaf, "child");
+    const replacement = join(root, "replacement");
+    writeFileSync(child, "held entry");
+    writeFileSync(replacement, "replacement entry");
+    const source = openFile(replacement, 0x10000, 7, null, 3, 0, null); // DELETE, all sharing
+    expect(source).toBeGreaterThan(0);
+    try {
+      const name = Buffer.from(child, "utf16le");
+      const lengthOffset = 2 * pointerSize;
+      const nameOffset = lengthOffset + 4;
+      const info = Buffer.alloc(nameOffset + name.length + 2);
+      // FILE_RENAME_INFO with a null RootDirectory and an absolute destination name.
+      info.writeUInt32LE(flags, 0); // REPLACE_IF_EXISTS, optionally POSIX_SEMANTICS
+      info.writeUInt32LE(name.length, lengthOffset);
+      name.copy(info, nameOffset);
+      const held = adopt();
+      try {
+        const renamed = renameFile(source, kind, info, info.length);
+        const refusal = renamed ? 0 : lastError();
+        expect(renamed).toBe(0);
+        expect(refusal).toBe(error);
+        expect(existsSync(replacement)).toBe(true);
+        expect(readFileSync(child, "utf8")).toBe("held entry");
+      } finally {
+        held.release();
+      }
+      expect(renameFile(source, kind, info, info.length)).toBe(1);
+      expect(existsSync(replacement)).toBe(false);
+      expect(readFileSync(child, "utf8")).toBe("replacement entry");
+    } finally {
+      closeFile(source);
+    }
   });
 
   it.each(["file", "directory"] as const)("blocks deleting the held %s until release", kind => {

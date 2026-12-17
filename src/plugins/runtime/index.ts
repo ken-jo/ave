@@ -63,7 +63,7 @@ import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../pe
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
 import { capturePluginDirectoryReadGrants, declaredPluginDirectoryReadWorker, holdVerifiedPluginDirectoryReadRoot, samePluginDirectoryReadPrincipal } from "../../permissions/plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
-import { beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocation, readPluginDirectoryReadGrants } from "../../permissions/permission-settings-store.js";
+import { beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocations, readPluginDirectoryReadGrants } from "../../permissions/permission-settings-store.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
@@ -7390,7 +7390,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     try {
       this.assertPluginLifecycleAvailable(pluginId);
       await this.retireSandboxGrantIncarnation(pluginId, this.directoryReadHolderSettlement(pluginId), false);
-      for (const grantId of grantIds) await finishPluginDirectoryReadRevocation(grantId);
+      await finishPluginDirectoryReadRevocations(grantIds);
       if (!readPluginDirectoryReadGrants().some(grant => grant.pluginId === pluginId && grant.revocationPending)) {
         this.directoryReadRevocationFences.delete(pluginId);
       }

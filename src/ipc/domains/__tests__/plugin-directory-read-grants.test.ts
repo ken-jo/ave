@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
   pick: vi.fn(),
   confirm: vi.fn(),
   verify: vi.fn(),
+  holdEligibleChild: vi.fn(),
   persist: vi.fn(),
   grants: vi.fn(() => []),
   nativeSession: {},
@@ -64,7 +65,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.pick.mockReset().mockResolvedValue({ canceled: false, filePaths: [directory.canonicalPath] });
   fixture.confirm.mockReset().mockResolvedValue({ response: 1 });
-  fixture.verify.mockReset().mockImplementation(() => ({ directory, assertCurrent: vi.fn(), release: vi.fn() }));
+  fixture.holdEligibleChild.mockReset();
+  fixture.verify.mockReset().mockImplementation(() => ({
+    directory, assertCurrent: vi.fn(), holdEligibleChild: fixture.holdEligibleChild, release: vi.fn(),
+  }));
   fixture.persist.mockReset();
 });
 
@@ -84,6 +88,15 @@ describe("folder read approval IPC", () => {
     fixture.confirm.mockResolvedValueOnce({ response: 0 });
     expect(await handle(event, { action: "approve", pluginId: "indexer" })).toMatchObject({ ok: true, rows: [] });
     expect(fixture.confirm).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ detail: directory.canonicalPath }));
+    expect(fixture.persist).not.toHaveBeenCalled();
+    expect(runtime.restartPlugin).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty confirmed folder before saving or restarting", async () => {
+    const { handle, event, runtime } = setup();
+    fixture.holdEligibleChild.mockImplementationOnce(() => { throw new PluginDirectoryReadGrantError("plugin-read-root-empty"); });
+    expect(await handle(event, { action: "approve", pluginId: "indexer" }))
+      .toEqual({ ok: false, error: "plugin-read-root-empty" });
     expect(fixture.persist).not.toHaveBeenCalled();
     expect(runtime.restartPlugin).not.toHaveBeenCalled();
   });
@@ -140,6 +153,7 @@ describe("folder read approval IPC", () => {
       fixture.verify.mockReturnValueOnce({
         directory,
         release,
+        holdEligibleChild: fixture.holdEligibleChild,
         assertCurrent: () => {
           if (changed) throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
         },

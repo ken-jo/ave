@@ -816,24 +816,30 @@ export async function beginPluginDirectoryReadRevocation(grantId: string, pathOv
   }, pathOverride);
 }
 
-export async function finishPluginDirectoryReadRevocation(grantId: string, pathOverride?: string): Promise<void> {
+export async function finishPluginDirectoryReadRevocations(grantIds: readonly string[], pathOverride?: string): Promise<void> {
+  const requested = new Set(grantIds);
   let fenced = false;
   await mutatePluginDirectoryReadGrants(current => {
-    const grant = current.find(record => record.grantId === grantId && record.revocationPending);
-    if (!grant) return current;
-    if (grant.supervisors?.length !== 0) {
-      const bootIdentifier = windowsDirectoryReadBootIdentifier();
-      if (bootIdentifier === undefined || grant.holderBootIdentifier === bootIdentifier) {
-        fenced = true;
-        return current;
+    const bootIdentifier = windowsDirectoryReadBootIdentifier();
+    let changed = false;
+    const next = current.flatMap(grant => {
+      if (!grant.revocationPending || !requested.has(grant.grantId)) return [grant];
+      if (grant.supervisors?.length === 0
+        || (bootIdentifier !== undefined && grant.holderBootIdentifier !== undefined
+          && grant.holderBootIdentifier !== bootIdentifier)) {
+        changed = true;
+        return [];
       }
-      if (grant.holderBootIdentifier === undefined) {
-        fenced = true;
-        return current.map(record => record === grant ? { ...record, holderBootIdentifier: bootIdentifier } : record);
+      fenced = true;
+      if (grant.holderBootIdentifier === undefined && bootIdentifier !== undefined) {
+        changed = true;
+        return [{ ...grant, holderBootIdentifier: bootIdentifier }];
       }
-    }
-    return current.filter(record => record.grantId !== grantId);
+      return [grant];
+    });
+    return changed ? next : current;
   }, pathOverride);
+  // Persist all boot observations before reporting that any holder is unresolved.
   if (fenced) throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
 }
 

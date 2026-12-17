@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { configureHostResources } from "../../main/host-resources.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import {
-  approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocation,
+  approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, finishPluginDirectoryReadRevocations,
   readPluginDirectoryReadGrants, readPermissionSettings, recordPluginDirectoryReadSupervisor,
   recordPluginDirectoryReadSupervisorRelease, writePermissionSettings,
 } from "../permission-settings-store.js";
@@ -62,7 +62,7 @@ describe("plugin directory read authority", () => {
     expect(snapshot.assertCurrent).toThrow("plugin-read-root-revocation-pending");
     expect(() => capturePluginDirectoryReadGrants(principal, path)).toThrow("plugin-read-root-revocation-pending");
     await expect(approvePluginDirectoryReadGrant(principal, directory, authority, path)).rejects.toThrow("plugin-read-root-revocation-pending");
-    await finishPluginDirectoryReadRevocation(grant.grantId, path);
+    await finishPluginDirectoryReadRevocations([grant.grantId], path);
     expect(snapshot.assertCurrent).toThrow("plugin-read-root-changed");
     expect(capturePluginDirectoryReadGrants(principal, path).grants).toEqual([]);
   });
@@ -85,7 +85,7 @@ describe("plugin directory read authority", () => {
     const grant = await approvePluginDirectoryReadGrant(principal, directory, authority, path);
     const { supervisors: _, ...untracked } = grant;
     writeFileSync(path, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [{ ...untracked, revocationPending: true }] } }));
-    await expect(finishPluginDirectoryReadRevocation(grant.grantId, path)).rejects.toThrow("plugin-read-root-revocation-pending");
+    await expect(finishPluginDirectoryReadRevocations([grant.grantId], path)).rejects.toThrow("plugin-read-root-revocation-pending");
     expect(() => capturePluginDirectoryReadGrants(principal, path)).toThrow("plugin-read-root-revocation-pending");
   });
 
@@ -98,9 +98,9 @@ describe("plugin directory read authority", () => {
     await beginPluginDirectoryReadRevocation(grant.grantId, path);
     await recordPluginDirectoryReadSupervisorRelease(predecessor, path);
     expect(readPluginDirectoryReadGrants(path)[0].supervisors).toEqual([successor]);
-    await expect(finishPluginDirectoryReadRevocation(grant.grantId, path)).rejects.toThrow("plugin-read-root-revocation-pending");
+    await expect(finishPluginDirectoryReadRevocations([grant.grantId], path)).rejects.toThrow("plugin-read-root-revocation-pending");
     await recordPluginDirectoryReadSupervisorRelease(successor, path);
-    await finishPluginDirectoryReadRevocation(grant.grantId, path);
+    await finishPluginDirectoryReadRevocations([grant.grantId], path);
     expect(capturePluginDirectoryReadGrants(principal, path).grants).toEqual([]);
   });
 

@@ -95,6 +95,7 @@ export function registerPluginDirectoryReadGrants(deps: Pick<IpcDeps, "pluginRun
           if (!samePluginDirectoryReadPrincipal(shown.principal, current.principal)) {
             throw new PluginDirectoryReadGrantError("plugin-read-root-changed");
           }
+          hold.holdEligibleChild();
           const isCurrent = () => {
             if (!frameCurrent()) return false;
             shown.assertCurrent(directory.canonicalPath);

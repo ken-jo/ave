@@ -3,6 +3,7 @@ import { win32 } from "node:path";
 import type * as Ffi from "koffi";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../shared/windows-drive-type.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
+import { holdMxcApprovedReadChild } from "./mxc-supervisor-approved-child.js";
 import { proveMxcFixedVolume } from "./mxc-supervisor-image-hold.js";
 import {
   PluginDirectoryReadGrantError,
@@ -13,6 +14,7 @@ export interface HeldPluginDirectoryReadRoot {
   readonly directory: PluginDirectoryReadGrantDirectory;
   readonly source: WindowsDirectoryHandleSource;
   assertCurrent(): void;
+  holdEligibleChild(): void;
   release(): void;
 }
 
@@ -41,9 +43,10 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
   const notFixed = () => new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
   if (process.platform !== "win32" || windowsDriveType(root) !== WINDOWS_DRIVE_FIXED) throw notFixed();
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+  let ffi: typeof Ffi;
   let kernel: Ffi.LibraryHandle;
   try {
-    const ffi: typeof Ffi = requireNative("koffi");
+    ffi = requireNative("koffi");
     kernel = ffi.load("kernel32.dll");
   } catch (error) {
     throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
@@ -53,8 +56,14 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
   const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
   const handles: (number | bigint)[] = [];
+  let releaseChild: (() => void) | undefined;
   const release = () => {
-    for (const handle of handles.splice(0).reverse()) close(handle);
+    try {
+      releaseChild?.();
+    } finally {
+      releaseChild = undefined;
+      for (const handle of handles.splice(0).reverse()) close(handle);
+    }
   };
   const retain = (name: string): number | bigint => {
     // Listing access participates in sharing checks. Omitting delete sharing pins each component's name.
@@ -111,6 +120,10 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
         creationTime: creationTime.readBigUInt64LE().toString(),
         handles: Object.freeze(handles.map(handle => String(handle))),
       }),
+      holdEligibleChild() {
+        if (handles.length === 0) throw unverified();
+        releaseChild ??= holdMxcApprovedReadChild(ffi, kernel, BigInt(leaf.handle));
+      },
       assertCurrent() {
         if (handles.length === 0) throw unverified();
         if (windowsDriveType(root) !== WINDOWS_DRIVE_FIXED) throw notFixed();

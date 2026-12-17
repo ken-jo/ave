@@ -282,6 +282,49 @@ describe("plugin directory read revocation at boot", () => {
       }
     }
   });
+
+  it("stamps both pending grants on one boot and clears both on the next", async () => {
+    const home = join(root, "home");
+    const principal = {
+      pluginId: PLUGIN_ID, workerId: "index-worker", installSourceIdentity: "fixture-install", approvedScopeHash: "a".repeat(64),
+    };
+    const records = [
+      { grantId: "7abaaf21-256c-4a4c-8bd9-5f16f7ec1938", canonicalPath: String.raw`D:\sources\first`, directoryIdentity: "b".repeat(48) },
+      { grantId: "f20bc89a-2c2b-4dc3-a577-28d74ba88589", canonicalPath: String.raw`D:\sources\second`, directoryIdentity: "d".repeat(48) },
+    ].map(directory => ({
+      ...principal, ...directory, volumeIdentity: "fixture-volume", ancestorIdentities: ["c".repeat(48)],
+      approvedAt: "2026-12-17T00:00:00.000Z", revocationPending: true,
+    }));
+    writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: records } }));
+    const registryPath = join(home, "plugins", "registry.json");
+    mkdirSync(join(home, "plugins"), { recursive: true });
+    writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [] }), { mode: 0o600 });
+    setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+    try {
+      readBootIdentifier.mockReturnValue(FIRST_BOOT);
+      const first = runtime(registryPath);
+      bindTestPluginRuntimeGeneration(first);
+      await first.load();
+      expect(readPluginDirectoryReadGrants()).toEqual(records.map(record => ({ ...record, holderBootIdentifier: FIRST_BOOT })));
+      expect(first.directoryReadFenced()).toBe(true);
+      expect(() => capturePluginDirectoryReadGrants(principal)).toThrow("plugin-read-root-revocation-pending");
+      await stopTestPluginRuntimes();
+
+      readBootIdentifier.mockReturnValue(LATER_BOOT);
+      const later = runtime(registryPath);
+      bindTestPluginRuntimeGeneration(later);
+      await later.load();
+      expect(readPluginDirectoryReadGrants()).toEqual([]);
+      expect(later.directoryReadFenced()).toBe(false);
+      expect(capturePluginDirectoryReadGrants(principal).grants).toEqual([]);
+    } finally {
+      try {
+        await stopTestPluginRuntimes();
+      } finally {
+        setAveHomeConfigurationOwner(undefined);
+      }
+    }
+  });
 });
 
 describe("approved-directory withdrawal", () => {
