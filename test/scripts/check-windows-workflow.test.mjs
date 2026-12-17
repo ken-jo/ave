@@ -62,7 +62,7 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     [{ AVE_CI_PLAN_FILE: join(dir, "missing.json") }, /ENOENT/u],
     [{ PLATFORM_CHECKS: "" }, /native platform selection was not resolved/u],
     [{ PLATFORM_CHECKS: "unknown" }, /native platform selection was not resolved/u],
-    [{ VITEST_SHARD_COUNT: "4" }, /expected 2 Vitest shard\(s\)/u],
+    [{ VITEST_SHARD_COUNT: "2" }, /expected 4 Vitest shard\(s\)/u],
   ]) {
     const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
       cwd: dir,
@@ -74,7 +74,7 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
         GITHUB_EVENT_NAME: "pull_request",
         AVE_CI_PLAN_FILE: plan,
         PLATFORM_CHECKS: "true",
-        VITEST_SHARD_COUNT: "2",
+        VITEST_SHARD_COUNT: "4",
         ...overrides,
       },
     });
