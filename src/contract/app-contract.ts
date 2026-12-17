@@ -82,6 +82,10 @@ export const MAX_CHAT_GROUPS = 4;
  */
 export const MAX_PANES = 4;
 
+export type PluginRetryStartResult =
+  | { ok: true; status: "started" | "preparing" }
+  | { ok: false; error: string };
+
 export const CHANNELS = {
   chat: {
     hasProvider: "ave:chat:has-provider",
@@ -217,6 +221,7 @@ export const CHANNELS = {
   plugins: {
     uninstall: "ave:plugins:uninstall",
     setEnabled: "ave:plugins:set-enabled",
+    retryStart: "ave:plugins:retry-start",
     uiList: "ave:plugins:ui:list",
     cards: "ave:plugins:cards",
     configGet: "ave:plugins:config:get",

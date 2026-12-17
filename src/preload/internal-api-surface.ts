@@ -484,6 +484,8 @@ export function buildInternalApiSurface() {
   // #1176; toggle a plugin active/inactive. Returns the IPC result frame ({ ok, pluginId, enabled } | { ok:false, error, message }).
   setPluginEnabled: async (pluginId: string, enabled: boolean) =>
     ipcRenderer.invoke(CHANNELS.plugins.setEnabled, pluginId, enabled),
+  retryPluginStart: async (pluginId: string): Promise<import("../contract/app-contract.js").PluginRetryStartResult> =>
+    ipcRenderer.invoke(CHANNELS.plugins.retryStart, pluginId),
   listPluginContributionTrust: async (pluginId?: string) =>
     ipcRenderer.invoke(CHANNELS.plugins.contributionTrustList, pluginId),
   setPluginContributionTrust: async (input: {

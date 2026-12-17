@@ -1810,6 +1810,45 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
   }
   const base = { name: "Meeting", description: "Meeting plugin", sampleTools: [], capabilities: [], tools: [] };
 
+  it("retries an eligible failed start once and refreshes the serving card", async () => {
+    const failed = { ...base, id: "meeting", loadStatus: "failed", runtimeLoaded: false, retryStartAvailable: true };
+    const loaded = { ...base, id: "meeting", loadStatus: "loaded", runtimeLoaded: true };
+    let cards = [failed];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const retryPluginStart = vi.fn(async () => {
+      await pending;
+      cards = [{ ...loaded, retryStartAvailable: false }];
+      return { ok: true, status: "started" };
+    });
+    showCards(cards);
+    setRendererApi({ ...window.aveApi, listPluginCards: vi.fn(async () => cards), retryPluginStart });
+    render(<PluginConfigTab />);
+    const retry = await screen.findByRole("button", { name: "시작 재시도" });
+    fireEvent.click(retry);
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(retryPluginStart).toHaveBeenCalledExactlyOnceWith("meeting");
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "시작 재시도" })).toBeNull());
+    expect(screen.getByTestId("plugin-config:detail-status:meeting")).toHaveTextContent("로드됨");
+  });
+
+  it("offers host restart instead of retry for a quarantined failure", async () => {
+    showCards([{ ...base, id: "meeting", loadStatus: "failed", retryStartAvailable: true,
+      lifecycleQuarantined: { grantsRetained: true } }]);
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("plugin-config:lifecycle-quarantined:meeting")).toHaveAttribute("data-grants-retained", "true");
+    expect(screen.queryByRole("button", { name: "시작 재시도" })).toBeNull();
+  });
+
+  it("keeps a serving plugin out of the failed-start controls", async () => {
+    showCards([{ ...base, id: "meeting", loadStatus: "loaded", runtimeLoaded: true, retryStartAvailable: true }]);
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("plugin-config:detail-status:meeting")).toHaveTextContent("로드됨");
+    expect(screen.queryByRole("button", { name: "시작 재시도" })).toBeNull();
+  });
+
   it("shows a loaded plugin's arm and confinement on its row, and its refused restart as one muted line", async () => {
     showCards([{
       ...base,

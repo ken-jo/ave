@@ -130,6 +130,8 @@ export interface PluginCard {
    * unverified child termination); it cannot restart until then. `grantsRetained` is true only when a quarantined sandbox
    * grant incarnation still holds its registered filesystem grants, even past a narrowed ceiling. */
   lifecycleQuarantined?: { grantsRetained: boolean };
+  retryStartAvailable?: boolean;
+  restarting?: boolean;
 }
 
 export interface PluginPreparationStatus {
@@ -240,6 +242,7 @@ export interface PluginRuntimeOptions {
   onDisable?: (pluginId: string) => void;
 
   onEnable?: (pluginId: string) => void;
+  onRuntimeUpdated?: (pluginId: string) => void;
   /** Revokes renderer authority whenever a plugin UI generation changes. */
   onPluginUiRevisionChange?: (pluginId: string) => void;
   /** Changing model exposure must retain runtime registrations for app and integration calls. */
@@ -558,6 +561,7 @@ interface PreparationTrackerDeps {
     opts: { skipPreparation?: boolean; shouldCommit?: () => boolean; managedPython?: ManagedPythonBinding },
   ) => Promise<SinglePluginStartResult>;
   markFailed: (pluginId: string, stub?: { name: string; description: string }) => void;
+  onRuntimeUpdated?: (pluginId: string) => void;
   onDisable?: (pluginId: string) => void;
 }
 
@@ -648,6 +652,7 @@ class PreparationTracker {
         this.preparationStatuses.delete(manifest.id);
         this.preparationFailures.delete(manifest.id);
         resolveReady();
+        this.deps.onRuntimeUpdated?.(manifest.id);
       })
       .catch((err: unknown) => {
         if (this.preparationGenerations.get(manifest.id) !== generation) return;
@@ -1303,6 +1308,7 @@ type RestartPluginResult = "started" | "deferred" | "failed" | undefined;
 type RoutedPluginFactory = { createPlugin: RuntimePluginFactory; arm: PluginLoadArm };
 
 interface PendingRestartCancellation {
+  wildcardRevision?: number;
   generation: number;
   cancelled: boolean;
   readonly promise: Promise<void>;
@@ -1350,6 +1356,7 @@ abstract class PluginRuntimeState {
   protected readonly onDisable?: (pluginId: string) => void;
   protected readonly onPluginUiRevisionChange?: (pluginId: string) => void;
   protected readonly onEnable?: (pluginId: string) => void;
+  protected readonly onRuntimeUpdated?: (pluginId: string) => void;
   protected readonly onActiveStateChange?: (
     pluginId: string,
     enabled: boolean,
@@ -1367,7 +1374,7 @@ abstract class PluginRuntimeState {
     resolveSettled: (settlement: SandboxEnvelopeSettlement) => void;
   }>>();
 
-  protected registerSandboxEnvelope(pluginId: string, grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string): {
+  protected registerSandboxEnvelope(pluginId: string, grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string, factory?: RuntimePluginFactory): {
     assertCurrent(): void;
     dispose(): void;
     quarantine(reason: string): void;
@@ -1393,6 +1400,7 @@ abstract class PluginRuntimeState {
     const deadline = factoryAttemptDeadline.getStore();
     let resolveSettled!: (settlement: SandboxEnvelopeSettlement) => void;
     const settled = new Promise<SandboxEnvelopeSettlement>((resolve) => { resolveSettled = resolve; });
+    if (factory) this.sandboxSettlementsByFactory.set(factory, settled);
     const record = { grants: grants.map(capturePluginSandboxGrant), pluginRoot, pluginDataDir, active: true, quarantined: false, terminating: false, settled, resolveSettled };
     const entries = this.sandboxEnvelopes.get(pluginId) ?? new Set<typeof record>();
     entries.add(record);
@@ -1509,6 +1517,46 @@ abstract class PluginRuntimeState {
   /** Loaded or requested consumers waiting for a preparing capability provider. */
   protected readonly capabilityBlockedPluginIds = new Set<string>();
   protected readonly pendingRestarts = new Map<string, Promise<RestartPluginResult>>();
+  protected readonly restartingPluginIds = new Set<string>();
+  protected readonly confinedRestartClaims = new Map<string, string | null>();
+  protected readonly sandboxSettlementsByFactory = new WeakMap<RuntimePluginFactory, Promise<SandboxEnvelopeSettlement>>();
+  protected wildcardConfigRevision = 0;
+  protected readonly appliedWildcardRevisions = new Map<string, number>();
+  protected readonly leaseDeferredRestarts = new Set<string>();
+
+  noteWildcardRouteChange(): void {
+    this.wildcardConfigRevision++;
+  }
+
+  protected usesNativeHolder(confinement: PluginConfinementReport): boolean {
+    return confinement === "windows-mxc" || confinement === "macos-seatbelt" || confinement === "linux-container";
+  }
+
+  protected assertNativeCandidateReady(pluginId: string, factory: RuntimePluginFactory): void {
+    this.assertPluginLifecycleAvailable(pluginId);
+    if (!this.usesNativeHolder(this.confinementReport(factory))) {
+      throw new Error("Plugin candidate has no live native confinement");
+    }
+  }
+
+  protected predecessorSandboxSettlement(plugin: LoadedPlugin): Promise<SandboxEnvelopeSettlement> | undefined {
+    const factory = this.instanceConfinementSources.get(plugin.instance);
+    return factory && this.sandboxSettlementsByFactory.get(factory);
+  }
+
+  protected isConfinedRetryAvailable(pluginId: string): boolean {
+    const claim = this.confinedRestartClaims.get(pluginId);
+    return claim !== undefined && claim === this.getPluginInstallClaim(pluginId)
+      && this.failedPluginIds.has(pluginId)
+      && !this.plugins.has(pluginId)
+      && !this.generationLifecycle?.getActive(pluginId)
+      && !this.inactivePluginIds.has(pluginId)
+      && !this.restartingPluginIds.has(pluginId)
+      && !this.preparation.isPreparing(pluginId)
+      && !this.capabilityBlockedPluginIds.has(pluginId)
+      && !this.isPluginLifecycleQuarantined(pluginId);
+  }
+
   protected readonly pendingRestartPreparations = new Map<
     string,
     Promise<PluginStartPreparationOutcome>
@@ -1677,6 +1725,7 @@ abstract class PluginRuntimeState {
     this.onDisable = options.onDisable;
     this.onPluginUiRevisionChange = options.onPluginUiRevisionChange;
     this.onEnable = options.onEnable;
+    this.onRuntimeUpdated = options.onRuntimeUpdated;
     this.onActiveStateChange = options.onActiveStateChange;
     this.preparePluginStart = options.preparePluginStart;
     this.preparation = new PreparationTracker({
@@ -1685,7 +1734,11 @@ abstract class PluginRuntimeState {
         this.mergeConfigOverride(pluginId, configOverride),
       instantiateAndStartSinglePlugin: (plan, manifest, approvedPluginAccess, opts) =>
         this.instantiateAndStartSinglePlugin(plan, manifest, approvedPluginAccess, opts),
-      markFailed: (pluginId, stub) => this.markFailed(pluginId, stub),
+      markFailed: (pluginId, stub) => {
+        this.markFailed(pluginId, stub);
+        if (this.confinedRestartClaims.has(pluginId)) this.onRuntimeUpdated?.(pluginId);
+      },
+      onRuntimeUpdated: options.onRuntimeUpdated,
       onDisable: options.onDisable,
     });
   }
@@ -2427,6 +2480,8 @@ abstract class PluginRuntimeState {
     this.capabilityBlockedPluginIds.clear();
     this.preparation.clear();
     this.pendingRestarts.clear();
+    this.confinedRestartClaims.clear();
+    this.appliedWildcardRevisions.clear();
     this.pendingRestartPreparations.clear();
     for (const cancellation of this.pendingRestartCancellations.values()) {
       cancellation.cancel();
@@ -2595,9 +2650,29 @@ abstract class PluginRuntimeState {
     throw new Error(`addPlugin failed for ${pluginId}: ${reason}`);
   }
 
+  protected pluginRestartingError(): Error {
+    return Object.assign(new Error(t("be_runtimeIndex.pluginRestarting")), { code: "plugin-restarting" });
+  }
+
+  protected assertPluginDispatchReady(pluginId: string, admittedId?: string): void {
+    const restarting = this.restartingPluginIds.has(pluginId);
+    const recovering = this.confinedRestartClaims.has(pluginId);
+    // Other lifecycle failures can quarantine new starts while a published generation still serves.
+    if (!restarting && !recovering) return;
+    if (admittedId && this.generationLifecycle?.isExactAdmitted(pluginId, admittedId)) return;
+    this.assertPluginLifecycleNotQuarantined(pluginId);
+    if (restarting && (recovering || !this.plugins.has(pluginId))) {
+      throw this.pluginRestartingError();
+    }
+    if (recovering && this.failedPluginIds.has(pluginId) && !this.plugins.has(pluginId)) {
+      throw Object.assign(new Error(t("be_runtimeIndex.pluginStartFailed")), { code: "plugin-start-failed" });
+    }
+  }
+
   protected throwIfToolOwnerNotReady(toolName: string): void {
     const pluginId = this.knownToolOwners.get(toolName);
     if (!pluginId) return;
+    this.assertPluginDispatchReady(pluginId, this.pinnedGenerations.getStore()?.get(pluginId));
     if (
       this.preparation.isPreparing(pluginId)
       || this.capabilityBlockedPluginIds.has(pluginId)
@@ -3092,9 +3167,11 @@ abstract class PluginRuntimeState {
     if (this.isShuttingDown()) throw new PluginRuntimeShutdownError(pluginId, operationName);
     const access = this.requireGenerationAccess("plugin operation");
     const pinned = expectedGenerationId ?? this.pinnedGenerations.getStore()?.get(pluginId);
-    const lease = pinned
-      ? await access.acquireExact(pluginId, pinned)
-      : await access.acquire(pluginId);
+    this.assertPluginDispatchReady(pluginId, pinned);
+    const lease = await (pinned ? access.acquireExact(pluginId, pinned) : access.acquire(pluginId)).catch((error: unknown) => {
+      this.assertPluginDispatchReady(pluginId, pinned);
+      throw error;
+    });
     const next = new Map(this.pinnedGenerations.getStore() ?? []);
     next.set(pluginId, lease.generation.generationId);
     let work: Promise<T>;
@@ -3270,6 +3347,7 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         }
         // A committed generation supersedes earlier refused attempts.
         this.lastAttemptRefusal.delete(pluginId);
+        this.confinedRestartClaims.delete(pluginId);
         this.disabledPluginIds.delete(pluginId);
         if (runtime.localCapture) this.inactivePluginIds.delete(pluginId);
         // Retain the live auth bridge; erase mutable state only for the exact predecessor generation.
@@ -3325,6 +3403,9 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
           }
         }
         published = true;
+        if (this.restartingPluginIds.has(pluginId)) {
+          queueMicrotask(() => this.onRuntimeUpdated?.(pluginId));
+        }
       },
     });
   }
@@ -3402,6 +3483,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     localCapture?: LocalExtensionStartBinding,
     principal?: string,
     managedPython?: ManagedPythonBinding,
+    requireNativeConfinement?: boolean,
   ): Promise<RoutedPluginFactory>;
 
   protected abstract startLoadedPluginAtBoot(
@@ -3422,6 +3504,8 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
   ): Promise<RestartPluginResult>;
 
   abstract addPlugin(pluginId: string): Promise<"started" | "preparing">;
+
+  abstract retryStartPlugin(pluginId: string): Promise<"started" | "preparing">;
 
   abstract removePlugin(
     pluginId: string,
@@ -3742,6 +3826,8 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       this.failedPluginStubs.delete(canonicalPluginId);
       this.loadFailureInfo.delete(canonicalPluginId);
       this.lastAttemptRefusal.delete(canonicalPluginId);
+      this.confinedRestartClaims.delete(canonicalPluginId);
+      this.appliedWildcardRevisions.delete(canonicalPluginId);
       this.disabledPluginIds.delete(canonicalPluginId);
       this.inactivePluginIds.delete(canonicalPluginId);
       this.invalidatePluginUiRevision(canonicalPluginId);
@@ -3849,6 +3935,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       }
     };
     const { incarnation, constructed, runtimeRoot } = attempt;
+    const confinedRecovery = this.confinedRestartClaims.has(pluginId);
     attempt.incarnation = undefined;
     attempt.constructed = undefined;
     attempt.runtimeRoot = undefined;
@@ -3863,7 +3950,11 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       await step(() => {
         if (incarnation.hostEffects.isPreparing()) incarnation.hostEffects.discard();
       });
-      await step(() => this.runDisposerList(disposers, context));
+      if (confinedRecovery) {
+        for (const dispose of disposers) await step(dispose);
+      } else {
+        await step(() => this.runDisposerList(disposers, context));
+      }
       await step(() => this.drainPluginHostApiOperations(pluginId, {
         drainHostApiOperations: incarnation.drainOperations,
       }));
@@ -3871,6 +3962,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     // The payload removal itself is skipped for a quarantined lifecycle (removeRetainedGenerationPayload).
     if (runtimeRoot) {
       await step(() => this.removeUnpublishedRuntimeRoot(pluginId, runtimeRoot));
+    }
+    if (confinedRecovery && failures.length > 0) {
+      this.quarantinePluginLifecycle(pluginId, failures.map(errorMessage).join(", "));
     }
     attempt.cleanupFailures?.push(...failures);
     for (const failure of failures) {
@@ -4029,6 +4123,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         undefined,
         undefined,
         opts.managedPython,
+        this.confinedRestartClaims.has(manifest.id),
       );
     } catch (err) {
       if (!canCommit()) {
@@ -4186,6 +4281,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
           if (!canCommit()) {
             throw new Error(`plugin add cancelled for ${manifest.id}`);
           }
+          if (this.confinedRestartClaims.has(manifest.id)) this.assertNativeCandidateReady(manifest.id, createPlugin);
           this.assertActiveCapabilityDependencies(manifest, "plugin add");
           commit();
         }),
@@ -4237,6 +4333,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     this.perf.recordStartup(pluginId, startupMs);
     this.resolveCapabilityBlockedRetry(pluginId);
     this.onEnable?.(pluginId);
+    this.onRuntimeUpdated?.(pluginId);
   }
 
   protected capabilityDependencies(): CapabilityDependencies {
@@ -4653,6 +4750,10 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       this.pendingRestartCancellations.get(canonicalPluginId)?.cancel();
       await pendingRestart;
     }
+    if (this.isConfinedRetryAvailable(canonicalPluginId)) {
+      await this.retryStartPlugin(canonicalPluginId);
+      return;
+    }
     const result = await this.restartPlugin(canonicalPluginId, {
       skipPreparation: true,
       throwOnFailure: true,
@@ -5062,6 +5163,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
           this.beginPluginLifecycleOperation(manifest.id);
           this.preparation.clearFor(manifest.id);
           this.onEnable?.(manifest.id);
+          this.onRuntimeUpdated?.(manifest.id);
 
           displacedRetirement = displacedUnpublishedCandidate
             ? this.retireDisplacedUnpublishedLoadedCandidate(
@@ -5215,6 +5317,7 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     localCapture?: LocalExtensionStartBinding,
     principal = pluginId,
     managedPython?: ManagedPythonBinding,
+    requireNativeConfinement = this.confinedRestartClaims.has(pluginId),
   ): Promise<RoutedPluginFactory> {
     this.assertPluginLifecycleAvailable(pluginId);
     // Verify process-entry provenance before factory routing, using this caller’s own receipt evidence.
@@ -5229,8 +5332,9 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       ...(managedPython !== undefined ? { managedPython } : {}),
       auditLog: this.auditLog,
       childEntryPath: this.childEntryPath,
+      requireNativeConfinement,
       registerSandboxEnvelope: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string) =>
-        this.registerSandboxEnvelope(principal, grants, pluginRoot, pluginDataDir),
+        this.registerSandboxEnvelope(principal, grants, pluginRoot, pluginDataDir, createPlugin),
       onChildSpawned: (confinement: SpawnConfinement) =>
         this.recordChildSpawnConfinement(createPlugin, confinement),
       takeExtensionStart: () => takeExtensionStartGrant(pluginChildStartKey(principal)),
@@ -5861,7 +5965,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       if (!isCurrent() || !this.hasTrackedPluginState(pluginId)) return;
       try {
         this.capabilityBlockedRetryAdds.add(pluginId);
-        const result = await this.addPlugin(pluginId);
+        const claim = this.confinedRestartClaims.get(pluginId);
+        const result = await this.addPlugin(claim ?? pluginId);
         if (result === "preparing" && this.preparation.isPreparing(pluginId)) {
           this.bridgeCapabilityBlockedReadinessToPreparation(pluginId);
         }
@@ -6165,7 +6270,7 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     };
     if (!requiresRestart()) return undefined;
     this.assertPluginLifecycleAvailable(canonicalPluginId);
-    if (!this.plugins.has(canonicalPluginId)
+    if (!this.plugins.has(canonicalPluginId) && !this.confinedRestartClaims.has(canonicalPluginId)
       && this.loadFailureInfo.get(canonicalPluginId)?.installFailureKind === "sandbox-grant-outside-ceiling") {
       try {
         return (await this.addPlugin(canonicalPluginId)) === "preparing" ? "deferred" : "started";
@@ -6181,6 +6286,30 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         `restartPlugin rejected while an all-plugin lifecycle mutation is queued: ${canonicalPluginId}`,
       );
       return "failed";
+    }
+    const incumbent = this.plugins.get(canonicalPluginId);
+    const lifecycle = this.generationLifecycle;
+    const admittedId = this.pinnedGenerations.getStore()?.get(canonicalPluginId)
+      ?? lifecycle?.currentAdmissionGenerationId?.(canonicalPluginId);
+    if (admittedId && (this.restartingPluginIds.has(canonicalPluginId)
+      || (incumbent && this.usesNativeHolder(incumbent.confinement)))
+      && lifecycle?.isExactAdmitted(canonicalPluginId, admittedId)) {
+      const released = lifecycle.exactAdmissionRelease?.(canonicalPluginId, admittedId);
+      if (!released) return "failed";
+      if (!this.pendingRestarts.has(canonicalPluginId) && !this.leaseDeferredRestarts.has(canonicalPluginId)) {
+        const currentOperation = this.pluginLifecycleGenerations.get(canonicalPluginId);
+        this.leaseDeferredRestarts.add(canonicalPluginId);
+        void released.then(async () => {
+          this.leaseDeferredRestarts.delete(canonicalPluginId);
+          if (this.isShuttingDown() || this.plugins.get(canonicalPluginId) !== incumbent
+            || this.pluginLifecycleGenerations.get(canonicalPluginId) !== currentOperation) return;
+          await this.restartPlugin(canonicalPluginId, opts);
+        }).catch((error: unknown) => log.error(errorMessage(error)));
+      }
+      return "deferred";
+    }
+    if (opts.wildcardConfigOnly && this.appliedWildcardRevisions.get(canonicalPluginId) === this.wildcardConfigRevision) {
+      return "started";
     }
     const pending = this.pendingRestarts.get(canonicalPluginId);
     if (pending) return pending;
@@ -6199,12 +6328,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       );
       cancellation.generation = generation;
       if (cancellation.cancelled) return "failed";
-      return this.restartPluginInternal(
-        canonicalPluginId,
-        generation,
-        cancellation,
-        opts,
-      );
+      return this.trackCandidateConstruction(canonicalPluginId, (construction) =>
+        this.restartPluginInternal(canonicalPluginId, generation, cancellation, construction, opts));
     }).finally(() => {
       if (this.pendingRestarts.get(canonicalPluginId) === restart) {
         this.pendingRestarts.delete(canonicalPluginId);
@@ -6214,6 +6339,13 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       }
     });
     this.pendingRestarts.set(canonicalPluginId, restart);
+    void restart.then((result) => {
+      if (result !== "started" || cancellation.wildcardRevision === undefined || this.isShuttingDown()) return;
+      this.appliedWildcardRevisions.set(canonicalPluginId, cancellation.wildcardRevision);
+      if (cancellation.wildcardRevision !== this.wildcardConfigRevision) {
+        return this.restartPlugin(canonicalPluginId, { wildcardConfigOnly: true });
+      }
+    }).catch((error: unknown) => log.error(errorMessage(error)));
     return restart;
   }
 
@@ -6221,6 +6353,7 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     pluginId: string,
     generation: number,
     cancellation: PendingRestartCancellation,
+    construction: PluginCandidateConstruction,
     opts: { skipPreparation?: boolean; throwOnFailure?: boolean } = {},
   ): Promise<RestartPluginResult> {
     const generationLifecycle = this.requireCapabilityCommitLifecycle("plugin restart");
@@ -6233,7 +6366,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     // New code is asked about its own workers and hooks.
     dropPluginExtensionStarts(pluginId, "generation");
     const isCurrent = () =>
-      !cancellation.cancelled
+      !this.isShuttingDown()
+      && !cancellation.cancelled
       && this.isPluginLifecycleOperationCurrent(pluginId, generation);
 
     const loadPlan = await this.resolveManifestLoadPlanInternal();
@@ -6366,7 +6500,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       activationId,
       receiptPluginId ?? pluginId,
     );
-    const replacementAttempt: PluginLoadAttemptResources = { pluginId, runtimeRoot };
+    const confined = this.usesNativeHolder(plugin.confinement);
+    const replacementAttempt: PluginLoadAttemptResources = { pluginId, runtimeRoot, cleanupFailures: construction.cleanupFailures };
     let source: PluginFactorySource;
     try {
       source = this.pluginFactorySource(manifest, runtimeRoot);
@@ -6386,7 +6521,9 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         undefined,
         undefined,
         preparationResult?.managedPython,
+        confined,
       );
+      replacementAttempt.routed = routed;
       logPluginLifecycle("debug", { pluginId, phase: PluginPhase.RESTART_RELOAD_OK }, "factory routed");
     } catch (err) {
       await this.releaseAttempt(replacementAttempt, "failed restart routing");
@@ -6396,221 +6533,337 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     }
 
     if (!isCurrent()) {
-      await this.removeUnpublishedRuntimeRoot(pluginId, runtimeRoot);
+      await this.releaseAttempt(replacementAttempt, "cancelled restart routing");
       return "failed";
     }
 
-    const { createPlugin } = routed;
-
-    const pluginDataDir = this.ensureDataDir(pluginId, pluginRoot);
-    const hostEffects = new HostApiGenerationScope(pluginId);
-    const {
-      hostApi,
-      disposers: replacementDisposers,
-      deactivate: deactivateReplacementHostApi,
-      drainOperations: drainReplacementHostApiOperations,
-      commit: commitReplacementHostApi,
-      lifecycleHookScope: replacementLifecycleHookScope,
-    } = this.buildHostApiIncarnation(
-      pluginId,
-      manifest,
-      pluginDataDir,
-      hostEffects,
-    );
-    replacementAttempt.incarnation = {
-      deactivate: deactivateReplacementHostApi,
-      disposers: replacementDisposers,
-      drainOperations: drainReplacementHostApiOperations,
-      hostEffects,
-    };
-
-    let instance: RuntimePlugin;
-    try {
-      instance = await runPluginFactoryWithTimeout(
-        () => this.runPluginLifecycleHook(
-          replacementLifecycleHookScope,
-          () => createPlugin(
-            buildPluginContext({
-              pluginId,
-              pluginRoot: runtimeRoot,
-              hostRoot: this.hostRoot,
-              pluginDataDir,
-              manifest,
-              configOverrides: this.configOverrides,
-              hostApi,
-            }),
-          ),
-        ),
-        async (lateInstance) => {
-          deactivateReplacementHostApi();
-          await this.stopAfterStartFailure(
-            pluginId,
-            lateInstance,
-            replacementLifecycleHookScope,
-          );
-        },
-        pluginFactoryDeadlineMs(createPlugin, TOOL_TIMEOUT_POLICY.pluginFactoryMs),
-      );
-    } catch (err) {
-      if (factoryFailureRequiresQuarantine(err)) {
-        this.quarantinePluginLifecycle(pluginId, err.message);
-      }
-      await this.releaseAttempt(replacementAttempt, "failed restart factory");
-      logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_RELOAD_FAIL, err, reason: "createPlugin_failed" }, "createPlugin failed during restart");
-      // Replacement refusal belongs to that attempt; the running incumbent remains loaded.
-      this.recordAttemptRefusal(manifest, err, "restart");
-      if (opts.throwOnFailure) throw err;
-      return "failed";
-    }
-    replacementAttempt.constructed = { instance, lifecycleHookScope: replacementLifecycleHookScope };
-
-    if (!isCurrent()) {
-      deactivateReplacementHostApi();
-      hostEffects.discard();
-      await this.stopAfterStartFailure(pluginId, instance, replacementLifecycleHookScope);
-      this.runDisposerList(replacementDisposers, "stale restart factory");
-      await this.drainPluginHostApiOperations(pluginId, {
-        drainHostApiOperations: drainReplacementHostApiOperations,
-      });
-      await this.removeUnpublishedRuntimeRoot(pluginId, runtimeRoot);
-      return "failed";
-    }
-
-    const methods = buildMethodMap(manifest, instance, (toolName) =>
-      logPluginLifecycle("warn", { pluginId, phase: PluginPhase.REGISTER_TOOL_SKIP, toolName, reason: "missing_handler" }, "tool disabled — missing handler after restart"),
-    );
-
-    try {
-      if (instance.start) {
-        await runStartWithTimeout(
-          () => this.runPluginLifecycleHook(
-            replacementLifecycleHookScope,
-            instance.start!.bind(instance),
-          ),
-          manifest.startupTimeoutMs,
-        );
-      }
-      logPluginLifecycle("debug", { pluginId, phase: PluginPhase.RESTART_START_OK }, "restart complete");
-    } catch (err) {
-      if (err instanceof PluginStartupTimeoutError) {
-        this.quarantinePluginLifecycle(pluginId, err.message);
-      }
-      logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_START_FAIL, err }, "start after restart failed");
-      await this.releaseAttempt(replacementAttempt, "failed restart start");
-      if (opts.throwOnFailure) throw err;
-      return "failed";
-    }
-
-    if (!isCurrent()) {
-      deactivateReplacementHostApi();
-      hostEffects.discard();
-      await this.stopAfterStartFailure(pluginId, instance, replacementLifecycleHookScope);
-      this.runDisposerList(replacementDisposers, "stale restart start");
-      await this.drainPluginHostApiOperations(pluginId, {
-        drainHostApiOperations: drainReplacementHostApiOperations,
-      });
-      await this.removeUnpublishedRuntimeRoot(pluginId, runtimeRoot);
-      return "failed";
-    }
-    const candidate: PluginRuntimeGenerationProjection = Object.freeze({
-      activationId,
-      installId: this.requirePluginInstallClaim(pluginId),
-      manifest,
-      pluginRoot: runtimeRoot,
-      instance,
-      methods: new Map(methods),
-      ...(approvedPluginAccess ? { approvedPluginAccess } : {}),
-      hostEffects,
-      disposers: replacementDisposers,
-      deactivateHostApi: deactivateReplacementHostApi,
-      drainHostApiOperations: drainReplacementHostApiOperations,
-      lifecycleHookScope: replacementLifecycleHookScope,
-      arm: routed.arm,
-      confinement: this.loadedConfinement(instance, createPlugin),
-    });
-    // Coordinator commit transfers ownership of this exact candidate.
-    let committed = false;
-    this.commitHandoffs.set(candidate, () => { committed = true; });
-    let displacedUnpublishedCandidate:
-      | { plugin: LoadedPlugin; disposers: Array<() => void> | undefined; handoff: PluginUnpublishedRetirementHandoff }
-      | undefined;
-    try {
-      await generationLifecycle.replaceRuntime(
-        candidate,
-        this.capabilityDependencyCommitScope(() => {
-          if (!isCurrent()) {
-            throw new Error(`plugin restart cancelled for ${pluginId}`);
-          }
-          this.assertPluginLifecycleNotQuarantined(pluginId);
-          this.assertActiveCapabilityDependencies(manifest, "plugin restart");
-          this.assertActiveCapabilityDependentsRemainSatisfied(
-            pluginId,
-            manifest,
-            "plugin restart",
-          );
-          // A loaded plugin that was never published has no predecessor for the coordinator to retire; retire it only once the replacement commits.
-          const incumbent = this.plugins.get(pluginId);
-          if (
-            !displacedUnpublishedCandidate
-            && incumbent
-            && this.isUnpublishedLoadedCandidate(pluginId, incumbent, generationLifecycle)
-          ) {
-            // Shutdown waits on the handoff until this restart's finally registers the retirement or closes it.
-            displacedUnpublishedCandidate = {
-              plugin: incumbent,
-              disposers: this.disposers.get(pluginId),
-              handoff: this.openUnpublishedRetirementHandoff(pluginId),
-            };
-          }
-          commitReplacementHostApi();
-        }),
-      );
-    } catch (error) {
-      if (committed) {
-        // After commit, finish bookkeeping before returning the lifecycle error; report secondary bookkeeping failure separately.
-        logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_RELOAD_FAIL, err: error, reason: "post_commit" }, "runtime generation failed after it was committed");
-        try {
-          this.onEnable?.(pluginId);
-        } catch (followUpError) {
-          log.error(`${pluginId} bookkeeping after a committed restart failed: ${errorMessage(followUpError)}`);
-          this.auditAttemptEvent("plugin_add_follow_up_failed", {
-            pluginId,
-            reason: errorMessage(followUpError),
-          });
-        }
-        if (opts.throwOnFailure) throw error;
+    const replace = async (): Promise<RestartPluginResult> => {
+      if (!isCurrent() || this.plugins.get(pluginId) !== plugin) {
+        await this.releaseAttempt(replacementAttempt, "stale restart");
         return "failed";
       }
-      await this.releaseAttempt(replacementAttempt, "failed restart publication");
-      logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_RELOAD_FAIL, err: error, reason: "publication" }, "runtime generation publication failed");
-      if (opts.throwOnFailure) throw error;
-      return "failed";
-    } finally {
-      this.commitHandoffs.delete(candidate);
-      if (displacedUnpublishedCandidate && !committed) displacedUnpublishedCandidate.handoff.close();
-      if (displacedUnpublishedCandidate && committed) {
+      let withdrawalStarted = false;
+      try {
+        this.assertPluginLifecycleAvailable(pluginId);
+        if (confined) {
+          const settlement = this.predecessorSandboxSettlement(plugin);
+          const beginWithdrawal = () => {
+            withdrawalStarted = true;
+            this.restartingPluginIds.add(pluginId);
+            if (installClaim !== undefined) this.confinedRestartClaims.set(pluginId, installClaim);
+          };
+          const commitScope = this.capabilityDependencyCommitScope(() => {
+            this.assertPluginLifecycleAvailable(pluginId);
+            if (!isCurrent() || this.plugins.get(pluginId) !== plugin
+              || this.getPluginInstallClaim(pluginId) !== installClaim) {
+              throw new Error("Plugin restart was superseded");
+            }
+            this.assertActiveCapabilityDependentsRemainSatisfied(pluginId, undefined, "confined plugin restart");
+            beginWithdrawal();
+          });
+          try {
+            if (this.isUnpublishedLoadedCandidate(pluginId, plugin, generationLifecycle)) {
+              const retirement = await commitScope(async () => {
+                const disposers = this.disposers.get(pluginId);
+                const cleanup = this.detachUnpublishedLoadedCandidate(pluginId, plugin, "confined plugin restart");
+                return this.trackUnpublishedRetirement(plugin, disposers, Promise.resolve().then(cleanup));
+              });
+              this.onRuntimeUpdated?.(pluginId);
+              await retirement.retirement;
+            } else {
+              const { retirement } = await generationLifecycle.deactivateWithCommit(pluginId, async () => undefined, commitScope);
+              await retirement;
+            }
+            if (!settlement || await settlement !== "released") {
+              throw new Error("Plugin sandbox release could not be verified");
+            }
+            this.assertPluginLifecycleNotQuarantined(pluginId);
+          } catch (error) {
+            if (withdrawalStarted && this.plugins.get(pluginId) !== plugin) {
+              this.quarantinePluginLifecycle(pluginId, errorMessage(error));
+            } else if (withdrawalStarted) {
+              this.confinedRestartClaims.delete(pluginId);
+              this.restartingPluginIds.delete(pluginId);
+              withdrawalStarted = false;
+            }
+            throw error;
+          }
+          if (!isCurrent()) {
+            if (!this.isShuttingDown()) this.markFailed(pluginId);
+            await this.releaseAttempt(replacementAttempt, "cancelled confined restart");
+            return "failed";
+          }
+          this.assertPluginLifecycleAvailable(pluginId);
+          if (this.getPluginInstallClaim(pluginId) !== installClaim) throw new Error("Plugin install claim changed");
+          if (receiptPluginId) {
+            const verifiedAgain = await this.verifyReceiptAndDevGuard(receiptPluginId, pluginRoot);
+            if (!verifiedAgain.ok
+              || JSON.stringify(verifiedAgain.verified) !== JSON.stringify(integrityResult.verified)) {
+              throw new Error("Plugin install verification changed after retirement");
+            }
+          }
+          if (!isCurrent()) throw new Error("Plugin restart was superseded after retirement");
+          this.assertPluginLifecycleAvailable(pluginId);
+          this.assertActiveCapabilityDependencies(manifest, "confined plugin restart");
+        }
+
+        const { createPlugin } = routed;
+
+        const pluginDataDir = this.ensureDataDir(pluginId, pluginRoot);
+        const hostEffects = new HostApiGenerationScope(pluginId);
+        const {
+          hostApi,
+          disposers: replacementDisposers,
+          deactivate: deactivateReplacementHostApi,
+          drainOperations: drainReplacementHostApiOperations,
+          commit: commitReplacementHostApi,
+          lifecycleHookScope: replacementLifecycleHookScope,
+        } = this.buildHostApiIncarnation(
+          pluginId,
+          manifest,
+          pluginDataDir,
+          hostEffects,
+        );
+        replacementAttempt.incarnation = {
+          deactivate: deactivateReplacementHostApi,
+          disposers: replacementDisposers,
+          drainOperations: drainReplacementHostApiOperations,
+          hostEffects,
+        };
+
+        let instance: RuntimePlugin;
         try {
-          await this.retireDisplacedUnpublishedLoadedCandidate(
-            pluginId,
-            displacedUnpublishedCandidate.plugin,
-            displacedUnpublishedCandidate.disposers,
-            runtimeRoot,
-            "unpublished plugin restart",
-            displacedUnpublishedCandidate.handoff,
+          cancellation.wildcardRevision = this.wildcardConfigRevision;
+          instance = await runPluginFactoryWithTimeout(
+            () => this.runPluginLifecycleHook(
+              replacementLifecycleHookScope,
+              () => createPlugin(
+                buildPluginContext({
+                  pluginId,
+                  pluginRoot: runtimeRoot,
+                  hostRoot: this.hostRoot,
+                  pluginDataDir,
+                  manifest,
+                  configOverrides: this.configOverrides,
+                  hostApi,
+                }),
+              ),
+            ),
+            async (lateInstance) => {
+              deactivateReplacementHostApi();
+              await this.stopAfterStartFailure(
+                pluginId,
+                lateInstance,
+                replacementLifecycleHookScope,
+              );
+            },
+            pluginFactoryDeadlineMs(createPlugin, TOOL_TIMEOUT_POLICY.pluginFactoryMs),
+          );
+        } catch (err) {
+          if (factoryFailureRequiresQuarantine(err)) {
+            this.quarantinePluginLifecycle(pluginId, err.message);
+          }
+          if (withdrawalStarted) {
+            this.reportAttemptFactoryFailure(manifest, err, replacementAttempt);
+            const info = this.loadFailureInfo.get(pluginId);
+            if (!info?.installFailureMessage) {
+              this.loadFailureInfo.set(pluginId, { ...info, installFailureMessage: errorMessage(err) });
+            }
+          }
+          await this.releaseAttempt(replacementAttempt, "failed restart factory");
+          logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_RELOAD_FAIL, err, reason: "createPlugin_failed" }, "createPlugin failed during restart");
+          // Replacement refusal belongs to that attempt; the running incumbent remains loaded.
+          if (!withdrawalStarted) this.recordAttemptRefusal(manifest, err, "restart");
+          if (opts.throwOnFailure) throw err;
+          return "failed";
+        }
+        replacementAttempt.constructed = { instance, lifecycleHookScope: replacementLifecycleHookScope };
+
+        if (!isCurrent()) {
+          if (withdrawalStarted && !this.isShuttingDown()) this.markFailed(pluginId);
+          await this.releaseAttempt(replacementAttempt, "stale restart factory");
+          return "failed";
+        }
+
+        const methods = buildMethodMap(manifest, instance, (toolName) =>
+          logPluginLifecycle("warn", { pluginId, phase: PluginPhase.REGISTER_TOOL_SKIP, toolName, reason: "missing_handler" }, "tool disabled — missing handler after restart"),
+        );
+
+        try {
+          if (instance.start) {
+            await runStartWithTimeout(
+              () => this.runPluginLifecycleHook(
+                replacementLifecycleHookScope,
+                instance.start!.bind(instance),
+              ),
+              manifest.startupTimeoutMs,
+            );
+          }
+          logPluginLifecycle("debug", { pluginId, phase: PluginPhase.RESTART_START_OK }, "restart complete");
+        } catch (err) {
+          if (err instanceof PluginStartupTimeoutError) {
+            this.quarantinePluginLifecycle(pluginId, err.message);
+          }
+          logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_START_FAIL, err }, "start after restart failed");
+          if (withdrawalStarted) this.markFailed(pluginId, undefined, { installFailureMessage: errorMessage(err) }, replacementAttempt);
+          await this.releaseAttempt(replacementAttempt, "failed restart start");
+          if (opts.throwOnFailure) throw err;
+          return "failed";
+        }
+
+        if (!isCurrent()) {
+          if (withdrawalStarted && !this.isShuttingDown()) this.markFailed(pluginId);
+          await this.releaseAttempt(replacementAttempt, "stale restart start");
+          return "failed";
+        }
+        const candidate: PluginRuntimeGenerationProjection = Object.freeze({
+          activationId,
+          installId: this.requirePluginInstallClaim(pluginId),
+          manifest,
+          pluginRoot: runtimeRoot,
+          instance,
+          methods: new Map(methods),
+          ...(approvedPluginAccess ? { approvedPluginAccess } : {}),
+          hostEffects,
+          disposers: replacementDisposers,
+          deactivateHostApi: deactivateReplacementHostApi,
+          drainHostApiOperations: drainReplacementHostApiOperations,
+          lifecycleHookScope: replacementLifecycleHookScope,
+          arm: routed.arm,
+          confinement: this.loadedConfinement(instance, createPlugin),
+        });
+        // Coordinator commit transfers ownership of this exact candidate.
+        let committed = false;
+        this.commitHandoffs.set(candidate, () => {
+          committed = true;
+          this.handOverAttempt(replacementAttempt);
+        });
+        let displacedUnpublishedCandidate:
+          | { plugin: LoadedPlugin; disposers: Array<() => void> | undefined; handoff: PluginUnpublishedRetirementHandoff }
+          | undefined;
+        try {
+          await generationLifecycle.replaceRuntime(
+            candidate,
+            this.capabilityDependencyCommitScope(() => {
+              if (!isCurrent()) {
+                throw new Error(`plugin restart cancelled for ${pluginId}`);
+              }
+              this.assertPluginLifecycleNotQuarantined(pluginId);
+              if (confined) this.assertNativeCandidateReady(pluginId, createPlugin);
+              this.assertActiveCapabilityDependencies(manifest, "plugin restart");
+              this.assertActiveCapabilityDependentsRemainSatisfied(
+                pluginId,
+                manifest,
+                "plugin restart",
+              );
+              // A loaded plugin that was never published has no predecessor for the coordinator to retire; retire it only once the replacement commits.
+              const incumbent = this.plugins.get(pluginId);
+              if (
+                !displacedUnpublishedCandidate
+                && incumbent
+                && this.isUnpublishedLoadedCandidate(pluginId, incumbent, generationLifecycle)
+              ) {
+                // Shutdown waits on the handoff until this restart's finally registers the retirement or closes it.
+                displacedUnpublishedCandidate = {
+                  plugin: incumbent,
+                  disposers: this.disposers.get(pluginId),
+                  handoff: this.openUnpublishedRetirementHandoff(pluginId),
+                };
+              }
+              commitReplacementHostApi();
+            }),
           );
         } catch (error) {
-          // The failed retirement stays owed to shutdown, which re-awaits it and reports it unfinished.
-          log.error(`${pluginId} restart could not retire the unpublished loaded plugin: ${errorMessage(error)}`);
+          if (committed) {
+            // After commit, finish bookkeeping before returning the lifecycle error; report secondary bookkeeping failure separately.
+            logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_RELOAD_FAIL, err: error, reason: "post_commit" }, "runtime generation failed after it was committed");
+            try {
+              if (!confined) this.onRuntimeUpdated?.(pluginId);
+            } catch (followUpError) {
+              log.error(`${pluginId} bookkeeping after a committed restart failed: ${errorMessage(followUpError)}`);
+              this.auditAttemptEvent("plugin_add_follow_up_failed", {
+                pluginId,
+                reason: errorMessage(followUpError),
+              });
+            }
+            if (opts.throwOnFailure) throw error;
+            return "failed";
+          }
+          if (withdrawalStarted) this.markFailed(pluginId, undefined, { installFailureMessage: errorMessage(error) }, replacementAttempt);
+          await this.releaseAttempt(replacementAttempt, "failed restart publication");
+          logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_RELOAD_FAIL, err: error, reason: "publication" }, "runtime generation publication failed");
+          if (opts.throwOnFailure) throw error;
+          return "failed";
+        } finally {
+          this.commitHandoffs.delete(candidate);
+          if (displacedUnpublishedCandidate && !committed) displacedUnpublishedCandidate.handoff.close();
+          if (displacedUnpublishedCandidate && committed) {
+            try {
+              await this.retireDisplacedUnpublishedLoadedCandidate(
+                pluginId,
+                displacedUnpublishedCandidate.plugin,
+                displacedUnpublishedCandidate.disposers,
+                runtimeRoot,
+                "unpublished plugin restart",
+                displacedUnpublishedCandidate.handoff,
+              );
+            } catch (error) {
+              // The failed retirement stays owed to shutdown, which re-awaits it and reports it unfinished.
+              log.error(`${pluginId} restart could not retire the unpublished loaded plugin: ${errorMessage(error)}`);
+            }
+          }
+        }
+        this.onEnable?.(pluginId);
+        if (!confined) this.onRuntimeUpdated?.(pluginId);
+        return "started";
+      } catch (error) {
+        if (!replacementAttempt.handedOver && replacementAttempt.runtimeRoot !== undefined) {
+          if (withdrawalStarted && !this.isShuttingDown()) {
+            this.markFailed(pluginId, undefined, { installFailureMessage: errorMessage(error) }, replacementAttempt);
+          }
+          await this.releaseAttempt(replacementAttempt, "aborted restart");
+        }
+        if (opts.throwOnFailure) throw error;
+        log.error(errorMessage(error));
+        return "failed";
+      } finally {
+        if (withdrawalStarted) {
+          this.restartingPluginIds.delete(pluginId);
+          this.onRuntimeUpdated?.(pluginId);
         }
       }
+    };
+
+    if (!confined) return replace();
+    try {
+      return await generationLifecycle.runInLifecycleQueue(pluginId, replace, true);
+    } finally {
+      if (replacementAttempt.runtimeRoot !== undefined) {
+        await this.releaseAttempt(replacementAttempt, "aborted restart queue");
+      }
     }
-    this.onEnable?.(pluginId);
-    return "started";
+  }
+
+  async retryStartPlugin(pluginId: string): Promise<"started" | "preparing"> {
+    const canonicalId = this.resolveKnownPluginId(pluginId);
+    return withPluginInstallLock(canonicalId, async () => {
+      this.assertPluginLifecycleAvailable(canonicalId);
+      if (!this.isConfinedRetryAvailable(canonicalId)) {
+        throw Object.assign(new Error("Plugin start is not eligible for retry"), { code: "plugin-retry-unavailable" });
+      }
+      const claim = this.getPluginInstallClaim(canonicalId);
+      try {
+        return await this.addPlugin(claim ?? canonicalId);
+      } finally {
+        this.onRuntimeUpdated?.(canonicalId);
+      }
+    });
   }
 
   async addPlugin(pluginId: string): Promise<"started" | "preparing"> {
     const knownPluginId = this.resolveKnownPluginId(pluginId);
     this.assertPluginLifecycleAvailable(knownPluginId);
+    if (this.restartingPluginIds.has(knownPluginId)) throw this.pluginRestartingError();
     if (!this.capabilityBlockedRetryAdds.has(knownPluginId)) {
       this.clearCapabilityBlockedRetry(
         knownPluginId,
@@ -6665,6 +6918,10 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     }
 
     const { manifest, approvedPluginAccess } = snapshot;
+    if (this.confinedRestartClaims.has(knownPluginId)
+      && (manifest.id !== knownPluginId || (targetPlan.pluginIdHint ?? null) !== this.confinedRestartClaims.get(knownPluginId))) {
+      throw new Error("Plugin install identity changed before recovery");
+    }
     if (!this.adoptPluginLifecycleIdentity(
       pluginId,
       manifest.id,
@@ -6825,6 +7082,11 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
   async call(method: string, payload?: unknown): Promise<unknown> {
     const entry = this.methodMap.get(method);
     if (!entry) {
+      const owner = this.knownToolOwners.get(method);
+      const pinned = owner && this.pinnedGenerations.getStore()?.get(owner);
+      if (owner && pinned && this.generationLifecycle?.isExactAdmitted(owner, pinned)) {
+        return this.callForPlugin(owner, method, payload, pinned);
+      }
       this.throwIfToolOwnerNotReady(method);
       throw new Error(`Plugin method not found: ${method}`);
     }
@@ -7086,6 +7348,10 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
 
   listPluginIds(): string[] {
     return [...this.plugins.keys()];
+  }
+
+  listWildcardRestartPluginIds(): string[] {
+    return [...new Set([...this.plugins.keys(), ...this.restartingPluginIds])];
   }
 
   /** Model exposure mirrors enabled !== false; unknown plugins default active without a disk read. */
@@ -7473,7 +7739,8 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       const enabled = !this.inactivePluginIds.has(pluginId);
       // Loaded candidates remain inactive until their generation publishes.
       const active = !stopping && enabled && this.isPluginGenerationActive(pluginId);
-      const loadStatus = stopping ? "disabled" : this.preparation.isPreparing(pluginId)
+      const restarting = this.restartingPluginIds.has(pluginId) && !runtimeLoaded;
+      const loadStatus = stopping ? "disabled" : restarting || this.preparation.isPreparing(pluginId)
         || this.capabilityBlockedPluginIds.has(pluginId)
         ? "preparing"
         // Disabled cards report runtimeLoaded false while retaining the settings switch needed to re-enable them.
@@ -7498,6 +7765,8 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
         installAliases: this.getPluginInstallAliases(pluginId),
       });
       if (stopping) card.stopping = true;
+      if (restarting) card.restarting = true;
+      if (loadStatus === "failed" && this.isConfinedRetryAvailable(pluginId)) card.retryStartAvailable = true;
       // Retain later-phase load classification so the settings UI can offer the appropriate repair.
       if (loadStatus === "failed") {
         const info = this.loadFailureInfo.get(pluginId);

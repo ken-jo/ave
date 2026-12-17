@@ -218,6 +218,8 @@ export type PluginCardSummary = {
   /** Quarantined until host restart; cannot restart. `grantsRetained`: a quarantined sandbox grant incarnation still
    * holds its folder access, even for folders removed since. */
   lifecycleQuarantined?: { grantsRetained: boolean };
+  retryStartAvailable?: boolean;
+  restarting?: boolean;
   /** Marketplace request slugs that should collapse onto this installed plugin. */
   installAliases?: string[];
 };
@@ -835,6 +837,7 @@ export type AvePreloadApi = {
    * Toggle a plugin active/inactive. Disable retires and unloads the active
    * generation; re-enable re-verifies the receipt and activates a fresh one.
    */
+  retryPluginStart: (pluginId: string) => Promise<import("../../contract/app-contract.js").PluginRetryStartResult>;
   setPluginEnabled: (
     pluginId: string,
     enabled: boolean,

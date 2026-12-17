@@ -65,9 +65,11 @@ export async function setupMarketplace(ctx: BootContext): Promise<void> {
     getActiveVendor: () => activeHostApiVendor(settingsService.get("llm")),
     setWildcardConfigOverride: (config) => pluginRuntime.setWildcardConfigOverride(config),
     clearWildcardConfigOverride: (keys) => pluginRuntime.clearWildcardConfigOverride(keys),
-    listPluginIds: () => pluginRuntime.listPluginIds(),
+    listPluginIds: () => pluginRuntime.listWildcardRestartPluginIds(),
+    onRouteChanged: () => pluginRuntime.noteWildcardRouteChange(),
     restartPlugin: async (pid) => {
-      await pluginRuntime.restartPlugin(pid, { wildcardConfigOnly: true });
+      const result = await pluginRuntime.restartPlugin(pid, { wildcardConfigOnly: true });
+      if (result === "failed") throw new Error("Plugin did not restart after route change");
     },
     cancelPendingRestarts: () => pluginRuntime.cancelAllPendingRestarts(),
   });

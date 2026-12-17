@@ -656,6 +656,7 @@ export interface OutOfProcessPluginSpec {
   /** The install evidence this load was verified against. Part of what a start consent answers for; absent for a load with no receipt. */
   readonly integrity?: object;
   readonly processProvenance?: ProcessEntryProvenance;
+  readonly requireNativeConfinement?: boolean;
   readonly localCapture?: LocalExtensionStartBinding;
   readonly principal?: string;
 }
@@ -703,6 +704,7 @@ export function createOutOfProcessPluginFactory(
     try {
       return await startWindowsExtension(spec.launch.kind === "entry" ? {
         kind: "plugin-child", componentId: pluginId, attempt, waitingKey: pluginChildStartKey(pluginId),
+        ...(spec.requireNativeConfinement ? { isolation: "required" as const } : {}),
         assertCurrent: () => { if (spec.localCapture) assertLocalExtensionStart(spec.localCapture); },
         ...(spec.localCapture ? { signal: spec.localCapture.signal } : {}),
       } : undefined, {
@@ -720,6 +722,9 @@ export function createOutOfProcessPluginFactory(
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
     const integrity = spec.localCapture?.capture.receipt ?? spec.integrity;
     const nativePath = startManaged !== undefined;
+    if (spec.requireNativeConfinement && (!nativePath || !spec.prepareMxcChild)) {
+      throw new MxcProcessContractError("Native confinement is unavailable for plugin recovery");
+    }
     if (nativePath && !spec.registerSandboxEnvelope) {
       throw new MxcProcessContractError("Managed plugin launch requires a sandbox envelope registration");
     }

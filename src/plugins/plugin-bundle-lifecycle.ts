@@ -63,6 +63,7 @@ const MAX_RETIREMENT_ATTEMPTS = 3;
 type GenerationCommitScope = <T>(operation: () => Promise<T>) => Promise<T>;
 interface LifecycleQueueToken {
   readonly completions: Promise<void>[];
+  restartApprovalSource?: ActivePluginGeneration<HostPluginGenerationState>;
 }
 type RetirementPhase =
   | "operation-authority"
@@ -226,8 +227,28 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     }).then(() => undefined);
   }
 
-  runInLifecycleQueue<T>(pluginId: string, operation: () => Promise<T>): Promise<T> {
-    return this.serialize(pluginId, operation);
+  runInLifecycleQueue<T>(pluginId: string, operation: () => Promise<T>, restart = false): Promise<T> {
+    if (!restart) return this.serialize(pluginId, operation);
+    return this.serialize(pluginId, async () => {
+      const token = this.lifecycleQueueContext.getStore()?.get(pluginId);
+      if (!token || !this.activeLifecycleQueueTokens.has(token)) {
+        throw new Error("Confined restart requires its active lifecycle queue");
+      }
+      token.restartApprovalSource = this.coordinator.getActive(pluginId);
+      try {
+        return await operation();
+      } finally {
+        delete token.restartApprovalSource;
+      }
+    });
+  }
+
+  currentAdmissionGenerationId(pluginId: string): string | undefined {
+    return this.coordinator.currentAdmissionGenerationId(pluginId);
+  }
+
+  exactAdmissionRelease(pluginId: string, generationId: string): Promise<void> | undefined {
+    return this.coordinator.exactAdmissionRelease(pluginId, generationId);
   }
 
   replaceRuntime(
@@ -675,6 +696,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       .update(runtime.activationId)
       .digest("hex");
     const predecessorBeforePreparation = this.coordinator.getActive(pluginId);
+    const approvalSource = predecessorBeforePreparation
+      ?? this.lifecycleQueueContext.getStore()?.get(pluginId)?.restartApprovalSource;
     const activeBeforePreparation =
       predecessorBeforePreparation?.generationId === generationId;
     const payloadRoot = localCapture?.pluginRoot ?? await materializePluginGenerationRoot(
@@ -748,10 +771,10 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         for (const projection of prepared.state.hooks) this.hookTrust.recordDigest(projection);
         for (const projection of prepared.state.mcpServers) this.mcpTrust.recordDigest(projection);
         // Carry approval only when component coverage is unchanged.
-        if (predecessorBeforePreparation && predecessorBeforePreparation.artifactGenerationId !== prepared.artifactGenerationId) {
-          carriedHooks = carryApprovals(this.hookTrust, predecessorBeforePreparation.state.hooks, prepared.state.hooks);
+        if (approvalSource && approvalSource.artifactGenerationId !== prepared.artifactGenerationId) {
+          carriedHooks = carryApprovals(this.hookTrust, approvalSource.state.hooks, prepared.state.hooks);
           for (const { to } of carriedHooks) provisional.push(() => this.hookTrust.revoke(to));
-          carriedMcp = carryApprovals(this.mcpTrust, predecessorBeforePreparation.state.mcpServers, prepared.state.mcpServers);
+          carriedMcp = carryApprovals(this.mcpTrust, approvalSource.state.mcpServers, prepared.state.mcpServers);
           for (const { to } of carriedMcp) provisional.push(() => this.mcpTrust.revoke(to));
         }
         this.approveConsented(pluginId, prepared, provisional);

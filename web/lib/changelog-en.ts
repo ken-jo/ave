@@ -256,6 +256,12 @@ const EN: Record<string, EnBlock[]> = {
       kind: "list",
       items: [
         {
+          title: "Retry a confined extension that failed to start",
+          points: [
+            "Ave verifies that the previous process and its isolation resources were released before starting a replacement. If startup then fails, select Retry start in extension settings. If Ave cannot verify termination, restart Ave."
+          ]
+        },
+        {
           title: "The managed Python worker runs in a container on Windows",
           points: [
             "Ave uses the verified base interpreter and refuses to start the worker if verification fails. It also runs when the Ave home is on another fixed drive. (#975)",

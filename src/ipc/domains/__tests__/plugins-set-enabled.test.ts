@@ -17,6 +17,7 @@ import type { PluginManifest, PluginRegistryTrust } from "../../../plugins/types
 import type { LocalExtensionStartBinding } from "../../../plugins/plugin-contribution-trust.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
+const retryPluginStart = vi.fn(async (_pluginId: string): Promise<"started" | "preparing"> => "started");
 const hostEventMock = vi.hoisted(() => ({ emit: vi.fn() }));
 
 vi.mock("electron", () => ({
@@ -111,6 +112,7 @@ async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins
       getRuntimeGenerationProjection: vi.fn<() => { localCapture: LocalExtensionStartBinding } | undefined>(),
       setConfigOverride: vi.fn(),
       restartPlugin,
+      retryStartPlugin: retryPluginStart,
       listPluginCards,
       getPerfStats: vi.fn(() => [{ pluginId: "plugin-config", calls: 2 }]),
     },
@@ -170,6 +172,31 @@ function refuseRestart(
 
 beforeEach(() => {
   handlers.clear();
+});
+
+describe("plugin retry start IPC", () => {
+  it("refuses an isolated frame before reaching the runtime", async () => {
+    await setup();
+    const handler = handlers.get("ave:plugins:retry-start");
+    expect(await handler?.({ senderFrame: { url: "ave-mcp-app://s-66697874757265/proxy.html" } }, "plugin-config"))
+      .toEqual({ ok: false, error: "unauthorized-frame" });
+    expect(retryPluginStart).not.toHaveBeenCalled();
+  });
+
+  it("passes a quarantined lifecycle refusal back to the host renderer", async () => {
+    await setup();
+    retryPluginStart.mockRejectedValueOnce(Object.assign(new Error("Termination unverified"), { code: "plugin-lifecycle-quarantined" }));
+    await expect(invoke("ave:plugins:retry-start", "plugin-config")).resolves
+      .toEqual({ ok: false, error: "plugin-lifecycle-quarantined" });
+    expect(retryPluginStart).toHaveBeenCalledExactlyOnceWith("plugin-config");
+  });
+
+  it("preserves the preparing result for a verified retry", async () => {
+    await setup();
+    retryPluginStart.mockResolvedValueOnce("preparing");
+    await expect(invoke("ave:plugins:retry-start", "plugin-config")).resolves
+      .toEqual({ ok: true, status: "preparing" });
+  });
 });
 
 describe("ave:plugins:call", () => {

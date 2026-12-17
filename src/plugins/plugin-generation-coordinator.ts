@@ -50,6 +50,7 @@ export interface RetiringPluginGeneration<TState = unknown> {
 interface GenerationAdmission<TState> {
   readonly generation: ActivePluginGeneration<TState>;
   readonly isActive: () => boolean;
+  readonly released: Promise<void>;
 }
 
 function freezeGeneration<TState>(candidate: ActivePluginGeneration<TState>): ActivePluginGeneration<TState> {
@@ -192,15 +193,19 @@ export class PluginGenerationCoordinator<TState = unknown> {
   ): PluginGenerationLease<TState> {
     state.leaseCounts.set(generation.generationId, (state.leaseCounts.get(generation.generationId) ?? 0) + 1);
     let released = false;
+    let signalReleased!: () => void;
+    const releaseSettlement = new Promise<void>((resolve) => { signalReleased = resolve; });
     const admission: GenerationAdmission<TState> = Object.freeze({
       generation,
       isActive: () => !released,
+      released: releaseSettlement,
     });
     const lease = Object.freeze({
       generation,
       release: () => {
         if (released) return;
         released = true;
+        signalReleased();
         const next = (state.leaseCounts.get(generation.generationId) ?? 1) - 1;
         if (next > 0) {
           state.leaseCounts.set(generation.generationId, next);
@@ -268,6 +273,12 @@ export class PluginGenerationCoordinator<TState = unknown> {
   isExactAdmitted(pluginId: string, generationId: string): boolean {
     const admitted = this.admittedGenerations.getStore()?.get(pluginId);
     return admitted?.generation.generationId === generationId && admitted.isActive();
+  }
+
+  exactAdmissionRelease(pluginId: string, generationId: string): Promise<void> | undefined {
+    const admission = this.admittedGenerations.getStore()?.get(pluginId);
+    if (admission?.generation.generationId === generationId && admission.isActive()) return admission.released;
+    return undefined;
   }
 
   currentAdmissionGenerationId(pluginId: string): string | undefined {

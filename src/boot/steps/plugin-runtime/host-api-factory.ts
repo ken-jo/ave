@@ -599,7 +599,7 @@ export function createHostApiFactory(
                 pluginId,
                 { skipPreparation: true },
               );
-              if (restartResult !== "started") {
+              if (restartResult !== "started" && restartResult !== "deferred") {
                 throw new Error(
                   `runtime reload returned ${restartResult ?? "not-loaded"}`,
                 );
