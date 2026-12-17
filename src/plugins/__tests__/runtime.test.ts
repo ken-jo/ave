@@ -4572,6 +4572,36 @@ describe("PluginRuntime load attempts release what they own exactly once", () =>
     }
   });
 
+  it("waits for an active child's stop to settle after the lifecycle timeout during shutdown", async () => {
+    const f = await setup("success");
+    await f.runtime.startAll();
+    const instance = f.constructed[0]?.instance;
+    const originalStop = instance?.stop;
+    if (!instance || !originalStop) throw new Error("expected a constructed plugin with a stop hook");
+    const stopStarted = deferred<void>();
+    const allowStop = deferred<void>();
+    instance.stop = async () => {
+      stopStarted.resolve();
+      await allowStop.promise;
+      await originalStop.call(instance);
+    };
+
+    vi.useFakeTimers();
+    let settled = false;
+    const shutdown = f.runtime.stopAll().finally(() => { settled = true; });
+    try {
+      await stopStarted.promise;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      allowStop.resolve();
+      await shutdown;
+    }
+    expect(await shutdown).toEqual({ unfinished: [] });
+    expect(f.stops()).toBe(1);
+  });
+
   it("names the generations still retiring when the application's shutdown deadline passes", async () => {
     const f = await setup("hanging-tool");
     bindNativeBundleLifecycle(f);
