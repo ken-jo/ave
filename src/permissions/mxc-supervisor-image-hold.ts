@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
@@ -48,6 +49,21 @@ export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
   return directory.slice(0, 3);
 }
 
+function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: number | bigint, expected: string): void {
+  const read = kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)");
+  const hash = createHash("sha256");
+  const bytes = Buffer.alloc(64 * 1024);
+  const bytesRead = Buffer.alloc(4);
+  for (;;) {
+    if (!read(handle, bytes, bytes.length, bytesRead, null)) throw new MxcImagePathUnverifiedError();
+    const count = bytesRead.readUInt32LE();
+    if (count === 0) break;
+    if (count > bytes.length) throw new MxcImagePathUnverifiedError();
+    hash.update(bytes.subarray(0, count));
+  }
+  if (hash.digest("hex") !== expected) throw new MxcImagePathUnverifiedError();
+}
+
 /** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
 export function holdMxcSupervisorImage(
   kernel: Ffi.LibraryHandle,
@@ -56,6 +72,7 @@ export function holdMxcSupervisorImage(
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
   bootDrive: string,
   managedPythonImage?: string,
+  managedPythonImageSha256?: string,
 ): MxcHeldSupervisorImage {
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
@@ -153,6 +170,8 @@ export function holdMxcSupervisorImage(
     }
     if (managedPythonImage !== undefined) {
       for (const held of handles) verifyOrdinary(held);
+      if (managedPythonImageSha256 === undefined) throw new MxcImagePathUnverifiedError();
+      assertHeldImageDigest(kernel, handles[handles.length - 1].handle, managedPythonImageSha256);
       return {
         command,
         chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),

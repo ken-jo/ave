@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,41 +91,23 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     expect(() => assertOrdinaryManagedPythonPath(outside, false)).toThrow(expect.objectContaining({ code: "managed-python-unverified" }));
   });
 
-  it("holds only the selected inner image and refuses a different boot volume", async () => {
+  it("holds only the selected inner image on its own volume and checks its bytes through the hold", async () => {
     const installRoot = join(root, "installed");
     mkdirSync(installRoot);
     const { default: ffi } = await import("koffi");
     const kernel = ffi.load("kernel32.dll");
     const drive = parse(root).root;
+    const otherDrive = drive.toUpperCase() === "C:\\" ? "D:\\" : "C:\\";
     const command = `"${image}" -I -S -B`;
     const dacl = vi.fn(() => undefined);
-    const driveType = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
-    const imageDevice = statSync(image).dev;
-    const otherVolume = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map(letter => `${letter}:\\`).find(candidate => {
-      if (candidate === drive.toUpperCase() || driveType(candidate) !== 3) return false;
-      try { return statSync(candidate).dev !== imageDevice; } catch { return false; }
-    });
-    const otherDrive = otherVolume ?? (drive.toUpperCase() === "C:\\" ? "D:\\" : "C:\\");
-    const otherInstallRoot = otherVolume ?? otherDrive + installRoot.slice(drive.length);
-    const systemDeviceMap = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
-    const volumeProbe = vi.fn((signature: string) => {
-      const call = kernel.func(signature);
-      if (otherVolume || !signature.includes("CreateFileW")) return call;
-      // On one volume, give the other drive spelling the existing install directory's identity.
-      return (file: string, ...args: unknown[]) => call(
-        file === systemDeviceMap + otherInstallRoot ? systemDeviceMap + installRoot : file,
-        ...args,
-      );
-    });
-    const volumeKernel = { func: volumeProbe } as unknown as typeof kernel;
-    expect(() => holdMxcSupervisorImage(volumeKernel, command, installRoot, dacl, otherDrive, image).release())
+    const digest = createHash("sha256").update(readFileSync(image)).digest("hex");
+    expect(() => holdMxcSupervisorImage(kernel, `"${launcher}"`, installRoot, dacl, drive, image, digest))
       .toThrow(expect.objectContaining({ code: "image-path-unverified" }));
-    expect(() => holdMxcSupervisorImage(volumeKernel, command, otherInstallRoot, dacl, drive, image).release())
+    expect(() => holdMxcSupervisorImage(kernel, command, installRoot, dacl, drive, image))
       .toThrow(expect.objectContaining({ code: "image-path-unverified" }));
-    expect(volumeProbe).not.toHaveBeenCalled();
-    expect(() => holdMxcSupervisorImage(kernel, `"${launcher}"`, installRoot, dacl, drive, image))
+    expect(() => holdMxcSupervisorImage(kernel, command, installRoot, dacl, drive, image, "0".repeat(64)))
       .toThrow(expect.objectContaining({ code: "image-path-unverified" }));
-    const held = holdMxcSupervisorImage(kernel, command, installRoot, dacl, drive, image);
+    const held = holdMxcSupervisorImage(kernel, command, `${otherDrive}Ave`, dacl, otherDrive, image, digest);
     const replacement = join(dirname(image), "renamed.exe");
     try {
       expect(held.command).toBe(command);

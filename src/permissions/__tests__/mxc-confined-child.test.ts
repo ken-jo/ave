@@ -1726,6 +1726,7 @@ describe("co-holder nesting and executable identity", () => {
     const nativeCreate = vi.fn();
     state.spawn.mockImplementationOnce(async (_request, options) => {
       expect(options.managedPythonImage).toBe(managedPython.image);
+      expect(options.managedPythonImageSha256).toBe(createHash("sha256").update("fixture executable").digest("hex"));
       options.onLifecycle({
         type: "creating",
         imageChain: [{ path: BOOTSTRAP, identity: identity(BOOTSTRAP) }],

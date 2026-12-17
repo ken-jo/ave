@@ -7,6 +7,7 @@ import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../shared/tool-timeout-policy.js";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join, win32 as winPath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
@@ -579,7 +580,15 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }
     const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path, cwd,
       grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
-    return { request, cwd, ...measureWindowsImages() };
+    const measured = measureWindowsImages();
+    if (managedPython === undefined) return { request, cwd, ...measured, managedPythonPin: undefined };
+    try {
+      // Capture the admitted bytes for comparison through the supervisor's image handle.
+      const managedPythonImageSha256 = createHash("sha256").update(readFileSync(measured.images[1].path)).digest("hex");
+      return { request, cwd, ...measured, managedPythonPin: { managedPythonImage: managedPython.image, managedPythonImageSha256 } };
+    } catch {
+      throw new ManagedPythonUnverifiedError();
+    }
   };
   // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
   // See the PR description's F-admission refusal enumeration.
@@ -852,7 +861,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         startSignal.throwIfAborted();
         owned = await spawnMxcExtensionProcess(request, {
           cwdHold: hold,
-          ...(managedPython !== undefined ? { managedPythonImage: managedPython.image } : {}),
+          ...windowsLaunch?.managedPythonPin,
           ...(dataHold === undefined ? {} : { dataHold }),
           signal: startSignal,
           onOwned: (process) => { native = process; },
