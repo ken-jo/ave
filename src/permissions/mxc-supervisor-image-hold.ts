@@ -69,7 +69,8 @@ export function holdMxcSupervisorImage(
     throw new MxcImagePathUnverifiedError();
   }
   const root = image.slice(0, 3);
-  if (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase()) {
+  if (managedPythonImage === undefined
+    && (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase())) {
     throw new MxcImagePathUnverifiedError();
   }
   const components = image.slice(root.length).split("\\");
@@ -113,16 +114,17 @@ export function holdMxcSupervisorImage(
       if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
       return name.toString("utf16le", 0, units * 2);
     };
-    // The install spelling comes from the per-machine known folder. Open it
-    // through the system's DOS device map independently of the caller's map.
-    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + installRoot, true);
+    // Anchor the install directory or managed image drive through the system's
+    // DOS device map independently of the caller's map.
+    const anchor = managedPythonImage === undefined ? installRoot : root;
+    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + anchor, true);
     const verifiedRootPath = ordinaryPath(verifiedRoot, true);
     const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
     const nativeRootPath = ordinaryPath(verifiedRoot, true, VOLUME_NAME_NT);
     const nativeVolume = NATIVE_VOLUME_PATH.exec(nativeRootPath)?.[0];
-    const installSuffix = installRoot.slice(3).toLowerCase();
-    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== installSuffix
-      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== installSuffix) {
+    const anchorSuffix = anchor.slice(3).toLowerCase();
+    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== anchorSuffix
+      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== anchorSuffix) {
       throw new MxcImagePathUnverifiedError();
     }
     const verifiedRootId = fileIdentity(verifiedRoot);
@@ -144,7 +146,8 @@ export function holdMxcSupervisorImage(
       handles.push(held);
       verifyOrdinary(held);
       if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
-        || (entry.toLowerCase() === installRoot.toLowerCase() && !identity.equals(verifiedRootId))) {
+        || (managedPythonImage === undefined && entry.toLowerCase() === installRoot.toLowerCase()
+          && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
       }
     }
