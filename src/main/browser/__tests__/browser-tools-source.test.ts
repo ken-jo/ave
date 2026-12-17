@@ -297,7 +297,7 @@ describe("browser tool CDP surface", () => {
     for (const file of allSrc) {
       const source = readFileSync(file, "utf8");
       if (/(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'][^"']*browser-code-sandbox(?:\.[cm]?[jt]s)?["']/.test(source)) {
-        importerFiles.push(file.slice(REPO.length + 1));
+        importerFiles.push(file.slice(REPO.length + 1).replaceAll("\\", "/"));
       }
     }
     expect(importerFiles).toEqual(["src/main/browser/browser-code-sandbox-child-main.ts"]);

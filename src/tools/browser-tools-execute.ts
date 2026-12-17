@@ -1,5 +1,6 @@
 // Lazy-loaded browser actions re-resolve tabs within the caller's window and recheck approved page scope at execution.
 // Frame every page read as untrusted web data.
+import { BrowserCodeCaptures } from "./browser-code-captures.js";
 import { browserApprovalErrorOf } from "./pipeline/approval-outcome.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
 import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
@@ -1302,8 +1303,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       }
       const runBrowserCodeCall = ctx.runBrowserCodeCall;
       const { BrowserCodeHostRefusalError, runBrowserCodeInChild } = await import("../main/browser/browser-code-sandbox-process.js");
-      let screenshotCount = 0;
-      let lastImage: import("./types.js").ToolResultImage | undefined;
+      const captures = new BrowserCodeCaptures();
       try {
         const outcome = await runBrowserCodeInChild({
           code: input.code,
@@ -1314,21 +1314,20 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             if (!targetTool) {
               return { ok: false, error: `Unknown browser method ${method}` };
             }
-            if (targetTool === BROWSER_TOOL.screenshot && screenshotCount >= 4) {
-              return { ok: false, error: "browser.screenshot() is limited to 4 captures per browser_execute invocation" };
-            }
-            const inner = await runBrowserCodeCall(targetTool, args, callSignal);
-            if (inner.hostRefused) {
-              return { ok: false, error: inner.content || "Browser action refused by host", hostRefused: true };
-            }
-            if (inner.image) {
-              screenshotCount++;
-              lastImage = inner.image;
-            }
-            return {
-              ok: true,
-              result: parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image)),
+            const invoke = () => runBrowserCodeCall(targetTool, args, callSignal);
+            const metadata = (inner: Awaited<ReturnType<typeof invoke>>) => {
+              if (inner.hostRefused) {
+                captures.refuse();
+                return { ok: false, error: inner.content || "Browser action refused by host", hostRefused: true } as const;
+              }
+              return {
+                ok: true,
+                result: parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image)),
+              } as const;
             };
+            return targetTool === BROWSER_TOOL.screenshot
+              ? captures.run(callSignal, invoke, metadata)
+              : metadata(await invoke());
           },
         });
         const payloadText = JSON.stringify({
@@ -1344,7 +1343,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return {
           output: fenceBrowserReadContent(header, payloadText),
           isError: false,
-          ...(lastImage ? { image: lastImage } : {}),
+          ...(captures.image ? { image: captures.image } : {}),
         };
       } catch (err) {
         if (browserApprovalErrorOf(err)) throw err;

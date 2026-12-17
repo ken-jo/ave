@@ -2034,6 +2034,16 @@ export class PermissionManager {
       context.disposableSubstrate === undefined && isGitBashHostPlan(context.hostShellExecutionPlan);
     const turnPolicy = turnExtensionPolicyContext.getStore();
     const approvalUnavailable = context.headless === true || context.approvalSurface === "unavailable";
+    if (source === "builtin" && (toolName === BROWSER_TOOL.search || toolName === BROWSER_TOOL.execute)
+      && (approvalUnavailable || unattended || turnPolicy?.unattendedStage === true)) {
+      return this.pipelineResult({
+        tool: { name: toolName, source, kind: category },
+        mode: this.mode,
+        headless: true,
+        sessionId: context.sessionId,
+        admissionDenial: { code: "no-approver", reason: NO_APPROVER_MESSAGE },
+      }, context);
+    }
     const remoteGitBash = gitBashHost && (context.remoteControllerAuthority !== undefined ||
       context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge");
     if (gitBashHost && (unattended || turnPolicy?.unattendedStage === true || (approvalUnavailable && remoteGitBash))) {

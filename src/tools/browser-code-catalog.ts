@@ -71,7 +71,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "read",
     summary: "Capture a screenshot (or annotated ref overlay) of a tab or specific ref/clip.",
     signature: "browser.screenshot({ tabId?: string, fullPage?: boolean, annotate?: boolean, ref?: string, clip?: { x: number, y: number, width: number, height: number }, format?: 'jpeg' | 'png', quality?: number }): Promise<BrowserCallResult>",
-    notes: "Capped at 4 captures per browser_execute invocation; latest image is forwarded to the model response.",
+    notes: "Captures run one at a time in request order within browser_execute and share its 30-call budget. Only the last capture returns an image to the model.",
     example: "await browser.screenshot({ tabId, annotate: true });",
   },
   {
@@ -161,7 +161,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "write",
     summary: "Evaluate a JavaScript expression or function inside the non-popup page context.",
     signature: "browser.eval({ tabId?: string, expression: string, args?: unknown[] }): Promise<BrowserCallResult>",
-    notes: "Requires exact-origin this-site grant (any-site excluded, popups excluded, headless denied). Exfiltration/secret hits go to ask-human.",
+    notes: "Requires exact-origin this-site grant (any-site excluded, popups excluded, headless denied). Exfiltration and secret signals require human review. Page JS can reach any network and non-HttpOnly storage. It can also click, submit forms and trigger other page actions without the dedicated tools' manual-submit guard.",
     example: "const title = await browser.eval({ tabId, expression: 'document.title' });",
   },
   {

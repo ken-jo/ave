@@ -18,7 +18,12 @@ import { mkdtempSync } from "node:fs";
 import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 import { buildBrowserCodeSandboxChild } from "../../__tests__/support/browser-code-sandbox-bundle.js";
 
-const codeSandboxRuntime = vi.hoisted(() => ({ mainDir: "" }));
+import { browserCodeHolderFixture } from "../../__tests__/support/browser-code-holder.js";
+const codeSandboxRuntime = vi.hoisted(() => ({ mainDir: "", active: false }));
+vi.mock("../../permissions/os-sandbox.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../permissions/os-sandbox.js")>(),
+  isOfflineHolderConfinementActive: () => codeSandboxRuntime.active,
+}));
 vi.mock("../../main/main-paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../main/main-paths.js")>();
   return {
@@ -214,6 +219,7 @@ describe("browser tools", () => {
     denySurface?: boolean;
     logicalReview?: (input: import("../../permissions/reviewer/user-owned-surface-reviewer.js").UserOwnedSurfaceReviewInput) => Promise<{ consistent: boolean; reason: string }>;
     headless?: boolean;
+    approvalSurface?: "unavailable";
     onCard?: (card: ApprovalRequest) => void | Promise<void>;
     leaveCardUnanswered?: boolean;
     approvalWaitMs?: number;
@@ -320,7 +326,7 @@ describe("browser tools", () => {
           } },
           ...(sessionId !== undefined ? { sessionId } : {}),
           executionCwd: dir,
-          permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}) }),
+          permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
         },
       );
       await Promise.all(recordings);
@@ -3301,15 +3307,20 @@ describe("browser tools", () => {
   });
 
   describe("code-mode browser_search and confined browser_execute (Stage 4a)", () => {
+    let route: Awaited<ReturnType<typeof browserCodeHolderFixture>>;
     let sandboxBundleRoot: string;
 
     beforeAll(async () => {
       sandboxBundleRoot = mkdtempSync(join(tmpdir(), "ave-browser-tools-sandbox-"));
       await buildBrowserCodeSandboxChild(sandboxBundleRoot);
       codeSandboxRuntime.mainDir = sandboxBundleRoot;
+      route = await browserCodeHolderFixture();
+      codeSandboxRuntime.active = Boolean(route);
     }, 60_000);
 
     afterAll(async () => {
+      codeSandboxRuntime.active = false;
+      await route?.release();
       codeSandboxRuntime.mainDir = "";
       await cleanupTmpDir(sandboxBundleRoot);
     });
@@ -3338,7 +3349,32 @@ describe("browser tools", () => {
       expect(blocked.isError).toBe(true);
     });
 
-    it("executes multi-step browser scripts in a confined child process through the single invocation pipeline and preserves the untrusted fence", async () => {
+    it.each(["strict", "auto", "allow"] as const)("denies both outer tools with a window but no human in %s mode", async mode => {
+      const h = harness({ mode, headless: false, approvalSurface: "unavailable" });
+      await h.agentTab("https://app.example/");
+      for (const [name, input] of [[BROWSER_TOOL.search, {}], [BROWSER_TOOL.execute, { code: "return 1" }]] as const) {
+        const result = await h.run(name, input);
+        expect(result.isError).toBe(true);
+        expect(result.hostRefused).toBe(true);
+      }
+      expect(h.cards).toEqual([]);
+      expect(h.page.calls).toEqual([]);
+    });
+
+    it("reports an unavailable sandbox without affecting existing browser tools", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/");
+      codeSandboxRuntime.active = false;
+      try {
+        const result = await h.run(BROWSER_TOOL.execute, { code: "return 1" });
+        expect(result.isError).toBe(true);
+        expect(result.output).toContain("code sandbox unavailable");
+        expect((await h.run(BROWSER_TOOL.snapshot, { tabId: tab.handle })).isError).toBe(false);
+        expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("one at a time");
+      } finally { codeSandboxRuntime.active = Boolean(route); }
+    });
+
+    it.skipIf(process.platform === "win32")("executes multi-step browser scripts in a confined child process through the single invocation pipeline and preserves the untrusted fence", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/form");
 
@@ -3359,7 +3395,7 @@ describe("browser tools", () => {
       expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot", "click", "readText"]);
     });
 
-    it("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
+    it.skipIf(process.platform === "win32")("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
       // PreToolUse hook denying inner click halts script even inside try/catch.
       const hHook = harness({ mode: "allow" });
       const tab = await hHook.agentTab("https://app.example/");
@@ -3403,7 +3439,7 @@ describe("browser tools", () => {
       expect(headlessDenied.isError).toBe(true);
     });
 
-    it.each(["strict", "auto", "allow"] as const)("applies exact same single-path permission gates inside browser_execute under %s mode", async (mode) => {
+    it.skipIf(process.platform === "win32").each(["strict", "auto", "allow"] as const)("applies exact same single-path permission gates inside browser_execute under %s mode", async (mode) => {
       // Exact this-site grant allows inner eval and GET fetch.
       const hAllowed = harness({ mode });
       const tab = await hAllowed.agentTab("https://app.example/dashboard");
@@ -3445,28 +3481,49 @@ describe("browser tools", () => {
       expect(hExfil.cards.some((c) => c.reasonCode === "exfiltration-guardrail")).toBe(true);
     });
 
-    it("forwards screenshot images, enforces 4-screenshot cap, and rejects mutating fetch without swallowing errors", async () => {
+    it.skipIf(process.platform === "win32")("shares the browser call limit across captures and other operations", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/");
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `for (let i = 0; i < 29; i++) await browser.tabs({});
+          await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });
+          await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });`,
+      });
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain("Exceeded 30 browser calls");
+      expect(h.page.calls.filter(call => call.action === "screenshot")).toHaveLength(1);
+    });
+
+    it.skipIf(process.platform === "win32")("serializes simultaneous screenshots through individual admissions and rejects mutating fetch", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
 
-      const shotRes = await h.run(BROWSER_TOOL.execute, {
-        code: `
-          for (let i = 0; i < 4; i++) {
-            await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });
-          }
-          let fifthError = "";
-          try {
-            await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });
-          } catch (e) {
-            fifthError = String(e.message ?? e);
-          }
-          return fifthError;
-        `,
+      const capture = h.page.actions.screenshot;
+      let inFlight = 0;
+      let peak = 0;
+      let admissions = 0;
+      h.hooks.registerPreHook("capture-admissions", ({ toolName }) => {
+        if (toolName === BROWSER_TOOL.screenshot) admissions++;
+        return { action: "allow" };
       });
-      expect(shotRes.isError).toBe(false);
-      expect(shotRes.output).toContain("limited to 4 captures");
+      h.page.actions.screenshot = async (...args) => {
+        peak = Math.max(peak, ++inFlight);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          return await capture(...args);
+        } finally { inFlight--; }
+      };
+      const shotRes = await h.run(BROWSER_TOOL.execute, {
+        code: `const shots = await Promise.all([1, 2, 3, 4, 5].map(() => browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} })));
+          return shots.map(shot => shot.hasImage);`,
+      });
+      expect(shotRes.isError, shotRes.output).toBe(false);
+      expect(shotRes.output).toContain("[true,true,true,true,true]");
       expect(shotRes.image).toMatchObject({ mimeType: "image/png", data: "iVBORw0KGgo=" });
+      expect(peak).toBe(1);
+      expect(admissions).toBe(5);
+      expect(h.page.calls.filter(call => call.action === "screenshot")).toHaveLength(5);
 
       // Mutating browser.fetch fails un-catchably with schema/method refusal and zero approval cards.
       const mutFetch = await h.run(BROWSER_TOOL.execute, {

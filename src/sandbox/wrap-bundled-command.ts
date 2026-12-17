@@ -794,6 +794,7 @@ export interface OfflineHolder {
 const quarantinedOfflineHolders = new Set<string>();
 
 interface OfflineHolderInput {
+  readonly signal?: AbortSignal;
   readonly label: string;
   readonly command: string;
   readonly args: readonly string[];
@@ -834,6 +835,7 @@ async function startOfflineHolder<Holder extends { dispose(): Promise<unknown> }
  * (`os-sandbox.ts` `isOfflineHolderConfinementActive`), and is never started on the old wrap.
  */
 export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Promise<OfflineHolder> {
+  input.signal?.throwIfAborted();
   const route = provenSeatbeltHolderRoute();
   if (process.platform !== "darwin" || route === undefined || getMacHolderCapability()?.state !== "ready") {
     throw new MxcProcessContractError(`${input.label}: the macOS holder route is not proven`);
@@ -863,10 +865,11 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
         label: input.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
         assertStillValid: () => {
           assertManagedChildProcessAdmissionOpen(input.label);
+          input.signal?.throwIfAborted();
           if (getMacHolderCapability()?.state !== "ready") throw new MxcProcessContractError(`${input.label}: the macOS holder route is no longer proven`);
           if (measurePosixExecutableIdentity(input.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
         },
-        revoked: revoked.signal,
+        revoked: input.signal ? AbortSignal.any([input.signal, revoked.signal]) : revoked.signal,
       });
     } finally {
       unsubscribe();

@@ -1,5 +1,4 @@
 import { errorMessage } from "../../shared/error-message.js";
-import type { ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, sep } from "node:path";
@@ -15,7 +14,6 @@ import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { mainDir } from "../main-paths.js";
-import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import {
   BROWSER_CODE_LIMITS,
   CODE_SANDBOX_CHILD_FILE,
@@ -25,7 +23,7 @@ import {
   type CodeSandboxHostMessage,
 } from "./browser-code-sandbox-protocol.js";
 
-type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc" | "process-permission";
+type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
 
 export class BrowserCodeHostRefusalError extends Error {
   constructor(message: string) {
@@ -137,7 +135,6 @@ interface SpawnedCodeSandboxChild {
   readonly stdout: Readable;
   stop(): Promise<void>;
   onClose(listener: (detail: string) => void): void;
-  onError(listener: (err: Error) => void): void;
 }
 
 function adaptOfflineHolder(
@@ -164,7 +161,6 @@ function adaptOfflineHolder(
         (err: unknown) => listener(`err=${errorMessage(err)}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
       );
     },
-    onError: () => {},
   };
 }
 
@@ -188,6 +184,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
       args: nodeArgs,
       baseEnv,
       readRoots: resolveCodeSandboxPosixReadRoots(process.execPath, entryPath),
+      signal,
     });
     return adaptOfflineHolder("macos-seatbelt", holder);
   }
@@ -236,31 +233,7 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
     }
   }
 
-  // No OS worker confinement backend active: still spawn a separate child process with
-  // --disallow-code-generation-from-strings and Node --permission read-only to its bundle. Never run in-process.
-  const child: ChildProcess = spawnManaged(process.execPath, nodeArgs, {
-    env: baseEnv,
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  }, { label: "browser-code-sandbox" });
-  const { stdin, stdout } = child;
-  if (!stdin || !stdout) {
-    if (child.pid) await Promise.resolve(forceKillManagedChildProcess(child, "browser-code-sandbox-no-pipes")).catch(() => {});
-    throw new BrowserCodeSandboxProcessError("sandbox-spawn-failed", "Code sandbox child process has no stdio pipes");
-  }
-  const readStderr = collectBoundedStderr(child.stderr);
-  return {
-    confinement: "process-permission",
-    stdin,
-    stdout,
-    stop: async () => {
-      if (child.pid) await Promise.resolve(forceKillManagedChildProcess(child, "browser-code-sandbox-stop")).catch(() => {});
-    },
-    onClose: (listener) => {
-      child.once("close", (code, sig) => listener(`exit=${code ?? sig ?? "unknown"}${readStderr() ? ` stderr=${readStderr()}` : ""}`));
-    },
-    onError: (listener) => { child.once("error", listener); },
-  };
+  throw new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable");
 }
 
 /** Execute browser automation code in a separate, confined child process bridged by a narrow {method, args} IPC channel. */
@@ -276,7 +249,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   const combinedSignal = options.signal ? AbortSignal.any([options.signal, localAbort.signal]) : localAbort.signal;
   if (combinedSignal.aborted) throw new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution aborted");
 
-  const child = await spawnCodeSandboxChild(entryPath, combinedSignal);
+  let child: SpawnedCodeSandboxChild | undefined;
   let settled = false;
   let ready = false;
   let runSent = false;
@@ -289,7 +262,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
 
   const stopChild = (): void => {
     localAbort.abort();
-    void child.stop();
+    void child?.stop();
   };
 
   return new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
@@ -309,7 +282,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       if (settled) return;
       settled = true;
       cleanupTimers();
-      void child.stop();
+      void child?.stop();
       resolve(outcome);
     };
     const pauseBudget = (): void => {
@@ -331,7 +304,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       }, remainingBudgetMs);
     };
     const sendToChild = (msg: CodeSandboxHostMessage): void => {
-      if (settled) return;
+      if (settled || combinedSignal.aborted || !child) return;
       let frame: Buffer;
       try {
         frame = encodeCodeSandboxFrame(msg);
@@ -353,7 +326,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     }, startupTimeoutMs);
 
     const handleChildMessage = (raw: unknown): void => {
-      if (settled) return;
+      if (settled || combinedSignal.aborted || !child) return;
       if (!isRecord(raw) || typeof raw.type !== "string") {
         fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Invalid code sandbox message"));
         return;
@@ -437,21 +410,27 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Unknown message type from sandbox"));
     };
 
-    const parseStream = decodeCodeSandboxFrames((msg) => handleChildMessage(msg));
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (settled) return;
-      try { parseStream(chunk); } catch (err) {
-        fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-protocol", "Malformed sandbox frame"));
-      }
-    });
-    child.stdin.on("error", () => {
-      if (!settled) fail(new BrowserCodeSandboxProcessError("sandbox-pipe-closed", "Code sandbox child pipe error"));
-    });
-    child.onError((err) => {
-      fail(new BrowserCodeSandboxProcessError("sandbox-spawn-failed", err.message));
-    });
-    child.onClose((detail) => {
-      if (!settled) fail(new BrowserCodeSandboxProcessError("sandbox-exited", `Code sandbox worker exited before completing (${detail})`));
+    // Startup, including OS admission, is cancellable and shares one deadline.
+    // A late holder is released without connecting its pipes or sending code.
+    void spawnCodeSandboxChild(entryPath, combinedSignal).then(started => {
+      if (settled || combinedSignal.aborted) { void started.stop(); return; }
+      child = started;
+      const parseStream = decodeCodeSandboxFrames(handleChildMessage);
+      started.stdin.on("error", () => {
+        if (!settled) fail(new BrowserCodeSandboxProcessError("sandbox-pipe-closed", "Code sandbox child pipe error"));
+      });
+      started.onClose(detail => {
+        if (!settled) fail(new BrowserCodeSandboxProcessError("sandbox-exited", `Code sandbox worker exited before completing (${detail})`));
+      });
+      started.stdout.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        try { parseStream(chunk); } catch (err) {
+          fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-protocol", "Malformed sandbox frame"));
+        }
+      });
+    }).catch((error: unknown) => {
+      fail(error instanceof BrowserCodeSandboxProcessError ? error
+        : new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable"));
     });
   });
 }

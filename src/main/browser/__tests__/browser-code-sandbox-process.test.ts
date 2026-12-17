@@ -1,4 +1,6 @@
-import { EventEmitter } from "node:events";
+import { createServer } from "node:net";
+import { deferred } from "../../../__tests__/support/deferred.js";
+import { browserCodeHolderFixture } from "../../../__tests__/support/browser-code-holder.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -19,7 +21,6 @@ const { runtime, holders } = vi.hoisted(() => ({
     windowsRuntimeActive: false,
     homePrivacyVerified: false,
     spawnArgs: [] as string[][],
-    spawnOptions: [] as Array<{ windowsHide?: boolean; env?: Record<string, string | undefined> }>,
     holderReadRoots: [] as string[],
     seatbeltCalls: 0,
     linuxCalls: 0,
@@ -30,7 +31,6 @@ const { runtime, holders } = vi.hoisted(() => ({
     mockSeatbelt: undefined as ((input: unknown) => Promise<unknown>) | undefined,
     mockLinux: undefined as ((input: unknown) => Promise<unknown>) | undefined,
     mockMxc: undefined as ((input: unknown) => Promise<unknown>) | undefined,
-    mockSpawnManaged: undefined as ((command: string, args: readonly string[], options: unknown, tag: unknown) => unknown) | undefined,
   },
 }));
 
@@ -61,22 +61,6 @@ vi.mock("../../../shared/ave-home.js", async (importOriginal) => {
   return {
     ...actual,
     isAveHomePrivacyVerifiedAtBoot: () => runtime.homePrivacyVerified,
-  };
-});
-
-vi.mock("../../managed-child-processes.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../managed-child-processes.js")>();
-  return {
-    ...actual,
-    spawnManaged: (command: string, args: readonly string[], options: Parameters<typeof actual.spawnManaged>[2], tag: Parameters<typeof actual.spawnManaged>[3]) => {
-      runtime.spawnArgs.push([...args]);
-      runtime.spawnOptions.push({
-        windowsHide: options?.windowsHide,
-        env: options?.env,
-      });
-      if (holders.mockSpawnManaged) return holders.mockSpawnManaged(command, args, options, tag) as never;
-      return actual.spawnManaged(command, args, options, tag);
-    },
   };
 });
 
@@ -132,6 +116,7 @@ import { encodeCodeSandboxFrame } from "../browser-code-sandbox-protocol.js";
 import { getManagedChildProcessCount } from "../../managed-child-processes.js";
 
 describe("browser-code-sandbox child process confinement", () => {
+  let route: Awaited<ReturnType<typeof browserCodeHolderFixture>>;
   let cacheDir: string;
   let bundleDir: string;
 
@@ -139,17 +124,18 @@ describe("browser-code-sandbox child process confinement", () => {
     cacheDir = mkdtempSync(join(tmpdir(), "ave-code-sandbox-proc-"));
     bundleDir = join(cacheDir, "bundle");
     await buildBrowserCodeSandboxChild(bundleDir);
+    route = await browserCodeHolderFixture();
+    runtime.offlineConfinement = Boolean(route);
     runtime.mainDir = bundleDir;
   }, 60_000);
 
   afterEach(() => {
     runtime.mainDir = bundleDir;
-    runtime.offlineConfinement = false;
+    runtime.offlineConfinement = Boolean(route);
     runtime.windowsPlan = undefined;
     runtime.windowsRuntimeActive = false;
     runtime.homePrivacyVerified = false;
     runtime.spawnArgs = [];
-    runtime.spawnOptions = [];
     runtime.holderReadRoots = [];
     runtime.seatbeltCalls = 0;
     runtime.linuxCalls = 0;
@@ -158,16 +144,88 @@ describe("browser-code-sandbox child process confinement", () => {
     holders.mockSeatbelt = undefined;
     holders.mockLinux = undefined;
     holders.mockMxc = undefined;
-    holders.mockSpawnManaged = undefined;
   });
 
   afterAll(async () => {
+    await route?.release();
     await cleanupTmpDir(cacheDir);
   });
 
-  it("spawns a separate child process with --disallow-code-generation-from-strings and bundle-only Node --permission when OS confinement is unavailable, and never loads the interpreter in main", async () => {
-    runtime.mainDir = bundleDir;
+  it("refuses execution when no offline holder is active", async () => {
     runtime.offlineConfinement = false;
+    const dispatch = vi.fn();
+    await expect(runBrowserCodeInChild({ code: "return 1", dispatch }))
+      .rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
+    expect(runtime.spawnArgs).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")("denies listening and connecting inside the actual offline holder", async () => {
+    const server = createServer(socket => socket.end());
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing host address");
+      const probeDir = mkdtempSync(join(cacheDir, "network-"));
+      runtime.mainDir = probeDir;
+      writeFileSync(join(probeDir, CODE_SANDBOX_CHILD_FILE), `
+        const net = require("node:net");
+        function send(msg) {
+          const json = Buffer.from(JSON.stringify(msg));
+          const prefix = Buffer.alloc(4);
+          prefix.writeUInt32BE(json.length);
+          process.stdout.write(Buffer.concat([prefix, json]));
+        }
+        process.stdin.once("data", async () => {
+          const listen = new Promise(resolve => {
+            const server = net.createServer();
+            server.once("error", e => resolve(e.code));
+            server.listen(0, "127.0.0.1", () => { server.close(); resolve("allowed"); });
+          });
+          const connect = new Promise(resolve => {
+            const socket = net.createConnection(${address.port}, "127.0.0.1");
+            socket.once("error", e => resolve(e.code));
+            socket.once("connect", () => { socket.destroy(); resolve("allowed"); });
+          });
+          send({ type: "done", value: await Promise.all([listen, connect]), logs: [] });
+        });
+        send({ type: "ready" });
+      `);
+      const result = await runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() });
+      expect(result.value).toEqual([expect.stringMatching(/^E(?:ACCES|PERM)$/), expect.stringMatching(/^E(?:ACCES|PERM|NETUNREACH)$/)]);
+    } finally { server.close(); }
+  }, 20_000);
+
+  it.each(["abort", "timeout"])("releases a holder that becomes ready after startup %s without writing a run frame", async cause => {
+    const controller = new AbortController();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const release = vi.fn(async () => {});
+    const startup = deferred<unknown>();
+    let holderSignal: AbortSignal | undefined;
+    const spawn = async (input: unknown) => {
+      holderSignal = (input as { signal: AbortSignal }).signal;
+      return startup.promise;
+    };
+    holders.mockSeatbelt = spawn;
+    holders.mockLinux = spawn;
+    holders.mockMxc = spawn;
+    runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+    runtime.windowsRuntimeActive = true;
+    runtime.homePrivacyVerified = true;
+    const pending = runBrowserCodeInChild({
+      code: "return 1", signal: controller.signal, startupTimeoutMs: cause === "abort" ? 5000 : 10, dispatch: vi.fn(),
+    });
+    if (cause === "abort") controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: cause === "abort" ? "sandbox-aborted" : "sandbox-startup-timeout" });
+    expect(holderSignal?.aborted).toBe(true);
+    startup.resolve({ confinement: "windows-mxc", process: { stdin, stdout, stderr: new PassThrough(), completion: Promise.resolve({ exitCode: 0 }) }, release });
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    stdout.write(encodeCodeSandboxFrame({ type: "ready" }));
+    expect(stdin.readableLength).toBe(0);
+  });
+
+  it.skipIf(process.platform === "win32")("runs the interpreter only inside the offline holder with bundle-only permissions", async () => {
 
     const launcherSource = readFileSync(join(repositoryRoot(), "src/main/browser/browser-code-sandbox-process.ts"), "utf8");
     expect(launcherSource).not.toContain("./browser-code-sandbox.js");
@@ -188,7 +246,7 @@ describe("browser-code-sandbox child process confinement", () => {
       },
     });
 
-    expect(outcome.confinement).toBe("process-permission");
+    expect(outcome.confinement).toBe(process.platform === "darwin" ? "macos-seatbelt" : "linux-container");
     expect(outcome.calls).toBe(1);
     expect(outcome.logs).toEqual(["seen: button Ok"]);
     expect(outcome.value).toEqual({ tab: "tab-7", ok: true });
@@ -207,12 +265,10 @@ describe("browser-code-sandbox child process confinement", () => {
     await expect.poll(getManagedChildProcessCount, { timeout: 5_000 }).toBe(0);
   });
 
-  it("blocks host filesystem and dynamic code generation inside the separate child process via --permission and --disallow-code-generation-from-strings", async () => {
-    const asarRoots = resolveCodeSandboxReadRoots("/Applications/Ave.app/Contents/Resources/app.asar/dist/src/main/browser-code-sandbox-child.js");
-    expect(asarRoots).toEqual([
-      "/Applications/Ave.app/Contents/Resources/app.asar/dist/src/main",
-      "/Applications/Ave.app/Contents/Resources/app.asar",
-    ]);
+  it("limits the packaged child to its native bundle and archive paths", () => {
+    const archive = join(bundleDir, "app.asar");
+    const main = join(archive, "dist", "src", "main");
+    expect(resolveCodeSandboxReadRoots(join(main, CODE_SANDBOX_CHILD_FILE))).toEqual([main, archive]);
     expect(buildCodeSandboxNodeArgs(join(bundleDir, CODE_SANDBOX_CHILD_FILE))).toEqual([
       "--disallow-code-generation-from-strings",
       "--max-old-space-size=64",
@@ -220,7 +276,9 @@ describe("browser-code-sandbox child process confinement", () => {
       `--allow-fs-read=${bundleDir}`,
       join(bundleDir, CODE_SANDBOX_CHILD_FILE),
     ]);
+  });
 
+  it.skipIf(process.platform === "win32")("blocks host filesystem and dynamic code generation inside the separate child", async () => {
     runtime.mainDir = bundleDir;
     await expect(runBrowserCodeInChild({
       code: `return process.versions.node;`,
@@ -243,7 +301,7 @@ describe("browser-code-sandbox child process confinement", () => {
     await expect.poll(getManagedChildProcessCount, { timeout: 5_000 }).toBe(0);
   });
 
-  it("terminates the child immediately without returning to try/catch on hostRefused", async () => {
+  it.skipIf(process.platform === "win32")("terminates the child immediately without returning to try/catch on hostRefused", async () => {
     runtime.mainDir = bundleDir;
     const dispatched: string[] = [];
     await expect(runBrowserCodeInChild({
@@ -276,7 +334,7 @@ describe("browser-code-sandbox child process confinement", () => {
     await expect.poll(getManagedChildProcessCount, { timeout: 5_000 }).toBe(0);
   });
 
-  it("pauses execution budget while awaiting slow host dispatch and enforces timeout on CPU-bound child loops", async () => {
+  it.skipIf(process.platform === "win32")("pauses execution budget while awaiting slow host dispatch and enforces timeout on CPU-bound child loops", async () => {
     runtime.mainDir = bundleDir;
 
     // Dispatch takes 80ms while executionBudgetMs is 40ms -> succeeds because host wait is paused.
@@ -416,7 +474,7 @@ describe("browser-code-sandbox child process confinement", () => {
     }
   });
 
-  it("falls back on Windows to a separate process with --disallow-code-generation-from-strings and read-only --permission when MXC preconditions are unmet", async () => {
+  it("refuses execution on Windows whenever MXC requirements are unmet", async () => {
     runtime.mainDir = bundleDir;
     const scenarios = [
       { windowsPlan: undefined, windowsRuntimeActive: false, homePrivacyVerified: false },
@@ -432,43 +490,12 @@ describe("browser-code-sandbox child process confinement", () => {
         runtime.windowsRuntimeActive = scenario.windowsRuntimeActive;
         runtime.homePrivacyVerified = scenario.homePrivacyVerified;
         runtime.spawnArgs = [];
-        runtime.spawnOptions = [];
         runtime.mxcCalls = 0;
 
-        holders.mockSpawnManaged = () => {
-          const proc = new EventEmitter() as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; pid?: number };
-          proc.stdin = new PassThrough();
-          proc.stdout = new PassThrough();
-          proc.stderr = new PassThrough();
-          proc.stdin.on("data", (chunk: Buffer) => {
-            if (chunk.length > 4) {
-              proc.stdout.write(encodeCodeSandboxFrame({ type: "done", value: { winFallback: true }, logs: [] }));
-              queueMicrotask(() => proc.emit("close", 0, null));
-            }
-          });
-          queueMicrotask(() => proc.stdout.write(encodeCodeSandboxFrame({ type: "ready" })));
-          return proc;
-        };
-
-        const outcome = await runBrowserCodeInChild({
-          code: `return { winFallback: true };`,
-          dispatch: async () => ({ ok: false, error: "unused" }),
-        });
-
+        await expect(runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() }))
+          .rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
         expect(runtime.mxcCalls).toBe(0);
-        expect(outcome.confinement).toBe("process-permission");
-        expect(outcome.value).toEqual({ winFallback: true });
-        expect(runtime.spawnArgs).toHaveLength(1);
-        const args = runtime.spawnArgs[0] ?? [];
-        expect(args).toContain("--disallow-code-generation-from-strings");
-        expect(args).toContain("--max-old-space-size=64");
-        expect(args).toContain("--permission");
-        expect(args).toContain(`--allow-fs-read=${bundleDir}`);
-        expect(args.filter((arg) => arg.startsWith("--allow-fs-write"))).toEqual([]);
-        expect(args.filter((arg) => arg.startsWith("--allow-child-process"))).toEqual([]);
-        expect(args.filter((arg) => arg.startsWith("--allow-worker"))).toEqual([]);
-        expect(runtime.spawnOptions[0]?.windowsHide).toBe(true);
-        expect(runtime.spawnOptions[0]?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+        expect(runtime.spawnArgs).toEqual([]);
       }
     } finally {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
