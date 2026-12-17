@@ -790,6 +790,53 @@ describe("native plugin child quarantine through the runtime", () => {
     }
   }, 15_000);
 
+  it("applies saved config after a fresh restart supersedes a queued drain follow-up and times out", async () => {
+    const { runtime, lifecycle, config, create, setPluginConfig, permissionManager } = await configRestartFixture();
+    spawnNativeChild.mockReset().mockResolvedValueOnce(ownedChild(0).owned).mockResolvedValueOnce(ownedChild(0).owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const heldLease = await lifecycle.acquire(PLUGIN_ID);
+    const checking = deferred<void>(), allowSave = deferred<void>();
+    vi.spyOn(permissionManager, "ensureProjectRulesLoaded").mockImplementationOnce(async () => {
+      checking.resolve();
+      await allowSave.promise;
+    });
+    vi.spyOn(permissionManager, "checkDetailed")
+      .mockReturnValue({ decision: "allow", provenance: RULE_PROVENANCE, reason: "fixture" });
+    const write = runWithEffectGateContext({ headless: false, toolName: "native_quarantine_ping" },
+      () => config().set("hostApiVendor", "saved-route"));
+    void write.catch(() => undefined);
+    try {
+      await checking.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = runtime.restartPlugin(PLUGIN_ID);
+      allowSave.resolve();
+      await expect(write).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+      await expect(first).resolves.toBe("failed");
+
+      const second = runtime.restartPlugin(PLUGIN_ID);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+      await expect(second).resolves.toBe("failed");
+      expect(lifecycle.getActive(PLUGIN_ID)?.generationId).toBe(heldLease.generation.generationId);
+      expect(create.mock.calls).toEqual([[undefined]]);
+
+      vi.useRealTimers();
+      heldLease.release();
+      await vi.waitFor(() => expect(create.mock.calls).toEqual([[undefined], ["saved-route"]]), { timeout: 5_000 });
+      await vi.waitFor(async () => {
+        await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
+      });
+      expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, { hostApiVendor: "saved-route" });
+    } finally {
+      vi.useRealTimers();
+      allowSave.resolve();
+      heldLease.release();
+      await Promise.allSettled([write]);
+      await runtime.stopAll();
+    }
+  }, 15_000);
+
   it("applies saved config after two drain timeouts when the detached write is denied", async () => {
     const fixture = await configRestartFixture();
     const { runtime, lifecycle, config, saved, setPluginConfig, permissionManager } = fixture;
@@ -1380,6 +1427,8 @@ describe("native plugin child quarantine through the runtime", () => {
         newest.resolve();
         return "third";
       });
+    fixture.runtime.setWildcardConfigOverride({ hostApiVendor: "requested-route" });
+    fixture.runtime.noteWildcardRouteChange();
     const restarting = fixture.runtime.restartPlugin(PLUGIN_ID, { wildcardConfigOnly: true });
     await incumbent.disposing;
     fixture.runtime.setWildcardConfigOverride({ hostApiVendor: "during-retirement" });
