@@ -245,9 +245,11 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(dock.getByTestId('approval-tool-identity')).toBeHidden();
   await expect(dock.getByTestId('approval-tool-identity')).toContainText('read_file');
   await expect(dock.getByTestId('approval-impact-summary')).toBeVisible();
-  await expect(dock.getByTestId(TEST_IDS.approvalReviewDetails)).not.toHaveAttribute('open', '');
-  await expect(dock.getByText(/Review details|검토 상세/)).toBeVisible();
-  await expect(dock.getByText(/Click to expand|펼쳐서 확인/)).toBeVisible();
+  const reviewDetails = dock.getByTestId(TEST_IDS.approvalReviewDetails);
+  const reviewSummary = reviewDetails.locator('summary');
+  await expect(reviewDetails).not.toHaveAttribute('open', '');
+  await expect(reviewSummary.getByText(/Review details|검토 상세/)).toBeVisible();
+  await expect(reviewSummary.getByText(/Click to expand|펼쳐서 확인/)).toBeVisible();
   // Always deny lives in the Deny dropdown of the shared decision row (owner 2026-10-25, unified approval card).
   await expect(dock.getByTestId("approval-deny-menu")).toBeVisible();
   await expect(dock.getByTestId("approval-allow-menu")).toBeVisible();
@@ -387,8 +389,7 @@ test('approval dock floats over the route without changing its layout', async ({
   await openWorkBoard();
   await expect(workBoardPanel).toBeVisible();
   await setWindowSize(app, 460, 640, mainWindow);
-  const reviewDetails = dock.getByTestId(TEST_IDS.approvalReviewDetails);
-  await reviewDetails.locator('summary').click();
+  await reviewSummary.click();
   await expect(reviewDetails).toHaveAttribute('open', '');
   const compactGeometry = await dock.evaluate((element) => {
     const root = element as HTMLElement;
@@ -591,6 +592,72 @@ test('a queued row waits while the card is pending: Send now stays disabled unti
   await queuedRow.getByTestId('message-queue-row-remove-button').click();
   await expect(queuedRow).toHaveCount(0);
 });
+
+for (const { width, composerHeight, placement } of [
+  { width: 450, composerHeight: 130, placement: 'above-composer' },
+  { width: 390, composerHeight: 390, placement: 'over-composer' },
+]) {
+  test(`expanded approval Help keeps both decisions in the visible dock at ${width}px`, async ({ app, mainWindow }, testInfo) => {
+    const sessionId = await currentSessionId(mainWindow);
+    await setWindowSize(app, 1250, 776, mainWindow);
+    const composer = mainWindow.locator('[data-composer-placement="bottom"]').first();
+    await composer.evaluate((element, geometry) => {
+      if (!(element instanceof HTMLElement) || !(element.offsetParent instanceof HTMLElement)) {
+        throw new Error('Missing composer container');
+      }
+      Object.assign(element.offsetParent.style, { width: `${geometry.width}px`, height: '560px', flex: 'none' });
+      element.style.height = `${geometry.composerHeight}px`;
+      // The fixture stays in the background while exercising the attended renderer path.
+      Object.defineProperty(document, 'hasFocus', { value: () => true });
+    }, { width, composerHeight });
+
+    const reason = 'Review the command before it runs. It lists the contents of the subdirectory in the current workspace. Confirm that this workspace and the target directory are the ones you intended.';
+    await withPageWindow(app, mainWindow, (win, { sid, reason }) => {
+      win.webContents.send('ave:approval:request', {
+        id: 'approval-help-visible-decisions', sessionId: sid, category: 'tool', kind: 'tool',
+        toolName: 'bash', toolCategory: 'shell', source: 'builtin', trustOrigin: 'user-keyboard',
+        args: { command: 'ls -l sub' }, reason,
+        createdAt: Date.now(), requireExplicit: false,
+        reviewerVerdict: { level: 'medium', reason },
+        shellRule: {
+          dialect: 'bash', exactRule: 'Bash(ls -l sub)', denyRule: 'Bash(ls -l sub)', denyAllowed: true,
+          projectCwd: '/workspace/long-project-folder/repo', projectRoot: '/workspace/long-project-folder/repo',
+          sessionAllowed: true, persistentAllowed: true,
+        },
+      });
+    }, { sid: sessionId, reason });
+
+    const dock = mainWindow.getByTestId(TEST_IDS.approvalDock);
+    const evidence = dock.locator('[data-testid="tool-approval-card"] > section');
+    await expect(dock).toHaveAttribute('data-approval-dock-placement', placement);
+    await expect(dock.getByTestId('approval-help-why')).toBeAttached();
+    await expect(evidence).toHaveCSS('overflow-y', 'visible');
+    const expectVisibleDecisions = async () => {
+      await expect.poll(() => dock.evaluate((root, ids) => {
+        const box = root.getBoundingClientRect();
+        const left = Math.max(0, box.left + root.clientLeft);
+        const top = Math.max(0, box.top + root.clientTop);
+        const right = Math.min(innerWidth, box.left + root.clientLeft + root.clientWidth);
+        const bottom = Math.min(innerHeight, box.top + root.clientTop + root.clientHeight);
+        for (const id of ids) {
+          const button = root.querySelector(`[data-testid="${id}"]`);
+          if (!button) return `missing ${id}`;
+          const rect = button.getBoundingClientRect();
+          if (rect.left < left || rect.right > right || rect.top < top || rect.bottom > bottom) return `clipped ${id}`;
+          if (!button.contains(document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2))) {
+            return `covered ${id}`;
+          }
+        }
+        return 'ok';
+      }, [TEST_IDS.approveButton, TEST_IDS.denyButton])).toBe('ok');
+    };
+    await expectVisibleDecisions();
+    await mainWindow.screenshot({ path: testInfo.outputPath('approval-help-open.png') });
+    await dock.getByTestId('approval-help-toggle').click();
+    await expect(evidence).toHaveCSS('overflow-y', 'auto');
+    await expectVisibleDecisions();
+  });
+}
 
 test('a short split pane keeps a lane approval above a covering shell dock whose footer scrolls, every decision on top', async ({
   app,
