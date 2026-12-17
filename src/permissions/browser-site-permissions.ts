@@ -1,7 +1,7 @@
 import { browserOrigin } from "../shared/browser-tools.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import type { BrowserSiteChoice } from "../shared/permissions-events.js";
-import { revokeSessionSiteOrigin, sessionSiteOriginAllowed } from "./user-approval-store.js";
+import { onSessionSiteRevoked, revokeSessionSiteOrigin, sessionSiteOriginAllowed } from "./user-approval-store.js";
 
 /**
  * Agent-browser site grants. One conversation grant per exact origin covers both opening the site and fetching it with web_fetch
@@ -13,8 +13,10 @@ export class BrowserSitePermissions {
   private readonly revocationListeners = new Set<(sessionId: string, origin: string) => void>();
 
   onRevoked(listener: (sessionId: string, origin: string) => void): () => void {
+    const unsubscribe = onSessionSiteRevoked(listener);
     this.revocationListeners.add(listener);
     return () => {
+      unsubscribe();
       this.revocationListeners.delete(listener);
     };
   }
@@ -70,11 +72,11 @@ export class BrowserSitePermissions {
   revoke(sessionId: string, url: string): boolean {
     const origin = browserOrigin(url);
     if (origin === null) return false;
-    const fetchAllow = revokeSessionSiteOrigin(sessionId, origin);
     const allowed = this.sessions.get(sessionId);
     const removed = allowed ? [allowed.delete(origin), allowed.delete("*")].some(Boolean) : false;
     if (allowed && allowed.size === 0) this.sessions.delete(sessionId);
-    if (removed || fetchAllow) this.notifyRevoked(sessionId, origin);
+    const fetchAllow = revokeSessionSiteOrigin(sessionId, origin);
+    if (removed && !fetchAllow) this.notifyRevoked(sessionId, origin);
     return removed || fetchAllow;
   }
 

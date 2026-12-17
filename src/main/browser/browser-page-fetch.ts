@@ -176,7 +176,7 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
 
   let finalHref = checked.url;
   const seenSecrets: string[] = [];
-  const pinnedFetch = createPinnedFetch({ resolveProxy: async () => "DIRECT" });
+  const pinnedFetch = createPinnedFetch({ resolveProxy: async () => "DIRECT", beforeRequest: () => options.assertAuthorized?.() });
   const addressPolicy: AddressPolicy = (address, hop) =>
     classifyAddress(address) === "public"
       ? "allow"
@@ -244,6 +244,18 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
         return await pinnedFetch(url, { ...requestInit, headers: outboundHeaders }, select);
       },
     });
+    const { body, truncated } = await readBoundedTextBody(response, method);
+    const scrub = (value: string) => scrubCookieSecrets(value, seenSecrets);
+    const responseHeaders = Object.entries(stripCredentialResponseHeaders(response.headers));
+    return {
+      url: scrub(checked.url),
+      finalUrl: scrub(finalHref),
+      status: response.status,
+      statusText: scrub(response.statusText),
+      headers: Object.fromEntries(responseHeaders.map(([key, value]) => [scrub(key), scrub(value)])),
+      body: scrub(body),
+      truncated,
+    };
   } catch (err) {
     if (err instanceof BrowserActionError) {
       throw new BrowserActionError(err.code, scrubCookieSecrets(err.message, seenSecrets), err.effectCommitted);
@@ -254,15 +266,4 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
     const rawMessage = errorMessage(err);
     throw new BrowserActionError("fetch-failed", scrubCookieSecrets(rawMessage, seenSecrets));
   }
-
-  const { body, truncated } = await readBoundedTextBody(response, method);
-  return {
-    url: checked.url,
-    finalUrl: finalHref,
-    status: response.status,
-    statusText: response.statusText,
-    headers: stripCredentialResponseHeaders(response.headers),
-    body,
-    truncated,
-  };
 }

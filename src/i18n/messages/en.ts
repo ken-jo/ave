@@ -7004,7 +7004,7 @@ export const en = {
   "toolApprovalDialog.siteRequest": "The agent wants to open this site:",
   "toolApprovalDialog.siteAllowAnyConsequence": "\"Allow any site\" lets the agent open every site in this session without asking again.",
   "toolApprovalDialog.siteAllowThisConsequence": "\"Allow this site\" also authorizes read-only same-origin GET/HEAD fetch and page JavaScript evaluation on that site in attended modes; page JavaScript can reach any network destination and non-HttpOnly storage.",
-  "toolApprovalDialog.siteAllowScope": "Until this conversation ends, Ave won't ask again before opening or fetching {site}. A new path or query is risk-checked first and asks again if it looks riskier.",
+  "toolApprovalDialog.siteAllowScope": "Until this conversation ends, Ave won't ask again before opening or fetching {site}. A new path or query is risk-checked first and asks again if it looks riskier. This grant also authorizes read-only same-origin GET/HEAD fetch and page JavaScript evaluation on that site in attended modes; page JavaScript can reach any network destination and non-HttpOnly storage.",
   "toolApprovalDialog.siteAllow": "Allow this site for this conversation (open and fetch)",
   "toolApprovalDialog.siteAllowAny": "Allow any site",
   "toolApprovalDialog.browserTargetUserTab": "Page: {origin}, in a tab you opened. Actions in your own tabs ask every time.",

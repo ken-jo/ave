@@ -2218,7 +2218,9 @@ export class PermissionManager {
         ?? (context.approvalMemory?.kind === "key" && context.approvalMemory.scope.kind === "browser-origin"
           ? context.approvalMemory.scope.origin : undefined);
       const evalScreen = screenBrowserEvalInput(subject, tabOrigin);
-      if (evalScreen.outcome === "screened") {
+      if (evalScreen.outcome === "screened" && evalScreen.signal === "manual-submit-required") {
+        admissionDenial ??= { code: evalScreen.signal, reason: "refused: payment or irreversible submission is a user action; the user completes it themselves" };
+      } else if (evalScreen.outcome === "screened") {
         exfiltration ??= { reason: `Browser evaluation carries an exfiltration or secret signal: ${evalScreen.signal}` };
       }
     } else if (source === "builtin" && toolName === BROWSER_TOOL.fetch && !networkScreen && typeof subject?.url === "string") {

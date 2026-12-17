@@ -7,7 +7,7 @@ const SENTINEL_COOKIE = "SENTINEL_COOKIE_9F8E7D6C";
 
 const lookupMock = vi.fn<(host: string, opts: unknown) => Promise<Array<{ address: string; family: number }>>>();
 const connectLog: Array<{ host: string; port: number }> = [];
-const interceptState: { refuseNext: boolean } = {
+const interceptState: { refuseNext: boolean; onConnect?: () => void } = {
   refuseNext: false,
 };
 
@@ -73,6 +73,7 @@ vi.mock("node:net", async (importOriginal) => {
               return;
             }
             server.emit("connection", serverSocket);
+            interceptState.onConnect?.();
             clientSocket.emit("connect");
           });
           return clientSocket;
@@ -163,6 +164,37 @@ beforeEach(() => {
 });
 
 describe("executeBrowserPageFetch", () => {
+  it("rechecks document authority after connecting, before sending an HTTP request", async () => {
+    const origin = "http://app.example:8080";
+    const { tab } = fakeTab(origin);
+    let live = true;
+    let requests = 0;
+    requestHandler = (_req, res) => { requests++; res.end("unexpected"); };
+    interceptState.onConnect = () => { live = false; };
+    try {
+      await expect(executeBrowserPageFetch(tab, {
+        url: origin, method: "GET", approvedOrigin: origin, timeoutMs: 5000,
+        assertAuthorized: () => { if (!live) throw new Error("document changed"); },
+      })).rejects.toThrow("document changed");
+      expect(requests).toBe(0);
+    } finally {
+      delete interceptState.onConnect;
+    }
+  });
+
+  it("redacts reflected cookie values from the status, headers and body", async () => {
+    const origin = "http://app.example:8080";
+    const { tab } = fakeTab(origin, { cookies: [{ name: "sid", value: SENTINEL_COOKIE }] });
+    requestHandler = (req, res) => {
+      const reflected = req.headers.cookie ?? "";
+      res.writeHead(200, reflected, { "x-echo": reflected });
+      res.end(reflected);
+    };
+    const output = await executeBrowserPageFetch(tab, { url: origin, method: "GET", approvedOrigin: origin, timeoutMs: 5000 });
+    expect(JSON.stringify(output)).not.toContain(SENTINEL_COOKIE);
+    for (const field of [output.body, output.statusText, output.headers["x-echo"]]) expect(field).toContain("sid=[redacted]");
+  });
+
   it("executes read-only GET and HEAD on pinned public sockets, attaches host cookies outbound only, strips credential headers, and leaves the cookie jar unchanged", async () => {
     const seen: Array<{ method: string | undefined; url: string | undefined; headers: IncomingHttpHeaders }> = [];
     requestHandler = (req, res) => {

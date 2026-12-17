@@ -349,6 +349,7 @@ const EVAL_WS_URL_PATTERN = /wss?:\/\/[^\s"'`<>()[\]{}]+/gi;
 const EVAL_SCHEME_RELATIVE_LITERAL_PATTERN = /["'`](\/\/[^"'`\s<>()[\]{}]+)["'`]/g;
 const EVAL_EGRESS_PRIMITIVE_PATTERN = /\b(?:fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\.\s*src\s*=|\bnew\s+Image\b/i;
 const EVAL_STORAGE_CREDENTIAL_PATTERN = /\b(?:document\.cookie|localStorage|sessionStorage)\b/;
+const EVAL_MANUAL_ACTIVATION = /(?:\b(?:submit|requestSubmit|click)|\[\s*["'`](?:submit|requestSubmit|click)["'`]\s*\])\s*(?:\?\.\s*)?\(|(?:\bdispatchEvent|\[\s*["'`]dispatchEvent["'`]\s*\])\s*(?:\?\.\s*)?\(\s*new\s+(?:\w+\.)?\w*Event\s*\(\s*["'`](?:submit|click)["'`]/;
 const EVAL_ACTIVATION_PRIMITIVE_PATTERN = /(?:\.\s*|\?\.\s*)(?:click|submit|requestSubmit|dispatchEvent)\s*\(|\[\s*["'`](?:click|submit|requestSubmit|dispatchEvent)["'`]\s*\]|\bnew\s+(?:MouseEvent|PointerEvent|KeyboardEvent|SubmitEvent|InputEvent)\b/;
 const EVAL_STATIC_SINGLE_ARG_FETCH = /\bfetch\s*\(\s*(?:"([^"\\\r\n$]*)"|'([^'\\\r\n$]*)'|`([^`\\\r\n$]*)`)\s*\)/g;
 
@@ -368,6 +369,9 @@ export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin
   }
   const combined = parts.join("\n");
   if (!combined) return { outcome: "clean" };
+  if (typeof input.expression === "string" && EVAL_MANUAL_ACTIVATION.test(input.expression)) {
+    return { outcome: "screened", signal: "manual-submit-required" };
+  }
   if (scrubSecretsForLLM(combined) !== combined) {
     return { outcome: "screened", signal: "secret-literal" };
   }
@@ -409,11 +413,11 @@ export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin
     let blocked: BrowserEvalScreenResult | undefined;
     const stripped = expression.replace(EVAL_STATIC_SINGLE_ARG_FETCH, (_full, d: string | undefined, s: string | undefined, t: string | undefined) => {
       const literal = d ?? s ?? t;
-      if (literal === undefined || literal.includes("${") || !URL.canParse(literal, normalizedTabOrigin)) {
+      if (literal === undefined || literal.includes("${") || !/^https?:\/\//i.test(literal) || !URL.canParse(literal)) {
         blocked ??= { outcome: "screened", signal: "unverified-egress-in-eval" };
         return "";
       }
-      const resolved = new URL(literal, normalizedTabOrigin);
+      const resolved = new URL(literal);
       if (
         (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
         browserOrigin(resolved.href) !== normalizedTabOrigin ||

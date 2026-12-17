@@ -44,6 +44,7 @@ describe("ToolApprovalContent site scope", () => {
     try {
       await loadLocaleMessages("en");
       setLocale("en");
+      expect(t("toolApprovalDialog.siteAllowScope", { site: "a.example" })).toMatch(/JavaScript.*network.*non-HttpOnly/i);
       const first = renderApproval(REQUEST, vi.fn());
       const enDisclosure = screen.getByTestId("browser-site-approval-this-consequence").textContent ?? "";
       expect(enDisclosure).toMatch(/JavaScript/i);
@@ -55,6 +56,7 @@ describe("ToolApprovalContent site scope", () => {
 
       await loadLocaleMessages("ko");
       setLocale("ko");
+      expect(t("toolApprovalDialog.siteAllowScope", { site: "a.example" })).toMatch(/JavaScript.*네트워크.*HttpOnly/);
       renderApproval(REQUEST, vi.fn());
       const koDisclosure = screen.getByTestId("browser-site-approval-this-consequence").textContent ?? "";
       expect(koDisclosure).toMatch(/JavaScript/i);

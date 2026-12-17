@@ -105,11 +105,11 @@ describe("browser tool rule verdicts", () => {
     }
 
     expect(screenBrowserEvalInput({ expression: "fetch('https://app.example/api/items')" }, "https://app.example")).toEqual({ outcome: "clean" });
-    expect(screenBrowserEvalInput({ expression: "fetch('/api/items')" }, "https://app.example")).toEqual({ outcome: "clean" });
+    expect(screenBrowserEvalInput({ expression: "fetch('/api/items')" }, "https://app.example").outcome).toBe("screened");
     expect(screenBrowserEvalInput({ expression: "fetch('/api/items')" }).outcome).toBe("screened");
     expect(
       verdictFor(BROWSER_TOOL.eval, "write", { tabId: "tab-1", expression: "fetch('/api/items')" }, "builtin", "https://app.example"),
-    ).toMatchObject({ level: "medium", reason: "browser page evaluation" });
+    ).toMatchObject({ level: "high" });
     expect(
       verdictFor(BROWSER_TOOL.eval, "write", { tabId: "tab-1", expression: "fetch('//evil.example/api/items')" }, "builtin", "https://app.example").level,
     ).toBe("high");

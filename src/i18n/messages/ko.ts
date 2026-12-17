@@ -7006,7 +7006,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.siteRequest": "에이전트가 이 사이트를 열려고 합니다:",
   "toolApprovalDialog.siteAllowAnyConsequence": "\"모든 사이트 허용\"을 선택하면 이 세션에서는 에이전트가 어떤 사이트든 다시 묻지 않고 엽니다.",
   "toolApprovalDialog.siteAllowThisConsequence": "\"이 사이트 허용\"은 대면 모드에서 해당 출처의 읽기 전용 동일 출처 GET/HEAD 요청과 페이지 JavaScript 실행도 함께 허용하며, 페이지 JavaScript는 모든 네트워크 대상과 비-HttpOnly 저장소에 접근할 수 있습니다.",
-  "toolApprovalDialog.siteAllowScope": "이 대화가 끝날 때까지 {site} 열기·가져오기를 다시 묻지 않습니다. 새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다.",
+  "toolApprovalDialog.siteAllowScope": "이 대화가 끝날 때까지 {site} 열기·가져오기를 다시 묻지 않습니다. 새 경로나 쿼리는 먼저 위험도를 확인하고, 더 위험해 보이면 다시 묻습니다. 이 승인은 대면 모드에서 해당 출처의 읽기 전용 동일 출처 GET/HEAD 요청과 페이지 JavaScript 실행도 함께 허용하며, 페이지 JavaScript는 모든 네트워크 대상과 비-HttpOnly 저장소에 접근할 수 있습니다.",
   "toolApprovalDialog.siteAllow": "이 사이트를 이번 대화 동안 허용 (열기·가져오기)",
   "toolApprovalDialog.siteAllowAny": "모든 사이트 허용",
   "toolApprovalDialog.browserTargetUserTab": "페이지: {origin}, 직접 연 탭입니다. 직접 연 탭에서의 동작은 매번 묻습니다.",
