@@ -506,7 +506,7 @@ async function assertOrdinaryActivation(
   submitsForm = false,
   cachedNodes?: readonly AXNode[],
   extraAncestorBackendIds: readonly number[] = [],
-): Promise<void> {
+): Promise<number> {
   const nodes = cachedNodes ?? await fullTree(cdp);
   const node = backendNodeId === undefined
     ? nodes.find((entry) => entry.role?.value !== "RootWebArea" && (entry.properties ?? []).some((property) => property.name === "focused" && property.value?.value === true))
@@ -578,6 +578,7 @@ async function assertOrdinaryActivation(
   if (manual) {
     throw new BrowserActionError("manual-submit-required", "refused: payment or irreversible submission is a user action; the user completes it themselves");
   }
+  return node.backendDOMNodeId;
 }
 
 export async function click(target: ActionTarget, ref: string, refs: BrowserRefTable = browserRefs,
@@ -938,7 +939,10 @@ export async function pressKey(
         await pressForFocus(target, point.x, point.y);
         await target.cdp.send("DOM.focus", { backendNodeId: point.backendNodeId });
       }
-      if (key === "Enter" || key === "Space") await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter");
+      if (key === "Enter" || key === "Space") {
+        const activationNodeId = await assertOrdinaryActivation(target.cdp, point?.backendNodeId, key === "Enter");
+        if (!point) target.expectNode(activationNodeId);
+      }
       await target.finishWithInput(() => dispatchKey(target.cdp, key, modifiers));
     }, initialTree));
   });
@@ -1745,12 +1749,12 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
       catch (error) { if (!captureContextGone(error)) throw error; }
     },
     restoreCaptureSticky: async (executionContextId) => {
-      if (guest.isDestroyed() || live.tab.guest !== guest || live.tab.documentId !== captureDocumentId || live.tab.controlGeneration !== captureControlGeneration) return;
+      if (guest.isDestroyed() || live.tab.guest !== guest || live.tab.documentId !== captureDocumentId) return;
       try { await session.send("Runtime.callFunctionOn", restoreCaptureStickyParameters(executionContextId)); }
       catch (error) { if (!captureContextGone(error)) throw error; }
     },
     clearCaptureSomOverlay: async (executionContextId) => {
-      if (guest.isDestroyed() || live.tab.guest !== guest || live.tab.documentId !== captureDocumentId || live.tab.controlGeneration !== captureControlGeneration) return;
+      if (guest.isDestroyed() || live.tab.guest !== guest || live.tab.documentId !== captureDocumentId) return;
       try { await session.send("Runtime.callFunctionOn", clearSomOverlayParameters(executionContextId)); }
       catch (error) { if (!captureContextGone(error)) throw error; }
     },

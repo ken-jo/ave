@@ -3702,4 +3702,148 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(err.effectCommitted).toBe(true);
     expect(err.message).toContain("confirm");
   });
+
+  it("blocks no-ref Enter activation if focus moves to a protected control during dispatch guard awaits", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("cont", "button", "Continue", { backendDOMNodeId: 10 }),
+      ax("pay", "button", "Pay now", { backendDOMNodeId: 11 }),
+    ]);
+    let focusedId = 10;
+    let fullTreeCalls = 0;
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") {
+        fullTreeCalls += 1;
+        return {
+          nodes: cdp.nodes.map((node, index) => ({
+            ...node,
+            ...(index === 0 || node.backendDOMNodeId === focusedId
+              ? { properties: [{ name: "focused", value: { type: "booleanOrUndefined", value: true } }] }
+              : {}),
+          })),
+        };
+      }
+      if (method === "Accessibility.getPartialAXTree") {
+        const match = cdp.nodes.find((candidate) => candidate.backendDOMNodeId === params?.backendNodeId);
+        return {
+          nodes: match
+            ? [{ ...match, properties: [{ name: "focused", value: { value: focusedId === params?.backendNodeId } }] }]
+            : [],
+        };
+      }
+      // After pressKey's final assertOrdinaryActivation (2nd fullTree), move focus inside dispatch's Page.getFrameTree await.
+      if (method === "Page.getFrameTree" && fullTreeCalls >= 2) {
+        focusedId = 11;
+      }
+      return send(method, params);
+    });
+
+    await expect(pressKey(target(cdp), "Enter", undefined, new BrowserRefTable())).rejects.toMatchObject({
+      code: "wrong-input-target",
+    });
+    expect(cdp.calls.some((call) => call.method === "Input.dispatchKeyEvent")).toBe(false);
+  });
+
+  it("still runs overlay and sticky capture cleanup when control is paused in the same document", async () => {
+    const { default: sharp } = await import("sharp");
+    const viewportPng = (await sharp({ create: { width: 1024, height: 768, channels: 3, background: "#fff" } }).png().toBuffer()).toString("base64");
+
+    // 1. Paused annotated capture advances controlGeneration within the same document: SoM overlay still cleans up.
+    {
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      await fixture.actions.snapshot(baseLive, {});
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      const renderEntered = deferred<void>();
+      const renderReply = deferred<unknown>();
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getBoxModel") return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+          fixture.cdp.calls.push({ method, ...(params ? { params } : {}) });
+          renderEntered.resolve();
+          return renderReply.promise;
+        }
+        return send(method, params);
+      });
+      const pending = fixture.actions.screenshot(baseLive, { annotate: true });
+      const settled = pending.then(() => undefined, () => undefined);
+      await renderEntered.promise;
+      expect(fixture.registry.pause(1, "user")).toBe(true);
+      renderReply.resolve({ result: { value: 1 } });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      await settled;
+      const isClearSom = (c: { method: string; params?: Record<string, unknown> }) => {
+        const decl = String(c.params?.functionDeclaration ?? "");
+        return c.method === "Runtime.callFunctionOn" && decl.includes("existing.remove()") && !decl.includes("itemsJson");
+      };
+      expect(fixture.cdp.calls.some(isClearSom)).toBe(true);
+    }
+
+    // 2. Paused full-page tiled capture after hiding sticky elements still restores sticky elements in the same document.
+    {
+      const cacheDir = childBundleDir("");
+      mkdirSync(cacheDir, { recursive: true });
+      const outdir = mkdtempSync(join(cacheDir, "browser-actions-pause-sticky-"));
+      onTestFinished(async () => {
+        captureRuntime.mainDir = undefined;
+        await cleanupTmpDir(outdir);
+      });
+      await buildBrowserCaptureStitchChild(outdir);
+      captureRuntime.mainDir = outdir;
+
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      let tileCount = 0;
+      let currentScrollY = 0;
+      const stickyHiddenEntered = deferred<void>();
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "Runtime.callFunctionOn") {
+          const decl = String(params?.functionDeclaration ?? "");
+          fixture.cdp.calls.push({ method, ...(params ? { params } : {}) });
+          if (decl.includes("__aveCaptureHiddenSticky") && !decl.includes("delete globalThis.__aveCaptureHiddenSticky")) {
+            stickyHiddenEntered.resolve();
+            return { result: { value: 1 } };
+          }
+          if (decl.includes("delete globalThis.__aveCaptureHiddenSticky")) {
+            return { result: { value: true } };
+          }
+          const args = params?.arguments as Array<{ value?: number }> | undefined;
+          currentScrollY = Number(args?.[1]?.value ?? currentScrollY);
+          return { result: { value: { x: 0, y: currentScrollY } } };
+        }
+        const result = await send(method, params);
+        if (method === "Page.getLayoutMetrics") {
+          return {
+            ...(result as object),
+            cssVisualViewport: { pageX: 0, pageY: currentScrollY, clientWidth: 1024, height: 768, clientHeight: 768 },
+            cssContentSize: { x: 0, y: 0, width: 1024, height: 1536 },
+          };
+        }
+        if (method === "Page.captureScreenshot") {
+          tileCount += 1;
+          if (tileCount === 2) {
+            await stickyHiddenEntered.promise;
+            expect(fixture.registry.pause(1, "user")).toBe(true);
+          }
+          return { data: viewportPng };
+        }
+        return result;
+      });
+      const pending = fixture.actions.screenshot(baseLive, { fullPage: true });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      await vi.waitFor(() => {
+        expect(
+          fixture.cdp.calls.some(
+            (c) =>
+              c.method === "Runtime.callFunctionOn" &&
+              String(c.params?.functionDeclaration ?? "").includes("delete globalThis.__aveCaptureHiddenSticky"),
+          ),
+        ).toBe(true);
+      });
+    }
+  });
 });

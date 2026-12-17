@@ -957,15 +957,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             const deltaStep = await ctx.runBrowserBatchDeltaSnapshot(tabHandle, combinedSignal);
             if (deltaStep.isError) {
               return {
-                output: fenceBrowserContent(withDismissedDialogs(guestId, {
+                output: fenceBrowserContent({
                   tabId: tabHandle,
                   done: BROWSER_TOOL.batch,
                   completedSteps,
-                  url: outcome.url,
-                  origin: browserOrigin(outcome.url),
-                  title: finalLive.resolved.tab.guest?.getTitle() ?? "",
                   error: deltaStep.content,
-                })),
+                }),
                 isError: true,
                 ...(deltaStep.hostRefused ? { hostRefused: true as const } : {}),
               };

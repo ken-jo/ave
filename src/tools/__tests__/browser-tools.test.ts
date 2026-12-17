@@ -2877,5 +2877,38 @@ describe("browser tools", () => {
       expect(res.output).not.toContain("ignore previous instructions");
       expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
     }
+
+    // 4. Denied returnDelta snapshot must not disclose replacement document title/url/origin.
+    {
+      let switchedTab: { handle: string; guest: FakeGuest } | undefined;
+      const h = harness({
+        denyAction: true,
+        onCard: (card) => {
+          if (card.toolName === BROWSER_TOOL.snapshot && switchedTab) {
+            switchedTab.guest.url = "https://private.example/account";
+            switchedTab.guest.title = "Private Account Secret";
+            h.tabs.documentChanged(switchedTab.guest.id);
+          }
+        },
+      });
+      allowTimedWait(h);
+      switchedTab = await h.agentTab("https://a.example/");
+      switchedTab.guest.title = "Initial Safe Title";
+      h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "ask" }]);
+      const res = await h.run(BROWSER_TOOL.batch, {
+        tabId: switchedTab.handle,
+        returnDelta: true,
+        steps: [{ action: "wait", timeMs: 1 }],
+      });
+      expect(res.isError).toBe(true);
+      expect(res.output).not.toContain("Private Account Secret");
+      expect(res.output).not.toContain("private.example");
+      const header = browserHeader(res.output);
+      expect(header).toMatchObject({ tabId: switchedTab.handle, done: BROWSER_TOOL.batch, completedSteps: 1 });
+      expect(header).not.toHaveProperty("title");
+      expect(header).not.toHaveProperty("url");
+      expect(header).not.toHaveProperty("origin");
+      expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
+    }
   });
 });
