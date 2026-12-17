@@ -45,7 +45,9 @@ export function useApprovalHelp(
   const manuallyHandled = useRef<string | null>(null);
   const shown = useRef<string | null>(null);
   const [openFor, setOpenFor] = useState<string | null>(null);
+  const [scrollDock, setScrollDock] = useState(false);
   const scrollRef = useRef<HTMLElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
   const commandRef = useRef<HTMLPreElement>(null);
   const reasonRef = useRef<HTMLParagraphElement>(null);
   const [reasonVisible, setReasonVisible] = useState(false);
@@ -59,6 +61,7 @@ export function useApprovalHelp(
     finishReveal.current?.(true);
     tip.abandon();
     if (current && manuallyHandled.current !== current.requestId && shown.current !== current.requestId) {
+      setScrollDock(false);
       setOpenFor((open) => open === current.requestId ? null : open);
     }
   }, [tip]);
@@ -115,7 +118,9 @@ export function useApprovalHelp(
     if (observedRequestId === null || !body || !reason) return;
 
     const card = cardScrollRef?.current;
-    const approvalSurface = card ?? body.closest("[data-approval-dock-placement]") ?? body;
+    const dock = body.closest<HTMLElement>("[data-approval-dock-placement]");
+    const stickyFooter = scrollDock ? footerRef.current : null;
+    const approvalSurface = card ?? dock ?? body;
     const threshold = 0.5;
     const intersects = (entries: IntersectionObserverEntry[]) => {
       const entry = entries.at(-1);
@@ -132,7 +137,7 @@ export function useApprovalHelp(
       maxScrollTop: number;
       userScrollTop: number | undefined;
     } | undefined;
-    let revealScroll: { scrollport: HTMLElement; before: number; written: number } | undefined;
+    let revealScroll: { scrollport: HTMLElement; before: number } | undefined;
     let revealInvalidated = false;
     let canAcknowledge = true;
     let disconnectVisibility: (() => void) | undefined;
@@ -161,14 +166,12 @@ export function useApprovalHelp(
       scrollPositions.delete(element);
     };
     const clearRevealScroll = (restore: boolean) => {
-      if (!revealScroll) return;
-      const { scrollport, before, written } = revealScroll;
-      const canRestore = restore && scrollport.scrollTop === written &&
-        [...scrollPositions].every(([element, top]) => element.scrollTop === top);
-      if (restore && !canRestore) userScrolledFor.current = observedRequestId;
+      const scroll = revealScroll;
+      const unchanged = [...scrollPositions].every(([element, top]) => element.scrollTop === top);
+      if (restore && !unchanged) userScrolledFor.current = observedRequestId;
       revealScroll = undefined;
       for (const element of scrollPositions.keys()) removeScrollListeners(element);
-      if (canRestore) scrollport.scrollTop = before;
+      if (restore && unchanged && scroll) scroll.scrollport.scrollTop = scroll.before;
     };
     finishReveal.current = clearRevealScroll;
     const syncScrollListeners = (chain: Set<HTMLElement>) => {
@@ -186,10 +189,9 @@ export function useApprovalHelp(
     };
     const refreshReveal = () => {
       // The evidence body grows to full height in narrow lanes, so overflow can move to the outer card.
-      const scrollport = card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight
-        ? card
-        : body;
-      if (revealScroll && revealScroll.scrollport.scrollTop !== revealScroll.written) giveUpRevealScroll();
+      const scrollport = dock && scrollDock ? dock :
+        card && card.scrollHeight > card.clientHeight && body.scrollHeight <= body.clientHeight ? card : body;
+      if ([...scrollPositions].some(([element, top]) => element.scrollTop !== top)) giveUpRevealScroll();
       if (revealScroll && revealScroll.scrollport !== scrollport) clearRevealScroll(true);
       const bounds = verticalScrollBounds(scrollport);
       let top = Math.max(0, bounds.top);
@@ -208,6 +210,7 @@ export function useApprovalHelp(
         top = Math.max(top, clip.top);
         bottom = Math.min(bottom, clip.bottom);
       }
+      if (stickyFooter) bottom = Math.min(bottom, stickyFooter.getBoundingClientRect().top);
       const reasonBounds = reason.getBoundingClientRect();
       const commandBounds = command?.getBoundingClientRect();
       const { scrollTop } = scrollport;
@@ -217,8 +220,20 @@ export function useApprovalHelp(
         clearRevealScroll(true);
         revealInvalidated = true;
       }
-      if (revealScroll) syncScrollListeners(chain);
       const userScrolled = userScrolledFor.current === observedRequestId;
+      if (!revealInvalidated && !userScrolled) {
+        // Scrolling the body cannot change the distance between the command and the reason.
+        // Give the dock the overflow if its viewport can hold that span.
+        if (dock && scrollport === body && commandBounds && !revealScroll) {
+          const requiredHeight = reasonBounds.top + reasonBounds.height * threshold - commandBounds.top;
+          if (requiredHeight > body.clientHeight &&
+            Math.max(requiredHeight, commandBounds.height) <= Math.min(dock.clientHeight, window.innerHeight)) {
+            setScrollDock(true);
+            return;
+          }
+        }
+        syncScrollListeners(chain);
+      }
       canAcknowledge = !revealInvalidated && invariantHolds;
       if (!canAcknowledge) {
         visibilityConfirmed.current = false;
@@ -240,19 +255,19 @@ export function useApprovalHelp(
       visibilityConfirmed.current = false;
       setReasonVisible(false);
       // Limit the reveal to scroll positions that keep the full command in view.
-      const minOffset = Math.max(-scrollTop, commandBounds ? commandBounds.bottom - bottom : -Infinity);
-      const maxOffset = Math.min(maxScrollTop - scrollTop,
-        commandBounds ? commandBounds.top - top : Infinity);
+      const minOffset = Math.ceil(Math.max(-scrollTop, commandBounds ? commandBounds.bottom - bottom : -Infinity));
+      const maxOffset = Math.floor(Math.min(maxScrollTop - scrollTop,
+        commandBounds ? commandBounds.top - top : Infinity));
       if (!revealScroll && !revealInvalidated && !userScrolled && bottom > top && maxOffset >= minOffset) {
         const preferredOffset = reasonBounds.top < top || reasonBounds.height > bottom - top
           ? reasonBounds.top - top
           : Math.max(0, reasonBounds.bottom - bottom);
-        const offset = Math.max(minOffset, Math.min(preferredOffset, maxOffset));
+        const offset = Math.max(minOffset, Math.min(Math.round(preferredOffset), maxOffset));
         const visibleHeight = Math.min(bottom, reasonBounds.bottom - offset) - Math.max(top, reasonBounds.top - offset);
         if (offset !== 0 && visibleHeight >= reasonBounds.height * threshold) {
           scrollport.scrollTop = scrollTop + offset;
-          revealScroll = { scrollport, before: scrollTop, written: scrollport.scrollTop };
-          syncScrollListeners(chain);
+          revealScroll = { scrollport, before: scrollTop };
+          scrollPositions.set(scrollport, scrollport.scrollTop);
         }
       }
 
@@ -292,6 +307,7 @@ export function useApprovalHelp(
     resizeObserver.observe(body);
     if (command) resizeObserver.observe(command);
     resizeObserver.observe(reason);
+    if (stickyFooter) resizeObserver.observe(stickyFooter);
     for (let ancestor = body.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
       if (ancestor === card || clipsVertically(ancestor)) resizeObserver.observe(ancestor);
     }
@@ -305,7 +321,7 @@ export function useApprovalHelp(
       finishReveal.current = undefined;
       visibilityConfirmed.current = false;
     };
-  }, [observedRequestId, cardScrollRef]);
+  }, [observedRequestId, cardScrollRef, scrollDock]);
 
   useFirstVisibleFrame(observedRequestId !== null && reasonVisible ? 0 : null, reasonRef, () => {
     remeasureBeforeAck.current?.();
@@ -326,9 +342,12 @@ export function useApprovalHelp(
       candidate.current = null;
       finishReveal.current?.(true);
       tip.abandon();
+      setScrollDock(false);
       setOpenFor(open ? requestId : null);
     },
+    scrollDock,
     scrollRef,
+    footerRef,
     commandRef,
     reasonRef,
   };
