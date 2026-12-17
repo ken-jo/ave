@@ -258,7 +258,8 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "The managed Python worker runs in a container on Windows",
           points: [
-            "Ave uses the verified base interpreter and refuses to start the worker if verification fails. It also runs when the Ave home is on another fixed drive. (#975)"
+            "Ave uses the verified base interpreter and refuses to start the worker if verification fails. It also runs when the Ave home is on another fixed drive. (#975)",
+            "Managed Python workers can start asyncio inside Windows containers. Startup failures now include redacted diagnostics and any available exit status."
           ]
         },
         {
