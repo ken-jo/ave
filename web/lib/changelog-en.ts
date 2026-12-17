@@ -203,6 +203,12 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "Added isolated DOM snapshots with unified diffs, automatic reference self-healing, same-origin child frame and open Shadow DOM traversal, desktop mouse click modes and lightweight JPEG capture."
           ]
+        },
+        {
+          title: "Find and combine browser actions in code",
+          points: [
+            "Use `browser_search` to find actions and arguments, then `browser_execute` to run a sequence with conditional logic in a separate process. Each action follows the same approval process as a standalone call. A host refusal stops the script."
+          ]
         }
       ]
     },

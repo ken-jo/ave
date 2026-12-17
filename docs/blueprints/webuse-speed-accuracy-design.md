@@ -1,6 +1,6 @@
 # Browser Automation Speed, Accuracy, and Scoped Execution Design
 
-Status: Stages 1–3 Implemented (`owner decision 2026-12-17` reflected in `docs/architecture/permission-decision-tree.md` and `src/main/browser/__tests__/browser-tools-source.test.ts`); Stage 4a Implemented & Verified (Option B PR 4a; awaiting v0.16.0 tag for stacked PR submission, followed by PR 4b exposure cutover and existing E2E migration).
+Status: Stages 1–3 Implemented (`owner decision 2026-12-17` reflected in `docs/architecture/permission-decision-tree.md` and `src/main/browser/__tests__/browser-tools-source.test.ts`); The additive code-mode tools are included in the current integration. Changing which tools are exposed to the model remains a separate step.
 
 ## Context and Motivation
 
@@ -30,7 +30,7 @@ All changes across Stages 1–3 MUST uphold these invariants:
 3. **Host-Fixed Isolated World Scripts**: Helper scripts injected for DOM settle, React `_valueTracker` synchronization, sticky-element hiding during full-page capture, quad/shadow inspection, or visual marker overlays MUST live as static host constants inside `src/main/browser/` and execute via `Page.createIsolatedWorld` + `Runtime.callFunctionOn`. Page content or plugin input MUST NEVER concatenate into or evaluate inside those helper scripts.
 4. **Timeouts & Naming**: All action/settle/batch/eval/fetch timeouts MUST be defined in and read from `TOOL_TIMEOUT_POLICY` (`src/shared/tool-timeout-policy.ts`, multiples of 1000 ms). Tool names MUST match `^[a-zA-Z_][a-zA-Z0-9_]*$` with no dots, hyphens, or silent aliases.
 5. **No Host Branching on Plugins**: Zero plugin-specific branches in host browser modules or execution wrappers.
-6. **Release Conflict Isolation (v0.16.0)**: Do not touch `web/**`, onboarding/tour/approval-help UI, `WelcomeDialog.tsx`, `ChatView-busy-enter-mode.test.tsx`, managed Python/`uv`/`mxc` docs or runtime files, or `CHANGELOG.md` v0.16.0 sections.
+6. **Release Conflict Isolation (v0.16.0)**: Keep browser release notes in `CHANGELOG.md` and `web/lib/changelog-en.ts` in sync. Avoid unrelated edits to the site, onboarding/tour/approval-help UI, `WelcomeDialog.tsx`, `ChatView-busy-enter-mode.test.tsx`, managed Python/`uv`/`mxc` docs or runtime files.
 
 ---
 
@@ -116,7 +116,7 @@ All changes across Stages 1–3 MUST uphold these invariants:
 
 ## Stage 4: Code-Mode Browser Tool Consolidation (`browser_search` + `browser_execute`)
 
-**Scope**: Rolled out in two stacked PRs held until after the v0.16.0 tag and stacked on PRs 1–3:
+**Scope**: The owner approved adding both tools before the v0.16.0 tag on 2026-12-17. The later exposure change remains separate.
 - **PR 4a (Additive + Confined Sandbox + Tree)**: Adds `browser_search`, `browser_execute`, the separate confined child-process AST sandbox, source guards, single-path parity tests, code-mode E2E specs, and the coordinated `docs/architecture/permission-decision-tree.md` update while keeping all 19 existing browser tools model-visible and unchanged.
 - **PR 4b (Exposure Cutover)**: Flips model tool exposure to `browser_search` + `browser_execute` and migrates existing E2E specs after PR 4a is verified.
 
