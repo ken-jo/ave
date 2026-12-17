@@ -4602,6 +4602,40 @@ describe("PluginRuntime load attempts release what they own exactly once", () =>
     expect(f.stops()).toBe(1);
   });
 
+  it("reports a child still stopping when shutdown aborts after the lifecycle timeout", async () => {
+    const f = await setup("success");
+    await f.runtime.startAll();
+    const instance = f.constructed[0]?.instance;
+    const originalStop = instance?.stop;
+    if (!instance || !originalStop) throw new Error("expected a constructed plugin with a stop hook");
+    const stopStarted = deferred<void>();
+    const allowStop = deferred<void>();
+    const stop = vi.fn(async () => {
+      stopStarted.resolve();
+      await allowStop.promise;
+      await originalStop.call(instance);
+    });
+    instance.stop = stop;
+
+    const deadline = new AbortController();
+    vi.useFakeTimers();
+    let settled = false;
+    const shutdown = f.runtime.stopAll({ signal: deadline.signal }).finally(() => { settled = true; });
+    try {
+      await stopStarted.promise;
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(settled).toBe(false);
+      deadline.abort();
+      expect(await shutdown).toEqual({ unfinished: [ID] });
+    } finally {
+      deadline.abort();
+      vi.useRealTimers();
+      allowStop.resolve();
+      await stop.mock.results[0]?.value;
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it("names the generations still retiring when the application's shutdown deadline passes", async () => {
     const f = await setup("hanging-tool");
     bindNativeBundleLifecycle(f);
