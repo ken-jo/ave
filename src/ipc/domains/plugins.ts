@@ -2,7 +2,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
-import { isBackgroundWindowRuntime, showWindowForRuntime } from "../../main/e2e-window-presentation.js";
+import { showMainWindowFromNotification } from "../../main/main-window-presentation.js";
 import { stripMcpErrorCode } from "../../shared/mcp-error-code.js";
 import { createPluginRetirementPort, type PluginConfigRetention } from "../../plugins/retired-config.js";
 import { ContributionTrustReviewStaleError } from "../../plugins/plugin-contribution-trust.js";
@@ -1468,9 +1468,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
       try {
-        if (win.isMinimized()) win.restore();
-        showWindowForRuntime(win);
-        if (!isBackgroundWindowRuntime()) win.focus();
+        showMainWindowFromNotification(win);
         win.webContents.send(IPC_NOTIFICATION_CLICKED, clickPayload);
       } catch (err) {
         log.warn(

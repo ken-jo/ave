@@ -2,6 +2,7 @@
 import { app } from "electron";
 import { createLogger } from "../lib/logger.js";
 import { getServices } from "./app-state.js";
+import { readPersistedSystemBooleanSync } from "./persisted-settings-sync.js";
 import { t } from "../i18n/index.js";
 
 const log = createLogger("ave");
@@ -19,7 +20,7 @@ export interface StartupLaunchState {
   openAtLogin: boolean;
   // Whether a hidden start is configured for the login item.
   openAsHidden: boolean;
-  // Whether the login-launch state and minimized preference, or an explicit --hidden argument, require boot to suppress the first window show.
+  // Whether the login-launch state and minimized preference, or an explicit --hidden argument, require the window to start hidden.
   wasOpenedAsHidden: boolean;
   // `true` when the setting was actually applied to the OS this platform/mode.
   applied: boolean;
@@ -45,7 +46,12 @@ function defaultDeps(): StartupLaunchDeps {
     setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
     getLoginItemSettings: () => app.getLoginItemSettings(),
     argv: () => process.argv,
-    launchMinimized: () => getServices()?.settingsService.getAll().system.launchMinimized ?? false,
+    launchMinimized: () => {
+      const services = getServices();
+      return services
+        ? services.settingsService.getAll().system.launchMinimized ?? false
+        : readPersistedSystemBooleanSync(app.getPath("userData"), "launchMinimized") ?? false;
+    },
   };
 }
 
