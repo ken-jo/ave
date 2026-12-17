@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +8,18 @@ import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { JOIN_DIR, RUN_FILE, runBranch, runRootOf, runSlug } from "../workspace-layout.js";
 import { removeTree, setPath, stageOf, writeUnder as write } from "./stage-fixtures.js";
 import { type GitFixture, type GitHandle, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
+import {
+  adminOf,
+  createOwnershipScene,
+  expectLeftWhole as expectOwnershipLeftWhole,
+  expectUsersOwn as expectOwnershipUsersOwn,
+  gitExitCode,
+  keptFile as keptFileFor,
+  namedRun,
+  operateOwnership,
+  type OwnershipScene,
+  registerCleanupOperationsSuite,
+} from "./stage-ownership-fixture.js";
 
 const warned = vi.hoisted(() => [] as string[]);
 vi.mock("../../../lib/logger.js", () => {
@@ -26,127 +37,14 @@ beforeEach(() => {
 
 afterEach(() => fx.done());
 
-/** The exit code of plain git, for a call that may fail. */
-const code = (cwd: string, ...args: string[]): number | null => spawnSync("git", args, { cwd, env: fx.env, encoding: "utf8" }).status;
-/** The admin folder a worktree's `.git` file names. */
-const adminOf = (worktree: string): string => resolve(worktree, readFileSync(join(worktree, ".git"), "utf8").replace(/^gitdir: /u, "").trim());
-
-/**
- * Item 7's run, parked with a sealed stage and nothing collected, so that a release takes its branch too; item 8's run of the same
- * project with a stage collected onto its branch; and the user's own branch, worktree and second repository.
- */
-interface Scene {
-  target: GitHandle; runRoot: string; record: string; written: string; stage: string; admin: string; branch: string;
-  base: string; other: GitHandle; otherRoot: string; userwt: string; userAdmin: string; elsewhere: string;
-}
-
-async function scene(): Promise<Scene> {
-  const { repo, userGit } = fx;
-  const base = userGit(repo, "rev-parse", "HEAD");
-  userGit(repo, "branch", "keep");
-  const userwt = join(fx.base, "userwt");
-  userGit(repo, "worktree", "add", "-q", "--detach", userwt);
-  const elsewhere = join(fx.base, "elsewhere");
-  mkdirSync(elsewhere);
-  userGit(elsewhere, "init", "-q");
-  userGit(elsewhere, "-c", "user.name=Bob Example", "-c", "user.email=bob@example.com", "commit", "-q", "--allow-empty", "-m", "first");
-
-  const target = fx.start();
-  const open = await target.provider.open(target.run, repo);
-  if (!open.ok) throw new Error(open.code);
-  const runRoot = open.workspace.runRoot;
-  const stage = await stageRoot(target, "s1");
-  await sealed(target, "s1");
-
-  const other = fx.start({}, 8);
-  const otherOpen = await other.provider.open(other.run, repo);
-  if (!otherOpen.ok) throw new Error(otherOpen.code);
-  write(await stageRoot(other, "s1"), "new.txt", "new\n");
-  await sealed(other, "s1");
-  expect(await other.provider.integrate(other.run, "j1", ["s1"])).toEqual({ ok: true });
-
-  const record = join(runRoot, RUN_FILE);
-  return {
-    target, runRoot, record, written: readFileSync(record, "utf8"), stage, admin: adminOf(join(runRoot, JOIN_DIR)), branch: runBranch(target.run.runId),
-    base, other, otherRoot: otherOpen.workspace.runRoot, userwt, userAdmin: adminOf(userwt), elsewhere,
-  };
-}
-
-/** As after a restart, with item 7 gone from the board and item 8 still on it. A discard and a sweep have no project open; a release
- * is item 7's, with its project open, and a `swept` sweep and a `discarded` discard are given item 7's project as the host's run
- * state names it. */
-/** A run's project as the host's run file named it when its record went. */
-const named = ({ run }: GitHandle): [string, { projectRoot: string; itemId: number }] => [run.runId, { projectRoot: fx.repo, itemId: run.itemId }];
-
-async function operate(operation: "discard" | "sweep" | "release" | "swept" | "discarded", at?: Scene): Promise<void> {
-  const provider = createStageWorkspaceProvider({ git: fx.git, removable: async () => run => run.itemId !== 8 });
-  if (operation === "release") await provider.release((at as Scene).target.run, "all");
-  else if (operation === "swept") await provider.sweep([], new Map([[(at as Scene).target.run.runId, fx.repo]]));
-  else if (operation === "discarded") await provider.discard(new Map([named((at as Scene).target)]));
-  else await (operation === "discard" ? provider.discard(new Map()) : provider.sweep([]));
-}
-
-function expectUsersOwn(at: Scene): void {
-  const { repo, userGit } = fx;
-  expect(userGit(repo, "rev-parse", "keep")).toBe(at.base);
-  expect(existsSync(join(at.userwt, "a.txt"))).toBe(true);
-  expect(existsSync(at.userAdmin)).toBe(true);
-  expect(userGit(repo, "show", `${runBranch(at.other.run.runId)}:new.txt`)).toBe("new");
-}
-
-function expectRepositoryUntouched(at: Scene): void {
-  expect(fx.userGit(fx.repo, "rev-parse", `refs/heads/${at.branch}`)).toBe(at.base);
-  expect(existsSync(at.admin)).toBe(true);
-}
-
-const keptFile = (): string => join(fx.base, "kept.txt");
-type Row = [field: string, path: (string | number)[], value: (at: Scene) => unknown];
-
-/** One field of the record, changed in place: the run folder is then not the one the record names, and nothing of the run goes. */
-const refused: Row[] = [
-  ["v", ["v"], () => 1],
-  ["runId", ["runId"], at => `${at.target.run.runId}-other`],
-  ["itemId", ["itemId"], () => 99],
-  ["kind", ["kind"], () => "folder"],
-  ["self", ["self"], () => "1:1"],
-  ["project.root", ["project", "root"], at => at.elsewhere],
-  ["branch", ["branch"], () => "keep"],
-  ["joinDir", ["joinDir"], () => "1:1"],
-  ["stages.s1.dir", ["stages", "s1", "dir"], () => "1:1"],
-  ["baseCommit", ["baseCommit"], at => fx.userGit(fx.repo, "rev-parse", runBranch(at.other.run.runId))],
-  ["refs[0].name", ["refs", 0, "name"], () => "refs/heads/keep"],
-  ["refs[0].oid", ["refs", 0, "oid"], at => fx.userGit(fx.repo, "rev-parse", runBranch(at.other.run.runId))],
-  ["registrations._join.gitdir", ["registrations", "_join", "gitdir"], at => join(at.otherRoot, JOIN_DIR, ".git")],
-  // A commit the record would hand to git, written as an option that names a file to write.
-  ...[["stages", "s1", "base"], ["stages", "s1", "sealCommit"], ["merging"]].map((path): Row => [path.join("."), path, () => `--output=${keptFile()}`]),
-  ["baseCommit, as such an option,", ["baseCommit"], () => `--output=${keptFile()}`],
-  ["refs[0].oid, as such an option,", ["refs", 0, "oid"], () => `--output=${keptFile()}`],
-];
-
-/** A field that names the project or its repository: the run folder is still the run's and goes; the repository is left as it is. */
-const repositoryLeft: Row[] = [
-  ["project.id", ["project", "id"], () => "1:1"],
-  ["repo.id", ["repo", "id"], () => "1:1"],
-  ["registrations._join.admin", ["registrations", "_join", "admin"], at => at.userAdmin],
-  ["registrations._join.id", ["registrations", "_join", "id"], () => "1:1+ave.id:1"],
-  // As where a removed admin folder's id was handed to the one now there: the folder's id is reused, its anchor is not the one recorded.
-  ["registrations._join.id (a reused folder id)", ["registrations", "_join", "id"], at => `${nodeIdOf(at.admin)}+ave.id:1`],
-];
-
-/** A path of the record that is not the open project's by text: nothing is asked of it, and the run stays whole with its record. */
-const unverified: Row[] = [
-  ["repo.gitDir", ["repo", "gitDir"], at => join(at.elsewhere, ".git")],
-  ["registrations._join.admin", ["registrations", "_join", "admin"], at => join(at.elsewhere, ".git", "worktrees", "_join")],
-];
-
-function expectLeftWhole(at: Scene, field: string): void {
-  expect(existsSync(at.record)).toBe(true);
-  expect(existsSync(join(at.stage, "a.txt"))).toBe(true);
-  expect(existsSync(join(at.runRoot, JOIN_DIR, "a.txt"))).toBe(true);
-  expectRepositoryUntouched(at);
-  expectUsersOwn(at);
-  expect(warned.filter(line => line.includes("cleanup is unverified") && line.includes(at.target.run.runId))).toEqual([expect.stringContaining(field.split(".").slice(0, 2).join("."))]);
-}
+const code = (cwd: string, ...args: string[]): number | null => gitExitCode(fx, cwd, ...args);
+const scene = (): Promise<OwnershipScene> => createOwnershipScene(fx);
+const named = (handle: GitHandle) => namedRun(fx, handle);
+const operate = (operation: "discard" | "sweep" | "release" | "swept" | "discarded", at?: OwnershipScene): Promise<void> =>
+  operateOwnership(fx, operation, at);
+const expectUsersOwn = (at: OwnershipScene): void => expectOwnershipUsersOwn(fx, at);
+const keptFile = (): string => keptFileFor(fx);
+const expectLeftWhole = (at: OwnershipScene, field: string): void => expectOwnershipLeftWhole(fx, warned, at, field);
 
 it.each(["discard", "sweep"] as const)("a %s has no project open: a git run stays whole with its record, its cleanup unverified", async (operation) => {
   const at = await scene();
@@ -297,51 +195,7 @@ it("a folder a discard cannot read keeps the root of the run whose name it carri
   expect(await provider.discard(given)).toEqual([runId]);
 });
 
-describe.each(["release", "swept", "discarded"] as const)("what a %s with its project open may remove of a git run", (operation) => {
-  it("with every field as it was written, the run's folder, registration and branch go and nothing else", async () => {
-    const at = await scene();
-    await operate(operation, at);
-    expect(existsSync(at.runRoot)).toBe(false);
-    expect(existsSync(at.admin)).toBe(false);
-    expect(fx.userGit(fx.repo, "branch", "--list", at.branch)).toBe("");
-    expectUsersOwn(at);
-  });
-
-  describe("a record changed in place", () => {
-    it.each(refused)("a record whose %s no longer matches stops it: nothing of the run goes", async (_field, path, value) => {
-      const at = await scene();
-      writeFileSync(keptFile(), "kept\n");
-      setPath(at.record, path, value(at));
-      try {
-        await operate(operation, at);
-        expect(readFileSync(keptFile(), "utf8")).toBe("kept\n");
-        expect(existsSync(join(at.stage, "a.txt"))).toBe(true);
-        expect(existsSync(join(at.runRoot, JOIN_DIR, "a.txt"))).toBe(true);
-        expectRepositoryUntouched(at);
-        expectUsersOwn(at);
-      } finally {
-        writeFileSync(at.record, at.written);
-      }
-    });
-  });
-
-  it.each(repositoryLeft)("a record whose %s no longer matches leaves the repository as it is: the run folder goes, and the field is named", async (field, path, value) => {
-    const at = await scene();
-    setPath(at.record, path, value(at));
-    await operate(operation, at);
-    expect(existsSync(at.runRoot)).toBe(false);
-    expectRepositoryUntouched(at);
-    expectUsersOwn(at);
-    expect(warned.filter(line => line.includes("repository is left as it is"))).toEqual([expect.stringContaining(field.split(".").slice(0, 2).join("."))]);
-  });
-
-  it.each(unverified)("a record whose %s is not the open project's by text leaves the run whole, its cleanup unverified", async (field, path, value) => {
-    const at = await scene();
-    setPath(at.record, path, value(at));
-    await operate(operation, at);
-    expectLeftWhole(at, field);
-  });
-});
+registerCleanupOperationsSuite(["release"], () => fx, warned, setPath);
 
 it("a run folder that stays is reported once, however often it is found again", async () => {
   const at = await scene();

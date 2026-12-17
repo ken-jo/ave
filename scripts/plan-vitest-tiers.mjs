@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
-import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
+import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 import { readPlanFile } from "./run-ci-suite.mjs";
 
 // Changes to these select every tier.
@@ -20,12 +20,6 @@ export const TIER_INFRASTRUCTURE = [
   "scripts/run-ci-suite.mjs",
   "scripts/run-windows-test-list.mjs",
   "vitest.config.ts",
-];
-export const CENSUS_TRIGGERS = [
-  "src/__tests__/support/encoded-unicode-fixtures.ts",
-  "src/permissions/__tests__/powershell-encoded-unicode",
-  "src/permissions/rules/",
-  "src/shared/shell-",
 ];
 export const NATIVE_TRIGGERS = [
   "bun.lock",
@@ -52,12 +46,12 @@ function decodePlan(plan) {
 
 /**
  * eventName, ref and baseRef describe the GitHub event; plan is the written CI suite plan; changedPaths is null when the diff is unresolved.
- * Pull requests select a tier from the diff and a fully traced affected plan. Main pushes always select the native tier and
- * select the census like a pull request. A full, empty or best-effort plan and every other event select all tiers.
+ * Pull requests select the native tier from the diff and a fully traced affected plan. Main pushes, full, empty or best-effort plans
+ * and every other event select the native tier.
  */
 export function planVitestTiers({ eventName, ref, baseRef, plan, changedPaths }) {
   const mainPush = eventName === "push" && ref === "refs/heads/main";
-  const all = reason => ({ census: true, native: true, reason });
+  const all = reason => ({ native: true, reason });
   if (eventName !== "pull_request" && !mainPush) return all(`${eventName} runs every tier`);
   const selected = eventName === "pull_request" ? testOnlyFilesFromPlan(plan) : null;
   if (selected !== null) {
@@ -68,11 +62,11 @@ export function planVitestTiers({ eventName, ref, baseRef, plan, changedPaths })
     }
     if (baseRef?.startsWith("integration/")) return all("an integration-base test-only PR schedules every tier");
     return {
-      census: selected.some(path => CENSUS_TIER_TESTS.includes(path)),
       native: selected.some(path => NATIVE_TIER_TESTS.includes(path)),
       reason: "test-only diff: changed files in each tier",
     };
   }
+  if (mainPush) return all("a main push runs the native tier");
   if (!Array.isArray(changedPaths)) return all("the diff is unresolved");
   const decoded = decodePlan(plan);
   if (decoded === null) return all("the suite plan is unreadable");
@@ -81,17 +75,12 @@ export function planVitestTiers({ eventName, ref, baseRef, plan, changedPaths })
   const infrastructure = changedPaths.find(path => TIER_INFRASTRUCTURE.includes(path));
   if (infrastructure) return all(`${infrastructure} defines the tiers`);
   const planned = tests => decoded.tests.find(test => tests.includes(test));
-  const censusTrigger = changedPaths.find(path => startsWithAny(path, CENSUS_TRIGGERS));
-  const censusTest = planned(CENSUS_TIER_TESTS);
   const nativeTrigger = changedPaths.find(path => startsWithAny(path, NATIVE_TRIGGERS) || NATIVE_TRIGGER_NAME.test(path) || NATIVE_TIER_TESTS.includes(path));
   const nativeTest = planned(NATIVE_TIER_TESTS);
-  const census = censusTrigger ? `${censusTrigger} changes the shell rules` : censusTest ? `the plan selects ${censusTest}` : undefined;
-  const native = mainPush ? "a main push runs the native tier"
-    : nativeTrigger ? `${nativeTrigger} changes a native boundary` : nativeTest ? `the plan selects ${nativeTest}` : undefined;
+  const native = nativeTrigger ? `${nativeTrigger} changes a native boundary` : nativeTest ? `the plan selects ${nativeTest}` : undefined;
   return {
-    census: census !== undefined,
     native: native !== undefined,
-    reason: `census: ${census ?? "no shell rule change"}; native: ${native ?? "no native boundary change"}`,
+    reason: `native: ${native ?? "no native boundary change"}`,
   };
 }
 
@@ -102,12 +91,11 @@ export function vitestTierOutputs(eventName, ref, tiers) {
   const defaultTiers = everyTier ? "default,native" : "default";
   const tierJobNative = tiers.native && !everyTier;
   return {
-    census_tier: String(tiers.census),
     native_tier: String(tiers.native),
     default_vitest_tiers: defaultTiers,
     tier_job_native: String(tierJobNative),
-    vitest_tier_job: String(tiers.census || tierJobNative),
-    windows_tiers: [tiers.native && "native", tiers.census && "census"].filter(Boolean).join(","),
+    vitest_tier_job: String(tierJobNative),
+    windows_tiers: tiers.native ? "native" : "",
   };
 }
 

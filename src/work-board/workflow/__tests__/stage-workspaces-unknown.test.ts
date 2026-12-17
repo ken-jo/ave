@@ -24,4 +24,4 @@ it("thins only repeated read-only probes, and only on Windows", () => {
   expect(kept("thrown", "win32").filter(call => !call.startsWith(commonDir))).toEqual(list.filter(call => !call.startsWith(commonDir)));
 });
 
-replayEach("exit 128", CALLS);
+replayEach("exit 128", CALLS, "first");

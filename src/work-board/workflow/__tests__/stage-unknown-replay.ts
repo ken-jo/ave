@@ -149,10 +149,12 @@ export function replayed(kind: FailureKind, failed: string, list: readonly strin
 }
 
 /** Registers a case for each replayed call of each lifecycle, failing in the way `kind` says; a thrown failure takes each reason in turn. */
-export function replayEach(kind: FailureKind, calls: Record<LifecycleName, readonly string[]>): void {
+export function replayEach(kind: FailureKind, calls: Record<LifecycleName, readonly string[]>, half?: "first" | "second"): void {
   // Reasons rotate over the whole table, so a replayed case keeps its name.
-  const cases = (Object.entries(calls) as [LifecycleName, readonly string[]][]).flatMap(([name, list]) => list.map(failed => [name, failed, list] as const))
+  const allCases = (Object.entries(calls) as [LifecycleName, readonly string[]][]).flatMap(([name, list]) => list.map(failed => [name, failed, list] as const))
     .flatMap(([name, failed, list], index) => replayed(kind, failed, list) ? [{ name, failed, reason: THROWN[index % THROWN.length] as typeof THROWN[number] }] : []);
+  const midpoint = Math.ceil(allCases.length / 2);
+  const cases = half === "first" ? allCases.slice(0, midpoint) : half === "second" ? allCases.slice(midpoint) : allCases;
   it.each(cases)(`${kind}${kind === "thrown" ? " ($reason)" : ""} at $name, $failed: no repository's run becomes a plain folder's, no conflict one of no file, no ignored file is seeded, and no registration's record is lost`, async ({ name, failed, reason }) => {
     const outcome = await lifecycle(copyFixture, name, candidate => candidate === failed, kind, reason);
     if (name !== "folder in a repository") expect.soft(outcome.kind ?? "git").toBe("git");

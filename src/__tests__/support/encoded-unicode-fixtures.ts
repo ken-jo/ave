@@ -1,15 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { vitestTierEnabled } from "../../../scripts/lib/vitest-tiers.mjs";
-import { PermissionManager } from "../../permissions/permission-manager.js";
+import { afterAll, beforeAll } from "vitest";
+import { PermissionManager, type PermissionRule } from "../../permissions/permission-manager.js";
 import { encodedPowerShellExecutionReason } from "../../permissions/rules/powershell-encoded-command.js";
 import { proveLiteralPowerShell } from "../../permissions/rules/powershell-exfiltration.js";
-import * as projectRuleFiles from "../../permissions/rules/project-rule-files.js";
 import { proveLiteralShell } from "../../permissions/rules/shell-rule-matcher.js";
 import { canonicalRuleSpecifier, RuleSpecifierError } from "../../permissions/rules/rule-specifier.js";
-import { buildShellRuleApproval } from "../../permissions/rules/shell-rule-approval.js";
+import { buildShellRuleApproval, exactShellRuleFor } from "../../permissions/rules/shell-rule-approval.js";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 
 export const PAYLOAD = Buffer.from("Write-Output PROBE_OK", "utf16le").toString("base64");
@@ -21,13 +20,6 @@ const ASSIGNED_SEPARATOR_OR_OTHER_RE = /^(?:\p{Z}|\p{C})$/u;
 const UNASSIGNED_RE = /^\p{Cn}$/u;
 export const assignedRejectedCodePoints = Array.from({ length: 0x110000 }, (_, point) => point)
   .filter((point) => point !== 0x20 && ASSIGNED_SEPARATOR_OR_OTHER_RE.test(String.fromCodePoint(point)) && !UNASSIGNED_RE.test(String.fromCodePoint(point)));
-export const CODE_POINT_CHUNK_COUNT = 12;
-const codePointChunkSize = Math.ceil(assignedRejectedCodePoints.length / CODE_POINT_CHUNK_COUNT);
-export const codePointChunks = Array.from({ length: CODE_POINT_CHUNK_COUNT }, (_, index) =>
-  assignedRejectedCodePoints.slice(index * codePointChunkSize, (index + 1) * codePointChunkSize));
-const codePointCases = POSITIONS.flatMap((position) => codePointChunks.map((points, index) => ({
-  position, points, chunk: index + 1, half: index < CODE_POINT_CHUNK_COUNT / 2 ? "first" : "second",
-})));
 // The runtime character-class contract includes separator categories plus these control characters.
 export const RUNTIME_WHITE_SPACE = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x20, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, index) => 0x2000 + index), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
 export function optionWith(point: number, position: Position): string {
@@ -35,9 +27,6 @@ export function optionWith(point: number, position: Position): string {
   return position === "head" ? `${char}-enc` : position === "middle" ? `-e${char}nc` : `-enc${char}`;
 }
 export const hex = (point: number) => `U+${point.toString(16).toUpperCase()}`;
-
-// The complete four-layer census runs only in the census tier.
-const CENSUS_TIER = vitestTierEnabled("census");
 
 const CATEGORIES = ["Cc", "Cf", "Zs", "Zl", "Zp", "Co", "Cs"] as const;
 const CATEGORY_RE = CATEGORIES.map((category) => [category, new RegExp(`^\\p{${category}}$`, "u")] as const);
@@ -83,7 +72,15 @@ function lexicalRejection(dialect: Dialect, option: string): { failure: string |
   return { failure: null, key: `${launcher} | ${proof.reason}` };
 }
 
-export function useEncodedUnicodeFixture() {
+export function splitCodePointChunks(chunks: number, points: readonly number[] = assignedRejectedCodePoints): readonly { chunk: number; points: readonly number[] }[] {
+  const size = Math.ceil(points.length / chunks);
+  return Array.from({ length: chunks }, (_, index) => ({
+    chunk: index + 1,
+    points: points.slice(index * size, (index + 1) * size),
+  })).filter((entry) => entry.points.length > 0);
+}
+
+export function createEncodedUnicodeFixture() {
   let cwd: string;
   let manager: PermissionManager;
   beforeAll(() => {
@@ -118,71 +115,46 @@ export function useEncodedUnicodeFixture() {
     return { failure: result.decision === "allow" ? "headless allow" : null, lexical: lexical.key, decision };
   }
   const checkCommand = (dialect: Dialect, option: string) => traceCommand(dialect, option).failure;
-  return { checkCommand, traceCommand, get manager() { return manager; }, get cwd() { return cwd; } };
-}
 
-// The census tier checks all four layers in a single pass over each chunk.
-export function registerEncodedUnicodePartition(dialect: Dialect, position: Position, half: "first" | "second"): void {
-  const fixture = useEncodedUnicodeFixture();
-  const { traceCommand } = fixture;
-  if (CENSUS_TIER) {
-    let restoreProjectRoot: (() => void) | undefined;
-    beforeAll(() => {
-      const cwd = fixture.cwd;
-      const resolveProjectRoot = projectRuleFiles.projectRuleRoot;
-      // Approval cards all report the same project root for this fixed fixture directory.
-      const root = resolveProjectRoot(cwd);
-      const lookup = vi.spyOn(projectRuleFiles, "projectRuleRoot")
-        .mockImplementation((path) => path === cwd ? root : resolveProjectRoot(path));
-      restoreProjectRoot = () => lookup.mockRestore();
+  /**
+   * Verify all four layers (launcher proof, literal proof, exact-rule approval
+   * refusal, and the strict headless PermissionManager.checkDetailed decision)
+   * across every code point in `points` for `(dialect, position)` inside one
+   * locality decision. When canonicalization refuses the raw rule, clear rules
+   * and still assert the final checkDetailed refusal.
+   */
+  function assertExhaustiveDecisionRejection(dialect: Dialect, position: Position, points: readonly number[] = assignedRejectedCodePoints): void {
+    const rulePrefix = dialect === "bash" ? "Bash" : "PowerShell";
+    const shellExecution = { runsSandboxed: false } as const;
+    withLocalityDecision(() => {
+      for (const point of points) {
+        const option = optionWith(point, position);
+        const lexical = lexicalRejection(dialect, option);
+        if (lexical.failure !== null) {
+          throw new Error(`${hex(point)} ${dialect} ${position}: ${lexical.failure}`);
+        }
+        const command = `pwsh '${option}' ${PAYLOAD}`;
+        if (exactShellRuleFor(dialect, command, cwd) !== null) {
+          throw new Error(`${hex(point)} ${dialect} ${position}: exact rule offered`);
+        }
+        let rules: PermissionRule[] = [];
+        try {
+          rules = [withCurrentShellRuleVersion({ pattern: canonicalRuleSpecifier(`${rulePrefix}(${command})`), action: "allow" as const })];
+        } catch (error) {
+          if (!(error instanceof RuleSpecifierError)) throw error;
+        }
+        manager.setRules(rules);
+        const result = manager.checkDetailed(dialect, "builtin", "shell", null, {
+          ruleSubject: { kind: "shell", dialect, command, cwd },
+          shellExecution,
+          headless: true,
+        });
+        if (result.decision === "allow") {
+          throw new Error(`${hex(point)} ${dialect} ${position}: headless allow (${result.reasonCode})`);
+        }
+      }
     });
-    afterAll(() => restoreProjectRoot?.());
-  }
-  const cases = codePointCases.filter(row => row.position === position && row.half === half);
-  const once = <T>(build: () => T) => { let value: T | undefined; return () => (value ??= build()); };
-  const representedClasses = (trace: (point: number) => { failure: string | null; key: string }) => () => {
-    const classes = new Set<string>();
-    for (const point of representativeCodePoints) {
-      const { failure, key } = trace(point);
-      if (failure !== null) throw new Error(`representative ${hex(point)} ${position}: ${failure}`);
-      classes.add(key);
-    }
-    if (classes.size === 0) throw new Error("the representatives reach no class");
-    return classes;
-  };
-  const lexicalClasses = once(representedClasses((point) => lexicalRejection(dialect, optionWith(point, position))));
-  const decisionClasses = once(representedClasses((point) => {
-    const { failure, decision } = traceCommand(dialect, optionWith(point, position));
-    return { failure, key: decision };
-  }));
-
-  if (!CENSUS_TIER) {
-    it.each(cases)("rejects every code point of chunk $chunk at the lexical layers, within the representative classes ($position, $half half)", ({ points }) => {
-      const represented = lexicalClasses();
-      expect(points.length).toBeGreaterThan(0);
-      for (const point of points) {
-        const { failure, key } = lexicalRejection(dialect, optionWith(point, position));
-        if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
-        if (!represented.has(key)) throw new Error(`${hex(point)} ${position}: no full-pipeline representative for ${key}`);
-      }
-    }, 300_000);
-    return;
   }
 
-  describe("complete four-layer census", () => {
-    it.each(cases)("rejects assigned separator or other code points in chunk $chunk at the $position half $half, within the representative decisions", ({ position, points, chunk, half }) => {
-      const represented = decisionClasses();
-      const representedLexical = lexicalClasses();
-      expect(points.length).toBeGreaterThan(0);
-      const decisions = new Set<string>();
-      for (const point of points) {
-        const { failure, lexical, decision } = traceCommand(dialect, optionWith(point, position));
-        if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
-        if (!representedLexical.has(lexical)) throw new Error(`${hex(point)} ${position}: no full-pipeline representative for ${lexical}`);
-        if (!represented.has(decision)) throw new Error(`${hex(point)} ${position}: ${decision} is not a representative decision`);
-        decisions.add(decision);
-      }
-      console.info(JSON.stringify({ dialect, position, half, chunk, checkedCodePoints: points.length, censusDecisions: [...decisions].sort(), representativeDecisions: [...represented].sort() }));
-    }, 1_800_000);
-  });
+  return { checkCommand, traceCommand, assertExhaustiveDecisionRejection, get manager() { return manager; }, get cwd() { return cwd; } };
 }

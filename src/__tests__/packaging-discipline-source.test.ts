@@ -1297,7 +1297,7 @@ describe("installer smoke and packaging discipline", () => {
     const cacheHitEnv = `        CACHE_HIT: ${githubExpression("steps.bun-archive-cache.outputs.cache-hit")}\n`;
     for (const [step, installs] of [
       [posixStep, ['unzip -q "$work/$ASSET.zip"', 'cp "$work/out/$ASSET/bun" "$bin/bun"', 'cp "$work/out/$ASSET/bun" "$bin/bunx"', 'echo "$bin" >> "$GITHUB_PATH"']],
-      [bunStep, ["Expand-Archive", 'cp "$work/out/$ASSET/bun.exe" "$bin/bun.exe"', 'cp "$work/out/$ASSET/bun.exe" "$bin/bunx.exe"', '>> "$GITHUB_PATH"']],
+      [bunStep, ['System32/tar.exe" -xf', 'cp "$work/out/$ASSET/bun.exe" "$bin/bun.exe"', 'cp "$work/out/$ASSET/bun.exe" "$bin/bunx.exe"', '>> "$GITHUB_PATH"']],
     ] as const) {
       expect(step).toContain(cacheHitEnv);
       const verify = step.indexOf(verifyFirst);
@@ -1328,7 +1328,7 @@ describe("installer smoke and packaging discipline", () => {
         + "          exit 1\n",
     );
     expect(pythonCompare).toBeGreaterThan(-1);
-    for (const install of ["Expand-Archive", 'mv "$work/out/tools" "$dest"', '>> "$GITHUB_ENV"']) {
+    for (const install of ['System32/tar.exe" -xf', 'mv "$work/out/tools" "$dest"', '>> "$GITHUB_ENV"']) {
       const at = pythonStep.indexOf(install);
       expect(at, `${install} is missing`).toBeGreaterThan(-1);
       expect(pythonCompare, `${install} runs before the package is verified`).toBeLessThan(at);
@@ -1581,13 +1581,13 @@ describe("installer smoke and packaging discipline", () => {
       expect(workflow.jobs[job]!.concurrency).toBeUndefined();
     }
     const scopes = [
-      ["macos-permission-tests", "macos"],
-      ["linux-confinement-tests", "linux"],
-      ["linux-confinement-x64", "linux-x64"],
+      ["macos-permission-tests", "macos", `-${githubExpression("matrix.shard")}`],
+      ["linux-confinement-tests", "linux", ""],
+      ["linux-confinement-x64", "linux-x64", ""],
     ];
-    for (const [job, platform] of scopes) {
+    for (const [job, platform, suffix] of scopes) {
       const concurrency = workflow.jobs[job!]!.concurrency!;
-      expect(concurrency.group).toBe("ci-platform-${{ github.workflow }}-" + platform + "-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}");
+      expect(concurrency.group).toBe("ci-platform-${{ github.workflow }}-" + platform + "-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}" + suffix);
       expect(concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}");
     }
   });
@@ -1660,12 +1660,17 @@ describe("installer smoke and packaging discipline", () => {
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
       ...process.env, GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
+      BACKGROUND_UI: docs === "true" ? "false" : "true",
       BACKGROUND_UI_RESULT: background, VITEST_RESULT: vitest, DOCS_ONLY: docs,
       VITEST_SHARD_COUNT: count, VITEST_SHARDS: matrix,
       SHARD_JOB_EVIDENCE: jobEvidence(jobs ?? Array.from({ length: Number(count) }, (_, index) => completedShard(index + 1))),
       SHARD_JOB_EXIT: jobExit,
       PLATFORM_CHECKS: selected, WINDOWS_PREPARATION_RESULT: native,
-      WINDOWS_PACKAGING_RESULT: native, WINDOWS_SCRIPTS_RESULT: native, WINDOWS_DEV_BOOT_RESULT: native, WINDOWS_RESULT: native, MACOS_RESULT: native, LINUX_RESULT: native, LINUX_X64_RESULT: native,
+      WINDOWS_PACKAGING: selected, WINDOWS_PACKAGING_RESULT: native,
+      WINDOWS_SCRIPTS: selected, WINDOWS_SCRIPTS_RESULT: native,
+      WINDOWS_DEV_BOOT: selected, WINDOWS_DEV_BOOT_RESULT: native,
+      WINDOWS_RESULT: native, MACOS_RESULT: native, LINUX_RESULT: native,
+      LINUX_X64: selected, LINUX_X64_RESULT: native,
       WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
     } });
@@ -1684,12 +1689,15 @@ describe("installer smoke and packaging discipline", () => {
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
       ...process.env, GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
-      BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
+      BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
       SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
       DOCS_ONLY: "false", PLATFORM_CHECKS: "true", WINDOWS_PREPARATION_RESULT: preparation,
-      WINDOWS_PACKAGING_RESULT: "success", WINDOWS_SCRIPTS_RESULT: "success", WINDOWS_DEV_BOOT_RESULT: "success",
-      WINDOWS_RESULT: shards, MACOS_RESULT: "success", LINUX_RESULT: "success", LINUX_X64_RESULT: "success",
+      WINDOWS_PACKAGING: "true", WINDOWS_PACKAGING_RESULT: "success",
+      WINDOWS_SCRIPTS: "true", WINDOWS_SCRIPTS_RESULT: "success",
+      WINDOWS_DEV_BOOT: "true", WINDOWS_DEV_BOOT_RESULT: "success",
+      WINDOWS_RESULT: shards, MACOS_RESULT: "success", LINUX_RESULT: "success",
+      LINUX_X64: "true", LINUX_X64_RESULT: "success",
       WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
     } });
@@ -1705,11 +1713,16 @@ describe("installer smoke and packaging discipline", () => {
       for (const result of ["failure", "cancelled", "skipped", ""]) {
         const run = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
           ...process.env, BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
+          BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
           VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
           SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
           DOCS_ONLY: docs, PLATFORM_CHECKS: "false", WINDOWS_PREPARATION_RESULT: "skipped",
-          WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+          WINDOWS_PACKAGING: "false", WINDOWS_PACKAGING_RESULT: "skipped",
+          WINDOWS_SCRIPTS: "false", WINDOWS_SCRIPTS_RESULT: "skipped",
+          WINDOWS_DEV_BOOT: "false", WINDOWS_DEV_BOOT_RESULT: "skipped",
+          WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped",
+          LINUX_X64: "false", LINUX_X64_RESULT: "skipped",
           GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", [variable]: result,
         } });
         expect(run.status, run.stderr + run.stdout).toBe(1);
@@ -1840,7 +1853,7 @@ describe("installer smoke and packaging discipline", () => {
 
   const makePlanDir = useTempDirs("linux-vitest-plan-");
 
-  it("publishes two Linux matrix entries alongside native jobs for a full run without coverage", () => {
+  it("publishes four Linux matrix entries alongside native jobs for a full run without coverage", () => {
     const planDir = makePlanDir();
     const plan = resolve(planDir, "ci-plan.json");
     const output = resolve(planDir, "output");
@@ -1857,7 +1870,7 @@ describe("installer smoke and packaging discipline", () => {
       },
     });
     expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-    expect(readFileSync(output, "utf8")).toBe("shards=[1,2]\nshard_count=2\nplatform_checks=true\n");
+    expect(readFileSync(output, "utf8")).toBe("shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n");
     expect(JSON.parse(readFileSync(plan, "utf8"))).toEqual({
       mode: "full", reason: "push runs the full suite", tests: [],
     });
@@ -1930,8 +1943,9 @@ describe("installer smoke and packaging discipline", () => {
     expect(results).toContain('if [ "$VITEST_RESULT" != "success" ]; then');
     expect(results).toContain('if [ "$VITEST_RESULT" != "skipped" ]; then');
     expect(body).toContain("BUILD_RESULT: ${{ needs.build.result }}");
+    expect(body).toContain("BACKGROUND_UI: ${{ needs.build.outputs.background_ui }}");
     expect(body).toContain("BACKGROUND_UI_RESULT: ${{ needs.background-ui.result }}");
-    expect(results).toContain('case "$DOCS_ONLY:$BACKGROUND_UI_RESULT" in\ntrue:skipped|false:success) ;;');
+    expect(results).toContain('case "$BACKGROUND_UI:$BACKGROUND_UI_RESULT" in\ntrue:success|false:skipped) ;;');
     expect(body).toContain("VITEST_RESULT: ${{ needs.vitest.result }}");
     expect(results).toContain('if [ "$PLATFORM_CHECKS" != "true" ] && [ "$PLATFORM_CHECKS" != "false" ]; then');
     expect(results).toContain('if [ "$PLATFORM_CHECKS" = "true" ]; then expected=success; fi');

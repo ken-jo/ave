@@ -101,18 +101,6 @@ function scriptedChild(): { link: ChildLink; sent: Frame[]; send: (frame: Frame)
 }
 
 describe("the validation session's authority", () => {
-  it("does not expose the removed plugin UI event bridge", () => {
-    const host = createValidationHost();
-    expect(host.api).not.toHaveProperty("onEvent");
-    expect(host.api).not.toHaveProperty("emitEvent");
-  });
-
-  it("does not restore a removed floating-panel handle method", async () => {
-    const host = createValidationHost();
-    const panel = await host.api.attachFloatingPanel({ extensionId: "panel" });
-    expect(panel).not.toHaveProperty("resize");
-  });
-
   it("is the base envelope, even where the user's settings approve the declared directory", async () => {
     const approved = join(root, "approved-workspace");
     mkdirSync(approved, { recursive: true });

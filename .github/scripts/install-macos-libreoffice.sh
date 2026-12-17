@@ -6,7 +6,18 @@ readonly LIBREOFFICE_SHA256=66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e7
 readonly DOWNLOAD_ATTEMPTS=5
 
 download_verified_dmg() {
-  local dmg=$1 attempt effective_url mirror digest
+  local dmg=$1 attempt effective_url mirror digest cache_file=${LIBREOFFICE_CACHE_DMG:-}
+
+  if [[ -n $cache_file && -f $cache_file ]]; then
+    digest=$(shasum -a 256 "$cache_file")
+    digest=${digest%% *}
+    printf 'Cached archive %s: SHA-256 %s\n' "$cache_file" "$digest"
+    if [[ $digest == "$LIBREOFFICE_SHA256" ]]; then
+      cp "$cache_file" "$dmg"
+      return 0
+    fi
+    rm -f "$cache_file"
+  fi
 
   # Each request starts at the redirector so it can select a mirror again.
   for ((attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt++)); do
@@ -22,6 +33,10 @@ download_verified_dmg() {
     printf 'Attempt %s/%s from %s: SHA-256 %s\n' \
       "$attempt" "$DOWNLOAD_ATTEMPTS" "${mirror:-unknown mirror}" "$digest"
     if [[ $digest == "$LIBREOFFICE_SHA256" ]]; then
+      if [[ -n $cache_file ]]; then
+        mkdir -p "$(dirname "$cache_file")"
+        cp "$dmg" "$cache_file"
+      fi
       return 0
     fi
     rm -f "$dmg"

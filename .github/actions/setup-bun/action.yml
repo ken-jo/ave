@@ -75,9 +75,8 @@ runs:
         bin="$RUNNER_TEMP/bun-home/.bun/bin"
         mkdir -p "$bin"
         rm -rf "$work/out"
-        ARCHIVE_PATH="$(cygpath -w "$work/$ASSET.zip")" EXTRACT_PATH="$(cygpath -w "$work/out")" \
-          powershell.exe -NoProfile -NonInteractive -Command \
-          '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:ARCHIVE_PATH -DestinationPath $env:EXTRACT_PATH'
+        mkdir -p "$work/out"
+        "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$work/$ASSET.zip")" -C "$(cygpath -w "$work/out")"
         cp "$work/out/$ASSET/bun.exe" "$bin/bun.exe"
         cp "$work/out/$ASSET/bun.exe" "$bin/bunx.exe"
         rm -rf "$work/out"
@@ -93,20 +92,31 @@ runs:
     # below (the same bytes NuGet's catalog lists by SHA-512), and only
     # node-gyp is pointed at it through PYTHON; PATH is left alone.
     - if: runner.os == 'Windows'
+      id: python-archive-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/python-download
+        key: win-node-gyp-python-v1-3.12.10-0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8
+
+    - if: runner.os == 'Windows'
       name: Provide Python for node-gyp (Windows)
       shell: bash
       env:
         PYTHON_VERSION: 3.12.10
         PYTHON_NUPKG_SHA256: 0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8
+        CACHE_HIT: ${{ steps.python-archive-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
         work="$RUNNER_TEMP/python-download"
         dest="$RUNNER_TEMP/python-$PYTHON_VERSION"
-        rm -rf "$work" "$dest"
+        rm -rf "$work/out" "$dest"
         mkdir -p "$work"
-        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 6 --retry-delay 5 --retry-max-time 180 \
-          --output "$work/python.zip" \
-          "https://api.nuget.org/v3-flatcontainer/python/$PYTHON_VERSION/python.$PYTHON_VERSION.nupkg"
+        if [ "$CACHE_HIT" != "true" ]; then
+          rm -f "$work/python.zip"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 6 --retry-delay 5 --retry-max-time 180 \
+            --output "$work/python.zip" \
+            "https://api.nuget.org/v3-flatcontainer/python/$PYTHON_VERSION/python.$PYTHON_VERSION.nupkg"
+        fi
         # Hash stdin: sha256sum escapes its output for a path with a backslash.
         actual="$(sha256sum < "$work/python.zip" | awk '{ print $1 }')"
         if [ "$actual" != "$PYTHON_NUPKG_SHA256" ]; then
@@ -114,10 +124,10 @@ runs:
           exit 1
         fi
         echo "python.$PYTHON_VERSION.nupkg SHA-256 $actual matches the pin"
-        powershell.exe -NoProfile -NonInteractive -Command \
-          "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '$(cygpath -w "$work/python.zip")' -DestinationPath '$(cygpath -w "$work/out")'"
+        mkdir -p "$work/out"
+        "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$work/python.zip")" -C "$(cygpath -w "$work/out")"
         mv "$work/out/tools" "$dest"
-        rm -rf "$work"
+        rm -rf "$work/out"
         reported="$("$dest/python.exe" --version)"
         if [ "$reported" != "Python $PYTHON_VERSION" ]; then
           echo "unpacked python reports '$reported', expected Python $PYTHON_VERSION" >&2

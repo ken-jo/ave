@@ -109,7 +109,7 @@ describe("native focus test selection", () => {
     const build = workflow.jobs.build;
     const background = workflow.jobs["background-ui"];
     expect(background?.needs).toBe("build");
-    expect(background.if).toBe("needs.build.outputs.docs_only != 'true'");
+    expect(background.if).toBe("needs.build.outputs.background_ui == 'true'");
     expect(background["runs-on"]).toBe(build["runs-on"]);
     expect(background["runs-on"]).toBe("ubuntu-24.04-arm");
     expect(background["continue-on-error"]).toBeUndefined();

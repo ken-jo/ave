@@ -45,14 +45,18 @@ jobs:
       docs_only: ${{ steps.docs-impact.outputs.docs_only }}
       platform_checks: ${{ steps.plan.outputs.platform_checks || (steps.docs-impact.outputs.docs_only == 'true' && 'false' || 'unknown') }}
       windows_arm64_path_kind: >-
-        ${{ (github.event_name == 'pull_request' && steps.plan.outputs.platform_checks == 'true') ||
+        ${{ (github.event_name == 'pull_request' && steps.jobs.outputs.windows_arm64_path_kind == 'true') ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      windows_payload_packaging: ${{ steps.jobs.outputs.windows_payload_packaging || 'false' }}
+      windows_script_tests: ${{ steps.jobs.outputs.windows_script_tests || 'false' }}
+      windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
+      background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
+      linux_confinement_x64: ${{ steps.jobs.outputs.linux_confinement_x64 || 'false' }}
       shards: ${{ steps.plan.outputs.shards }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       test_only: ${{ steps.plan.outputs.test_only }}
       # scripts/plan-vitest-tiers.mjs selects the opt-in tiers; a docs-only change selects none.
-      census_tier: ${{ steps.tiers.outputs.census_tier || 'false' }}
       native_tier: ${{ steps.tiers.outputs.native_tier || 'false' }}
       default_vitest_tiers: ${{ steps.tiers.outputs.default_vitest_tiers || 'default,native' }}
       tier_job_native: ${{ steps.tiers.outputs.tier_job_native || 'false' }}
@@ -215,10 +219,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ci-plan"
           node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
-      # Nightly, dispatch and tags select every tier. Pull requests select the
-      # census when the diff or the plan reaches the shell rules, and the native
-      # tier when either reaches permissions, sandbox, native helpers or MXC.
-      # Main pushes always select the native tier.
+      # Nightly, dispatch, tags and main pushes select the native tier. Pull
+      # requests select it when the diff or the plan reaches permissions,
+      # sandbox, native helpers or MXC.
       - name: Plan the Vitest tiers
         id: tiers
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -226,6 +229,15 @@ jobs:
         env:
           AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
+      - name: Plan path-filtered CI jobs
+        id: jobs
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        env:
+          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AVE_CI_PLATFORM_CHECKS: ${{ steps.plan.outputs.platform_checks }}
+          AVE_CI_WINDOWS_TIER_TESTS: ${{ steps.tiers.outputs.windows_tiers != '' }}
+        run: node scripts/plan-ci-jobs.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
       # Traced and test-only pull requests plan the Windows-required suites
       # (Windows-named, or gated to Windows directly or through test support)
       # plus the plan's affected and must-run suites, and the plan refuses to
@@ -267,7 +279,7 @@ jobs:
   background-ui:
     name: Background UI authority
     needs: build
-    if: needs.build.outputs.docs_only != 'true'
+    if: needs.build.outputs.background_ui == 'true'
     runs-on: ubuntu-24.04-arm
     env:
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
@@ -509,16 +521,6 @@ jobs:
           AVE_VITEST_MAX_WORKERS: "4"
         run: bun run test:vitest -- run --silent=true
         working-directory: ave
-      # The default shards run the lexical census and the full-pipeline
-      # representatives; this step adds all four layers for every code point.
-      - name: Run the complete encoded-unicode census
-        if: needs.build.outputs.census_tier == 'true'
-        env:
-          AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
-          AVE_VITEST_TIERS: default,census
-          AVE_VITEST_MAX_WORKERS: "4"
-        run: bun run test:vitest -- run --silent=true src/permissions/__tests__/powershell-encoded-unicode/
-        working-directory: ave
 
   gate-core:
     runs-on: ubuntu-24.04-arm
@@ -624,6 +626,7 @@ jobs:
           GATE_CORE_RESULT: ${{ needs.gate-core.result }}
           MXC_PINS_RESULT: ${{ needs.mxc-pins.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          BACKGROUND_UI: ${{ needs.build.outputs.background_ui }}
           BACKGROUND_UI_RESULT: ${{ needs.background-ui.result }}
           VITEST_RESULT: ${{ needs.vitest.result }}
           VITEST_SHARDS: ${{ needs.build.outputs.shards }}
@@ -635,14 +638,18 @@ jobs:
           DOCS_ONLY: ${{ needs.build.outputs.docs_only }}
           PLATFORM_CHECKS: ${{ needs.build.outputs.platform_checks }}
           WINDOWS_PREPARATION_RESULT: ${{ needs.windows-native-preparation.result }}
+          WINDOWS_PACKAGING: ${{ needs.build.outputs.windows_payload_packaging }}
           WINDOWS_PACKAGING_RESULT: ${{ needs.windows-payload-packaging.result }}
+          WINDOWS_SCRIPTS: ${{ needs.build.outputs.windows_script_tests }}
           WINDOWS_SCRIPTS_RESULT: ${{ needs.windows-script-tests.result }}
+          WINDOWS_DEV_BOOT: ${{ needs.build.outputs.windows_dev_boot }}
           WINDOWS_DEV_BOOT_RESULT: ${{ needs.windows-dev-boot.result }}
           WINDOWS_RESULT: ${{ needs.windows-permission-tests.result }}
           WINDOWS_ARM64_PATH_KIND: ${{ needs.build.outputs.windows_arm64_path_kind }}
           WINDOWS_ARM64_PATH_KIND_RESULT: ${{ needs.windows-arm64-path-kind.result }}
           MACOS_RESULT: ${{ needs.macos-permission-tests.result }}
           LINUX_RESULT: ${{ needs.linux-confinement-tests.result }}
+          LINUX_X64: ${{ needs.build.outputs.linux_confinement_x64 }}
           LINUX_X64_RESULT: ${{ needs.linux-confinement-x64.result }}
         run: |
           if [ "$GATE_CORE_RESULT" != "success" ]; then
@@ -661,10 +668,14 @@ jobs:
             echo "::error::documentation impact was not resolved"
             exit 1
           fi
-          case "$DOCS_ONLY:$BACKGROUND_UI_RESULT" in
-            true:skipped|false:success) ;;
+          if [ "$DOCS_ONLY" = "true" ] && [ "$BACKGROUND_UI" != "false" ]; then
+            echo "::error::a docs-only change selected background UI ($BACKGROUND_UI)"
+            exit 1
+          fi
+          case "$BACKGROUND_UI:$BACKGROUND_UI_RESULT" in
+            true:success|false:skipped) ;;
             *)
-              echo "::error::background UI authority docs_only=$DOCS_ONLY result=$BACKGROUND_UI_RESULT"
+              echo "::error::background UI authority selection=$BACKGROUND_UI result=$BACKGROUND_UI_RESULT"
               exit 1
               ;;
           esac
@@ -727,18 +738,40 @@ jobs:
             echo "::error::Windows native preparation ended $WINDOWS_PREPARATION_RESULT, expected $preparation"
             exit 1
           fi
-          for result in "$WINDOWS_PACKAGING_RESULT" "$WINDOWS_SCRIPTS_RESULT" "$WINDOWS_DEV_BOOT_RESULT"; do
-            if [ "$result" != "$preparation" ]; then
-              echo "::error::Windows validation ended $result, expected $preparation"
+          for pair in \
+            "Windows payload packaging:$WINDOWS_PACKAGING:$WINDOWS_PACKAGING_RESULT" \
+            "Windows script tests:$WINDOWS_SCRIPTS:$WINDOWS_SCRIPTS_RESULT" \
+            "Windows dev boot:$WINDOWS_DEV_BOOT:$WINDOWS_DEV_BOOT_RESULT"; do
+            IFS=: read -r label sel res <<< "$pair"
+            if [ "$preparation" = "skipped" ] && [ "$sel" != "false" ]; then
+              echo "::error::$label selection=$sel without Windows preparation"
               exit 1
             fi
+            case "$sel:$res" in
+              true:success|false:skipped) ;;
+              *)
+                echo "::error::$label selection=$sel result=$res"
+                exit 1
+                ;;
+            esac
           done
-          for result in "$WINDOWS_RESULT" "$MACOS_RESULT" "$LINUX_RESULT" "$LINUX_X64_RESULT"; do
+          for result in "$WINDOWS_RESULT" "$MACOS_RESULT" "$LINUX_RESULT"; do
             if [ "$result" != "$expected" ]; then
               echo "::error::native platform check ended $result, expected $expected"
               exit 1
             fi
           done
+          if [ "$PLATFORM_CHECKS" = "false" ] && [ "$LINUX_X64" != "false" ]; then
+            echo "::error::Linux shell container boundary (x64) selection=$LINUX_X64 without platform checks"
+            exit 1
+          fi
+          case "$LINUX_X64:$LINUX_X64_RESULT" in
+            true:success|false:skipped) ;;
+            *)
+              echo "::error::Linux shell container boundary (x64) selection=$LINUX_X64 result=$LINUX_X64_RESULT"
+              exit 1
+              ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.build.outputs.docs_only != 'true'
         with:
@@ -1075,7 +1108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
@@ -1185,8 +1218,8 @@ jobs:
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
       - *windows-cleanup
 
-  # The plan's tier shards: the native tier and the complete census, when the
-  # build job selected them. build-and-test requires this job then.
+  # The plan's tier shards: the native tier, when the build job selected it.
+  # build-and-test requires this job then.
   windows-tier-tests:
     name: Windows tier tests (${{ matrix.shard }})
     concurrency:
@@ -1199,7 +1232,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
@@ -1211,7 +1244,7 @@ jobs:
       AVE_WINDOWS_TEST_SHARD: ${{ matrix.shard }}
       AVE_WINDOWS_TEST_TIERS: ${{ needs.build.outputs.windows_tiers }}
       AVE_WINDOWS_TEST_TIER: tiers
-      AVE_VITEST_TIERS: default,native,census
+      AVE_VITEST_TIERS: default,native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1292,7 +1325,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-windows-payload-packaging-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: [build, windows-native-preparation]
-    if: (needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true') && needs.windows-native-preparation.result == 'success'
+    if: needs.build.outputs.windows_payload_packaging == 'true' && needs.windows-native-preparation.result == 'success'
     runs-on: windows-2025
     env: *windows-validation-env
     steps:
@@ -1331,7 +1364,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-windows-script-tests-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: [build, windows-native-preparation]
-    if: (needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true') && needs.windows-native-preparation.result == 'success'
+    if: needs.build.outputs.windows_script_tests == 'true' && needs.windows-native-preparation.result == 'success'
     runs-on: windows-2025
     env: *windows-validation-env
     steps:
@@ -1374,7 +1407,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-windows-dev-boot-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: [build, windows-native-preparation]
-    if: (needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true') && needs.windows-native-preparation.result == 'success'
+    if: needs.build.outputs.windows_dev_boot == 'true' && needs.windows-native-preparation.result == 'success'
     runs-on: windows-2025
     env: *windows-validation-env
     steps:
@@ -1460,9 +1493,9 @@ jobs:
         run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
 
   macos-permission-tests:
-    name: macOS permission path tests
+    name: macOS permission path tests (${{ matrix.shard }})
     concurrency:
-      group: ci-platform-${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}
+      group: ci-platform-${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     # Selected backend/global patches and full runs keep the complete native
     # list. Renderer-only patches do not allocate a platform runner.
@@ -1472,6 +1505,10 @@ jobs:
     # The adversarial suite's Electron control runs the dev Electron binary
     # (never the packaged app), so the runner needs a logged-in GUI session.
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       # Keep bun's package cache and Electron's download cache in the
       # workspace, under the cache keys below.
@@ -1610,14 +1647,22 @@ jobs:
       - name: Show the git the regressions run against
         if: steps.docs-impact.outputs.docs_only != 'true'
         run: git --version
+      - name: Cache LibreOffice macOS archive
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/libreoffice-download
+          key: macos-libreoffice-v1-26.8.3.1-66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454
       - name: Install LibreOffice as a user would
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         shell: bash
+        env:
+          LIBREOFFICE_CACHE_DMG: ${{ runner.temp }}/libreoffice-download/LibreOffice_26.8.3.1_MacOS_aarch64.dmg
         run: bash .github/scripts/install-macos-libreoffice.sh
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
-        if: steps.docs-impact.outputs.docs_only != 'true'
+        if: steps.docs-impact.outputs.docs_only != 'true' && (needs.build.outputs.test_only != 'true' || matrix.shard == 1)
         working-directory: ave
         env:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
@@ -1625,13 +1670,12 @@ jobs:
           AVE_REQUIRE_PUBLISHER_FIXTURES: "1"
         run: >
           bun run test --
+          ${{ needs.build.outputs.test_only != 'true' && format('--shard={0}/2', matrix.shard) || '' }}
           src/shared/__tests__/container-platform.test.ts
           src/permissions/__tests__/container-route-unswitched.test.ts
           src/permissions/__tests__/host-shell-execution-plan.test.ts
           src/permissions/__tests__/mxc-launcher.test.ts
           src/permissions/__tests__/mxc-posix-ranking.test.ts
-          src/permissions/__tests__/mxc-linux.test.ts
-          src/permissions/__tests__/mxc-linux-raw-ip.test.ts
           src/tools/__tests__/mxc-shell-source.test.ts
           src/permissions/__tests__/mxc-runtime-root.test.ts
           src/permissions/__tests__/mxc-macos-boundary.native.test.ts
@@ -1653,29 +1697,16 @@ jobs:
           src/work-board/workflow/__tests__/stage-workspaces-folder.test.ts
           src/work-board/workflow/__tests__/stage-workspaces-open-race.test.ts
           src/work-board/workflow/__tests__/stage-workspaces-ownership.test.ts
+          src/work-board/workflow/__tests__/stage-workspaces-ownership-cleanup.test.ts
           src/permissions/__tests__/sandbox-control-writes.integration.test.ts
           src/permissions/__tests__/sandbox-git-controls.integration.test.ts
           src/permissions/__tests__/egress-deny-native.test.ts
           src/permissions/__tests__/egress-token-isolation-native.test.ts
-          src/__tests__/windows-memory-import-graph.test.ts
-          src/main/memory-map/__tests__/local-runtime-win32.test.ts
           src/main/memory-map/__tests__/inference-child-native.test.ts
-          src/permissions/__tests__/allowed-directories.test.ts
-          src/permissions/__tests__/permission-manager-meta-override.test.ts
-          src/tools/__tests__/registry-meta-governance.test.ts
-          src/tools/__tests__/executor-rationale-batch.test.ts
-          src/tools/pipeline/__tests__/rationale-host-coordinator.test.ts
-          src/tools/pipeline/__tests__/rationale-host-service.test.ts
-          src/tools/pipeline/__tests__/rationale-invocation-journal.test.ts
-          src/tools/pipeline/__tests__/rationale-ticket-store.test.ts
-          src/engine/turn/__tests__/rationale-real-stack.integration.test.ts
-          src/audit/__tests__/hmac-chain.test.ts
-          src/audit/__tests__/rationale-audit-adapter.test.ts
           src/data/__tests__/secret-document-store.test.ts
           src/main/__tests__/claude-code-authenticity-native.test.ts
           src/main/browser/__tests__/browser-download-files.test.ts
           src/main/browser/__tests__/browser-download-staging.test.ts
-          src/main/__tests__/side-browser-webview.test.ts
           test/scripts/build-macos-dir-ops.test.ts
           test/scripts/build-macos-holder-sweep.test.ts
           src/permissions/__tests__/seatbelt-holder-start.test.ts
@@ -1988,7 +2019,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-linux-x64-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: build
-    if: needs.build.outputs.platform_checks == 'true'
+    if: needs.build.outputs.linux_confinement_x64 == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

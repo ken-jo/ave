@@ -6,16 +6,16 @@ import { COMMAND_LINE_BUDGET_CHARS, commandLineLength, runCommand } from "./hook
 import { EMPTY_TEST_ONLY_NOTICE, intersectTestOnlyFiles, readTestOnlyFiles } from "./lib/ci-test-only-selection.mjs";
 import { readWindowsCiPlan, windowsDefaultSelection } from "./lib/windows-test-requirements.mjs";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
-import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
+import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 
 // Shard IDs are fixed; the planner assigns each selected suite to exactly one
 // shard and splits each shard into the command batches the runner executes.
-export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
+export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
 export const WINDOWS_TEST_WORKERS = 2;
-export const WINDOWS_TIER_TEST_SHARDS = [1, 2, 3];
+export const WINDOWS_TIER_TEST_SHARDS = [1, 2];
 const TEST_ARGS = ["run", "test:vitest", "--", "run"];
 export const WINDOWS_BATCH_FILE_BUDGET = COMMAND_LINE_BUDGET_CHARS - commandLineLength("bun.exe", TEST_ARGS);
-const WINDOWS_PLAN_TIERS = ["native", "census"];
+const WINDOWS_PLAN_TIERS = ["native"];
 
 /** AVE_WINDOWS_TEST_TIERS names the tiers the build job selected, comma-separated. */
 export function windowsPlanTiers(value) {
@@ -35,8 +35,7 @@ export function defaultWindowsSuites(collected) {
 
 /** The collected suites the tier shards run for the selected tiers. */
 export function tierWindowsSuites(collected, tiers) {
-  return collected.filter(file => (tiers.includes("native") && NATIVE_TIER_TESTS.includes(file))
-    || (tiers.includes("census") && CENSUS_TIER_TESTS.includes(file)));
+  return collected.filter(file => tiers.includes("native") && NATIVE_TIER_TESTS.includes(file));
 }
 
 /**

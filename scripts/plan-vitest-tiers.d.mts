@@ -1,13 +1,10 @@
 export const TIER_INFRASTRUCTURE: readonly string[];
-export const CENSUS_TRIGGERS: readonly string[];
 export const NATIVE_TRIGGERS: readonly string[];
 export interface VitestTierSelection {
-  census: boolean;
   native: boolean;
   reason: string;
 }
 export interface VitestTierOutputs {
-  census_tier: string;
   native_tier: string;
   default_vitest_tiers: string;
   tier_job_native: string;

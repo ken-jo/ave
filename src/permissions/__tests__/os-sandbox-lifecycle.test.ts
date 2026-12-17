@@ -1,12 +1,17 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { preparedShellCommand } from "../../tools/prepared-shell-invocation.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { registerSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
 import { spawnWithSandbox } from "../../tools/shell-tools.js";
 import {
   annotateWithSandboxViolations,
+  buildSandboxConfig,
   getUserReadDenies, getUserWriteDenies, initializeOsSandbox, isOsSandboxActive,
   releaseSandboxForExit, resetOsSandbox, subscribeSandboxViolations,
 } from "../os-sandbox.js";
@@ -109,4 +114,24 @@ it.runIf(hostPlatform === "darwin" || hostPlatform === "linux")("rejects a direc
   });
   expect(home).toBeDefined();
   expect(existsSync(home ?? "")).toBe(false);
+});
+
+describe.skipIf(shouldSkipNativeSandboxTests())("shared config inside a running session", () => {
+  it("falls back to the session's user data directory when the settings name none", async () => {
+    registerSourceHostResources();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-userdata-fallback-")));
+    const userData = join(root, "userdata");
+    const custom = join(root, "custom");
+    mkdirSync(userData, { recursive: true });
+    mkdirSync(custom, { recursive: true });
+    try {
+      await initializeRequiredSandbox({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+      const bare = (entries: readonly (string | { path: string })[]): string[] =>
+        entries.map((entry) => (typeof entry === "string" ? entry : entry.path).replace(/\/+$/, ""));
+      expect(bare(buildSandboxConfig({}).filesystem.denyRead)).toContain(userData);
+      expect(bare(buildSandboxConfig({ userDataDir: custom }).filesystem.denyRead)).not.toContain(userData);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

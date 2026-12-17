@@ -6,7 +6,7 @@ import { isFullCheckGlobalInput } from "./global-test-inputs.mjs";
 import { expandMustRunTests, MUST_RUN_TESTS_PATH } from "./ci-must-run-tests.mjs";
 import { isCollectedScriptTest } from "./script-test-collection.mjs";
 import { collectedVitestFiles, isCollectedVitestFile } from "./vitest-collection.mjs";
-import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS } from "./vitest-tiers.mjs";
+import { NATIVE_TIER_TESTS } from "./vitest-tiers.mjs";
 
 export const EMPTY_TEST_ONLY_NOTICE = "::notice::test-only diff: 0 files for this job";
 export const TEST_ONLY_REASON = "test-only diff: changed test files";
@@ -91,8 +91,7 @@ export function testOnlyVitestArgs(args, selection, tiers) {
   if (verb !== "run") throw new Error("Test-only selection requires a Vitest run");
   const flags = options.filter(arg => arg.startsWith("-"));
   const paths = options.filter(arg => !arg.startsWith("-"));
-  const inventory = tiers === "native" ? NATIVE_TIER_TESTS
-    : tiers === "default,census" ? CENSUS_TIER_TESTS : paths.map(path => path.replace(/^\.\//u, ""));
+  const inventory = tiers === "native" ? NATIVE_TIER_TESTS : paths.map(path => path.replace(/^\.\//u, ""));
   const files = intersectTestOnlyFiles(inventory, selection);
   return files.length === 0 ? null : [verb, ...flags, ...files.map(file => `./${file}`)];
 }

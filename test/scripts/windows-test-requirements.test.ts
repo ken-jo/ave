@@ -39,6 +39,7 @@ describe("Windows-required suites", () => {
       "src/a/__tests__/direct.test.ts": "it.runIf(process.platform === \"win32\")(\"x\", () => {});\n",
       "src/a/__tests__/ternary.test.ts": "const itWin = process.platform === \"win32\" ? it : it.skip;\n",
       "src/a/__tests__/alias.test.ts": "const windows = process.platform === \"win32\";\nit.runIf(windows && ready)(\"x\", () => {});\n",
+      "src/a/__tests__/alias-win32.test.ts": "const win = isWin32;\nit.runIf(win)(\"x\", () => {});\n",
       "src/a/__tests__/called.test.ts": "it.runIf(platform() === \"win32\")(\"x\", () => {});\n",
     };
     write(base, {
@@ -66,6 +67,7 @@ describe("Windows-required suites", () => {
     ["a multi-line gate on a Windows binding", "const windows = process.platform === \"win32\";\nit.runIf(\n  ready &&\n  windows,\n)(\"x\", () => {});\n"],
     ["a Windows-only block that registers a test", "if (process.platform === \"win32\") {\n  // why\n  it(\"x\", () => {});\n}\n"],
     ["a Windows-only row spread into a table", "it.each([\n  [1],\n  ...(process.platform === \"win32\" ? [[2]] : []),\n])(\"x %s\", () => {});\n"],
+    ["an isWin32 guard", "it.runIf(isWin32)(\"x\", () => {});\n"],
     ["a gate in imported test support", "import \"./support/gate\";\n"],
   ])("refuses to leave out a suite with %s", (_name, text) => {
     const base = join(tmp, "signals", _name.replaceAll(" ", "-"));

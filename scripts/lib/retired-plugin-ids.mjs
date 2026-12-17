@@ -58,7 +58,7 @@ export function retiredPluginPattern(entry) {
   );
 }
 
-export const RETIRED_PLUGIN_PATTERNS = Object.freeze(
+const RETIRED_PLUGIN_PATTERNS = Object.freeze(
   RETIRED_PLUGIN_IDS.map((entry) => Object.freeze([retiredPluginId(entry), retiredPluginPattern(entry)])),
 );
 

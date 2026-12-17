@@ -29,10 +29,10 @@ const ARM64_JOB = "windows-arm64-path-kind";
 const PACKAGING_JOB = "windows-payload-packaging";
 const SCRIPT_TEST_JOB = "windows-script-tests";
 const DEV_BOOT_JOB = "windows-dev-boot";
-const VALIDATION_RESULTS = {
-  [PACKAGING_JOB]: "WINDOWS_PACKAGING_RESULT",
-  [SCRIPT_TEST_JOB]: "WINDOWS_SCRIPTS_RESULT",
-  [DEV_BOOT_JOB]: "WINDOWS_DEV_BOOT_RESULT",
+const VALIDATION_JOBS = {
+  [PACKAGING_JOB]: { output: "windows_payload_packaging", selection: "WINDOWS_PACKAGING", result: "WINDOWS_PACKAGING_RESULT" },
+  [SCRIPT_TEST_JOB]: { output: "windows_script_tests", selection: "WINDOWS_SCRIPTS", result: "WINDOWS_SCRIPTS_RESULT" },
+  [DEV_BOOT_JOB]: { output: "windows_dev_boot", selection: "WINDOWS_DEV_BOOT", result: "WINDOWS_DEV_BOOT_RESULT" },
 };
 const PATH_KIND_TIMEOUT_MINUTES = 30;
 // The condition each contained job's contained steps carry; arm64 steps carry only the job condition.
@@ -492,7 +492,7 @@ function checkArm64PathKindJob(jobs) {
   if (arm64?.["runs-on"] !== "windows-11-arm" || arm64.needs !== "build"
     || arm64.if !== `${ARM64_SELECTION} == 'true'` || arm64["continue-on-error"] !== undefined
     || jobs.build?.outputs?.windows_arm64_path_kind !==
-      "${{ (github.event_name == 'pull_request' && steps.plan.outputs.platform_checks == 'true') || " +
+      "${{ (github.event_name == 'pull_request' && steps.jobs.outputs.windows_arm64_path_kind == 'true') || " +
       "(github.event_name == 'push' && github.ref == 'refs/heads/main') || " +
       "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}") {
     throw new Error(`${ARM64_JOB}: expected the hosted arm64 runner and the path-kind selection`);
@@ -560,14 +560,17 @@ function checkTierSelection(jobs, tierCondition) {
   }
 }
 
-function checkValidationJobs(jobs, condition) {
+function checkValidationJobs(jobs, prepared) {
   const aggregate = jobs["build-and-test"];
-  for (const [id, variable] of Object.entries(VALIDATION_RESULTS)) {
+  for (const [id, { output, selection, result }] of Object.entries(VALIDATION_JOBS)) {
     const job = jobs[id];
-    if (job?.["runs-on"] !== "windows-2025" || job.if !== condition
+    const expectedIf = `needs.build.outputs.${output} == 'true' && ${prepared}`;
+    if (job?.["runs-on"] !== "windows-2025" || job.if !== expectedIf
       || JSON.stringify(job.needs) !== JSON.stringify(["build", PREPARATION_JOB])
-      || !aggregate?.needs?.includes(id) || aggregate.steps?.[0]?.env?.[variable] !== `\${{ needs.${id}.result }}`) {
-      throw new Error(`${id}: Windows validation must follow preparation selection and feed build-and-test`);
+      || !aggregate?.needs?.includes(id)
+      || aggregate.steps?.[0]?.env?.[selection] !== `\${{ needs.build.outputs.${output} }}`
+      || aggregate.steps?.[0]?.env?.[result] !== `\${{ needs.${id}.result }}`) {
+      throw new Error(`${id}: Windows validation must follow job selection and preparation and feed build-and-test`);
     }
     const cleanup = job.steps?.at(-1);
     if (cleanup?.run !== SETUP_COMMAND + " --cleanup"
@@ -605,7 +608,7 @@ export function checkWindowsWorkflow(workflow, inspect) {
     || [job, tierJob].some(testJob => testJob.env?.AVE_WINDOWS_TEST_TIERS !== "${{ needs.build.outputs.windows_tiers }}")) {
     throw new Error("Windows shards must validate against the build's selected tiers");
   }
-  checkValidationJobs(jobs, `(${platform} || ${TIER_SELECTION}) && ${prepared}`);
+  checkValidationJobs(jobs, prepared);
   if (job.env?.AVE_VITEST_MAX_WORKERS !== String(WINDOWS_TEST_WORKERS)) {
     throw new Error(`${CONTAINED_JOB}: worker count must match the Windows planner`);
   }

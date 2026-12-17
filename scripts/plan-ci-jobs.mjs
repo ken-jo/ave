@@ -1,0 +1,169 @@
+// Select PR-skippable CI jobs from the diff and suite plan. Unresolved inputs,
+// full plans and non-PR events run every job that docs-impact/platform selection enables.
+import { appendFileSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
+import { changedPathsFor } from "./plan-vitest-tiers.mjs";
+import { readPlanFile } from "./run-ci-suite.mjs";
+
+const GLOBAL_JOB_INFRASTRUCTURE = [
+  ".github/",
+  "package.json",
+  "bun.lock",
+  "patches/",
+  "scripts/plan-ci-jobs.mjs",
+  "scripts/run-ci-suite.mjs",
+];
+
+const ARM64_PATH_KIND_TRIGGERS = [
+  "native/",
+  "rust-toolchain.toml",
+  "scripts/build-windows-path-kind",
+  "scripts/test-windows-path-kind",
+  "scripts/build-windows-job",
+];
+const ARM64_PATH_KIND_NAME = /path-kind|windows-job/iu;
+
+const PAYLOAD_PACKAGING_TRIGGERS = [
+  "resources/licenses/mxc/",
+  "src/permissions/mxc-launcher-pins.json",
+  "scripts/fetch-mxc",
+  "scripts/check-mxc",
+  "scripts/update-mxc",
+];
+const PAYLOAD_PACKAGING_NAME = /mxc-launcher-pins|check-mxc|fetch-mxc/iu;
+
+const SCRIPT_TEST_TRIGGERS = [
+  "scripts/",
+  "test/scripts/",
+  "config/",
+  "native/",
+  "rust-toolchain.toml",
+  "CHANGELOG.md",
+];
+
+const DEV_BOOT_TRIGGERS = [
+  "src/main/",
+  "src/boot/",
+  "src/preload/",
+  "src/shared/",
+  "src/ipc/",
+  "src/data/",
+  "src/permissions/",
+  "src/sandbox/",
+  "src/plugins/",
+  "resources/",
+  "scripts/",
+  "webpack.config.cjs",
+];
+
+const BACKGROUND_UI_TRIGGERS = [
+  "src/ui/",
+  "src/components/",
+  "src/contract/",
+  "src/main/",
+  "src/preload/",
+  "src/ipc/",
+  "src/boot/",
+  "src/permissions/approval",
+  "src/shared/test-ids.ts",
+  "src/shared/permissions-events.ts",
+  "test/e2e/",
+  "webpack.config.cjs",
+];
+
+const LINUX_X64_TRIGGERS = [
+  "src/permissions/",
+  "src/sandbox/",
+  "src/plugins/isolation/",
+  "src/shared/",
+  "src/tools/",
+  "src/observation/",
+  "src/boot/",
+  "native/",
+  "scripts/",
+];
+const LINUX_X64_NAME = /mxc|sandbox|confinement|container-platform/iu;
+
+const startsWithAny = (path, prefixes) => prefixes.some(prefix => path === prefix || path.startsWith(prefix));
+
+function decodePlan(plan) {
+  try {
+    return readPlanFile(JSON.stringify(plan));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compute boolean selection flags for PR-skippable CI jobs.
+ * Non-PR events, unresolved diffs, full/untraced plans and integration-base PRs
+ * fail closed and run every job enabled by platformChecks / windowsTierTests.
+ */
+export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChecks, windowsTierTests }) {
+  const preparation = platformChecks || windowsTierTests;
+  const allEnabled = (reason) => ({
+    windows_arm64_path_kind: platformChecks,
+    windows_payload_packaging: preparation,
+    windows_script_tests: preparation,
+    windows_dev_boot: preparation,
+    background_ui: true,
+    linux_confinement_x64: platformChecks,
+    reason,
+  });
+
+  if (eventName !== "pull_request") return allEnabled(`${eventName} runs all enabled jobs`);
+  if (baseRef?.startsWith("integration/")) return allEnabled("integration-base pull request runs all enabled jobs");
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) return allEnabled("the diff is unresolved");
+
+  const decoded = decodePlan(plan);
+  if (decoded === null) return allEnabled("the suite plan is unreadable");
+  if (decoded.mode === "full") return allEnabled("the full plan runs all enabled jobs");
+
+  const isTestOnly = testOnlyFilesFromPlan(plan) !== null;
+  if (!isTestOnly && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
+
+  const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
+  if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
+
+  const anyMatch = (prefixes, regex) => changedPaths.some(path =>
+    startsWithAny(path, prefixes) || regex?.test(path) === true);
+
+  return {
+    windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
+    windows_payload_packaging: preparation && anyMatch(PAYLOAD_PACKAGING_TRIGGERS, PAYLOAD_PACKAGING_NAME),
+    windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS),
+    windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
+    background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
+    linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
+    reason: `path-filtered pull request (${changedPaths.length} changed file(s))`,
+  };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const [planFile] = process.argv.slice(2);
+  const eventName = process.env.GITHUB_EVENT_NAME;
+  if (!planFile || !eventName) throw new Error("Usage: GITHUB_EVENT_NAME=<event> node scripts/plan-ci-jobs.mjs <ci-plan.json>");
+  const plan = readPlanFile(readFileSync(planFile, "utf8"), process.cwd());
+  const platformChecks = process.env.AVE_CI_PLATFORM_CHECKS === "true";
+  const windowsTierTests = process.env.AVE_CI_WINDOWS_TIER_TESTS === "true";
+  const changedPaths = eventName === "pull_request"
+    ? changedPathsFor(eventName, process.env.AVE_CI_DIFF_BASE)
+    : [];
+  const selection = planCiJobs({
+    eventName,
+    baseRef: process.env.GITHUB_BASE_REF,
+    plan,
+    changedPaths,
+    platformChecks,
+    windowsTierTests,
+  });
+  const { reason, ...flags } = selection;
+  const lines = Object.entries(flags).map(([key, value]) => `${key}=${String(value)}`);
+  console.log(`[ci-jobs] ${lines.join(" ")}: ${reason}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### CI job selection\n\n${lines.map(line => `- ${line}`).join("\n")}\n\n${reason}.\n`);
+  }
+}

@@ -6,4 +6,4 @@ vi.mock("../../../lib/logger.js", () => {
   return { createLogger: () => ({ warn: quiet, info: quiet, debug: quiet, error: quiet }) };
 });
 
-replayEach("thrown", CALLS);
+replayEach("thrown", CALLS, "first");

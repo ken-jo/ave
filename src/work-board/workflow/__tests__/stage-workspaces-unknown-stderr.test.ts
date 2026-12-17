@@ -6,4 +6,4 @@ vi.mock("../../../lib/logger.js", () => {
   return { createLogger: () => ({ warn: quiet, info: quiet, debug: quiet, error: quiet }) };
 });
 
-replayEach("exit 1 with stderr", CALLS);
+replayEach("exit 1 with stderr", CALLS, "first");

@@ -113,7 +113,7 @@ it("pins the existing mixed PR and main push plan bytes", (t) => {
   repo.file(suite, "// modified\n");
   repo.file("package.json", '{"private":true}\n');
   merge(repo);
-  const outputs = "shards=[1,2]\nshard_count=2\nplatform_checks=true\n";
+  const outputs = "shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n";
   assert.deepEqual(writePlan(repo.root, "pull_request", repo.base), [
     '{"mode":"full","reason":"pull request into main; package.json is a global test or build input","tests":[]}\n', outputs,
   ]);
@@ -173,7 +173,6 @@ it("schedules platforms and both tiers for a Windows-only script test change int
     assert.equal(tiers.status, 0, tiers.stderr);
     const allTiers = baseRef === "integration/core";
     assert.match(outputs, /^platform_checks=true$/mu);
-    assert.match(tiers.stdout, new RegExp(`\\bcensus_tier=${allTiers}\\b`, "u"));
     assert.match(tiers.stdout, new RegExp(`\\bnative_tier=${allTiers}\\b`, "u"));
   }
 });
@@ -185,7 +184,7 @@ for (const base of ["main", "integration/core"]) {
     assert.deepEqual(JSON.parse(plan), {
       mode: "full", reason: "HEAD has 0 parent(s), not a pull request merge commit", tests: [],
     });
-    assert.equal(outputs, "shards=[1,2]\nshard_count=2\nplatform_checks=true\n");
+    assert.equal(outputs, "shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n");
     const tierPlanner = fileURLToPath(new URL("../../scripts/plan-vitest-tiers.mjs", import.meta.url));
     const tiers = spawnSync(process.execPath, [tierPlanner, "ci-plan.json"], {
       cwd: repo.root, encoding: "utf8", env: {
@@ -194,20 +193,18 @@ for (const base of ["main", "integration/core"]) {
     });
     assert.ifError(tiers.error);
     assert.equal(tiers.status, 0, tiers.stderr);
-    assert.match(tiers.stdout, /windows_tiers=native,census/u);
+    assert.match(tiers.stdout, /windows_tiers=native/u);
   });
 }
 
-it("keeps native, census and explicit platform inventories separate", async () => {
+it("keeps native and explicit platform inventories separate", async () => {
   const { testOnlyVitestArgs } = await import("../../scripts/lib/ci-test-only-selection.mjs");
   const native = "src/permissions/__tests__/mxc-macos-boundary.native.test.ts";
-  const census = "src/permissions/__tests__/powershell-encoded-unicode/bash-head-first.test.ts";
-  const selected = [suite, native, census, scriptSuite];
+  const selected = [suite, native, scriptSuite];
   const command = ["run", "--silent=true", mustRun, suite];
   assert.equal(testOnlyVitestArgs(command, null), command);
   assert.deepEqual(testOnlyVitestArgs(command, selected), ["run", "--silent=true", `./${suite}`]);
   assert.deepEqual(testOnlyVitestArgs(["run"], selected, "native"), ["run", `./${native}`]);
-  assert.deepEqual(testOnlyVitestArgs(["run"], selected, "default,census"), ["run", `./${census}`]);
   assert.equal(testOnlyVitestArgs(command, [scriptSuite]), null);
 });
 
@@ -275,7 +272,7 @@ it("preserves the shell boundary report check whenever a selected suite runs", a
 
 it("lets an empty Windows shard succeed only after validating the full assignment", (t) => {
   const repo = fixture(t);
-  const extra = Array.from({ length: 6 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
+  const extra = Array.from({ length: 26 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
   for (const path of extra) repo.file(path, "// unrelated suite\n");
   repo.git("add", ".");
   const windowsPlan = join(repo.root, "windows.json");
@@ -313,12 +310,6 @@ for (const { name, tier, declaration, error } of [
     error: /For local replay, set AVE_WINDOWS_TEST_TIERS= for a plan with no tiers or set AVE_WINDOWS_TEST_TIERS to the build's comma-separated tier list/u,
   },
   {
-    name: "rejects an omitted build-selected native tier in unfiltered Windows CI",
-    tier: "tiers",
-    declaration: "native,census",
-    error: /Windows plan tiers differ from the build selection/u,
-  },
-  {
     name: "rejects unexpected artifact tiers in unfiltered Windows CI with an empty build declaration",
     tier: "default",
     declaration: "",
@@ -327,18 +318,20 @@ for (const { name, tier, declaration, error } of [
   {
     name: "replays a Windows shard with a matching tier declaration",
     tier: "tiers",
-    declaration: "census",
+    declaration: "native",
   },
 ]) it(name, (t) => {
   const repo = fixture(t);
-  const census = ["head", "middle", "tail"].map(part => `src/permissions/__tests__/powershell-encoded-unicode/bash-${part}-first.test.ts`);
-  const extra = Array.from({ length: 3 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
-  const files = [suite, mustRun, ...extra, ...census];
+  const extra = Array.from({ length: 26 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
+  const files = [suite, mustRun, ...extra];
   const shards = paths => paths.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
-  const native = "src/permissions/__tests__/mxc-extension-admission.windows.test.ts";
-  for (const path of [...files, native]) repo.file(path, "// suite\n");
+  const native = [
+    "src/permissions/__tests__/mxc-extension-admission.windows.test.ts",
+    "src/permissions/__tests__/mxc-linux-boundary.native.test.ts",
+  ];
+  for (const path of [...files, ...native]) repo.file(path, "// suite\n");
   repo.git("add", ".");
-  repo.file("windows.json", JSON.stringify({ shards: shards(files), tiers: ["census"], tierShards: shards(census) }));
+  repo.file("windows.json", JSON.stringify({ shards: shards(files), tiers: ["native"], tierShards: shards(native) }));
   repo.file("package.json", JSON.stringify({ scripts: { "test:prepare": "bun prepare.mjs", "test:vitest": "bun run-shard.mjs" } }));
   repo.file("prepare.mjs", 'console.log("prepared");\n');
   repo.file("run-shard.mjs", 'console.log("ran", ...process.argv.slice(2));\n');
@@ -359,7 +352,7 @@ for (const { name, tier, declaration, error } of [
   } else {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^prepared$/mu);
-    assert.ok(result.stdout.split(/\r?\n/u).includes(`ran run ./${census[0]}`), result.stdout);
+    assert.ok(result.stdout.split(/\r?\n/u).includes(`ran run ./${native[0]}`), result.stdout);
   }
 });
 
@@ -418,22 +411,21 @@ for (const [label, command, contents] of [
   });
 }
 
-it("rejects a complete census-only Windows artifact when the build also selected native", (t) => {
+it("rejects an empty-tier Windows artifact when the build selected native", (t) => {
   const repo = fixture(t);
-  const defaultFiles = [suite, mustRun, ...Array.from({ length: 3 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
-  const census = ["head", "middle", "tail"].map(part => `src/permissions/__tests__/powershell-encoded-unicode/bash-${part}-first.test.ts`);
+  const defaultFiles = [suite, mustRun, ...Array.from({ length: 26 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
   const native = "src/permissions/__tests__/mxc-linux-boundary.native.test.ts";
   const shards = files => files.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
-  for (const path of [...defaultFiles, ...census, native]) repo.file(path, "// suite\n");
+  for (const path of [...defaultFiles, native]) repo.file(path, "// suite\n");
   repo.git("add", ".");
-  repo.file("windows.json", JSON.stringify({ shards: shards([...defaultFiles, ...census]), tiers: ["census"], tierShards: shards(census) }));
+  repo.file("windows.json", JSON.stringify({ shards: shards(defaultFiles), tiers: [], tierShards: [] }));
   repo.file("ci-plan.json", JSON.stringify(testOnlyPlan([native], [mustRun])));
   const runner = fileURLToPath(new URL("../../scripts/run-windows-test-list.mjs", import.meta.url));
   for (const tier of ["default", "tiers"]) {
     const result = spawnSync(process.execPath, [runner], {
       cwd: repo.root, encoding: "utf8", env: {
         ...windowsRunnerEnv(), AVE_WINDOWS_TEST_PLAN: join(repo.root, "windows.json"), AVE_WINDOWS_TEST_SHARD: "1",
-        AVE_WINDOWS_TEST_TIER: tier, AVE_WINDOWS_TEST_TIERS: "native,census", AVE_CI_TEST_ONLY_PLAN: join(repo.root, "ci-plan.json"),
+        AVE_WINDOWS_TEST_TIER: tier, AVE_WINDOWS_TEST_TIERS: "native", AVE_CI_TEST_ONLY_PLAN: join(repo.root, "ci-plan.json"),
       },
     });
     assert.ifError(result.error);
