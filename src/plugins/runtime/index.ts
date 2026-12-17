@@ -1690,7 +1690,7 @@ abstract class PluginRuntimeState {
   private readonly pendingHostApiIncarnations = new Map<string, Set<() => void>>();
   /** A RuntimePlugin instance's stop hook must execute at most once. */
   private readonly pluginStopOperations = new WeakMap<RuntimePlugin, Promise<boolean>>();
-  private readonly pluginStopSettlements = new WeakMap<RuntimePlugin, Promise<void>>();
+  protected readonly pluginStopSettlements = new WeakMap<RuntimePlugin, Promise<void>>();
   protected readonly pendingDisabledRetirements = new Set<string>();
   protected readonly stoppingPluginIds = new Set<string>();
   protected readonly disabledStopSettlements = new Map<string, Promise<void>>();
@@ -6281,7 +6281,7 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       ]));
     }
     for (const [pluginId, plugin] of [...this.plugins]) {
-      retire({
+      const runtime = {
         manifest: plugin.manifest,
         instance: plugin.instance,
         lifecycleHookScope: plugin.lifecycleHookScope,
@@ -6289,7 +6289,9 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         disposers: this.disposers.get(pluginId) ?? [],
         deactivateHostApi: plugin.deactivateHostApi,
         drainHostApiOperations: plugin.drainHostApiOperations,
-      }, () => this.disposers.delete(pluginId));
+      };
+      track(pluginId, this.runShutdownRetirement(runtime, plugin.confinement !== "not-spawned"),
+        () => this.disposers.delete(pluginId));
     }
     await untilAborted(Promise.all(pending.map((record) => record.done)), signal);
     const unfinished = [...new Set(
@@ -6307,16 +6309,26 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
   }
 
   /** Run every shutdown phase despite earlier failures, then report the generation unfinished if any failed. */
-  private async runShutdownRetirement(runtime: PluginRuntimeRetirementView): Promise<void> {
+  private async runShutdownRetirement(runtime: PluginRuntimeRetirementView, waitForChildStop = false): Promise<void> {
     const failures: unknown[] = [];
+    let childStop: Promise<void> | undefined;
     for (const step of this.prepareRuntimeRetirement(runtime)) {
       try {
         await step.run();
       } catch (error) {
+        if (step.phase === "runtime.stop" && waitForChildStop) {
+          const settlement = this.pluginStopSettlements.get(runtime.instance);
+          if (settlement) {
+            // Keep retiring effects while the child exits. stopAll still bounds this wait by its shutdown signal.
+            childStop = settlement.catch((stopError: unknown) => { failures.push(stopError); });
+            continue;
+          }
+        }
         log.error(`${runtime.manifest.id} shutdown retirement failed (${step.phase}): ${errorMessage(error)}`);
         failures.push(error);
       }
     }
+    await childStop;
     if (failures.length > 0) {
       throw new AggregateError(failures, `plugin '${runtime.manifest.id}' shutdown retirement failed`);
     }
