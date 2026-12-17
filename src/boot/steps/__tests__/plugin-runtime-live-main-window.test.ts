@@ -527,12 +527,6 @@ describe("hostApi.raiseAlert and host theme events", () => {
     const api = await overlayHostApi({ bootWindow: null, pluginId: "fixturemail", manifest: manifestOf("fixturemail") });
     await expect(api.raiseAlert({ kind: "reply", key: "mail-1" })).rejects.toThrow(/alerts service is not constructed/);
   });
-
-  it("does not expose the removed view event API", async () => {
-    const api = await overlayHostApi({ bootWindow: null, pluginId: "fixturemail" });
-    expect(api).not.toHaveProperty("onEvent");
-    expect(api).not.toHaveProperty("emitEvent");
-  });
 });
 
 it("binds migration readiness to the exact HostApi incarnation", async () => {

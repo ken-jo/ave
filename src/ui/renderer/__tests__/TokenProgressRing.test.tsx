@@ -15,11 +15,14 @@ function renderRing(used: number, budget: number) {
 }
 
 describe("TokenProgressRing", () => {
-  it("renders the ring element with correct aria-label", () => {
+  it("renders the ring element with correct aria-label, role, tabIndex and title", () => {
     renderRing(47123, 64000);
     // 47123/64000 = 73.6% → Math.round → 74%
     const ring = screen.getByTestId("token-progress-ring");
     expect(ring).toBeInTheDocument();
+    expect(ring).toHaveAttribute("tabindex", "0");
+    expect(ring).toHaveAttribute("role", "img");
+    expect(ring).toHaveAttribute("title", t("tokenProgressRing.projectedInputTitle"));
     expect(ring.getAttribute("aria-label")).toBe(
       t("tokenProgressRing.projectedInputAriaLabel", { pct: "74" }),
     );

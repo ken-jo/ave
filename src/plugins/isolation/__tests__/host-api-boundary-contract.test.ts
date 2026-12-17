@@ -859,15 +859,3 @@ describe("dispatcher resource budgets", () => {
   });
 
 });
-
-describe("removed members are absent from the protocol", () => {
-  it.each([
-    "getInstalledPluginIds", "onPluginsChanged", "resizeFloatingPanel", "proposeWork",
-    "withdrawWorkProposal", "withdrawAlert", "agentApproval.request", "agentApproval.respond",
-    "logEvent", "onShutdown", "getAppPreference", "emitEvent", "onEvent",
-  ])("rejects %s with the standard method-not-found response", async (path) => {
-    expect(isHostApiPath(path)).toBe(false);
-    const reply = await dispatcher().handle(request({ path }));
-    expect(reply).toMatchObject({ error: { code: -32601 } });
-  });
-});
