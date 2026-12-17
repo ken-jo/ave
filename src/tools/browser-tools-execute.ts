@@ -1351,7 +1351,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         if (err instanceof BrowserCodeHostRefusalError) {
           return markHostRefusal(failure(err.message));
         }
-        return failure(err instanceof Error ? err.message : String(err));
+        return failure(errorMessage(err));
       }
     },
 

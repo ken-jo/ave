@@ -1,3 +1,4 @@
+import { errorMessage } from "../../shared/error-message.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import {
   BROWSER_CODE_LIMITS,
@@ -257,7 +258,7 @@ export function validateSafeRegex(pattern: string, flags = ""): RegExp {
   try {
     return new RegExp(pattern, flags);
   } catch (err) {
-    throw new BrowserCodeSandboxError("sandbox-regex-rejected", `Invalid regex: ${err instanceof Error ? err.message : String(err)}`);
+    throw new BrowserCodeSandboxError("sandbox-regex-rejected", `Invalid regex: ${errorMessage(err)}`);
   }
 }
 

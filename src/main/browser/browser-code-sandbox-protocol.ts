@@ -3,7 +3,7 @@ export const CODE_SANDBOX_CHILD_FILE = "browser-code-sandbox-child.js";
 
 const FRAME_HEADER_BYTES = 4;
 
-export const BROWSER_CODE_LIMITS = Object.freeze({
+const DEFAULT_LIMITS = {
   maxCodeChars: 32_768,
   maxSteps: 50_000,
   maxCallDepth: 48,
@@ -13,7 +13,8 @@ export const BROWSER_CODE_LIMITS = Object.freeze({
   maxPrintChars: 8_000,
   maxFrameBytes: 4 * 1024 * 1024,
   maxOldSpaceMb: 64,
-});
+};
+export const BROWSER_CODE_LIMITS = Object.freeze(DEFAULT_LIMITS);
 
 export interface BrowserCodeCallPayload {
   readonly ok: boolean;

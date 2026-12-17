@@ -1,3 +1,4 @@
+import { errorMessage } from "../../shared/error-message.js";
 import type { ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -160,7 +161,7 @@ function adaptOfflineHolder(
     onClose: (listener) => {
       void holder.process.completion.then(
         ({ exitCode }) => listener(`exit=${exitCode}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
-        (err: unknown) => listener(`err=${err instanceof Error ? err.message : String(err)}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
+        (err: unknown) => listener(`err=${errorMessage(err)}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
       );
     },
     onError: () => {},

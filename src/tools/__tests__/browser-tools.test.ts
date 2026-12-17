@@ -3367,7 +3367,7 @@ describe("browser tools", () => {
         if (toolName === BROWSER_TOOL.click) {
           return { action: "deny", reason: "hook blocked inner click" };
         }
-        return undefined;
+        return { action: "allow" };
       });
 
       const aborted = await hHook.run(BROWSER_TOOL.execute, {
