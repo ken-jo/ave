@@ -31,7 +31,7 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import type { BrowserMouseExpectation, TouchDeliveryReport } from "./browser-tab-registry.js";
 import { captureAgentPreview, type AgentPreviewHost } from "./browser-agent-preview.js";
 import {
-  BrowserActionError, collectSameOriginChildFrames, frameDocumentPath, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type GuardedActionTarget, type CdpSession, type FrameTree,
+  activationPath, BrowserActionError, collectSameOriginChildFrames, type DomNode as ActivationDomNode, frameDocumentPath, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type GuardedActionTarget, type CdpSession, type FrameTree,
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
@@ -756,38 +756,12 @@ function partialActivationTree(partialNodes: readonly AXNode[], backendNodeId: n
 
 const DOM_BUTTON_INPUT_TYPES: ReadonlySet<string> = new Set(["submit", "button", "image", "reset"]);
 
-interface ActivationDomNode {
-  backendNodeId?: number;
-  nodeName?: string;
-  attributes?: string[];
-  children?: ActivationDomNode[];
-  shadowRoots?: ActivationDomNode[];
-  contentDocument?: ActivationDomNode;
-  frameId?: string;
-}
-
 function isDomActivationElement(node: ActivationDomNode): boolean {
   const tag = node.nodeName?.toUpperCase();
   const attrs = nodeAttributes(node);
   if (tag === "BUTTON" || tag === "A") return true;
   if (tag === "INPUT" && DOM_BUTTON_INPUT_TYPES.has((attrs.type ?? "").trim().toLowerCase())) return true;
   return ACTIVATION_ROLES.has((attrs.role ?? "").trim().toLowerCase());
-}
-
-function activationPath(root: ActivationDomNode, id: number, allowed: ReadonlySet<string>): ActivationDomNode[] {
-  const path: ActivationDomNode[] = [];
-  const visit = (node: ActivationDomNode): boolean => {
-    if (/^(?:IFRAME|FRAME)$/i.test(node.nodeName ?? "")) {
-      return !!node.frameId && allowed.has(node.frameId) && !!node.contentDocument && visit(node.contentDocument);
-    }
-    if (node.backendNodeId === id || node.children?.some(visit) || node.shadowRoots?.some(visit)) {
-      path.push(node);
-      return true;
-    }
-    return false;
-  };
-  visit(root);
-  return path;
 }
 
 // Form association uses the control's own tree. Neither a shadow boundary
@@ -817,12 +791,10 @@ function refuseManualSubmission(): never {
   throw new BrowserActionError("manual-submit-required", "refused: payment or irreversible submission is a user action; the user completes it themselves");
 }
 
-// One live classification for every press, whether a single click or part
-// of a sequence. A repeat additionally requires the same activation identity.
 async function classifyClick(
   target: GuardedActionTarget, id: number, childFrameId: string | undefined, x: number, y: number,
   initialNodes?: readonly AXNode[],
-): Promise<string> {
+): Promise<void> {
   const { root } = await target.cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root?: ActivationDomNode };
   const allowed = new Set(target.sameOriginFrames.keys());
   const present = childFrameId === undefined
@@ -834,7 +806,7 @@ async function classifyClick(
       `the target coordinates fall outside the main document${hitDetail ? ` (${hitDetail})` : ""}`);
   }
   const path = activationPath(root, id, allowed);
-  const controls: { id: number; submit: boolean; form: number | null; formId?: string }[] = [];
+  const controls: number[] = [];
   for (const [index, node] of path.entries()) {
     if (node.nodeName === "#document") break;
     if (index !== 0 && !isDomActivationElement(node)) continue;
@@ -853,11 +825,9 @@ async function classifyClick(
       const form = nodeAttributes(owner);
       if (MANUAL_FORM.test([form["aria-label"], form.title, form.name, form.id].join(" "))) refuseManualSubmission();
     }
-    controls.push({ id: node.backendNodeId, submit, form: owner?.backendNodeId ?? null,
-      ...(attrs.form !== undefined ? { formId: attrs.form } : {}) });
+    if (index !== 0) controls.push(node.backendNodeId);
   }
-  await assertOrdinaryActivation(target.cdp, id, false, initialNodes, childFrameId, controls.slice(1).map(control => control.id));
-  return JSON.stringify(controls);
+  await assertOrdinaryActivation(target.cdp, id, false, initialNodes, childFrameId, controls);
 }
 
 async function assertOrdinaryActivation(
@@ -1148,7 +1118,8 @@ async function desktopMouseClick(
   const clickCount = options.clickCount ?? 1;
   const finish = target.finishWithInput;
   const { id, frameId, initialNodes } = activation;
-  const initial = await classifyClick(target, id, frameId, x, y, initialNodes);
+  if (clickCount === 2) target.requirePlainDoubleClick();
+  else await classifyClick(target, id, frameId, x, y, initialNodes);
   if (button === "left" && clickCount === 1) {
     return pressAt(target, x, y, finish, options.modifiers);
   }
@@ -1158,8 +1129,6 @@ async function desktopMouseClick(
   const runClick = target.mouseClick ?? target.pointerInput;
   for (let count = 1; count <= clickCount; count++) {
     await runClick.call(target, async () => {
-      // The first release can change the same node or move it into a new control.
-      if (count > 1 && await classifyClick(target, id, frameId, x, y) !== initial) refuseManualSubmission();
       if (count === 1) {
         await target.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, ...modifierParam });
       }
@@ -1701,22 +1670,43 @@ async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal:
     }
     return node;
   };
-  const shallow = await describeSelect(1);
-  if ((shallow.childNodeCount ?? 0) > MAX_SELECT_NODES || (shallow.children?.length ?? 0) > MAX_SELECT_NODES) selectTooLarge();
-  let optionCount = 0;
-  let nodeCount = shallow.childNodeCount ?? shallow.children?.length ?? 0;
-  for (const child of shallow.children ?? []) {
-    if (child.nodeName === "OPTION") optionCount++;
-    if (child.nodeName === "OPTGROUP") {
-      // At depth one the protocol reports the group size, not its options.
-      const size = child.childNodeCount ?? child.children?.length;
-      if (size === undefined || !Number.isSafeInteger(size) || size < 0) selectTooLarge();
-      optionCount += size;
-      nodeCount += size;
+  // Count each level before requesting the next. Depth two exposes the text
+  // of direct options and the child counts of grouped options, not their text.
+  const preflight = (select: SelectNode, expandedGroups: boolean): boolean => {
+    const count = (entry: SelectNode): number => {
+      const size = entry.childNodeCount ?? entry.children?.length;
+      if (size === undefined || !Number.isSafeInteger(size) || size < 0 || size < (entry.children?.length ?? 0)) selectTooLarge();
+      return size;
+    };
+    let nodes = count(select);
+    if (nodes > MAX_SELECT_NODES || nodes !== (select.children?.length ?? 0)) selectTooLarge();
+    let options = 0;
+    let grouped = false;
+    const countOption = (child: SelectNode) => {
+      if (child.nodeName !== "OPTION" || ++options > MAX_SELECT_OPTIONS) selectTooLarge();
+      nodes += count(child);
+      if (nodes > MAX_SELECT_NODES) selectTooLarge();
+    };
+    for (const child of select.children ?? []) {
+      if (child.nodeName === "OPTION") {
+        countOption(child);
+        if (expandedGroups && child.children?.some(part => part.nodeName !== "#text")) selectTooLarge();
+      } else if (child.nodeName === "OPTGROUP") {
+        grouped = true;
+        const size = count(child);
+        nodes += size;
+        if (nodes > MAX_SELECT_NODES || options + size > MAX_SELECT_OPTIONS) selectTooLarge();
+        if (expandedGroups) {
+          if (size !== (child.children?.length ?? 0)) selectTooLarge();
+          for (const option of child.children ?? []) countOption(option);
+        } else options += size;
+      } else if ((child.childNodeCount ?? 0) !== 0 || child.children?.length) selectTooLarge();
     }
-    if (optionCount > MAX_SELECT_OPTIONS || nodeCount + optionCount > MAX_SELECT_NODES) selectTooLarge();
-  }
-  const node = await describeSelect(3);
+    return grouped;
+  };
+  preflight(await describeSelect(1), false);
+  const counted = await describeSelect(2);
+  const node = preflight(counted, true) ? await describeSelect(3) : counted;
   const options: { id: number; value: string; label: string; disabled: boolean }[] = [];
   let remainingNodes = MAX_SELECT_NODES;
   let remainingChars = SNAPSHOT_MAX_CHARS;

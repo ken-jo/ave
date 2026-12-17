@@ -838,7 +838,7 @@ export const en = {
   "be_browserTools.clickXDescription": "Viewport CSS X coordinate to click (provide x and y together instead of ref).",
   "be_browserTools.clickYDescription": "Viewport CSS Y coordinate to click (provide x and y together instead of ref).",
   "be_browserTools.clickButtonDescription": "Mouse button to click: left (default), right (context click), or middle.",
-  "be_browserTools.clickCountDescription": "Number of clicks: 1 (default) or 2 (double-click).",
+  "be_browserTools.clickCountDescription": "Use 1 for a single click (default). Double-click (2) is available only on non-interactive content.",
   "be_browserTools.batchDescription": "Execute up to 20 sequential non-navigating page steps (click, type, press_key, select, hover, scroll, wait) in one call. Aborts immediately on failure or opened dialog.",
   "be_browserTools.batchStepsDescription": "Ordered list of 1 to 20 page steps to run within the same approved document.",
   "be_browserTools.batchReturnDeltaDescription": "Include a compact delta snapshot after all steps complete on the same document.",

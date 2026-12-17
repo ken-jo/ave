@@ -4269,6 +4269,26 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(depths).toEqual([1]);
   });
 
+  it.each(["direct", "grouped", "combined"])("counts all %s option descendants before expanding them", async kind => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("field", "combobox", "Grouped", { backendDOMNodeId: 33 })]);
+    const send = cdp.send.bind(cdp);
+    const depths: unknown[] = [];
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method !== "DOM.describeNode") return send(method, params);
+      depths.push(params?.depth);
+      const direct = { nodeName: "OPTION", childNodeCount: kind === "direct" ? 801 : 400 };
+      const group = { nodeName: "OPTGROUP", childNodeCount: 2, ...(params?.depth === 2 ? {
+        children: Array.from({ length: 2 }, () => ({ nodeName: "OPTION", childNodeCount: kind === "combined" ? 200 : 400 })),
+      } : {}) };
+      const children = kind === "direct" ? [direct] : kind === "grouped" ? [group] : [direct, group];
+      return { node: { nodeName: "SELECT", backendNodeId: 33, childNodeCount: children.length, children } };
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).not.toContain("options=");
+    expect(depths).toEqual(kind === "direct" ? [1] : [1, 2]);
+  });
+
   it("rejects huge select lists before requesting their text descendants", async () => {
     const cdp = new FakeCdp();
     cdp.nodes = page([ax("field", "combobox", "Choices", { backendDOMNodeId: 33 })]);
@@ -4472,87 +4492,101 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     await expect(resolveRef(target(cdp), "f1e2", refs)).rejects.toMatchObject({ code: "stale-ref" });
   });
 
+  const interactive = { code: "interactive-double-click", message: "double-click is only for non-interactive content; use click" };
   for (const entry of ["ref", "coordinates"]) {
-    it.each(["omitted", "invalid", "form attribute", "moved into form", "new enclosing control", "replaced form", "different hit"])(
-      `refuses a ${entry} repeat after a change to %s`, async change => {
-        const cdp = new FakeCdp();
-        cdp.nodes = page([ax("item", "button", "Continue", { backendDOMNodeId: 12 })]);
-        cdp.hit = { backendNodeId: 12, frameId: "main" };
-        const send = cdp.send.bind(cdp);
-        let released = false;
-        vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-          if (method === "DOM.getDocument") {
-            const defaultType = change === "omitted" || change === "invalid";
-            const attributes = defaultType
-              ? !released ? ["type", "button"] : change === "invalid" ? ["type", "unknown"] : []
-              : ["type", "submit"];
-            if (change === "form attribute" && released) attributes.push("form", "details");
-            const button = { nodeName: "BUTTON", backendNodeId: 12, attributes };
-            const nested = defaultType || change === "replaced form" || (change === "moved into form" && released);
-            const form = { nodeName: "FORM", backendNodeId: change === "replaced form" && released ? 32 : 31,
-              attributes: ["id", "details"], children: nested ? [button] : [] };
-            const current = change === "new enclosing control" && released
-              ? { nodeName: "A", backendNodeId: 44, children: [button] } : button;
-            return { root: { nodeName: "#document", children: nested ? [form] : [form, current] } };
-          }
-          if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
-            released = true;
-            if (change === "different hit") cdp.hit.backendNodeId = 90;
-          }
-          return send(method, params);
-        });
-        const refs = new BrowserRefTable();
-        await snapshot(target(cdp), {}, refs);
-        const action = entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
-          : clickAt(target(cdp), 20, 15, { clickCount: 2 });
-        await expect(action).rejects.toMatchObject({ code: change === "different hit" ? "wrong-input-target" : "manual-submit-required" });
-        expect(cdp.calls.filter(c => c.params?.type === "mousePressed")).toHaveLength(1);
-      });
-  }
-
-  it.each(["ref", "coordinates"] as const)("rechecks a %s double-click after the first release turns the same node into a submit control", async entry => {
-    const cdp = new FakeCdp();
-    cdp.nodes = page([ax("item", "button", "Continue", { backendDOMNodeId: 12 })]);
-    cdp.hit = { backendNodeId: 12, frameId: "main" };
-    cdp.attributes.set(12, { type: "button" });
-    const send = cdp.send.bind(cdp);
-    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-      const result = await send(method, params);
-      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") cdp.attributes.set(12, { type: "submit" });
-      return result;
-    });
-    const refs = new BrowserRefTable();
-    await snapshot(target(cdp), {}, refs);
-    const action = entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
-      : clickAt(target(cdp), 20, 15, { clickCount: 2 });
-    await expect(action).rejects.toMatchObject({ code: "manual-submit-required" });
-    expect(cdp.calls.filter(c => c.method === "Input.dispatchMouseEvent").map(c => c.params?.type))
-      .toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
-  });
-
-  it.each(["ref", "coordinates"] as const)("checks a newly enclosing payment control on a %s double-click", async entry => {
-    const cdp = new FakeCdp();
-    cdp.nodes = page([ax("item", "button", "Continue", { backendDOMNodeId: 12 })]);
-    cdp.hit = { backendNodeId: 12, frameId: "main" };
-    cdp.attributes.set(99, { "aria-label": "Pay now" });
-    const send = cdp.send.bind(cdp);
-    let released = false;
-    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
-      if (released && method === "DOM.getDocument") {
-        return { root: { nodeName: "#document", children: [
-          { nodeName: "BUTTON", backendNodeId: 99, children: [{ nodeName: "SPAN", backendNodeId: 12 }] },
+    async function doubleClickCase(
+      hitPath: (released: boolean) => import("../browser-action-guard.js").DomNode,
+      customIds?: number[],
+      secondHit = 90,
+    ) {
+      const cdp = new FakeCdp();
+      cdp.nodes = page([ax("item", "button", "Context", { backendDOMNodeId: 12 })]);
+      cdp.hit = { backendNodeId: 90, frameId: "main" };
+      const send = cdp.send.bind(cdp);
+      let presses = 0;
+      let releases = 0;
+      const queries: unknown[] = [];
+      vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeName: "#document", children: [
+          { nodeName: "DIV", nodeId: 1, backendNodeId: 12, children: [hitPath(releases !== 0)] },
         ] } };
-      }
-      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") released = true;
-      return send(method, params);
+        if (method === "DOM.querySelectorAll") {
+          queries.push(params);
+          return { nodeIds: customIds };
+        }
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") presses++;
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+          releases++;
+          cdp.hit.backendNodeId = secondHit;
+        }
+        return send(method, params);
+      });
+      const refs = new BrowserRefTable();
+      await snapshot(target(cdp), {}, refs);
+      const run = () => entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
+        : clickAt(target(cdp), 20, 15, { clickCount: 2 });
+      return { run, queries, events: () => [presses, releases] };
+    }
+
+    const text = { nodeName: "SPAN", backendNodeId: 90 };
+    it.each(["omitted", "invalid", "form attribute", "moved into form", "new enclosing control", "replaced form", "different hit",
+      "enabled between presses", "disabled fieldset", "descendant becomes submit"])(
+      `checks the live hit at each ${entry} press for %s`, async change => {
+        const startDisabled = change === "enabled between presses" || change === "disabled fieldset";
+        const fixture = await doubleClickCase(released => {
+          if (change === "replaced form" && !released) return { nodeName: "FORM", backendNodeId: 31, children: [text] };
+          if (!released && !startDisabled) return text;
+          if (change === "new enclosing control") return { nodeName: "A", attributes: ["href", "/"], children: [text] };
+          if (change === "different hit") return { ...text, children: [{ nodeName: "SPAN", backendNodeId: 91, attributes: ["role", "button"] }] };
+          const attributes = change === "omitted" ? [] : ["type", change === "invalid" ? "unknown" : "submit"];
+          if (change === "form attribute") attributes.push("form", "target");
+          if (change === "enabled between presses" && !released) attributes.push("disabled", "");
+          const button = { nodeName: "BUTTON", backendNodeId: 90, attributes };
+          if (change === "disabled fieldset") return { nodeName: "FIELDSET", attributes: released ? [] : ["disabled", ""], children: [button] };
+          if (change === "moved into form" || change === "replaced form") {
+            return { nodeName: "FORM", backendNodeId: change === "replaced form" ? 30 : 31, children: [button] };
+          }
+          return button;
+        }, undefined, change === "different hit" ? 91 : 90);
+        await expect(fixture.run()).rejects.toMatchObject(interactive);
+        expect(fixture.events()).toEqual(startDisabled ? [0, 0] : [1, 1]);
+      });
+
+    it.each([
+      ...["BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"].map(nodeName => ({ nodeName, attributes: [] })),
+      { nodeName: "A", attributes: ["href", ""] },
+      ...["button", "link", "menuitem", "checkbox", "radio", "switch", "tab", "option"].map(role =>
+        ({ nodeName: "DIV", attributes: ["role", role] })),
+      ...["contenteditable", "onclick", "ondblclick", "command", "commandfor"].map(key =>
+        ({ nodeName: "DIV", attributes: [key, ""] })),
+    ])(`blocks a ${entry} double-click within $nodeName $attributes before the first press`, async control => {
+      const fixture = await doubleClickCase(() => ({ ...control, children: [text] }));
+      await expect(fixture.run()).rejects.toMatchObject(interactive);
+      expect(fixture.events()).toEqual([0, 0]);
     });
-    const refs = new BrowserRefTable();
-    await snapshot(target(cdp), {}, refs);
-    const action = entry === "ref" ? click(target(cdp), "e1", refs, undefined, { clickCount: 2 })
-      : clickAt(target(cdp), 20, 15, { clickCount: 2 });
-    await expect(action).rejects.toMatchObject({ code: "manual-submit-required" });
-    expect(cdp.calls.filter(c => c.params?.type === "mousePressed")).toHaveLength(1);
-  });
+
+    it(`allows ${entry} plain text in a non-form-associated custom shell on both presses`, async () => {
+      const fixture = await doubleClickCase(() => ({ nodeName: "APP-SHELL", nodeId: 3,
+        shadowRoots: [{ nodeName: "#document-fragment", children: [text] }] }), [3]);
+      await expect(fixture.run()).resolves.toBeUndefined();
+      expect(fixture.events()).toEqual([2, 2]);
+      expect(fixture.queries).toEqual(Array(2).fill({ nodeId: 1, selector: ":scope > :not(:enabled):not(:disabled)" }));
+    });
+
+    it.each(["form-associated", "unverifiable"])(`rejects a ${entry} hit in a %s custom element`, async kind => {
+      const fixture = await doubleClickCase(() => ({ nodeName: "BUY-BUTTON", nodeId: 3,
+        shadowRoots: [{ nodeName: "#document-fragment", children: [text] }] }), kind === "form-associated" ? [7] : undefined);
+      await expect(fixture.run()).rejects.toMatchObject(interactive);
+      expect(fixture.events()).toEqual([0, 0]);
+    });
+
+    it(`checks a ${entry} hit distributed into an interactive shadow slot`, async () => {
+      const fixture = await doubleClickCase(() => ({ nodeName: "DIV", children: [{ ...text, assignedSlot: { backendNodeId: 95 } }],
+        shadowRoots: [{ nodeName: "#document-fragment", children: [{ nodeName: "BUTTON", children: [{ nodeName: "SLOT", backendNodeId: 95 }] }] }] }));
+      await expect(fixture.run()).rejects.toMatchObject(interactive);
+      expect(fixture.events()).toEqual([0, 0]);
+    });
+  }
 
   it("dispatches desktop mouse button and double-click events while enforcing irreversible-submit guards", async () => {
     const cdp = new FakeCdp();
@@ -4574,6 +4608,10 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(cdp.calls.some((c) => c.method === "Input.dispatchTouchEvent")).toBe(false);
 
     cdp.calls.length = 0;
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => method === "DOM.getDocument"
+      ? { root: { nodeName: "#document", children: [{ nodeName: "SPAN", backendNodeId: 12 }, { nodeName: "BUTTON", backendNodeId: 13 }] } }
+      : send(method, params));
     await clickAt(target(cdp), 20, 15, { button: "middle", clickCount: 2, modifiers: ["Control"] });
     const dblMiddle = cdp.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
     expect(dblMiddle).toEqual([
@@ -4586,7 +4624,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
 
     cdp.hit = { backendNodeId: 13, frameId: "main" };
     await expect(click(target(cdp), "e2", refs, undefined, { button: "right", clickCount: 2 })).rejects.toMatchObject({
-      code: "manual-submit-required",
+      code: "interactive-double-click",
     });
   });
 
@@ -4603,6 +4641,10 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     await expect(actions.click(clickLive1, btnRef, { button: "right", modifiers: ["Shift", "Primary"] })).resolves.toBeUndefined();
     expect(tab.controlMode).toBe("agent-active");
 
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => method === "DOM.getDocument"
+      ? { root: { nodeName: "#document", children: [{ nodeName: "SPAN", backendNodeId: 15 }] } }
+      : send(method, params));
     const clickLive2 = await approve("browser_click");
     await expect(actions.click(clickLive2, btnRef, { button: "middle", clickCount: 2, modifiers: ["Alt"] })).resolves.toBeUndefined();
     expect(tab.controlMode).toBe("agent-active");

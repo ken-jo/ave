@@ -163,6 +163,17 @@ async function run(action: NativeAction): Promise<NativeActionResult> {
           guest.stop();
           break;
         }
+        case "double-text": case "double-control": {
+          const point = await guest.executeJavaScript(`(() => {
+            const fixture = document.getElementById("double-fixture");
+            fixture.hidden = false;
+            const rect = document.getElementById("${action}").getBoundingClientRect();
+            return { x: rect.left + 12, y: rect.top + rect.height / 2 };
+          })()`) as { x: number; y: number };
+          await actions.clickAt(live, point.x, point.y, { clickCount: 2 });
+          value = await guest.executeJavaScript("document.getElementById('double-fixture').dataset.doubled");
+          break;
+        }
         case "hover": await actions.hover(live, ref("Hover target")); break;
         case "drag": await actions.drag(live, ref("Drag source"), ref("Drop target")); break;
         case "slider": await actions.drag(live, ref("Native slider"), ref("Slider end")); break;

@@ -87,7 +87,9 @@ export interface FrameTree {
   childFrames?: FrameTree[];
 }
 
-interface DomNode {
+export interface DomNode {
+  nodeId?: number;
+  assignedSlot?: { backendNodeId?: number };
   backendNodeId?: number;
   nodeName?: string;
   attributes?: string[];
@@ -216,11 +218,85 @@ export function sameOriginSubframeDocumentContainsNode(node: DomNode | undefined
     sameOriginSubframeDocumentContainsNode(child, id, origin));
 }
 
+export function activationPath(root: DomNode, id: number, allowed: ReadonlySet<string>): DomNode[] {
+  const path: DomNode[] = [];
+  const visit = (node: DomNode): boolean => {
+    if (/^(?:IFRAME|FRAME)$/i.test(node.nodeName ?? "")) {
+      return !!node.frameId && allowed.has(node.frameId) && !!node.contentDocument && visit(node.contentDocument);
+    }
+    if (node.backendNodeId === id || node.children?.some(visit) || node.shadowRoots?.some(visit)) {
+      path.push(node);
+      return true;
+    }
+    return false;
+  };
+  visit(root);
+  return path;
+}
+
+const DOUBLE_CLICK_CONTROLS = new Set(["BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY", "OPTION", "AREA", "AUDIO", "VIDEO"]);
+const DOUBLE_CLICK_ROLES = new Set([
+  "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "switch", "tab", "option",
+  "textbox", "combobox", "searchbox", "slider", "spinbutton", "treeitem",
+]);
+
+function interactiveDoubleClick(): never {
+  throw new BrowserActionError("interactive-double-click", "double-click is only for non-interactive content; use click");
+}
+
+// Walk the actual hit and its ancestors on each press, including the host of a
+// shadow tree and the slot path of distributed content. Disabled controls count.
+async function assertPlainDoubleClick(
+  read: CdpSession["send"], hit: number, expected: number, frame: string, main: string, frames: ReadonlySet<string>,
+): Promise<void> {
+  const { root } = await read("DOM.getDocument", { depth: -1, pierce: true }) as { root?: DomNode };
+  if (!root || !(frame === main ? mainDocumentContainsNode(root, hit) : sameOriginFrameContainsNode(root, frame, hit, frames))) wrongTarget();
+  const path = activationPath(root, hit, frames);
+  if (!path.some(node => node.backendNodeId === expected)) wrongTarget();
+  const paths = [path];
+  const checked = new Set<DomNode>();
+  for (const chain of paths) {
+    for (const [index, node] of chain.entries()) {
+      if (checked.has(node)) continue;
+      checked.add(node);
+      const name = node.nodeName?.toUpperCase();
+      if (!name) wrongTarget();
+      const attrs = nodeAttributes(node);
+      if (DOUBLE_CLICK_CONTROLS.has(name) || (name === "A" && ("href" in attrs || "xlink:href" in attrs))
+        || (attrs.role ?? "").toLowerCase().split(/\s+/).some(role => DOUBLE_CLICK_ROLES.has(role))
+        || ("contenteditable" in attrs && attrs.contenteditable?.toLowerCase() !== "false")
+        || Object.keys(attrs).some(key => /^(?:on)?(?:click|dblclick|auxclick|command|commandfor)$/.test(key))) interactiveDoubleClick();
+      if (node.assignedSlot) {
+        const slot = node.assignedSlot.backendNodeId;
+        if (!slot) wrongTarget();
+        const slotted = activationPath(root, slot, frames);
+        if (!slotted.length) wrongTarget();
+        paths.push(slotted);
+      }
+      if (name.startsWith("#") || !name.includes("-")) continue;
+      // Both enabled and disabled form-associated custom elements are controls.
+      // Require positive membership of this exact node in the non-control set.
+      const parent = chain[index + 1];
+      if (!parent?.nodeId || !node.nodeId) interactiveDoubleClick();
+      const selector = parent.nodeName?.startsWith("#")
+        ? ":not(:enabled):not(:disabled)" : ":scope > :not(:enabled):not(:disabled)";
+      try {
+        const matches = await read("DOM.querySelectorAll", { nodeId: parent.nodeId, selector }) as { nodeIds?: number[] };
+        if (!matches.nodeIds?.includes(node.nodeId)) interactiveDoubleClick();
+      } catch (error) {
+        if (error instanceof BrowserActionError) throw error;
+        interactiveDoubleClick();
+      }
+    }
+  }
+}
+
 export interface GuardedActionTarget extends ActionTarget {
   readonly initialFrameId: string;
   readonly initialLoaderId: string;
   readonly sameOriginFrames: ReadonlyMap<string, string>;
   expectNode(id: number, frameId?: string): void;
+  requirePlainDoubleClick(): void;
   finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
 }
 
@@ -236,7 +312,7 @@ export async function withGuardedAction(
   let finishingInput = false;
   let completedInput = false;
   let inputNode: number | undefined;
-  let pressedNode: number | undefined;
+  let doubleClick = false;
   let touchPoint: { x: number; y: number } | undefined;
   let selectionContextId: number | undefined;
   let selectionContextFrameId: string | undefined;
@@ -272,6 +348,7 @@ export async function withGuardedAction(
       initialLoaderId: loaderId,
       sameOriginFrames,
       assertCurrent,
+      requirePlainDoubleClick: () => { doubleClick = true; },
       expectNode: (id, targetFrameId) => {
         inputNode = id;
         if (targetFrameId !== undefined && targetFrameId !== frameId) {
@@ -404,12 +481,12 @@ export async function withGuardedAction(
               }) as { backendNodeId?: number; frameId?: string };
               // Cross-origin or unregistered child frames stay outside expectedFrameId and therefore fail closed.
               if (point.frameId !== expectedFrameId || !point.backendNodeId) wrongTarget();
-              if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
-                if (params.clickCount === 2 && pressedNode !== point.backendNodeId) wrongTarget();
-                pressedNode = point.backendNodeId;
+              if (doubleClick && method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
+                await assertPlainDoubleClick(read, point.backendNodeId, inputNode, expectedFrameId, frameId, sameOriginFrameIds);
+              } else {
+                const subtree = await read("DOM.describeNode", { backendNodeId: inputNode, depth: -1, pierce: true }) as { node?: DomNode };
+                if (!mainDocumentContainsNode(subtree.node, point.backendNodeId)) wrongTarget();
               }
-              const subtree = await read("DOM.describeNode", { backendNodeId: inputNode, depth: -1, pierce: true }) as { node?: DomNode };
-              if (!mainDocumentContainsNode(subtree.node, point.backendNodeId)) wrongTarget();
             }
             if (upload) {
               if (expectedFrameId !== frameId || inputNode === undefined || params?.backendNodeId !== inputNode || !Array.isArray(params.files)

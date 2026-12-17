@@ -41,7 +41,16 @@
   <button id="submit">Send selected bytes</button>
 </div>
 <div id="bottom">Full-page bottom marker</div>
+<div id="double-fixture" hidden style="position:fixed;left:20px;top:20px;z-index:100;background:white">
+  <fixture-shell id="double-text" style="display:block;padding:6px">Ordinary text</fixture-shell>
+  <fixture-control id="double-control" style="display:block;padding:6px">Form control</fixture-control>
+</div>
 <script>
+  customElements.define('fixture-shell', class extends HTMLElement {});
+  customElements.define('fixture-control', class extends HTMLElement { static formAssociated = true; });
+  document.getElementById('double-fixture').addEventListener('dblclick', event => {
+    event.currentTarget.dataset.doubled = event.target.id;
+  });
   window.nativeState = { hover: 0, dragStarted: 0, dropped: '', dropCount: 0, humanClicks: 0, selected: 'a', slider: '0', upload: null, uploadResponse: null };
   const byId = id => document.getElementById(id);
   byId('hover').addEventListener('mousemove', () => { window.nativeState.hover++; });

@@ -145,6 +145,15 @@ test("@cdp navigation reads main text while a subresource remains open", async (
   expect((result.value as { readiness: unknown }).readiness).not.toHaveProperty("loading");
 });
 
+test("@cdp double-click admits plain custom shell text and refuses a form-associated custom control", async ({ sharedApp: app }) => {
+  const text = await run(app, "double-text");
+  expect(text.ok, resultMessage(text)).toBe(true);
+  expect(text.value).toBe("double-text");
+  const control = await run(app, "double-control");
+  expect(control.ok, resultMessage(control)).toBe(false);
+  expect(control.error?.code).toBe("interactive-double-click");
+});
+
 test("@cdp hover reaches the guest element", async ({ sharedApp: app }) => {
   const before = await read(app);
   const result = await run(app, "hover");
