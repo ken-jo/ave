@@ -15,7 +15,6 @@ import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
-import type { McpServerConfig } from "../../../mcp/types.js";
 import { __resetExtensionStartsForTest } from "../../../permissions/extension-start-consent.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
@@ -193,48 +192,5 @@ export function createLocalExecutionFixture(calls: LocalExecutionMockCalls) {
     generationRoot,
     runHook,
     localReceiptFixture,
-  };
-}
-
-export function stubMcpClientClass(calls: {
-  call: () => Promise<{ output: string; isError: boolean }>;
-  connect: (config: McpServerConfig, signal?: AbortSignal, admitStart?: () => void) => Promise<void>;
-  windowsProjects: (windowsProject: unknown) => void;
-  windowsEvidence: (evidence?: import("../../../permissions/windows-extension-launch.js").WindowsExtensionLocalEvidence) => void;
-  disconnect: (id: string) => void;
-}, createDynamicTool: typeof import("../../../tools/base.js").createDynamicTool) {
-  return class {
-    constructor(
-      private readonly config: McpServerConfig,
-      _policy: unknown,
-      private readonly registry: ToolRegistry,
-      _fetch?: unknown,
-      _auth?: unknown,
-      _inputs?: unknown,
-      _secret?: unknown,
-      private readonly admitStart?: () => void,
-      windowsProject?: unknown,
-      _package?: unknown,
-      _lifecycle?: unknown,
-      evidence?: import("../../../permissions/windows-extension-launch.js").WindowsExtensionLocalEvidence,
-    ) {
-      calls.windowsProjects(windowsProject);
-      calls.windowsEvidence(evidence);
-    }
-    async connect(signal?: AbortSignal) {
-      await calls.connect(this.config, signal, this.admitStart);
-      signal?.throwIfAborted();
-      this.registry.register(createDynamicTool({
-        name: this.config.transport === "http" && this.config.url.includes("other.test") ? "mcp_local_other" : "mcp_local_review",
-        description: "Fixture tool",
-        source: "mcp",
-        category: "read",
-        mcpServerId: this.config.id,
-        jsonSchema: { type: "object" },
-        execute: calls.call,
-      }));
-    }
-    disconnect() { calls.disconnect(this.config.id); }
-    getState() { return { id: this.config.id, status: "connected", registeredTools: ["mcp_local_review"] }; }
   };
 }

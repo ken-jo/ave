@@ -36,10 +36,9 @@ vi.mock("../../../lib/permission-log.js", async (original) => ({
   logPermissionEvent: calls.audit,
 }));
 vi.mock("../../../mcp/mcp-client.js", async () => {
-  const { stubMcpClientClass } = await import("./local-execution-fixture.js");
-  const { createDynamicTool } = await import("../../../tools/base.js");
+  const { createTestMcpClientClass } = await import("./local-execution-mcp-client.js");
   return {
-    McpClient: stubMcpClientClass(calls, createDynamicTool),
+    McpClient: createTestMcpClientClass(calls),
     scrubSecrets: (value: string) => value,
   };
 });
