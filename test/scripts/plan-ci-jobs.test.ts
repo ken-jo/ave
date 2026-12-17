@@ -97,6 +97,22 @@ describe("CI job path selection", () => {
       background_ui: true,
       linux_confinement_x64: false,
     });
+    expect(pr(["src/contract/app-contract.ts"])).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: false,
+      windows_dev_boot: false,
+      background_ui: true,
+      linux_confinement_x64: false,
+    });
+    expect(pr(["src/shared/container-platform.ts"])).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: false,
+      windows_dev_boot: true,
+      background_ui: false,
+      linux_confinement_x64: true,
+    });
     expect(pr(["test/scripts/plan-windows-tests.test.ts"])).toMatchObject({
       windows_arm64_path_kind: false,
       windows_payload_packaging: false,

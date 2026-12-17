@@ -61,11 +61,14 @@ const DEV_BOOT_TRIGGERS = [
 const BACKGROUND_UI_TRIGGERS = [
   "src/ui/",
   "src/components/",
+  "src/contract/",
   "src/main/",
   "src/preload/",
   "src/ipc/",
   "src/boot/",
   "src/permissions/approval",
+  "src/shared/test-ids.ts",
+  "src/shared/permissions-events.ts",
   "test/e2e/",
   "webpack.config.cjs",
 ];
@@ -74,13 +77,14 @@ const LINUX_X64_TRIGGERS = [
   "src/permissions/",
   "src/sandbox/",
   "src/plugins/isolation/",
+  "src/shared/",
   "src/tools/",
   "src/observation/",
   "src/boot/",
   "native/",
   "scripts/",
 ];
-const LINUX_X64_NAME = /mxc|sandbox|confinement/iu;
+const LINUX_X64_NAME = /mxc|sandbox|confinement|container-platform/iu;
 
 const startsWithAny = (path, prefixes) => prefixes.some(prefix => path === prefix || path.startsWith(prefix));
 
