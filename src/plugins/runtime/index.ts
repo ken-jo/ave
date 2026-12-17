@@ -1302,6 +1302,7 @@ function reportPluginIntegrity(
 
 const START_FAILURE_STOP_TIMEOUT_MS = 2_000;
 const HOST_API_OPERATION_DRAIN_TIMEOUT_MS = 10_000;
+const MAX_RESTART_DRAIN_FOLLOW_UPS = 2;
 
 type RestartPluginResult = "started" | "deferred" | "failed" | undefined;
 
@@ -6351,6 +6352,14 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     pluginId: string,
     opts: RestartPluginOptions = {},
   ): Promise<RestartPluginResult> {
+    return this.restartPluginWithDrainFollowUp(pluginId, opts);
+  }
+
+  private async restartPluginWithDrainFollowUp(
+    pluginId: string,
+    opts: RestartPluginOptions,
+    drainFollowUp?: { appliedConfigRevision: number; remaining: number },
+  ): Promise<RestartPluginResult> {
     const canonicalPluginId = this.resolveKnownPluginId(pluginId);
     const requiresRestart = () => {
       if (!this.plugins.get(canonicalPluginId)?.localCapture) return true;
@@ -6409,6 +6418,11 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     if (opts.wildcardConfigOnly && this.appliedConfigRevisions.get(canonicalPluginId) === initialConfigRevision) {
       return "started";
     }
+    // A drain timeout leaves the incumbent serving the same config through the next attempt.
+    const appliedConfigRevision = drainFollowUp?.appliedConfigRevision
+      ?? this.appliedConfigRevisions.get(canonicalPluginId) ?? initialConfigRevision;
+    const remainingDrainFollowUps = drainFollowUp?.remaining ?? MAX_RESTART_DRAIN_FOLLOW_UPS;
+    this.pendingRestartCancellations.get(canonicalPluginId)?.cancel();
     const cancellation = this.createPendingRestartCancellation();
     this.pendingRestartCancellations.set(canonicalPluginId, cancellation);
     const lifecycleGeneration = this.pluginLifecycleGenerations.get(canonicalPluginId);
@@ -6417,7 +6431,13 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     const recoveryClaim = this.confinedRestartClaims.get(canonicalPluginId);
     const configWrites = confined && incumbent ? this.configWritesFor(incumbent) : undefined;
     let resumeAdmission: ((cancelDrain?: boolean) => void) | undefined;
+    let drainTimedOut = false;
     let retryAfterDrain: Promise<unknown> | undefined;
+    const clearCancellation = () => {
+      if (this.pendingRestartCancellations.get(canonicalPluginId) === cancellation) {
+        this.pendingRestartCancellations.delete(canonicalPluginId);
+      }
+    };
     if (confined) this.restartingPluginIds.add(canonicalPluginId);
     const restartLocked = () => withPluginInstallLock(canonicalPluginId, async (): Promise<RestartPluginResult> => {
       if (cancellation.cancelled || this.isShuttingDown()) return "failed";
@@ -6466,7 +6486,9 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
               () => new Error(`Plugin restart admission did not drain: ${canonicalPluginId}`),
             );
           } catch (error) {
-            if (this.configRevision(canonicalPluginId) !== initialConfigRevision) retryAfterDrain = drained;
+            drainTimedOut = true;
+            if (!cancellation.cancelled && remainingDrainFollowUps > 0
+              && appliedConfigRevision < this.configRevision(canonicalPluginId)) retryAfterDrain = drained;
             if (opts.throwOnFailure) throw error;
             log.warn(errorMessage(error));
             return "failed";
@@ -6483,25 +6505,38 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       if (this.pendingRestarts.get(canonicalPluginId) === restart) {
         this.pendingRestarts.delete(canonicalPluginId);
       }
-      if (this.pendingRestartCancellations.get(canonicalPluginId) === cancellation) {
-        this.pendingRestartCancellations.delete(canonicalPluginId);
-      }
+      if (!retryAfterDrain) clearCancellation();
     });
     this.pendingRestarts.set(canonicalPluginId, restart);
     const followUp = async (result: RestartPluginResult) => {
-      if (retryAfterDrain) await retryAfterDrain;
+      if (retryAfterDrain) {
+        try {
+          await Promise.race([retryAfterDrain, cancellation.promise]);
+        } finally {
+          resumeAdmission?.();
+          clearCancellation();
+        }
+      } else if (drainTimedOut) return;
       if (cancellation.cancelled || this.isShuttingDown()) return;
       const latestRevision = this.configRevision(canonicalPluginId);
       if (result === "started" && cancellation.configRevision !== undefined) {
         this.appliedConfigRevisions.set(canonicalPluginId, cancellation.configRevision);
         if (cancellation.configRevision === latestRevision) return;
       } else if (
-        result !== "failed" || latestRevision === initialConfigRevision
+        result !== "failed" || latestRevision === (retryAfterDrain ? appliedConfigRevision : initialConfigRevision)
         || this.plugins.get(canonicalPluginId) !== incumbent
         || this.pluginLifecycleGenerations.get(canonicalPluginId) !== (cancellation.generation || lifecycleGeneration)
         || this.getPluginInstallClaim(canonicalPluginId) !== installClaim
         || lifecycle?.getActive(canonicalPluginId)?.generationId !== activeGeneration
       ) return;
+      if (retryAfterDrain) {
+        if (this.confinedRestartClaims.get(canonicalPluginId) !== recoveryClaim
+          || this.inactivePluginIds.has(canonicalPluginId)) return;
+        return this.restartPluginWithDrainFollowUp(canonicalPluginId, { wildcardConfigOnly: true }, {
+          appliedConfigRevision,
+          remaining: remainingDrainFollowUps - 1,
+        });
+      }
       return this.restartPlugin(canonicalPluginId, { wildcardConfigOnly: true });
     };
     void restart.then(followUp, () => followUp("failed")).catch((error: unknown) => log.error(errorMessage(error)));

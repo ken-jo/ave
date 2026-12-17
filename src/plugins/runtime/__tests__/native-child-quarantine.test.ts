@@ -790,6 +790,79 @@ describe("native plugin child quarantine through the runtime", () => {
     }
   }, 15_000);
 
+  it("applies saved config after two drain timeouts when the detached write is denied", async () => {
+    const fixture = await configRestartFixture();
+    const { runtime, lifecycle, config, saved, setPluginConfig, permissionManager } = fixture;
+    spawnNativeChild.mockReset().mockResolvedValueOnce(ownedChild(0).owned).mockResolvedValueOnce(ownedChild(0).owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const heldLease = await lifecycle.acquire(PLUGIN_ID);
+    const pause = vi.spyOn(lifecycle, "pauseRestartAdmission");
+    const checkingSaved = deferred<void>(), allowSave = deferred<void>();
+    const checkingDetached = deferred<void>(), denyDetached = deferred<void>();
+    vi.spyOn(permissionManager, "ensureProjectRulesLoaded")
+      .mockImplementationOnce(async () => {
+        checkingSaved.resolve();
+        await allowSave.promise;
+      })
+      .mockImplementationOnce(async () => {
+        checkingDetached.resolve();
+        await denyDetached.promise;
+      });
+    vi.spyOn(permissionManager, "checkDetailed")
+      .mockReturnValueOnce({ decision: "allow", provenance: RULE_PROVENANCE, reason: "fixture" })
+      .mockReturnValue({ decision: "deny", provenance: RULE_PROVENANCE, reason: "detached write denied" });
+    const effectContext = { headless: false, toolName: "native_quarantine_ping" };
+    let firstWrite: Promise<unknown> | undefined;
+    let detachedWrite: Promise<unknown> | undefined;
+    try {
+      firstWrite = runWithEffectGateContext(effectContext, () => config().set("hostApiVendor", "saved-route"));
+      void firstWrite.catch(() => undefined);
+      await checkingSaved.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const restarting = runtime.restartPlugin(PLUGIN_ID);
+      allowSave.resolve();
+      await expect(firstWrite).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+      await expect(restarting).resolves.toBe("failed");
+      expect(pause).toHaveBeenCalledOnce();
+
+      fixture.ping.mockImplementationOnce(async () => {
+        detachedWrite = runWithEffectGateContext(effectContext, () => config().set("hostApiVendor", "denied-route"));
+        void detachedWrite.catch(() => undefined);
+        return "detached";
+      });
+      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("detached");
+      await checkingDetached.promise;
+      heldLease.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pause).toHaveBeenCalledTimes(2);
+      await expect(runtime.call("native_quarantine_ping")).rejects.toMatchObject({ code: "plugin-restarting" });
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("1");
+      expect(pause).toHaveBeenCalledTimes(2);
+      expect(spawnNativeChild).toHaveBeenCalledOnce();
+
+      vi.useRealTimers();
+      denyDetached.resolve();
+      await expect(detachedWrite).rejects.toThrow("detached write denied");
+      await vi.waitFor(async () => {
+        await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
+      }, { timeout: 5_000 });
+      expect(fixture.create.mock.calls).toEqual([[undefined], ["saved-route"]]);
+      expect(pause).toHaveBeenCalledTimes(3);
+      expect(saved.get(PLUGIN_ID)).toEqual({ hostApiVendor: "saved-route" });
+      expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, { hostApiVendor: "saved-route" });
+    } finally {
+      vi.useRealTimers();
+      allowSave.resolve();
+      denyDetached.resolve();
+      heldLease.release();
+      await Promise.allSettled([firstWrite, detachedWrite]);
+      await runtime.stopAll();
+    }
+  }, 15_000);
+
   it("rejects a config write queued behind restartAll without persisting it or disabling later writes", async () => {
     const fixture = await configRestartFixture();
     const { runtime, config, saved, setPluginConfig } = fixture;
