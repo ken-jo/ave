@@ -36,9 +36,11 @@ it("records both unattended decisions and retains every other table row", () => 
   expect(agentBrowser).toContain("under an exact-origin `this-site` grant, never `any-site`");
   expect(agentBrowser).toContain("`browser_eval` (non-popup agent-opened tabs only");
   expect(agentBrowser).toContain("read-only `GET`/`HEAD` `browser_fetch`");
+  expect(agentBrowser).toContain("grants no authority of its own");
+  expect(agentBrowser).toContain("routes every `browser.*` call through the standalone tool pipeline");
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("1f8344d123916e36c4b9c8b93d44e89e3f87d8c865b006e93e27df39ffd075ec");
+    .toBe("733bc2da6cd666a43553042a95713b53e17a35b85cd6b80c89caad82e72b88f9");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });
