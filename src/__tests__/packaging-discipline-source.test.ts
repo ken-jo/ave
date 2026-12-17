@@ -1660,12 +1660,17 @@ describe("installer smoke and packaging discipline", () => {
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
       ...process.env, GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
+      BACKGROUND_UI: docs === "true" ? "false" : "true",
       BACKGROUND_UI_RESULT: background, VITEST_RESULT: vitest, DOCS_ONLY: docs,
       VITEST_SHARD_COUNT: count, VITEST_SHARDS: matrix,
       SHARD_JOB_EVIDENCE: jobEvidence(jobs ?? Array.from({ length: Number(count) }, (_, index) => completedShard(index + 1))),
       SHARD_JOB_EXIT: jobExit,
       PLATFORM_CHECKS: selected, WINDOWS_PREPARATION_RESULT: native,
-      WINDOWS_PACKAGING_RESULT: native, WINDOWS_SCRIPTS_RESULT: native, WINDOWS_DEV_BOOT_RESULT: native, WINDOWS_RESULT: native, MACOS_RESULT: native, LINUX_RESULT: native, LINUX_X64_RESULT: native,
+      WINDOWS_PACKAGING: selected, WINDOWS_PACKAGING_RESULT: native,
+      WINDOWS_SCRIPTS: selected, WINDOWS_SCRIPTS_RESULT: native,
+      WINDOWS_DEV_BOOT: selected, WINDOWS_DEV_BOOT_RESULT: native,
+      WINDOWS_RESULT: native, MACOS_RESULT: native, LINUX_RESULT: native,
+      LINUX_X64: selected, LINUX_X64_RESULT: native,
       WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
     } });
@@ -1684,12 +1689,15 @@ describe("installer smoke and packaging discipline", () => {
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
       ...process.env, GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
-      BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
+      BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
       SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
       DOCS_ONLY: "false", PLATFORM_CHECKS: "true", WINDOWS_PREPARATION_RESULT: preparation,
-      WINDOWS_PACKAGING_RESULT: "success", WINDOWS_SCRIPTS_RESULT: "success", WINDOWS_DEV_BOOT_RESULT: "success",
-      WINDOWS_RESULT: shards, MACOS_RESULT: "success", LINUX_RESULT: "success", LINUX_X64_RESULT: "success",
+      WINDOWS_PACKAGING: "true", WINDOWS_PACKAGING_RESULT: "success",
+      WINDOWS_SCRIPTS: "true", WINDOWS_SCRIPTS_RESULT: "success",
+      WINDOWS_DEV_BOOT: "true", WINDOWS_DEV_BOOT_RESULT: "success",
+      WINDOWS_RESULT: shards, MACOS_RESULT: "success", LINUX_RESULT: "success",
+      LINUX_X64: "true", LINUX_X64_RESULT: "success",
       WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
     } });
@@ -1705,11 +1713,16 @@ describe("installer smoke and packaging discipline", () => {
       for (const result of ["failure", "cancelled", "skipped", ""]) {
         const run = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
           ...process.env, BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
+          BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
           VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
           SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
           DOCS_ONLY: docs, PLATFORM_CHECKS: "false", WINDOWS_PREPARATION_RESULT: "skipped",
-          WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+          WINDOWS_PACKAGING: "false", WINDOWS_PACKAGING_RESULT: "skipped",
+          WINDOWS_SCRIPTS: "false", WINDOWS_SCRIPTS_RESULT: "skipped",
+          WINDOWS_DEV_BOOT: "false", WINDOWS_DEV_BOOT_RESULT: "skipped",
+          WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped",
+          LINUX_X64: "false", LINUX_X64_RESULT: "skipped",
           GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", [variable]: result,
         } });
         expect(run.status, run.stderr + run.stdout).toBe(1);
@@ -1930,8 +1943,9 @@ describe("installer smoke and packaging discipline", () => {
     expect(results).toContain('if [ "$VITEST_RESULT" != "success" ]; then');
     expect(results).toContain('if [ "$VITEST_RESULT" != "skipped" ]; then');
     expect(body).toContain("BUILD_RESULT: ${{ needs.build.result }}");
+    expect(body).toContain("BACKGROUND_UI: ${{ needs.build.outputs.background_ui }}");
     expect(body).toContain("BACKGROUND_UI_RESULT: ${{ needs.background-ui.result }}");
-    expect(results).toContain('case "$DOCS_ONLY:$BACKGROUND_UI_RESULT" in\ntrue:skipped|false:success) ;;');
+    expect(results).toContain('case "$BACKGROUND_UI:$BACKGROUND_UI_RESULT" in\ntrue:success|false:skipped) ;;');
     expect(body).toContain("VITEST_RESULT: ${{ needs.vitest.result }}");
     expect(results).toContain('if [ "$PLATFORM_CHECKS" != "true" ] && [ "$PLATFORM_CHECKS" != "false" ]; then');
     expect(results).toContain('if [ "$PLATFORM_CHECKS" = "true" ]; then expected=success; fi');

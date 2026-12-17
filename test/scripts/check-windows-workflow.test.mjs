@@ -13,11 +13,14 @@ import {
 } from "../../.github/scripts/check-windows-workflow.mjs";
 
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-const WINDOWS_VALIDATION_RESULTS = {
-  "windows-payload-packaging": "WINDOWS_PACKAGING_RESULT",
-  "windows-script-tests": "WINDOWS_SCRIPTS_RESULT",
-  "windows-dev-boot": "WINDOWS_DEV_BOOT_RESULT",
+const WINDOWS_VALIDATION_JOBS = {
+  "windows-payload-packaging": { output: "windows_payload_packaging", selection: "WINDOWS_PACKAGING", result: "WINDOWS_PACKAGING_RESULT" },
+  "windows-script-tests": { output: "windows_script_tests", selection: "WINDOWS_SCRIPTS", result: "WINDOWS_SCRIPTS_RESULT" },
+  "windows-dev-boot": { output: "windows_dev_boot", selection: "WINDOWS_DEV_BOOT", result: "WINDOWS_DEV_BOOT_RESULT" },
 };
+const WINDOWS_VALIDATION_RESULTS = Object.fromEntries(
+  Object.entries(WINDOWS_VALIDATION_JOBS).map(([id, spec]) => [id, spec.result]),
+);
 const BASE_AGGREGATE_JOBS = [
   "build", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
@@ -29,8 +32,17 @@ const SHARD_JOB_EVIDENCE = JSON.stringify([{
 
 function runAggregate(step, env) {
   const command = `gh() { printf "%s" "$SHARD_JOB_EVIDENCE"; }\n${step.run}`;
+  const defaultBackground = env.DOCS_ONLY === "true" ? "false" : "true";
+  const defaultPlatform = env.PLATFORM_CHECKS === "true" ? "true" : "false";
+  const defaultPrep = env.PLATFORM_CHECKS === "true" || env.WINDOWS_TIER_TESTS === "true" ? "true" : "false";
   return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
-    ...process.env, BACKGROUND_UI_RESULT: env.DOCS_ONLY === "true" ? "skipped" : "success",
+    ...process.env,
+    BACKGROUND_UI: defaultBackground,
+    BACKGROUND_UI_RESULT: defaultBackground === "true" ? "success" : "skipped",
+    WINDOWS_PACKAGING: defaultPrep,
+    WINDOWS_SCRIPTS: defaultPrep,
+    WINDOWS_DEV_BOOT: defaultPrep,
+    LINUX_X64: defaultPlatform,
     VITEST_SHARDS: "[1]", VITEST_SHARD_COUNT: "1", SHARD_JOB_EVIDENCE, ...env,
   } });
 }
@@ -90,12 +102,13 @@ it("keeps every aggregate dependency and adds the three Windows validations", ()
   assert.deepEqual([...aggregate.needs].sort(), [...BASE_AGGREGATE_JOBS, ...Object.keys(WINDOWS_VALIDATION_RESULTS)].sort());
   assert.equal(aggregate.steps[0].env.BACKGROUND_UI_RESULT, `\${{ needs.background-ui.result }}`);
 
-  for (const [id, variable] of Object.entries(WINDOWS_VALIDATION_RESULTS)) {
+  for (const [id, { output, selection, result }] of Object.entries(WINDOWS_VALIDATION_JOBS)) {
     const job = jobs[id];
     assert.equal(job["runs-on"], "windows-2025");
     assert.deepEqual(job.needs, ["build", "windows-native-preparation"]);
-    assert.equal(job.if, "(needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true') && needs.windows-native-preparation.result == 'success'");
-    assert.equal(aggregate.steps[0].env[variable], `\${{ needs.${id}.result }}`);
+    assert.equal(job.if, `needs.build.outputs.${output} == 'true' && needs.windows-native-preparation.result == 'success'`);
+    assert.equal(aggregate.steps[0].env[selection], `\${{ needs.build.outputs.${output} }}`);
+    assert.equal(aggregate.steps[0].env[result], `\${{ needs.${id}.result }}`);
   }
   for (const id of ["windows-permission-tests", "windows-tier-tests"]) {
     assert.deepEqual(jobs[id].needs, ["build", "windows-native-preparation"]);
@@ -679,7 +692,10 @@ for (const [name, change, expected] of [
   }, /expected build-and-test/u],
   ["a bypassed failure result", jobs => {
     const step = jobs["build-and-test"].steps[0];
-    step.run = step.run.replace("true:success|false:skipped", "true:*|false:skipped");
+    step.run = step.run.replace(
+      'case "$WINDOWS_ARM64_PATH_KIND:$WINDOWS_ARM64_PATH_KIND_RESULT" in\n  true:success|false:skipped',
+      'case "$WINDOWS_ARM64_PATH_KIND:$WINDOWS_ARM64_PATH_KIND_RESULT" in\n  true:*|false:skipped',
+    );
   }, /require the selected arm64 result/u],
 ]) {
   it(`rejects ${name} for the arm64 path-kind job`, () => {

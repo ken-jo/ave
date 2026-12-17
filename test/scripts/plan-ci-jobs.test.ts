@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { planCiJobs } from "../../scripts/plan-ci-jobs.mjs";
+
+const UNRELATED_TEST = "src/engine/__tests__/auto-compact.test.ts";
+const affected = (tests: string[] = [UNRELATED_TEST], tracedEvent: unknown = "pull_request") => ({
+  mode: "affected",
+  reason: "traced",
+  tests,
+  tracedEvent,
+});
+const full = { mode: "full", reason: "full", tests: [] };
+
+const pr = (
+  changedPaths: string[] | null,
+  options: { plan?: unknown; platformChecks?: boolean; windowsTierTests?: boolean; baseRef?: string } = {},
+) => planCiJobs({
+  eventName: "pull_request",
+  baseRef: options.baseRef ?? "main",
+  plan: options.plan ?? affected(),
+  changedPaths,
+  platformChecks: options.platformChecks ?? true,
+  windowsTierTests: options.windowsTierTests ?? false,
+});
+
+describe("CI job path selection", () => {
+  it("runs all enabled jobs on non-PR events", () => {
+    for (const eventName of ["push", "schedule", "workflow_dispatch"]) {
+      expect(planCiJobs({
+        eventName,
+        plan: affected(),
+        changedPaths: ["src/engine/auto-compact.ts"],
+        platformChecks: true,
+        windowsTierTests: true,
+      })).toMatchObject({
+        windows_arm64_path_kind: true,
+        windows_payload_packaging: true,
+        windows_script_tests: true,
+        windows_dev_boot: true,
+        background_ui: true,
+        linux_confinement_x64: true,
+      });
+    }
+  });
+
+  it("fails closed on unresolved diffs, full plans, best-effort plans, integration bases, and global infra", () => {
+    const allTrue = {
+      windows_arm64_path_kind: true,
+      windows_payload_packaging: true,
+      windows_script_tests: true,
+      windows_dev_boot: true,
+      background_ui: true,
+      linux_confinement_x64: true,
+    };
+    expect(pr(null)).toMatchObject(allTrue);
+    expect(pr([])).toMatchObject(allTrue);
+    expect(pr(["src/engine/auto-compact.ts"], { plan: full })).toMatchObject(allTrue);
+    expect(pr(["src/engine/auto-compact.ts"], { plan: affected([UNRELATED_TEST], null) })).toMatchObject(allTrue);
+    expect(pr(["src/engine/auto-compact.ts"], { baseRef: "integration/core" })).toMatchObject(allTrue);
+    for (const path of [".github/workflows/ci.yml", "package.json", "bun.lock", "scripts/plan-ci-jobs.mjs"]) {
+      expect(pr([path]), path).toMatchObject(allTrue);
+    }
+  });
+
+  it("skips unaffected optional jobs on an isolated engine PR", () => {
+    expect(pr(["src/engine/auto-compact.ts"])).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: false,
+      windows_dev_boot: false,
+      background_ui: false,
+      linux_confinement_x64: false,
+    });
+  });
+
+  it("selects only the affected jobs for targeted PR changes", () => {
+    expect(pr(["native/windows-path-kind/src/main.rs"])).toMatchObject({
+      windows_arm64_path_kind: true,
+      windows_payload_packaging: false,
+      windows_script_tests: true,
+      windows_dev_boot: false,
+      background_ui: false,
+      linux_confinement_x64: true,
+    });
+    expect(pr(["src/permissions/mxc-launcher-pins.json"])).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: true,
+      windows_script_tests: false,
+      windows_dev_boot: true,
+      background_ui: false,
+      linux_confinement_x64: true,
+    });
+    expect(pr(["src/ui/renderer/components/Composer.tsx"], { platformChecks: false })).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: false,
+      windows_dev_boot: false,
+      background_ui: true,
+      linux_confinement_x64: false,
+    });
+    expect(pr(["test/scripts/plan-windows-tests.test.ts"])).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: true,
+      windows_dev_boot: false,
+      background_ui: false,
+      linux_confinement_x64: false,
+    });
+  });
+
+  it("never enables preparation-dependent jobs when preparation is disabled", () => {
+    expect(pr(["src/permissions/mxc-launcher-pins.json", "scripts/check-mxc-pins.mjs"], {
+      platformChecks: false,
+      windowsTierTests: false,
+    })).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: false,
+      windows_dev_boot: false,
+      linux_confinement_x64: false,
+    });
+  });
+});
