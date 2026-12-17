@@ -1,13 +1,12 @@
 import { createConnection, createServer } from "node:net";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { browserCodeHolderFixture } from "../../../__tests__/support/browser-code-holder.js";
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { createPackage } from "@electron/asar";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser-code-sandbox-bundle.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry-bundle.js";
@@ -20,6 +19,7 @@ const { runtime, holders, warn, emittedWarnings } = vi.hoisted(() => ({
   runtime: {
     mainDir: "",
     projectRoot: "",
+    virtualArchiveEntry: undefined as { path: string; stat: import("node:fs").Stats } | undefined,
     offlineConfinement: false,
     windowsPlan: undefined as { selectedBackend: string; readiness: string } | undefined,
     windowsRuntimeActive: false,
@@ -38,6 +38,18 @@ const { runtime, holders, warn, emittedWarnings } = vi.hoisted(() => ({
     mockMxc: undefined as ((input: unknown) => Promise<unknown>) | undefined,
   },
 }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    statSync: (...args: Parameters<typeof actual.statSync>) => {
+      // Simulate the virtual entry lookup without opening and caching the fixture archive.
+      const entry = runtime.virtualArchiveEntry;
+      return entry && args[0] === entry.path ? entry.stat : actual.statSync(...args);
+    },
+  };
+});
 
 vi.mock("../../main-paths.js", async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
@@ -161,6 +173,7 @@ describe("browser-code-sandbox child process confinement", () => {
   afterEach(() => {
     runtime.mainDir = bundleDir;
     runtime.projectRoot = cacheDir;
+    runtime.virtualArchiveEntry = undefined;
     warn.mockClear();
     emittedWarnings.length = 0;
     runtime.offlineConfinement = Boolean(route);
@@ -508,31 +521,28 @@ describe("browser-code-sandbox child process confinement", () => {
     "packaged", "unpacked", "unpacked under an archive-like ancestor", "unpacked app.asar project",
     "unpacked APP.ASAR project", "unrelated project archive", "virtual entry without a valid archive root",
   ])("admits only physical Windows MXC read roots (%s)", async layout => {
-    const layoutDir = mkdtempSync(join(cacheDir, "layout-"));
+    const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+    const layoutDir = originalFs.mkdtempSync(join(cacheDir, "layout-"));
+    onTestFinished(() => originalFs.rmSync(layoutDir, { recursive: true, force: true, maxRetries: 5 }));
     const archive = join(layoutDir, layout === "virtual entry without a valid archive root" ? "worker.asar" : "app.asar");
     if (["packaged", "unrelated project archive", "virtual entry without a valid archive root"].includes(layout)) {
-      const staging = mkdtempSync(join(cacheDir, "archive-"));
-      const stagingMain = join(staging, "dist", "src", "main");
-      mkdirSync(stagingMain, { recursive: true });
-      writeFileSync(join(stagingMain, CODE_SANDBOX_CHILD_FILE), "");
-      const archiveOutput = join(layoutDir, "archive.bin");
-      await createPackage(staging, archiveOutput);
-      const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
-      originalFs.renameSync(archiveOutput, archive);
-      expect(originalFs.statSync(archive).isFile()).toBe(true);
-      expect(originalFs.statSync(join(archive, "dist"), { throwIfNoEntry: false })).toBeUndefined();
+      originalFs.writeFileSync(archive, "");
       runtime.projectRoot = archive;
-      if (layout !== "unrelated project archive") runtime.mainDir = join(archive, "dist", "src", "main");
-    } else if (layout === "unpacked under an archive-like ancestor") {
-      runtime.mainDir = join(cacheDir, "checkout.asar", "project", "dist", "src", "main");
-      runtime.projectRoot = join(cacheDir, "checkout.asar", "project");
-      mkdirSync(runtime.mainDir, { recursive: true });
-      writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
-    } else if (layout === "unpacked app.asar project" || layout === "unpacked APP.ASAR project") {
-      runtime.projectRoot = layout === "unpacked app.asar project" ? archive : join(layoutDir, "APP.ASAR");
+      if (layout !== "unrelated project archive") {
+        runtime.mainDir = join(archive, "dist", "src", "main");
+        runtime.virtualArchiveEntry = {
+          path: join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE),
+          stat: originalFs.statSync(archive),
+        };
+      }
+    } else if (layout !== "unpacked") {
+      const projectName = layout === "unpacked APP.ASAR project" ? "APP.ASAR" : "app.asar";
+      runtime.projectRoot = layout === "unpacked under an archive-like ancestor"
+        ? join(layoutDir, "checkout.asar", "project")
+        : join(layoutDir, projectName);
       runtime.mainDir = join(runtime.projectRoot, "dist", "src", "main");
-      mkdirSync(runtime.mainDir, { recursive: true });
-      writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
+      originalFs.mkdirSync(runtime.mainDir, { recursive: true });
+      originalFs.writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
     }
     const entry = join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE);
     const expectedMxcRoots = [dirname(process.execPath), layout === "packaged" ? archive : runtime.mainDir, "C:\\Windows\\System32"];
@@ -608,8 +618,6 @@ describe("browser-code-sandbox child process confinement", () => {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
       if (originalSystemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = originalSystemRoot;
-      const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
-      originalFs.rmSync(layoutDir, { force: true, recursive: true });
     }
   });
 
