@@ -65,8 +65,8 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
 
 export class ManagedPythonUnverifiedError extends MxcProcessContractError {
   readonly code = "managed-python-unverified";
-  constructor() {
-    super("Managed Python verification failed");
+  constructor(readonly reason?: string) {
+    super(reason ? `Managed Python verification failed (${reason})` : "Managed Python verification failed");
     this.name = "ManagedPythonUnverifiedError";
   }
 }

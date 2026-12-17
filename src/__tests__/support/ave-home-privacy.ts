@@ -6,6 +6,12 @@ import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 /** Give a fresh fixture the token owner and DACL that boot creates for a new home. */
+export function testRunHome(): string {
+  const home = process.env.AVE_TEST_RUN_HOME;
+  if (!home) throw new Error("AVE_TEST_RUN_HOME is not set");
+  return home;
+}
+
 export function protectAveHomeFixture(home: string): void {
   if (process.platform !== "win32") return;
   // SetAccessControl follows reparse points, so the resolved target must stay inside the run home.

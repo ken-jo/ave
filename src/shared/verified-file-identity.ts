@@ -9,10 +9,14 @@ export function verifiedFileIdentity(stat: BigIntStats): string {
 
 let windowsOrdinaryHandle: ((fd: number) => boolean) | undefined;
 
+export function bindWindowsFileHandle(ffi: typeof Ffi): (fd: number) => number | bigint {
+  return ffi.load(null).func("intptr_t uv_get_osfhandle(int)");
+}
+
 function bindWindowsOrdinaryHandle(): (fd: number) => boolean {
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
   const ffi: typeof Ffi = requireNative("koffi");
-  const getHandle = ffi.load(null).func("intptr_t uv_get_osfhandle(int)");
+  const getHandle = bindWindowsFileHandle(ffi);
   const query = ffi.load("kernel32.dll").func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   return fd => {
     const attributes = Buffer.alloc(8); // FILE_ATTRIBUTE_TAG_INFO
@@ -81,6 +85,10 @@ export function windowsHandleMetadata(path: string): WindowsHandleMetadata | und
 export function isOrdinaryFileHandle(fd: number, stat: BigIntStats): boolean {
   if (!stat.isFile() || stat.nlink !== 1n) return false;
   if (process.platform !== "win32") return true;
+  return isWindowsReparseFreeHandle(fd);
+}
+
+export function isWindowsReparseFreeHandle(fd: number): boolean {
   try {
     windowsOrdinaryHandle ??= bindWindowsOrdinaryHandle();
     return windowsOrdinaryHandle(fd);

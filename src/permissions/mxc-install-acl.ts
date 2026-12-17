@@ -19,13 +19,16 @@ const FOLDER_WRITE_RIGHTS = 0x500d0156;
  * is judged on each checked child it reached. */
 export function hasUntrustedInstallWriters(dacl: Pick<WindowsDacl, "owner" | "nullDacl" | "aces"> | null | undefined, folder: boolean): boolean {
   if (dacl === null || dacl === undefined || dacl.nullDacl) return true;
+  return !TRUSTED_WRITERS.has(dacl.owner) || hasUntrustedAclWriters(dacl, folder, TRUSTED_WRITERS);
+}
+
+export function hasUntrustedAclWriters(dacl: Pick<WindowsDacl, "nullDacl" | "aces">, folder: boolean, trustedWriters: ReadonlySet<string>): boolean {
+  if (dacl.nullDacl) return true;
   const rights = folder ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS;
-  const trusted = (sid: string | null): boolean => sid !== null && TRUSTED_WRITERS.has(sid);
-  if (!trusted(dacl.owner)) return true;
   return dacl.aces.some(ace => {
     if (ace.type === 1 || ace.type === 6) return false;
     if (ace.type !== 0 && ace.type !== 5) return true;
-    return (ace.flags & 0x08) === 0 && (ace.mask & rights) !== 0 && !trusted(ace.sid);
+    return (ace.flags & 0x08) === 0 && (ace.mask & rights) !== 0 && (ace.sid === null || !trustedWriters.has(ace.sid));
   });
 }
 

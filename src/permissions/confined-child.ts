@@ -359,7 +359,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       try {
         managedPython.assertCurrent();
         return measureExecutableIdentity(spec.command);
-      } catch {
+      } catch (error) {
+        if (error instanceof ManagedPythonUnverifiedError) throw error;
         throw new ManagedPythonUnverifiedError();
       }
     })();

@@ -8,14 +8,15 @@ import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-
 /** Drive the captured boot HostApi factory so config precedence and capability lifetimes are tested at their producer. */
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { answeringRequestAndWait } from "../../../__tests__/support/answering-approval-gate.js";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { aveHome } from "../../../shared/ave-home.js";
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 
 import { cleanupTmpDir, createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { protectAveHomeFixture, testRunHome } from "../../../__tests__/support/ave-home-privacy.js";
 import { directHostApiChannel } from "../../../__tests__/support/host-protocol-wire.js";
 import { HOSTAPI_DISPATCH_TABLE, HostApiDispatcher, createServiceHostApiPaths } from "../../../plugins/isolation/host-api-dispatcher.js";
 import { startPluginChildRuntime } from "../../../plugins/isolation/plugin-child-runtime.js";
@@ -28,6 +29,9 @@ import { turnExtensionPolicyContext } from "../../../shared/turn-extension-polic
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../../../plugins/plugin-background-effects.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
+import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
+import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
 import type { CredentialIssuanceStage } from "../../../main/host-api/resolve-api-key.js";
 
 const tmpDirs = createTmpDirTracker();
@@ -1772,6 +1776,96 @@ describe("HostApi incarnation authority", () => {
     const both = approvedApi(["background:call-llm", "background:spawn-worker"]);
     expect(await outcome(spawn(both))).toBe("ran");
     expect(runtimeTestState.spawnWorker).toHaveBeenCalledTimes(1);
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["approved", "shell-approval"],
+    ["no capability", "shell-approval"],
+    ["no approval", "shell-approval"],
+    ["stale approval", "shell-approval"],
+    ["deny rule", "rule-deny"],
+    ["ask rule", "rule-ask"],
+    ["oversized payload", "shell-analysis-limit"],
+    ["protected-path floor", "protected-path"],
+  ] as const)("checks the effective managed Python worker in a standalone frame with %s", async (scenario, reasonCode) => {
+    const root = tmpDirs.track(realpathSync.native(mkdtempSync(join(testRunHome(), "ave-background-python-"))));
+    const home = join(root, "home");
+    const runtime = join(home, "runtime");
+    const environment = join(runtime, "python-envs", `win32-x64-py312-${"a".repeat(24)}`);
+    const image = join(environment, "python", "cpython-3.12-windows", "python.exe");
+    const launcher = join(environment, "venv", "Scripts", "python.exe");
+    const sitePackages = join(environment, "venv", "Lib", "site-packages");
+    const payload = join(root, "plugin");
+    const script = join(payload, "worker.py");
+    for (const file of [image, launcher, script]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "fixture");
+    }
+    mkdirSync(sitePackages, { recursive: true });
+    protectAveHomeFixture(home);
+    protectAveHomeFixture(runtime);
+    vi.stubEnv("AVE_HOME", home);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    prepareManagedPythonBootstrap(image);
+    const payloadArgument = scenario === "oversized payload" ? "x".repeat(SHELL_FLOOR_INPUT_LIMIT) : "ordinary payload";
+    const effective = selectManagedPythonWorker({
+      workerId: "managed-worker", command: launcher, control: "output-only-v1",
+      args: [script, payloadArgument], allowReadPaths: [payload],
+    }, { image, launcher, sitePackages, assertCurrent: () => assertManagedPythonBootstrap(image) });
+    const expectedSubject = [image, ...(effective.args ?? [])].map(arg => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
+
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode("strict");
+    if (scenario === "deny rule" || scenario === "ask rule") {
+      permissionManager.setRules([{ pattern: "effect_spawnWorker", source: "plugin", action: scenario === "deny rule" ? "deny" : "ask" }]);
+    }
+    const check = vi.spyOn(permissionManager, "checkDetailed");
+    const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
+    const approvals = new PluginBackgroundEffectApprovals();
+    const createHostApi = await initAndGetFactory(makeSettingsService(new Map()), undefined, { requestAndWait }, {
+      permissionManager, backgroundEffectApprovals: approvals,
+    });
+    const origin = {
+      sourceId: "example-source", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "plugins/a", version: "1.0.0",
+      rung: "release", artifactSha256: "b".repeat(64), installedAt: "2026-11-01T00:00:00.000Z",
+    } as const;
+    const entry: PluginRegistryTrust = { installSource: "user", origin };
+    const manifest = {
+      id: "plugin-a", name: "Sample", version: "1.0.0", entry: "dist/plugin.js", description: "sample", tools: [], config: {},
+      capabilities: scenario === "no capability" ? ["background:call-llm"] : ["background:spawn-worker"],
+    } as PluginManifest;
+    const api = createHostApi("plugin-a", manifest, pluginDataDirIn(root), activeIncarnation(), null, entry) as unknown as Required<PluginHostApi>;
+    if (scenario !== "no approval") {
+      const approvedManifest: PluginManifest = scenario === "stale approval"
+        ? { ...manifest, capabilities: ["background:spawn-worker", "background:call-llm"] } : manifest;
+      approvals.approve(backgroundEffectSubject(approvedManifest, entry));
+    }
+    runtimeTestState.spawnWorker.mockResolvedValue({
+      control: "output-only-v1", pid: 7, stop: vi.fn(), onStdout: vi.fn(), onStderr: vi.fn(), onExit: vi.fn(),
+    });
+    const pending = runWithEffectGateContext({
+      headless: false, standalone: true, toolName: "background",
+      ...(scenario === "protected-path floor" ? {
+        permissionContext: { floor: { code: "protected-path", reason: "Protected path fixture" } },
+      } : {}),
+    }, () => api.spawnWorker(effective));
+    if (scenario === "approved") {
+      await expect(pending).resolves.toMatchObject({ pid: 7 });
+      expect(runtimeTestState.spawnWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(effective));
+    } else {
+      await expect(pending).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+      expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
+    }
+    expect(check.mock.lastCall).toMatchObject([
+      "effect_spawnWorker", "plugin", "shell", undefined,
+      { ruleSubject: { kind: "shell", dialect: "bash", command: expectedSubject } },
+    ]);
+    expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode });
+    if (scenario === "approved") expect(check.mock.results.at(-1)?.value.forceModal).not.toBe(true);
+    if (scenario === "oversized payload") expect(check.mock.results.at(-1)?.value.forceModal).toBe(true);
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
