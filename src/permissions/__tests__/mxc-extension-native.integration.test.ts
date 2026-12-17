@@ -728,6 +728,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
             uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
           } },
           fenceInput: vi.fn(),
+          retryDisposal: async () => owned.dispose(),
           dispose: async () => {},
         };
         options.onOwned?.(owned);

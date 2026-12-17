@@ -141,6 +141,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly releaseStaging?: () => Promise<void>;
   /** Keep the native lifecycle pending while the owner is retrying a release. */
   readonly deferUnverifiedTermination?: () => boolean;
+  /** Exposes this Windows worker lifetime before native creation can fail. */
+  readonly onLifetimeRegistered?: (released: Promise<void>) => void;
   readonly holder: object;
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
@@ -174,6 +176,7 @@ export type MxcConfinedChildSpawn = MxcHolderIncarnation & {
   release(): Promise<void>;
   /** Resolves only once the lifetime, including delegated holders, is verified released. */
   readonly released?: Promise<void>;
+  retryRelease?(): Promise<void>;
   quarantineRelease?(): void;
 };
 
@@ -186,7 +189,7 @@ interface NativeHolderBinding {
   readonly plan: object;
   active: boolean;
   readonly descendantAdmission: AbortSignal;
-  readonly children: Set<{ release(): Promise<void> }>;
+  readonly children: Set<Pick<ReturnType<typeof registerMxcHolderLifetime>, "release" | "retryRelease">>;
   readonly footprint: LiveHolderFootprint;
 }
 const nativeHolderBindings = new WeakMap<MxcConfinedChildSpawn, NativeHolderBinding>();
@@ -683,6 +686,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   let lease: { close(): Promise<void> } | undefined;
   let linuxStaging: LinuxHolderStaging | undefined;
   let native: MxcHolderProcess | undefined;
+  let windowsProcess: OwnedMxcExtensionProcess | undefined;
+  const disposeNative = (retry: boolean) => retry && windowsProcess ? windowsProcess.retryDisposal() : native?.dispose();
   let cwdHold: HeldWindowsDirectory | undefined;
   let dataHold: HeldWindowsDirectory | undefined;
   const approvedReadHolds: HeldPluginDirectoryReadRoot[] = [];
@@ -700,16 +705,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     void lifetime.release().catch((error: unknown) => { log.warn(`Extension cleanup failed: ${String(error)}`); });
   };
   try {
-    lifetime = registerMxcHolderLifetime(spec.label, async () => {
+    lifetime = registerMxcHolderLifetime(spec.label, async (retryDisposal) => {
       spec.signal?.removeEventListener("abort", releaseOnAbort);
       // Start cancellation immediately, then retain ownership until startup adopts
       // any late native handle and settles. Parent teardown owns this pending slot.
-      const earlyDispose = native?.dispose();
+      const earlyDispose = disposeNative(retryDisposal);
       void earlyDispose?.catch(() => {});
       await startupSettled;
       const results = await Promise.allSettled([
-        ...[...(binding?.children ?? [])].map((child) => child.release()),
-        ...(earlyDispose ? [earlyDispose] : native ? [native.dispose()] : []),
+        ...[...(binding?.children ?? [])].map(child => retryDisposal ? child.retryRelease() : child.release()),
+        earlyDispose ?? disposeNative(retryDisposal),
       ]);
       const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
       if (startCleanupFailure !== undefined) failures.push(startCleanupFailure);
@@ -766,6 +771,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     if (spec.parent) nativeHolderBindings.get(spec.parent)!.children.add(lifetime);
   } catch (error) { egress.release(); throw error; }
   try {
+    spec.onLifetimeRegistered?.(lifetime.released);
     const assertHolder = (phase?: "create") => {
       signal.throwIfAborted();
       spec.assertStillValid?.(phase);
@@ -807,7 +813,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       assertHomeOutsideState();
     };
     let child!: MxcHolderProcess;
-    let windowsProcess: OwnedMxcExtensionProcess | undefined;
     if (linuxAdmission !== undefined && linuxRows !== undefined && linuxRoute !== undefined && linuxStaging !== undefined) {
       const identity = withLocalityDecision(() => {
         assertHolder();
@@ -925,7 +930,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             },
           }),
           signal: startSignal,
-          onOwned: (process) => { native = process; },
+          onOwned: (process) => { windowsProcess = native = process; },
           onLifecycle: (event) => {
             if (event.type !== "creating") return;
             const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
@@ -1012,6 +1017,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       : linux ? { process: child, confinement: "linux-container" } : { process: child, confinement: "macos-seatbelt" };
     const result: MxcConfinedChildSpawn = Object.freeze({
       ...incarnation, release: lifetime.release, released: lifetime.released, quarantineRelease: lifetime.quarantine,
+      ...(windowsProcess === undefined ? {} : { retryRelease: lifetime.retryRelease }),
     });
     nativeHolderBindings.set(result, binding);
     spec.signal?.addEventListener("abort", releaseOnAbort, { once: true });

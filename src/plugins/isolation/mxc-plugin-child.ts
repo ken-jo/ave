@@ -60,7 +60,7 @@ export interface MxcPluginChild {
 /** Adapt the owned streams without letting stream payloads or the supervisor PID select the recipient. */
 export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPluginChildLaunch, "signal" | "release">, pluginId: string,
   confinement: MxcPluginChild["containerConfinement"], sensitiveValues?: readonly string[],
-  holder?: { isRecovering(): boolean; beginRecovery(): void; quarantine(): void }): MxcPluginChild {
+  holder?: { isRecovering(): boolean; beginRecovery(): void; retryRelease(): Promise<void>; quarantine(): void }): MxcPluginChild {
   // Always take diagnostics, even when protocol construction has not begun.
   capturePluginStderr(owned.stderr, pluginId, sensitiveValues);
   let cleanup: Promise<void> | undefined;
@@ -77,10 +77,10 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
     fault = errorMessage(error);
     for (const handler of faults) handler(fault);
   };
-  const release = (reason: string) => Promise.resolve().then(async () => {
+  const release = (reason: string, retry = false) => Promise.resolve().then(async () => {
     // After a stop deadline, the parent lifetime starts and verifies both releases.
     if (!holder?.isRecovering()) await owned.dispose();
-    await launch.release();
+    await (retry && holder ? holder.retryRelease() : launch.release());
     resolveExit(reason);
   });
   const stop = (reason: string): Promise<void> => {
@@ -116,7 +116,7 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
     waitForExit: () => firstRelease,
     ...(holder ? { deadlineRecovery: {
       begin: holder.beginRecovery,
-      retryRelease: () => release("Plugin child retired after its stop deadline"),
+      retryRelease: () => release("Plugin child retired after its stop deadline", true),
       quarantine: holder.quarantine,
     } } : {}),
     onTerminating: (handler) => {
@@ -282,6 +282,10 @@ export async function spawnMxcPluginChild(
   admitted.confinement === "windows-mxc" ? {
     isRecovering: () => recoveringDeadline,
     beginRecovery: () => { recoveringDeadline = true; },
+    retryRelease: async () => {
+      await (admitted.retryRelease ?? admitted.release)();
+      await launch.release();
+    },
     quarantine: () => admitted.quarantineRelease?.(),
   } : undefined);
   // This plugin's contained workers bind to this incarnation, and to none once its termination begins.

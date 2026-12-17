@@ -9,7 +9,7 @@ import { resolvePluginPaths } from "../../plugins/plugin-paths.js";
 import { PLUGIN_WORKER_STATE_DIR_NAME } from "../../plugins/plugin-storage-layout.js";
 import type { MxcConfinedChildSpawn } from "../confined-child.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
-import { registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
+import { registerMxcHolderLifetime, registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 
 interface FakeHolder {
   readonly input: Record<string, unknown>;
@@ -278,6 +278,32 @@ describe("contained plugin worker", () => {
     startFailure = undefined;
     await expect(spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" })).rejects.toBeInstanceOf(WorkerAlreadyRunningError);
     for (const reached of Object.values(accountRoute)) expect(reached).not.toHaveBeenCalled();
+  });
+
+  it("releases a failed-start reservation only when the registered lifetime verifies", async () => {
+    const cleanupError = new MxcProcessCleanupError("Worker startup cleanup is unverified");
+    const lifetime = registerMxcHolderLifetime("starting worker", vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(cleanupError).mockResolvedValue(undefined));
+    const request = { ...spec("D:\\work\\a"), control: "output-only-v1" as const };
+    spawnMxcBundledHolder.mockImplementationOnce(async input => {
+      const registered = input.onLifetimeRegistered as (released: Promise<void>) => void;
+      registered(lifetime.released);
+      await lifetime.release();
+      throw new Error("Worker startup was cancelled");
+    });
+    await expect(spawnWorker(request)).rejects.toBeInstanceOf(MxcProcessCleanupError);
+
+    withdrawParent();
+    const replacementParent = pluginChild();
+    withdrawParent = registerMxcPluginChildHolder("example-plugin", replacementParent, () => true);
+    await expect(spawnWorker(request)).rejects.toBeInstanceOf(WorkerAlreadyRunningError);
+    expect(spawnMxcBundledHolder).toHaveBeenCalledOnce();
+
+    await lifetime.retryRelease();
+    const replacement = await spawnWorker(request);
+    expect(holder(0).input.parent).toBe(replacementParent);
+    replacement.stop();
+    holder(0).finishRelease();
   });
 
   it("refuses worker confinement without a selected holder when a live parent exists", async () => {

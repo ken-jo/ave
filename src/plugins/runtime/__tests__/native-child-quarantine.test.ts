@@ -109,7 +109,7 @@ function ownedChild(disposeAfterMs?: number) {
     return disposal;
   });
   return {
-    owned: { id: 4242, stdin: hostToChild, stdout: childToHost, stderr: new PassThrough(), completion, dispose,
+    owned: { id: 4242, stdin: hostToChild, stdout: childToHost, stderr: new PassThrough(), completion, dispose, retryDisposal: dispose,
       diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" } },
     dispose, disposing: disposing.promise, verifyDisposal: resolveDisposal, failCompletion, finish, eof,
     failCleanup: () => rejectDisposal(new MxcProcessCleanupError("Termination unverified")),

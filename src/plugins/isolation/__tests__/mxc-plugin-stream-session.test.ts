@@ -28,6 +28,7 @@ describe("plugin acceptance fixture over portable process pipes", () => {
         completion, diagnostics: { nodeVersion: process.version, nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
         startEvidence: undefined,
         fenceInput: () => {},
+        retryDisposal: async () => owned.dispose(),
         dispose: async () => {
           child.stdout!.resume(); child.stderr!.resume();
           if (child.exitCode === null && child.signalCode === null) child.kill();

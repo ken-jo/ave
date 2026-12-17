@@ -1,3 +1,4 @@
+import { drainMxcHolderLifetimes, registerMxcHolderLifetime } from "../mxc-holder-lifetime.js";
 import { ok } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -125,7 +126,7 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
-  it("rechecks supervisor exit after the disposal wait expires", async () => {
+  it("hands a timed-out holder to the Quit drain without waiting for a retirement retry", async () => {
     const f = transportFixture();
     const process = await f.launch();
     const close = deferred<unknown[]>();
@@ -142,9 +143,21 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       const receipt = await close.promise;
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs);
       expect(await first).toBeInstanceOf(MxcSupervisorLostError);
-      const retry = process.dispose();
+      const holder = registerMxcHolderLifetime("timed-out extension", retry => retry ? process.retryDisposal() : process.dispose());
+      const drain = async () => {
+        const rejected = vi.fn();
+        void drainMxcHolderLifetimes().catch(rejected);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rejected).toHaveBeenCalledWith(expect.objectContaining({
+          errors: [expect.objectContaining({ cause: await first })],
+        }));
+      };
+      await drain();
+      const retry = holder.retryRelease();
+      await drain();
       emit("close", ...receipt);
       await expect(retry).resolves.toBeUndefined();
+      await expect(drainMxcHolderLifetimes()).resolves.toBeUndefined();
       expect(f.child.kill).toHaveBeenCalledOnce();
       expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     } finally {

@@ -55,6 +55,7 @@ export interface OwnedMxcExtensionProcess {
   /** Binds every later stdin frame to the caller's admission, checked in the step that writes the frame. */
   fenceInput(admit: () => void): void;
   dispose(): Promise<void>;
+  retryDisposal(): Promise<void>;
 }
 
 class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
@@ -80,6 +81,8 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   private stopping = false;
   private stopped = false;
   private cleanup: Promise<void> | undefined;
+  private retry: Promise<void> | undefined;
+  private disposalTimedOut = false;
   private verification: Promise<void> | undefined;
   private closedAlready = false;
   private admitInput: (() => void) | undefined;
@@ -259,18 +262,23 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     return this.cleanup;
   }
 
+  retryDisposal(): Promise<void> {
+    if (!this.disposalTimedOut) return this.dispose();
+    this.retry ??= this.stop().finally(() => { this.retry = undefined; });
+    return this.retry;
+  }
+
   private async stop(): Promise<void> {
     const firstAttempt = this.verification === undefined;
     this.verification ??= this.beginStop();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let deadlineExceeded = false;
     try {
       await Promise.race([
         this.verification,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            deadlineExceeded = true;
             if (firstAttempt) {
+              this.disposalTimedOut = true;
               this.liveness.destroy();
               this.child.kill();
             }
@@ -282,8 +290,6 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
       ]);
     } finally {
       clearTimeout(timer);
-      // A later caller can observe the same supervisor's verified exit after the wait expires.
-      if (deadlineExceeded) this.cleanup = undefined;
     }
   }
 

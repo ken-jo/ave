@@ -377,6 +377,7 @@ async function spawnContainedWorker(
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
   let holder: MxcBundledHolder;
+  let released: Promise<void> | undefined;
   const managedPython = process.platform === "win32" ? windowsWorkerParent.getStore()?.managedPython : undefined;
   try {
     holder = await spawnMxcBundledHolder({
@@ -396,10 +397,13 @@ async function spawnContainedWorker(
       egressOwner: { kind: "worker", role: "worker", pluginId: spec.pluginId, instanceId: spec.workerId },
       workerTransport: control,
       parent,
+      ...(parent.confinement === "windows-mxc" ? { onLifetimeRegistered: proof => { released = proof; } } : {}),
       ...(spec.floorPierces !== undefined ? { floorPierces: spec.floorPierces } : {}),
     });
   } catch (error) {
-    releaseWorkerReservation(error instanceof MxcProcessCleanupError);
+    const unverified = error instanceof MxcProcessCleanupError;
+    releaseWorkerReservation(unverified);
+    if (unverified) void released?.then(() => releaseWorkerReservation());
     throw error;
   }
   const events = new EventEmitter();

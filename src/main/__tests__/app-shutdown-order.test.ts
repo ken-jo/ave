@@ -699,6 +699,23 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     expect(calls.indexOf("nativeHolderCleanup")).toBeLessThan(calls.indexOf("drainManagedChildren"));
   });
 
+  it("hands a timed-out holder to the Quit backstop without a retirement retry", async () => {
+    getServices.mockReturnValue(makeServices());
+    vi.resetModules();
+    const shutdown = await configuredShutdown();
+    const { registerMxcHolderLifetime } = await import("../../permissions/mxc-holder-lifetime.js");
+    const timeout = new Error("Extension supervisor cleanup deadline exceeded");
+    const cleanup = vi.fn((retryDisposal: boolean) => retryDisposal
+      ? new Promise<never>(() => {})
+      : Promise.reject(timeout));
+    const holder = registerMxcHolderLifetime("timed-out extension", cleanup);
+    await expect(holder.release()).rejects.toBe(timeout);
+
+    await expect(shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })).resolves.toBe("failed");
+    expect(cleanup.mock.calls).toEqual([[false], [false]]);
+    expect(calls).toContain("forceKillManagedChildren");
+  });
+
   it("attempts native holder cleanup after an earlier stage fails and before the force-kill backstop", async () => {
     getServices.mockReturnValue(makeServices());
     stopDocumentEngineSessions.mockRejectedValueOnce(new Error("Earlier shutdown stage failed"));

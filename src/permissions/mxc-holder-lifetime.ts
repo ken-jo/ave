@@ -3,12 +3,14 @@ import type { MxcConfinedChildSpawn } from "./confined-child.js";
 /** Retain native and listener ownership until cleanup establishes termination. */
 interface MxcHolderLifetime {
   readonly label: string;
-  readonly cleanup: () => Promise<void>;
+  readonly cleanup: (retryDisposal: boolean) => Promise<void>;
   readonly replacementScope?: string;
   readonly revoke?: () => void;
   readonly deferUnverified?: () => boolean;
   readonly settle: (verified: boolean) => void;
   pending?: Promise<void>;
+  retrying?: Promise<void>;
+  firstFailure?: Promise<void>;
 }
 
 const holders = new Set<MxcHolderLifetime>();
@@ -30,21 +32,28 @@ export function onMxcHolderLifetimeAdmissionSealed(listener: () => void): () => 
   return () => { admissionSealListeners.delete(listener); };
 }
 
-function releaseHolder(holder: MxcHolderLifetime): Promise<void> {
+function releaseHolder(holder: MxcHolderLifetime, retryDisposal = false): Promise<void> {
   if (!holders.has(holder)) return Promise.resolve();
+  if (holder.retrying && holder.firstFailure) return retryDisposal ? holder.retrying : holder.firstFailure;
   if (holder.pending) return holder.pending;
-  holder.pending = Promise.resolve().then(holder.cleanup).then(() => {
+  // A retirement retry may wait again for proof. A concurrent Quit drain still receives the first failure.
+  const retry = retryDisposal && holder.firstFailure !== undefined;
+  const pending = Promise.resolve().then(() => holder.cleanup(retry)).then(() => {
     holders.delete(holder);
     if (holder.replacementScope !== undefined) replacementScopes.delete(holder.replacementScope);
     holder.settle(true);
   }, (error: unknown) => {
+    holder.firstFailure ??= pending;
     if (!holder.deferUnverified?.()) holder.settle(false);
     throw error;
   }).finally(() => {
-    if (holder.replacementScope === undefined) holder.pending = undefined;
+    if (retry) holder.retrying = undefined;
+    else if (holder.replacementScope === undefined) holder.pending = undefined;
   });
+  if (retry) holder.retrying = pending;
+  else holder.pending = pending;
   holder.revoke?.();
-  return holder.pending;
+  return pending;
 }
 
 export function assertMxcHolderLifetimeAdmissionOpen(replacementScope?: string): void {
@@ -59,7 +68,7 @@ export function assertMxcHolderReplacementScopeAvailable(replacementScope: strin
 }
 
 /** Register before native creation; the closure also owns resources allocated by a failed start. */
-export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>,
+export function registerMxcHolderLifetime(label: string, cleanup: (retryDisposal: boolean) => Promise<void>,
   options?: { readonly replacementScope?: string; readonly revoke?: () => void; readonly deferUnverified?: () => boolean }) {
   assertMxcHolderLifetimeAdmissionOpen(options?.replacementScope);
   let settle!: (verified: boolean) => void;
@@ -72,7 +81,7 @@ export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<
   }, ...options };
   if (holder.replacementScope !== undefined) replacementScopes.add(holder.replacementScope);
   holders.add(holder);
-  return { release: () => releaseHolder(holder), termination, released, quarantine: () => holder.settle(false) };
+  return { release: () => releaseHolder(holder), retryRelease: () => releaseHolder(holder, true), termination, released, quarantine: () => holder.settle(false) };
 }
 
 /** Failed releases remain owned. Unscoped lifetimes may retry on the next drain. */
@@ -80,7 +89,7 @@ export function drainMxcHolderLifetimes(): Promise<void> {
   if (draining) return draining;
   draining = (async () => {
     const pending = [...holders];
-    const results = await Promise.allSettled(pending.map(releaseHolder));
+    const results = await Promise.allSettled(pending.map(holder => releaseHolder(holder)));
     const failures = results.flatMap((result, index) => result.status === "rejected"
       ? [new Error(`Container holder cleanup is unverified: ${pending[index]!.label}`, { cause: result.reason })]
       : []);
