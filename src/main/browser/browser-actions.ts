@@ -31,7 +31,7 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import type { BrowserMouseExpectation, TouchDeliveryReport } from "./browser-tab-registry.js";
 import { captureAgentPreview, type AgentPreviewHost } from "./browser-agent-preview.js";
 import {
-  BrowserActionError, collectSameOriginChildFrames, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type CdpSession, type FrameTree,
+  BrowserActionError, collectSameOriginChildFrames, frameDocumentPath, frameTree, mainDocumentContainsNode, nodeAttributes, ownPageSession, releasePageSession, sameOriginFrameContainsNode, sameOriginSubframeDocumentContainsNode, sensitiveFieldReason, throwIfAborted, withGuardedAction, type ActionTarget, type CdpSession, type FrameTree,
 } from "./browser-action-guard.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { readablePageText } from "./browser-page-text.js";
@@ -73,6 +73,8 @@ export function modifierMask(
 import { dismissedPageDialogs } from "./browser-page-dialogs.js";
 import {
   browserRefs,
+  SNAPSHOT_MAX_NODES,
+  SNAPSHOT_MAX_CHARS,
   findByFingerprint,
   otherMatchesInfo,
   pageKey,
@@ -281,8 +283,27 @@ export async function snapshot(
   throwIfAborted(target.signal);
   let nodes: AXNode[] = [];
   let axError: unknown;
+  let remaining = SNAPSHOT_MAX_NODES;
+  let textBudget = SNAPSHOT_MAX_CHARS * 4;
+  let collectionTruncated = false;
+  const collect = async (frameId?: string): Promise<AXNode[]> => {
+    const result = await target.cdp.send("Accessibility.getFullAXTree", { depth: 128, ...(frameId ? { frameId } : {}) }) as { nodes?: AXNode[] };
+    const raw = result.nodes ?? [];
+    if (raw.length > remaining) collectionTruncated = true;
+    const kept: AXNode[] = [];
+    for (const node of raw) {
+      if (!remaining) break;
+      for (const field of [node.name, node.role, node.value]) {
+        if (typeof field?.value === "string") textBudget -= field.value.length;
+      }
+      if (textBudget < 0) { collectionTruncated = true; remaining = 0; break; }
+      kept.push(node);
+      remaining--;
+    }
+    return kept;
+  };
   const [axOutcome, frames] = await Promise.all([
-    fullTree(target.cdp).catch((err: unknown) => { axError = err; return undefined; }),
+    collect().catch((err: unknown) => { axError = err; return undefined; }),
     frameTree(target.cdp),
   ]);
   throwIfAborted(target.signal);
@@ -292,6 +313,8 @@ export async function snapshot(
     const fallback = await captureDomSnapshot(target.cdp, frames.frame.id).catch(() => undefined);
     if (fallback && fallback.nodes.length > 0) {
       nodes = domSnapshotToAXNodes(fallback, target.title());
+      remaining = SNAPSHOT_MAX_NODES - nodes.length;
+      collectionTruncated ||= fallback.truncated;
     } else if (axError !== undefined) {
       throw axError;
     } else {
@@ -301,58 +324,55 @@ export async function snapshot(
   const url = target.url();
   const mainOrigin = browserOrigin(frames.frame.url) ?? browserOrigin(url);
   const protocolChildOrigins: string[] = [];
-  const collectProtocolOrigins = (tree: FrameTree): void => {
+  const descriptors: { frameId: string; loaderId: string; url: string; path: string }[] = [];
+  const discover = (tree: FrameTree, depth = 0): void => {
+    if (depth >= 32) { collectionTruncated = true; return; }
     for (const child of tree.childFrames ?? []) {
+      if (protocolChildOrigins.length >= 128) { collectionTruncated = true; break; }
       protocolChildOrigins.push(browserOrigin(child.frame.url) ?? "opaque origin");
-      collectProtocolOrigins(child);
+      const path = mainOrigin && descriptors.length < 8 && frameDocumentPath(frames, child.frame.id, mainOrigin);
+      if (path) descriptors.push({ frameId: child.frame.id, loaderId: child.frame.loaderId, url: child.frame.url, path });
+      discover(child, depth + 1);
     }
   };
-  collectProtocolOrigins(frames);
-  const sameOriginDescriptors: { frameId: string; loaderId: string; url: string }[] = [];
-  if (mainOrigin) {
-    const sameOriginMap = collectSameOriginChildFrames(frames, mainOrigin);
-    const walkSameOrigin = (tree: FrameTree): void => {
-      for (const child of tree.childFrames ?? []) {
-        if (!sameOriginMap.has(child.frame.id)) continue;
-        sameOriginDescriptors.push({ frameId: child.frame.id, loaderId: child.frame.loaderId, url: child.frame.url });
-        walkSameOrigin(child);
-      }
+  discover(frames);
+  const nativeSelectOptions = await readSelectOptionsForNodes(target.cdp, nodes, target.signal);
+  const sameOriginFrames: SameOriginFrameSnapshot[] = [];
+  // A single budget covers the top document and all children. Never start a
+  // fresh full-tree request once an earlier frame exhausted that budget.
+  for (const descriptor of descriptors) {
+    if (remaining <= 0) { collectionTruncated = true; break; }
+    const { frameId, loaderId, url, path } = descriptor;
+    const current = async () => {
+      throwIfAborted(target.signal);
+      return mainOrigin && frameDocumentPath(await frameTree(target.cdp), frameId, mainOrigin) === path;
     };
-    walkSameOrigin(frames);
-  }
-  const [nativeSelectOptions, sameOriginFramesRaw] = await Promise.all([
-    readSelectOptionsForNodes(target.cdp, nodes, target.signal),
-    Promise.all(sameOriginDescriptors.slice(0, 8).map(async (descriptor): Promise<SameOriginFrameSnapshot | null> => {
-      const frameNodes = await fullTree(target.cdp, descriptor.frameId).catch((err: unknown) => {
-        if (err instanceof BrowserActionError && ["document-changed", "cancelled", "tab-gone", "debugger-unavailable"].includes(err.code)) throw err;
-        return null;
-      });
-      if (!frameNodes?.some((entry) => !entry.ignored)) return null;
+    if (!await current()) continue;
+    try {
+      const frameNodes = await collect(frameId);
+      if (!await current() || !frameNodes.some(entry => !entry.ignored)) continue;
       const frameSelectOptions = await readSelectOptionsForNodes(target.cdp, frameNodes, target.signal);
-      return {
-        frameId: descriptor.frameId,
-        loaderId: descriptor.loaderId,
-        url: descriptor.url,
-        nodes: frameNodes,
-        nativeSelectOptions: frameSelectOptions,
-      };
-    })),
-  ]);
-  const sameOriginFrames = sameOriginFramesRaw.filter((entry): entry is SameOriginFrameSnapshot => entry !== null);
+      if (!await current()) continue;
+      sameOriginFrames.push({ frameId, loaderId, url, nodes: frameNodes, nativeSelectOptions: frameSelectOptions });
+    } catch (err) {
+      throwIfAborted(target.signal);
+      if (err instanceof BrowserActionError) throw err;
+    }
+  }
   const includedOriginCounts = new Map<string, number>();
   for (const frame of sameOriginFrames) {
     const key = browserOrigin(frame.url) ?? "opaque origin";
     includedOriginCounts.set(key, (includedOriginCounts.get(key) ?? 0) + 1);
   }
-  const rawOrigins = target.iframeOrigins?.() ?? protocolChildOrigins;
+  const rawOrigins = target.iframeOrigins?.().slice(0, 128) ?? protocolChildOrigins;
   const iframeOrigins: string[] = [];
   for (const item of rawOrigins) {
-    const remaining = includedOriginCounts.get(item) ?? 0;
-    if (remaining > 0) includedOriginCounts.set(item, remaining - 1);
+    const count = includedOriginCounts.get(item) ?? 0;
+    if (count > 0) includedOriginCounts.set(item, count - 1);
     else iframeOrigins.push(item);
   }
   return { url, title: target.title(), ...refs.render(target.tabId, url, nodes, {
-    ...options, nativeSelectOptions, iframeOrigins, sameOriginFrames, loaderId: frames.frame.loaderId,
+    ...options, collectionTruncated, nativeSelectOptions, iframeOrigins, sameOriginFrames, loaderId: frames.frame.loaderId,
     documentId: target.documentId?.(), handbackGeneration: target.handbackGeneration,
   }) };
 }
@@ -2001,14 +2021,36 @@ function isAllowedFocusedFrame(guest: WebContents, allowedOrigin: string | undef
   const focused = guest.focusedFrame;
   if (focused === guest.mainFrame) return true;
   if (!focused || !allowedOrigin) return false;
-  const visited = new Set<object>();
-  let cur: { parent?: unknown; url?: string } | null | undefined = focused as unknown as { parent?: unknown; url?: string };
-  while (cur && cur !== guest.mainFrame && !visited.has(cur)) {
-    visited.add(cur);
-    if (typeof cur.url !== "string" || browserOrigin(cur.url) !== allowedOrigin) return false;
-    cur = cur.parent as typeof cur | null | undefined;
+  for (let frame: typeof focused | null = focused; frame; frame = frame.parent) {
+    if (frame === guest.mainFrame) return true;
+    if (frame.detached || browserOrigin(frame.url) !== allowedOrigin || browserOrigin(frame.origin) !== allowedOrigin) return false;
   }
-  return cur === guest.mainFrame;
+  return false;
+}
+
+// Native frame tokens and protocol frame ids are distinct. Match the live path
+// only when every sibling choice is unique, otherwise refuse the dispatch.
+function checkFocusedFrame(guest: WebContents, tree: FrameTree, expectedId: string): void {
+  function wrongFrame(): never { throw new BrowserActionError("wrong-input-target", "keyboard focus does not match the approved frame"); }
+  if (expectedId === tree.frame.id) {
+    if (guest.focusedFrame !== guest.mainFrame && guest.focusedFrame !== null) wrongFrame();
+    return;
+  }
+  const chain = [];
+  let current = guest.focusedFrame;
+  while (current && current !== guest.mainFrame) {
+    chain.unshift(current);
+    current = current.parent;
+  }
+  if (current !== guest.mainFrame) wrongFrame();
+  let node = tree;
+  for (const frame of chain) {
+    const matches = node.childFrames?.filter(child => child.frame.url === frame.url
+      && child.frame.securityOrigin && browserOrigin(child.frame.securityOrigin) === browserOrigin(frame.origin));
+    if (matches?.length !== 1 || !matches[0]) wrongFrame();
+    node = matches[0];
+  }
+  if (node.frame.id !== expectedId) wrongFrame();
 }
 
 interface TouchWatch {
@@ -2588,6 +2630,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     // Revalidate host identity and site grant in the same turn that dispatches the command.
     assertGrantCurrent: () => live.assertGrantCurrent?.(),
     assertCurrent: (keyboard) => { session.assertCurrent(); assertCurrent(keyboard); },
+    assertKeyboardFrame: (tree, id) => checkFocusedFrame(guest, tree, id),
   };
 }
 

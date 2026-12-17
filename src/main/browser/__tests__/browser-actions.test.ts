@@ -291,7 +291,7 @@ describe("browser snapshot refs", () => {
     const shot = await snapshot(target(cdp), {}, refs);
     expect(shot.truncated).toBe(true);
     expect(shot.text.length).toBeLessThanOrEqual(SNAPSHOT_MAX_CHARS + 200);
-    expect(shot.text).toMatch(/\[truncated: \d+ more lines over the 50000-character limit/);
+    expect(shot.text).toMatch(/\[truncated: more lines over the 50000-character limit/);
   });
 });
 
@@ -2031,6 +2031,16 @@ it.each(["allow", "deny", "takeover", "destroy"])("holds the original action lea
       allow();
     }
   } finally { vi.useRealTimers(); }
+});
+
+it.each(["null", "https://a.example"])("never sends ref-less keys into a child with security origin %s", async origin => {
+  const { actions, approve, cdp, guest } = adapterFixture({ agent: true });
+  const live = await approve("browser_press_key");
+  const url = "https://a.example/form";
+  cdp.frameTree.childFrames = [{ frame: { id: "child", loaderId: "child-1", url, securityOrigin: origin } }];
+  Object.defineProperty(guest, "focusedFrame", { value: { url, origin, parent: guest.mainFrame } });
+  await expect(actions.pressKey(live, "Escape")).rejects.toMatchObject({ code: "wrong-input-target" });
+  expect(cdp.inputs()).not.toContain("Input.dispatchKeyEvent");
 });
 
 it("wakes a background agent guest for input without selecting or opening its panel", async () => {
@@ -4132,6 +4142,66 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(unified.text).toContain('+ - button "Last Updated"');
   });
 
+  it("does not read sensitive control values in the full outline when AX fails", async () => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    const secret = vi.fn(() => "PASSWORD_SENTINEL");
+    const children = ["password", "section-user current-password", "new-password", "cc-number", "one-time-code"].map(kind => ({
+      tagName: "INPUT", nodeType: 1, type: kind === "password" ? kind : "text",
+      getAttribute: (key: string) => key === "autocomplete" ? kind : key === "aria-label" ? "Private" : null,
+      hasAttribute: () => false,
+      get value() { return secret(); },
+    }));
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") throw new Error("AX unavailable");
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === DOM_SNAPSHOT_SCRIPT) {
+        const document = { body: { nodeType: 1, tagName: "BODY", children } };
+        return { result: { value: runInNewContext(`(${DOM_SNAPSHOT_SCRIPT})(800)`, { document }) } };
+      }
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).toContain("Private");
+    expect(shot.text).not.toContain("PASSWORD_SENTINEL");
+    expect(secret).not.toHaveBeenCalled();
+  });
+
+  it.each(["loader", "opaque", "ancestor", "options"])("drops a child read across a %s change", async change => {
+    const cdp = new FakeCdp();
+    const send = cdp.send.bind(cdp);
+    const frame = { id: "child", loaderId: "old", url: "https://a.example/embed", securityOrigin: "https://a.example" };
+    const parent = { ...frame, id: "parent" };
+    cdp.frameTree.childFrames = [{ frame: parent, childFrames: [{ frame }] }];
+    cdp.nodes = page([]);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && params?.frameId === "child") {
+        if (change === "loader") frame.loaderId = "new";
+        if (change === "ancestor") parent.loaderId = "new";
+        if (change === "opaque") frame.securityOrigin = "null";
+        return { nodes: page([ax("field", "combobox", "REPLACEMENT_SENTINEL", { backendDOMNodeId: 33 })]) };
+      }
+      if (change === "options" && method === "DOM.describeNode") frame.loaderId = "new";
+      return send(method, params);
+    });
+    const shot = await snapshot(target(cdp), {}, new BrowserRefTable());
+    expect(shot.text).not.toContain("REPLACEMENT_SENTINEL");
+    expect(shot.refCount).toBe(0);
+  });
+
+  it("stops collecting child trees at the shared budget and keeps discarded text out of deltas", async () => {
+    const cdp = new FakeCdp();
+    const refs = new BrowserRefTable();
+    cdp.frameTree.childFrames = [{ frame: { id: "child", loaderId: "a", url: "https://a.example/embed", securityOrigin: "https://a.example" } }];
+    cdp.nodes = page(Array.from({ length: 2500 }, (_, i) => ax(String(i), "StaticText", "BUDGET_SENTINEL")));
+    const shot = await snapshot(target(cdp), { maxChars: 25 }, refs);
+    expect(shot.truncated).toBe(true);
+    expect(cdp.calls.filter(call => call.method === "Accessibility.getFullAXTree")).toHaveLength(1);
+    cdp.nodes = page([]);
+    cdp.frameTree.childFrames = [];
+    const delta = await snapshot(target(cdp), { delta: true }, refs);
+    expect(delta.text).not.toContain("BUDGET_SENTINEL");
+  });
+
   it("recovers snapshot readability from isolated DOM snapshot when AX full tree is empty or fails", async () => {
     const cdp = new FakeCdp();
     const send = cdp.send.bind(cdp);
@@ -4167,7 +4237,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     cdp.frameTree = {
       frame: { id: "main", loaderId: "loader-1", url: "https://a.example/form", securityOrigin: "https://a.example" },
       childFrames: [
-        { frame: { id: "child-same", loaderId: "child-loader-1", url: "https://a.example/embed" } },
+        { frame: { id: "child-same", loaderId: "child-loader-1", url: "https://a.example/embed", securityOrigin: "https://a.example" } },
         {
           frame: { id: "child-cross", loaderId: "cross-loader-1", url: "https://b.example/other" },
           childFrames: [{ frame: { id: "sandwich", loaderId: "sandwich-loader-1", url: "https://a.example/sneaky" } }],
@@ -4294,7 +4364,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     await expect(resolveRef(target(cdp), "f1e2", refs)).resolves.toBe(311);
 
     // Child frame navigation (loaderId mismatch) turns the ref stale cleanly.
-    cdp.frameTree.childFrames = [{ frame: { id: "child-same", loaderId: "child-loader-2", url: "https://a.example/embed" } }];
+    cdp.frameTree.childFrames = [{ frame: { id: "child-same", loaderId: "child-loader-2", url: "https://a.example/embed", securityOrigin: "https://a.example" } }];
     await expect(resolveRef(target(cdp), "f1e2", refs)).rejects.toMatchObject({ code: "stale-ref" });
   });
 

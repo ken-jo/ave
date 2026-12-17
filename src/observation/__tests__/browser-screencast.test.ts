@@ -42,7 +42,7 @@ class FakeSession implements ScreencastTransport {
 }
 
 let session: FakeSession;
-let callbacks: { frame: ReturnType<typeof vi.fn<ScreencastCallbacks["frame"]>>; updating: ReturnType<typeof vi.fn<ScreencastCallbacks["updating"]>>;
+let callbacks: { canRecover: () => boolean; frame: ReturnType<typeof vi.fn<ScreencastCallbacks["frame"]>>; updating: ReturnType<typeof vi.fn<ScreencastCallbacks["updating"]>>;
   ended: ReturnType<typeof vi.fn<ScreencastCallbacks["ended"]>>; isBlank: ScreencastCallbacks["isBlank"] };
 let screencast: BrowserScreencast;
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -50,7 +50,7 @@ const flush = () => vi.advanceTimersByTimeAsync(0);
 beforeEach(() => {
   vi.useFakeTimers();
   session = new FakeSession();
-  callbacks = { frame: vi.fn<ScreencastCallbacks["frame"]>(), updating: vi.fn<ScreencastCallbacks["updating"]>(),
+  callbacks = { canRecover: () => true, frame: vi.fn<ScreencastCallbacks["frame"]>(), updating: vi.fn<ScreencastCallbacks["updating"]>(),
     ended: vi.fn<ScreencastCallbacks["ended"]>(), isBlank: (data: string) => data.startsWith("blank") };
   screencast = new BrowserScreencast(session, callbacks);
 });
@@ -279,6 +279,21 @@ describe("agent browser screencast", () => {
     screencast.navigationCommitted();
     session.frame(3, "identical-frame");
     expect(callbacks.frame).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["commit", "revoke"])("drops recovery frames queued behind an acknowledgement on %s", async change => {
+    let allowed = true;
+    callbacks.canRecover = () => allowed;
+    let count = 0;
+    session.captureFallbackFrame = async () => ({ data: `recovered-${++count}`, width: 80, height: 60 });
+    screencast.start();
+    await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewSilenceMs * 2 + OBSERVATION_LIMITS.previewMinFrameIntervalMs);
+    expect(count).toBeGreaterThan(1);
+    expect(callbacks.frame).toHaveBeenCalledOnce();
+    if (change === "commit") screencast.navigationCommitted();
+    else allowed = false;
+    screencast.rendered(1);
+    expect(callbacks.frame).toHaveBeenCalledOnce();
   });
 
   it("switches to bounded wedge fallback capture after repeated silent re-arms and stops fallback once frames return", async () => {

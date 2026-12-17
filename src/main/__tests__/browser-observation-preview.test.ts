@@ -1,3 +1,4 @@
+import { BrowserSitePermissions } from "../../permissions/browser-site-permissions.js";
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +26,8 @@ const otherFrame = { url: "file:///app/index.html", detached: false, isDestroyed
 const otherSender = Object.assign(new EventEmitter(), { id: 2, mainFrame: otherFrame, isDestroyed: () => false,
   getType: () => "window", session: state.defaultSession, send: vi.fn() });
 const otherEvent = { sender: otherSender, senderFrame: otherFrame } as unknown as IpcMainInvokeEvent;
-const deps = { getAppWindows: () => [{ id: 1, isDestroyed: () => false, webContents: sender },
+const sites = new BrowserSitePermissions();
+const deps = { conversationLoop: { permissionManager: { browserSites: sites } }, getAppWindows: () => [{ id: 1, isDestroyed: () => false, webContents: sender },
   { id: 2, isDestroyed: () => false, webContents: otherSender }], getMainWindow: () => null,
   getSubAgentRunner: () => ({ liveOriginSessionId: () => undefined }) } as never;
 
@@ -85,6 +87,23 @@ beforeEach(() => {
 afterEach(async () => { await turn.finish(); runtime.dispose(); daemon.dispose(); vi.useRealTimers(); });
 
 describe("agent browser live preview", () => {
+  it("checks the live site before recovery and invalidates an active preview on revocation", async () => {
+    const observed = await agentClick();
+    expect(request("start", observed.target.id)).toEqual({ ok: true });
+    const active = started[0];
+    if (!active) throw new Error("missing preview");
+    expect(active.callbacks.canRecover?.()).toBe(false);
+    sites.allow(identity.sessionId, url, "this-site");
+    expect(active.callbacks.canRecover?.()).toBe(true);
+    sites.revoke(identity.sessionId, url);
+    expect(active.stop).toHaveBeenCalledOnce();
+    sites.allow(identity.sessionId, url, "this-site");
+    expect(active.callbacks.canRecover?.()).toBe(false);
+    active.callbacks.frame({ frame: 1, data: "stale", width: 80, height: 60 });
+    expect(messages().some(message => message.kind === "frame")).toBe(false);
+    sites.clear(identity.sessionId);
+  });
+
   it("keeps concurrent screencasts for separate tabs of one owner and stops only the addressed one", async () => {
     const first = await agentClick();
     const other = makeTab("tab-2", 11, "browser-two");

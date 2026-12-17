@@ -14,6 +14,8 @@ export interface ScreencastFrame { frame: number; data: string; width: number; h
 
 export interface ScreencastCallbacks {
   frame(frame: ScreencastFrame): void;
+  /** Recovery requires live authority both at capture and at publication. */
+  canRecover?(): boolean;
   /** The previous real frame stays visible but is no longer current. */
   updating(): void;
   /** Called once, when the transport closes or a command fails. */
@@ -61,6 +63,8 @@ export class BrowserScreencast {
   private fallbackTimer: ReturnType<typeof setTimeout> | undefined;
   private consecutiveRearms = 0;
   private fallbackInFlight = false;
+  private generation = 0;
+  private queuedRecovery = false;
   private queued: Omit<ScreencastFrame, "frame"> | undefined;
   private inFlight: number | null = null;
   private inFlightAt = -Infinity;
@@ -89,6 +93,9 @@ export class BrowserScreencast {
   /** Chromium invalidates the screencast client across cross-document commits; frames simply stop. */
   navigationCommitted(): void {
     if (!this.armed) return;
+    this.generation++;
+    this.queued = undefined;
+    this.queuedRecovery = false;
     this.committedAt = Date.now();
     this.lastDelivered = undefined;
     this.callbacks.updating();
@@ -160,6 +167,7 @@ export class BrowserScreencast {
     const next = { data, width: size(metadata?.deviceWidth, 100_000), height: size(metadata?.deviceHeight, 100_000) };
     const prev = this.queued ?? this.lastDelivered;
     if (prev && prev.data === next.data && prev.width === next.width && prev.height === next.height) return;
+    this.queuedRecovery = false;
     this.queued = next;
     this.flush();
   }
@@ -175,6 +183,7 @@ export class BrowserScreencast {
     }
     const queued = this.queued;
     this.queued = undefined;
+    if (this.queuedRecovery && !this.callbacks.canRecover?.()) return;
     this.lastDelivered = queued;
     this.frameNumber += 1;
     this.inFlight = this.frameNumber;
@@ -215,10 +224,12 @@ export class BrowserScreencast {
 
   private async runFallbackCapture(): Promise<void> {
     if (!this.armed || this.pageHidden || this.fallbackInFlight || typeof this.transport.captureFallbackFrame !== "function") return;
+    if (!this.callbacks.canRecover?.()) return;
+    const generation = this.generation;
     this.fallbackInFlight = true;
     try {
       const captured = await this.transport.captureFallbackFrame();
-      if (!captured || !this.armed || this.pageHidden || this.consecutiveRearms < WEDGE_REARM_THRESHOLD) return;
+      if (!captured || !this.armed || this.generation !== generation || !this.callbacks.canRecover() || this.pageHidden || this.consecutiveRearms < WEDGE_REARM_THRESHOLD) return;
       if (!captured.data || captured.data.length > OBSERVATION_LIMITS.previewMaxFrameChars) return;
       this.hasShownFrame = true;
       const next = {
@@ -228,6 +239,7 @@ export class BrowserScreencast {
       };
       const prev = this.queued ?? this.lastDelivered;
       if (!prev || prev.data !== next.data || prev.width !== next.width || prev.height !== next.height) {
+        this.queuedRecovery = true;
         this.queued = next;
         this.flush();
       }

@@ -71,6 +71,7 @@ const SHOWN_PROPERTIES: ReadonlySet<string> = new Set([
 ]);
 
 // Snapshot character ceiling, shared with the result fence.
+export const SNAPSHOT_MAX_NODES = 2_000;
 export const SNAPSHOT_MAX_CHARS = BROWSER_OUTPUT_MAX_CHARS;
 
 export interface RefTarget {
@@ -221,6 +222,7 @@ export class BrowserRefTable {
       interactive?: boolean;
       delta?: boolean;
       maxChars?: number;
+      collectionTruncated?: boolean;
       conversationId?: string;
       iframeOrigins?: readonly string[];
       sameOriginFrames?: readonly SameOriginFrameSnapshot[];
@@ -232,6 +234,16 @@ export class BrowserRefTable {
   ): { text: string; truncated: boolean; refCount: number; delta: boolean } {
     const state = this.tabState(tabId, pageKey(pageUrl), options.loaderId, options.documentId, options.handbackGeneration);
     const lines: string[] = [];
+    const maxChars = Math.min(SNAPSHOT_MAX_CHARS, options.maxChars ?? SNAPSHOT_MAX_CHARS);
+    let remainingChars = maxChars;
+    let remainingNodes = SNAPSHOT_MAX_NODES;
+    let truncated = false;
+    let collectionTruncated = options.collectionTruncated;
+    const append = (line: string) => {
+      if (line.length + 1 > remainingChars) { truncated = true; return; }
+      remainingChars -= line.length + 1;
+      lines.push(line);
+    };
     const seenRefs = new Set<string>();
     const interactive = options.interactive === true;
 
@@ -240,6 +252,11 @@ export class BrowserRefTable {
       startDepth: number,
       frame?: { readonly prefix: string; readonly frameId: string; readonly loaderId: string; readonly selectOptions?: ReadonlyMap<number, readonly BrowserSelectOption[]> },
     ): void => {
+      if (treeNodes.length > remainingNodes) {
+        treeNodes = treeNodes.slice(0, remainingNodes);
+        collectionTruncated = true;
+      }
+      remainingNodes -= treeNodes.length;
       const byId = new Map(treeNodes.map((node) => [node.nodeId, node]));
       const root = treeNodes.find((node) => node.parentId === undefined || !byId.has(node.parentId));
       const createdTargets: RefTarget[] = [];
@@ -247,7 +264,7 @@ export class BrowserRefTable {
       const selectOptions = frame ? frame.selectOptions : options.nativeSelectOptions;
 
       const visit = (node: AXNode, depth: number, visited: Set<string>, parentRole: string, parentName: string): void => {
-        if (visited.has(node.nodeId)) return;
+        if (truncated || visited.has(node.nodeId)) return;
         visited.add(node.nodeId);
         const role = text(node.role);
         if (role.toLowerCase() === "iframe" || (role === "RootWebArea" && node !== root)) return;
@@ -284,11 +301,12 @@ export class BrowserRefTable {
                 createdTargets.push(target);
               }
             }
-            lines.push(formatLine(interactive ? 0 : depth, role, name, node, ref, node.backendDOMNodeId === undefined ? undefined : selectOptions?.get(node.backendDOMNodeId)));
+            append(formatLine(interactive ? 0 : depth, role, name, node, ref, node.backendDOMNodeId === undefined ? undefined : selectOptions?.get(node.backendDOMNodeId)));
             childDepth = interactive ? depth : depth + 1;
           }
         }
         for (const childId of node.childIds ?? []) {
+          if (truncated || visited.size >= byId.size) break;
           const child = byId.get(childId);
           if (child) visit(child, childDepth, visited, nextParentRole, nextParentName);
         }
@@ -302,8 +320,9 @@ export class BrowserRefTable {
 
     renderTree(nodes, 0);
     for (const [index, frame] of (options.sameOriginFrames ?? []).entries()) {
+      if (truncated) break;
       const prefix = `f${index + 1}`;
-      if (!interactive) lines.push(`- iframe ${quote(browserOrigin(frame.url) ?? frame.url)} [frame=${prefix}]`);
+      if (!interactive) append(`- iframe ${quote(browserOrigin(frame.url) ?? frame.url)} [frame=${prefix}]`);
       renderTree(frame.nodes, interactive ? 0 : 1, {
         prefix,
         frameId: frame.frameId,
@@ -311,7 +330,10 @@ export class BrowserRefTable {
         selectOptions: frame.nativeSelectOptions,
       });
     }
-    for (const origin of options.iframeOrigins ?? []) lines.push(`- iframe ${quote(origin)} [contents omitted; no refs]`);
+    for (const origin of options.iframeOrigins ?? []) {
+      if (truncated) break;
+      append(`- iframe ${quote(origin)} [contents omitted; no refs]`);
+    }
 
     const baselineKey = `${interactive ? "interactive" : "full"}:${options.conversationId ?? ""}`;
     const previous = state.lastLines.get(baselineKey);
@@ -323,8 +345,11 @@ export class BrowserRefTable {
       body = computeDeltaLines(previous, lines);
     }
     // AST Pass 3: cap rendered lines cleanly at character budget.
-    const capped = capLines(body, options.maxChars ?? SNAPSHOT_MAX_CHARS);
-    return { text: capped.text, truncated: capped.truncated, refCount: seenRefs.size, delta: isDelta };
+    const capped = capLines(body, maxChars);
+    const omitted = truncated || collectionTruncated;
+    const notice = truncated ? `[truncated: more lines over the ${maxChars}-character limit]`
+      : "[truncated: snapshot collection limit reached]";
+    return { text: omitted && !capped.truncated ? [capped.text, notice].filter(Boolean).join("\n") : capped.text, truncated: Boolean(omitted || capped.truncated), refCount: seenRefs.size, delta: isDelta };
   }
 
   get(ref: string): RefTarget | undefined {

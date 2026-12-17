@@ -110,8 +110,8 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
     if ((bits & (1 << 4)) !== 0) return "button";
     return "generic";
   };
-  const clean = (s) => String(s || "").replace(/\\s+/g, " ").trim().slice(0, 200);
-  const nameOf = (el) => {
+  const clean = (s) => String(s || "").slice(0, 512).replace(/\\s+/g, " ").trim().slice(0, 200);
+  const nameOf = (el, sensitive) => {
     if (typeof el.getAttribute === "function") {
       const aria = el.getAttribute("aria-label");
       if (aria && clean(aria)) return clean(aria);
@@ -122,7 +122,14 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
       const title = el.getAttribute("title");
       if (title && clean(title)) return clean(title);
     }
-    const text = typeof el.innerText === "string" ? el.innerText : el.textContent;
+    // Do not ask the engine to flatten or lay out the entire subtree.
+    if (sensitive) return "";
+    if (!el.childNodes) return clean(el.textContent);
+    let text = "";
+    for (let i = 0; i < 16 && i < el.childNodes.length && text.length < 200; i++) {
+      const child = el.childNodes[i];
+      if (child.nodeType === 3) text += child.substringData(0, 200);
+    }
     return clean(text);
   };
   const nodes = [];
@@ -130,8 +137,15 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
   let shadowRootsVisited = 0;
   let sameOriginFramesVisited = 0;
   let truncated = false;
-  const walk = (el, parentId, depth, inShadow) => {
-    if (nodes.length >= cap) { truncated = true; return; }
+  let remaining = cap * 4;
+  const childrenOf = (children, parent, depth, shadow, nesting) => {
+    for (let i = 0; i < children.length; i++) {
+      if (nodes.length >= cap || remaining <= 0) { truncated = true; break; }
+      walk(children[i], parent, depth, shadow, nesting + 1);
+    }
+  };
+  const walk = (el, parentId, depth, inShadow, nesting) => {
+    if (--remaining < 0 || nesting > 128) { truncated = true; return; }
     if (!el || el.nodeType !== 1) return;
     const tag = String(el.tagName || "").toLowerCase();
     if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template") return;
@@ -139,7 +153,11 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
     if ((bits & ((1 << 0) | (1 << 1))) !== 0) return;
     const id = nextId++;
     const role = roleOf(el, bits);
-    const name = nameOf(el);
+    const type = String(el.type || el.getAttribute?.("type") || "").trim().toLowerCase();
+    const tokens = String(el.getAttribute?.("autocomplete") || el.autocomplete || "").toLowerCase().split(/\\s+/);
+    const sensitive = type === "password" || tokens.some(t => t.endsWith("password") || t.startsWith("cc-") || t === "one-time-code");
+    const name = nameOf(el, sensitive);
+    const value = !sensitive && tag !== "select" ? el.value : undefined;
     const entry = {
       id,
       parentId,
@@ -149,34 +167,35 @@ export const DOM_SNAPSHOT_SCRIPT = `function(maxNodes) {
       bits,
       depth,
       inShadow,
-      ...(typeof el.value === "string" && el.value.length > 0 && tag !== "select" ? { value: clean(el.value) } : {}),
-      ...(tag === "select" && el.options ? {
-        options: Array.from(el.options).slice(0, 50).map((o) => ({ value: clean(o.value), label: clean(o.label || o.textContent), disabled: Boolean(o.disabled) })),
+      ...(typeof value === "string" && value.length > 0 ? { value: clean(value) } : {}),
+      ...(!sensitive && tag === "select" && el.options ? {
+        options: Array.prototype.slice.call(el.options, 0, 50).map((o) => ({ value: clean(o.value), label: clean(o.label || o.textContent), disabled: Boolean(o.disabled) })),
       } : {}),
     };
     const keep = role !== "generic" || name.length > 0 || (bits & (1 << 6)) !== 0;
     if (keep) nodes.push(entry);
+    if (sensitive) return;
     const nextParent = keep ? id : parentId;
     const nextDepth = keep ? depth + 1 : depth;
     if (el.shadowRoot && el.shadowRoot.children) {
       shadowRootsVisited += 1;
-      for (const child of el.shadowRoot.children) walk(child, nextParent, nextDepth, true);
+      childrenOf(el.shadowRoot.children, nextParent, nextDepth, true, nesting);
     }
     if (tag === "iframe") {
       try {
         const frameDoc = el.contentDocument;
         if (frameDoc && frameDoc.body) {
           sameOriginFramesVisited += 1;
-          for (const child of frameDoc.body.children) walk(child, nextParent, nextDepth, inShadow);
+          childrenOf(frameDoc.body.children, nextParent, nextDepth, inShadow, nesting);
         }
       } catch {}
       return;
     }
     if (el.children) {
-      for (const child of el.children) walk(child, nextParent, nextDepth, inShadow);
+      childrenOf(el.children, nextParent, nextDepth, inShadow, nesting);
     }
   };
-  walk(root, null, 0, false);
+  walk(root, null, 0, false, 0);
   return {
     __aveDomSnapshot: true,
     hasFocus: typeof document.hasFocus === "function" ? Boolean(document.hasFocus()) : false,

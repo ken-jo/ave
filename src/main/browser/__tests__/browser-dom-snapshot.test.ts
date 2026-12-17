@@ -10,6 +10,15 @@ import {
 } from "../browser-dom-snapshot.js";
 
 describe("isolated DOM snapshot engine", () => {
+  it("bounds discarded elements without flattening subtree text or scanning later siblings", () => {
+    const style = vi.fn(() => ({}));
+    const element = { tagName: "DIV", nodeType: 1, childNodes: [], get innerText(): string { throw new Error("flattened"); } };
+    const body = { nodeType: 1, tagName: "BODY", children: Array.from({ length: 2000 }, () => Object.create(element)) };
+    const shot = runInNewContext(`(${DOM_SNAPSHOT_SCRIPT})(5)`, { document: { body }, getComputedStyle: style });
+    expect(shot.truncated).toBe(true);
+    expect(style.mock.calls.length).toBeLessThanOrEqual(20);
+  });
+
   it("packs 32-bit style bitmasks in one pass with WeakMap caching, open shadow roots, and same-origin iframes", () => {
     class FakeEl {
       nodeType = 1;

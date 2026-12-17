@@ -21,7 +21,7 @@ export function startBrowserPreview(guest: PreviewGuest, callbacks: ScreencastCa
   if (guest.isDestroyed() || !ownsPageSession(guest) || !guest.debugger.isAttached()) throw new Error("Browser preview requires the agent's page session.");
   const pageDebugger = guest.debugger;
   let documentGeneration = 0;
-  const canCapture = () => !guest.isDestroyed() && ownsPageSession(guest) && pageDebugger.isAttached();
+  const canCapture = () => callbacks.canRecover?.() === true && !guest.isDestroyed() && ownsPageSession(guest) && pageDebugger.isAttached();
   const transport: ScreencastTransport = {
     captureFallbackFrame: async () => {
       if (!canCapture()) return null;

@@ -64,7 +64,7 @@ describe("agent browser preview guest wiring", () => {
       return image;
     });
     Object.assign(contents, { capturePage });
-    const observed = callbacks();
+    const observed = { ...callbacks(), canRecover: () => true };
     const handle = startBrowserPreview(contents as unknown as PreviewGuest, observed);
     await vi.advanceTimersByTimeAsync(2 * OBSERVATION_LIMITS.previewSilenceMs);
     expect(capturePage).toHaveBeenCalledWith(undefined, { stayHidden: true, stayAwake: false });

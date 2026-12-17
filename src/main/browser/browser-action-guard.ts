@@ -79,6 +79,7 @@ export interface ActionTarget {
   // Revalidate host identity and site grant in the same turn that dispatches the command.
   assertGrantCurrent?(): void;
   assertCurrent?(keyboard: boolean): void;
+  assertKeyboardFrame?(tree: FrameTree, expectedId: string): void;
 }
 
 export interface FrameTree {
@@ -155,7 +156,7 @@ export function collectSameOriginChildFrames(tree: FrameTree, origin: string): M
   const visit = (children: readonly FrameTree[] | undefined): void => {
     for (const child of children ?? []) {
       if (browserOrigin(child.frame.url) !== origin) continue;
-      if (child.frame.securityOrigin !== undefined && browserOrigin(child.frame.securityOrigin) !== origin) continue;
+      if (!child.frame.securityOrigin || browserOrigin(child.frame.securityOrigin) !== origin) continue;
       if (!child.frame.id || !child.frame.loaderId) continue;
       collected.set(child.frame.id, child.frame.loaderId);
       visit(child.childFrames);
@@ -163,6 +164,27 @@ export function collectSameOriginChildFrames(tree: FrameTree, origin: string): M
   };
   visit(tree.childFrames);
   return collected;
+}
+
+/** Include the full ancestor chain, since a stable child id alone cannot identify its embedding document. */
+export function frameDocumentPath(tree: FrameTree, id: string, origin: string): string | undefined {
+  let remaining = 512;
+  const visit = (node: FrameTree, path: string): string | undefined => {
+    if (--remaining < 0) return undefined;
+    const frame = node.frame;
+    if (!frame.id || !frame.loaderId || browserOrigin(frame.url) !== origin
+      || (node !== tree && !frame.securityOrigin)
+      || (frame.securityOrigin !== undefined && browserOrigin(frame.securityOrigin) !== origin)) return undefined;
+    const current = path + JSON.stringify([frame.id, frame.loaderId, frame.url, frame.securityOrigin]);
+    if (frame.id === id) return current;
+    for (const child of node.childFrames ?? []) {
+      if (remaining <= 0) break;
+      const result = visit(child, current);
+      if (result) return result;
+    }
+    return undefined;
+  };
+  return visit(tree, "");
 }
 
 /** Verifies `id` resides inside the allowed same-origin child frame `targetFrameId` (including its open shadow roots). */
@@ -326,12 +348,18 @@ export async function withGuardedAction(
           }
           if (method === "Runtime.releaseObject" && (selectionObjectId === undefined || params?.objectId !== selectionObjectId
             || Object.keys(params).length !== 1)) wrongTarget();
+          let keyboardTree: FrameTree | undefined;
           if (effect) {
             const current = await frameTree({ ...target.cdp, send: read });
             if (current.frame.id !== frameId || current.frame.loaderId !== loaderId
               || browserOrigin(current.frame.url) !== origin) changed();
             if (expectedFrameId !== frameId && collectSameOriginChildFrames(current, origin).get(expectedFrameId) !== sameOriginFrames.get(expectedFrameId)) {
               changed();
+            }
+            if (requiresFocus) {
+              const path = frameDocumentPath(current, expectedFrameId, origin);
+              if (!path || path !== frameDocumentPath(initial, expectedFrameId, origin)) changed();
+              keyboardTree = current;
             }
             if (controlledInput) {
               if (inputNode === undefined) wrongTarget();
@@ -399,6 +427,7 @@ export async function withGuardedAction(
           }
           // No await separates this host identity/focus check from dispatch.
           assertCurrent(requiresFocus);
+          if (keyboardTree) target.assertKeyboardFrame?.(keyboardTree, expectedFrameId);
           if (effect) completedInput = input && finishingInput;
           const result = await target.cdp.send(method, params);
           if (method === "Page.createIsolatedWorld") {

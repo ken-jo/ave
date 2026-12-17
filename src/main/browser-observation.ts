@@ -1,3 +1,4 @@
+import { browserOrigin } from "../shared/browser-tools.js";
 import { randomUUID } from "node:crypto";
 import { nativeImage, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { DoneState, ObservedDownload } from "./browser/browser-download-staging.js";
@@ -77,11 +78,22 @@ export class BrowserObservationRuntime implements AgentBrowserObservationSink {
   private readonly previews = new Map<string, ActivePreview>();
   private readonly activity = new Map<string, TabActivity>();
   private disposed = false;
+  private readonly stopRevocation: (() => void) | undefined;
   private readonly stopTurnEnd: () => void;
   private readonly stopTurnStart: () => void;
 
   constructor(private readonly deps: IpcDeps, daemon: ObservationDaemon, private readonly preview: BrowserPreviewDeps = NATIVE_PREVIEW) {
     this.adapter = new BrowserObservationAdapter(daemon);
+    const sites = deps.conversationLoop?.permissionManager?.browserSites;
+    this.stopRevocation = sites?.onRevoked((sessionId, origin) => {
+      for (const preview of this.previews.values()) {
+        if (preview.view.sessionId !== sessionId) continue;
+        const url = preview.guest.isDestroyed() ? "" : preview.guest.getURL();
+        if (origin === "*" || browserOrigin(url) === origin || !sites.allows(sessionId, url)) {
+          void this.stopPreview(preview, "stopped");
+        }
+      }
+    });
     this.stopTurnStart = onAgentObservationTurnStart((sessionId, turnId) => {
       this.turns.set(sessionId, turnId);
       const previous = this.views.get(sessionId);
@@ -282,6 +294,9 @@ export class BrowserObservationRuntime implements AgentBrowserObservationSink {
     let preview: ActivePreview | undefined;
     const handle = this.preview.start(guest, {
       isBlank: (data) => this.preview.isBlank(data),
+      canRecover: () => Boolean(preview && this.previews.get(key) === preview && this.current(view)
+        && this.previewAllowed(view, tab, guest)
+        && this.deps.conversationLoop?.permissionManager?.browserSites.allows(view.sessionId, guest.getURL())),
       frame: (frame) => {
         if (!preview || this.previews.get(key) !== preview) return;
         if (!this.current(view) || !this.previewAllowed(view, tab, guest)) { this.stopPreview(preview, "stopped"); return; }
@@ -381,6 +396,7 @@ export class BrowserObservationRuntime implements AgentBrowserObservationSink {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopRevocation?.();
     this.stopTurnStart();
     this.stopTurnEnd();
     const errors: unknown[] = [];
