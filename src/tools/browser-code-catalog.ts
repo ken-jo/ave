@@ -89,7 +89,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "write",
     summary: "Click a ref (including same-origin child frame f1e* refs) or guarded viewport CSS coordinates.",
     signature: "browser.click({ tabId?: string, ref?: string, x?: number, y?: number, button?: 'left' | 'right' | 'middle', clickCount?: 1 | 2, modifiers?: ('Alt' | 'Control' | 'Meta' | 'Shift' | 'Primary')[] }): Promise<BrowserCallResult>",
-    notes: "Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. Use clickCount 2 only for non-interactive content. Each press checks the actual hit and its ancestors.",
+    notes: "Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. With clickCount 2 the first press uses the same checks as a single click. Both presses go to the same point, so a page that changes between the two presses may receive the second press on a different element.",
     example: "await browser.click({ tabId, ref: 'e4' });",
   },
   {

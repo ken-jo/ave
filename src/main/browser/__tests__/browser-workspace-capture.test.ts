@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WebContents } from "electron";
 import sharp from "sharp";
+import { captureBrowserPage } from "../browser-capture.js";
 import { BrowserWorkspaceCapture } from "../browser-workspace-capture.js";
 import { ownsPageSession } from "../browser-action-guard.js";
 import { startBrowserPreview } from "../../browser-observation-preview.js";
@@ -171,6 +172,34 @@ describe("user browser capture boundary", () => {
     expect(pageY).toBe(replacement ? 4 : 2);
     expect(guest.getZoomFactor()).toBe(1.25);
     expect(writeImage).not.toHaveBeenCalled();
+  });
+
+  it.each(["workspace", "agent"])("holds a pending workspace readback against retries from the %s on the same tab", async retry => {
+    const { capture, guest, sendCommand, snapshot } = fixture();
+    const original = snapshot.getMockImplementation();
+    if (!original) throw new Error("Missing capture fixture");
+    const entered = deferred<void>(), readback = deferred<{ data: string }>();
+    snapshot.mockImplementationOnce(() => { entered.resolve(); return readback.promise; });
+    const cdp = { captureKey: guest, send: sendCommand, onEvent: () => () => {} };
+    vi.useFakeTimers();
+    try {
+      const pending = expect(capture.capture(1, TARGET, 20)).rejects.toThrow("capture-unavailable");
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(21);
+      await pending;
+      snapshot.mockRejectedValueOnce(new Error("overlapping readback"));
+      if (retry === "workspace") await expect(capture.capture(1, TARGET)).rejects.toThrow("capture-unavailable");
+      else await expect(captureBrowserPage(cdp, new AbortController().signal, {})).rejects.toMatchObject({ code: "screenshot-busy" });
+      expect(snapshot).toHaveBeenCalledOnce();
+      expect(writeImage).not.toHaveBeenCalled();
+    } finally {
+      readback.resolve({ data: "" });
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+    }
+    snapshot.mockReset().mockImplementation(original);
+    await expect(capture.capture(1, TARGET)).resolves.toMatchObject(TARGET);
+    expect(writeImage).toHaveBeenCalledOnce();
   });
 
   it("keeps one capture per window and aborts it when the window is invalidated", async () => {

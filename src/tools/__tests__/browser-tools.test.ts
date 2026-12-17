@@ -3341,7 +3341,7 @@ describe("browser tools", () => {
       expect(detail.isError).toBe(false);
       expectBrowserFence(detail.output);
       expect(detail.output).toContain("exact-origin this-site grant");
-      expect((await h.run(BROWSER_TOOL.search, { method: "click" })).output).toContain("only for non-interactive content");
+      expect((await h.run(BROWSER_TOOL.search, { method: "click" })).output).toContain("a page that changes between the two presses may receive the second press on a different element");
       expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("queued captures are discarded");
 
       const queried = await h.run(BROWSER_TOOL.search, { query: "upload" });
