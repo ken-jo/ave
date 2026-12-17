@@ -1,5 +1,5 @@
 // Browser actions grade their named page origin; model-chosen navigation URLs still pass the request screen.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RuleBasedRiskClassifier, screenBrowserEvalInput } from "../risk-classifier.js";
 import { makeRiskClassifierContext } from "../../__tests__/test-helpers.js";
 import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
@@ -59,6 +59,14 @@ describe("browser tool rule verdicts", () => {
 
   it("does not apply to a plugin tool that borrows a browser tool name", () => {
     expect(verdictFor(BROWSER_TOOL.click, "write", { tabId: "tab-1", ref: "e3" }, "plugin").reason).not.toBe("browser page action");
+  });
+
+  it("refuses an expired syntax check and preserves ordinary local functions", () => {
+    expect(screenBrowserEvalInput({ expression: "const read = () => document.title; read()" })).toEqual({ outcome: "clean" });
+    const now = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(200);
+    try {
+      expect(screenBrowserEvalInput({ expression: "document.title" })).toMatchObject({ outcome: "refuse", signal: "browser-eval-analysis-limit" });
+    } finally { now.mockRestore(); }
   });
 
   it("grades browser_eval MEDIUM for benign DOM reads and HIGH for secret literals or exfiltration", () => {

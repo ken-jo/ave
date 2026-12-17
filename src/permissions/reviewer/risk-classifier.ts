@@ -353,11 +353,16 @@ const EVAL_STORAGE_CREDENTIAL_PATTERN = /\b(?:document\.cookie|localStorage|sess
 const EVAL_STATIC_SINGLE_ARG_FETCH = /\bfetch\s*\(\s*(?:"([^"\\\r\n$]*)"|'([^'\\\r\n$]*)'|`([^`\\\r\n$]*)`)\s*\)/g;
 
 type BrowserEvalScreenResult = { outcome: "clean" } | { outcome: "screened"; signal: string }
-  | { outcome: "activation"; signal: "manual-submit-required"; category: NonNullable<ReturnType<typeof browserEvalActivation>> };
+  | { outcome: "activation"; signal: "manual-submit-required"; category: Exclude<ReturnType<typeof browserEvalActivation>, "analysis-limit" | undefined> }
+  | { outcome: "refuse"; signal: "browser-eval-analysis-limit" };
 
 /** Screen caller-provided browser_eval expression and args for secrets, activation primitives, or cross-origin/unverified egress. */
 export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin?: string): BrowserEvalScreenResult {
   const normalizedTabOrigin = tabOrigin ? (browserOrigin(tabOrigin) ?? null) : null;
+  const expression = typeof input.expression === "string" ? input.expression : "";
+  const activation = expression ? browserEvalActivation(expression) : undefined;
+  if (activation === "analysis-limit") return { outcome: "refuse", signal: "browser-eval-analysis-limit" };
+  if (activation) return { outcome: "activation", signal: "manual-submit-required", category: activation };
   const parts: string[] = [];
   if (typeof input.expression === "string") parts.push(input.expression);
   if (input.args !== undefined) {
@@ -369,9 +374,6 @@ export function screenBrowserEvalInput(input: Record<string, unknown>, tabOrigin
   }
   const combined = parts.join("\n");
   if (!combined) return { outcome: "clean" };
-  const expression = typeof input.expression === "string" ? input.expression : "";
-  const activation = browserEvalActivation(expression);
-  if (activation) return { outcome: "activation", signal: "manual-submit-required", category: activation };
   if (scrubSecretsForLLM(combined) !== combined) {
     return { outcome: "screened", signal: "secret-literal" };
   }

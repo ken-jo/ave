@@ -1,4 +1,10 @@
-import { parse, type AnyNode, type MemberExpression } from "acorn";
+import { BROWSER_EVAL_MAX_EXPRESSION_CHARS } from "../../shared/browser-tools.js";
+import { createRequire } from "node:module";
+import type { AnyNode, MemberExpression, Program } from "acorn";
+
+// Permission checks are synchronous. Load the packaged parser only on the
+// first page expression, and let the module cache serve subsequent checks.
+const requireParser = createRequire(import.meta.url);
 
 export const BROWSER_EVAL_ACTIVATION_CATEGORIES = [
   "activation-method", "event-construction", "dynamic-member", "form-mutation", "unverified-syntax",
@@ -24,15 +30,25 @@ const FORM_TARGET = /^(?:action|method|formaction|formmethod)$/i;
 
 // This is a syntax screen, not a JavaScript execution environment. Unknown
 // computed method names cannot establish that the operation is non-activating.
-export function browserEvalActivation(expression: string): Activation | undefined {
-  let program: ReturnType<typeof parse>;
+export function browserEvalActivation(expression: string): Activation | "analysis-limit" | undefined {
+  if (expression.length > BROWSER_EVAL_MAX_EXPRESSION_CHARS) return "analysis-limit";
+  const deadline = performance.now() + 100;
+  let tokens = 0;
+  let nodes = 0;
+  const exhausted = () => tokens > 8192 || nodes > 8192 || performance.now() >= deadline;
+  let program: Program;
   try {
-    program = parse(expression, { ecmaVersion: "latest", allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true });
+    const { parse } = requireParser("acorn") as typeof import("acorn");
+    program = parse(expression, { ecmaVersion: "latest", allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
+      onToken: () => { tokens++; if (exhausted()) throw new Error("syntax budget exhausted"); },
+    });
   } catch {
-    return "unverified-syntax";
+    return exhausted() ? "analysis-limit" : "unverified-syntax";
   }
   const pending: AnyNode[] = [program];
   while (pending.length) {
+    nodes++;
+    if (exhausted()) return "analysis-limit";
     const node = pending.pop();
     if (!node) break;
     if (node.type === "MemberExpression") {
@@ -58,5 +74,6 @@ export function browserEvalActivation(expression: string): Activation | undefine
       } else if (child?.type) pending.push(child);
     }
   }
+  if (exhausted()) return "analysis-limit";
   return undefined;
 }

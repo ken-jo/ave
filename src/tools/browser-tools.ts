@@ -10,6 +10,7 @@ import {
   BROWSER_FETCH_ALLOWED_REQUEST_HEADERS,
   BROWSER_MODIFIER_KEYS,
   BROWSER_OUTPUT_MAX_CHARS,
+  BROWSER_EVAL_MAX_EXPRESSION_CHARS,
   BROWSER_TOOL,
   browserOrigin,
   isAllowedBrowserFetchRequestHeader,
@@ -609,7 +610,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserEvalMs + 15_000,
       jsonSchema: object({
         tabId: tabIdProperty,
-        expression: { type: "string", minLength: 1, maxLength: 32_768, description: t("be_browserTools.evalExpressionDescription") },
+        expression: { type: "string", minLength: 1, maxLength: BROWSER_EVAL_MAX_EXPRESSION_CHARS, description: t("be_browserTools.evalExpressionDescription") },
         args: { type: "array", maxItems: 16, description: t("be_browserTools.evalArgsDescription") },
       }, ["expression"]),
       execute: execute(BROWSER_TOOL.eval),

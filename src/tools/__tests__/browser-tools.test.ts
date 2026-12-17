@@ -3076,6 +3076,19 @@ describe("browser tools", () => {
     }
   });
 
+  it("refuses oversized or over-budget expressions without a prompt or page call", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/");
+    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
+    for (const expression of ["x".repeat(32769), "0;".repeat(4500)]) {
+      const result = await h.run(BROWSER_TOOL.eval, { tabId: tab.handle, expression });
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain("analysis budget");
+    }
+    expect(h.cards).toEqual([]);
+    expect(h.page.calls).toEqual([]);
+  });
+
   it("refuses recognized submissions before an approval can authorize them", async () => {
     const h = harness({ mode: "allow", surfaceChoice: "allow" });
     const tab = await h.agentTab("https://app.example/");

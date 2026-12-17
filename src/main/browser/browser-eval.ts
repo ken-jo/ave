@@ -1,9 +1,9 @@
-import { BROWSER_OUTPUT_MAX_CHARS, browserOrigin } from "../../shared/browser-tools.js";
+import { BROWSER_EVAL_MAX_EXPRESSION_CHARS, BROWSER_OUTPUT_MAX_CHARS, browserOrigin } from "../../shared/browser-tools.js";
 import type { BrowserEvalResult } from "../../tools/browser-tools.js";
 import { BrowserActionError, throwIfAborted, withGuardedAction, type ActionTarget } from "./browser-action-guard.js";
 import type { BrowserGuest, BrowserTabRecord } from "./browser-tab-registry.js";
 
-export const BROWSER_EVAL_MAX_EXPRESSION_CHARS = 32_768;
+export { BROWSER_EVAL_MAX_EXPRESSION_CHARS } from "../../shared/browser-tools.js";
 export const BROWSER_EVAL_MAX_ARGS_BYTES = 32_768;
 
 interface CdpExecutionContext {

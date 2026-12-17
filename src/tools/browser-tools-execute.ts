@@ -14,6 +14,7 @@ import {
   BROWSER_CONTENT_FENCE_OPEN,
   BROWSER_MODIFIER_KEYS,
   BROWSER_OUTPUT_MAX_CHARS,
+  BROWSER_EVAL_MAX_EXPRESSION_CHARS,
   BROWSER_PAGE_STRING_MAX_CHARS,
   BROWSER_TOOL,
   isAllowedBrowserFetchRequestHeader,
@@ -1001,7 +1002,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     },
 
     [BROWSER_TOOL.eval]: async (input, ctx) => {
-      if (typeof input.expression !== "string" || input.expression.trim().length === 0 || input.expression.length > 32_768) {
+      if (typeof input.expression !== "string" || input.expression.trim().length === 0 || input.expression.length > BROWSER_EVAL_MAX_EXPRESSION_CHARS) {
         return failure("expression must be a non-empty string of at most 32768 characters");
       }
       if (input.args !== undefined && (!Array.isArray(input.args) || input.args.length > 16)) {

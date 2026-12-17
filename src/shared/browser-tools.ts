@@ -46,6 +46,7 @@ export function browserToolResultHeader(output: string): Record<string, unknown>
   return isRecord(value) ? value : null;
 }
 
+export const BROWSER_EVAL_MAX_EXPRESSION_CHARS = 32_768;
 export const BROWSER_PAGE_STRING_MAX_CHARS = 200;
 export const BROWSER_OUTPUT_MAX_CHARS = 50_000;
 
