@@ -8,9 +8,11 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser-code-sandbox-bundle.js";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
 
 const { runtime, holders, warn, emittedWarnings } = vi.hoisted(() => ({
@@ -304,7 +306,128 @@ describe("browser-code-sandbox child process confinement", () => {
     } finally { server.close(); }
   }, 20_000);
 
+  function stubPlatform(platform: NodeJS.Platform): void {
+    const original = process.platform;
+    setProcessPlatform(platform);
+    onTestFinished(() => setProcessPlatform(original));
+  }
+
+  it.each(["darwin", "linux"] as const)("keeps the launch inside the ready deadline on %s", async platform => {
+    stubPlatform(platform);
+    runtime.offlineConfinement = true;
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    let signal: AbortSignal | undefined;
+    holders.mockSeatbelt = holders.mockLinux = (input) => {
+      signal = (input as { signal: AbortSignal }).signal;
+      return new Promise(() => {});
+    };
+    const pending = runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() });
+    const rejected = expect(pending).rejects.toMatchObject({ code: "sandbox-startup-timeout" });
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeStartupMs);
+    await rejected;
+    expect(signal?.aborted).toBe(true);
+    expect(warn).toHaveBeenCalledExactlyOnceWith({ stage: "ready-timeout", code: "sandbox-startup-timeout", reason: "failed" });
+  });
+
+  it.each(["slow launch", "ready timeout", "partial stdout", "early exit", "abort", "launch timeout"] as const)(
+    "scopes MXC startup and reports only safe evidence (%s)", async scenario => {
+      stubPlatform("win32");
+      const systemRoot = process.env.SystemRoot;
+      process.env.SystemRoot = String.raw`C:\Windows`;
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+        if (systemRoot === undefined) delete process.env.SystemRoot;
+        else process.env.SystemRoot = systemRoot;
+      });
+      runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+      runtime.windowsRuntimeActive = true;
+      runtime.homePrivacyVerified = true;
+
+      const controller = new AbortController();
+      const launch = deferred<unknown>();
+      const completion = deferred<{ exitCode: number }>();
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const release = vi.fn(async () => {});
+      const child = { stdin, stdout, stderr, completion: completion.promise, get workerStatus() { return { state: "unknown" }; } };
+      let launchSignal: AbortSignal | undefined;
+      holders.mockMxc = (input) => {
+        const spec = input as { signal: AbortSignal; onWindowsProcessOwned?: (process: typeof child) => void };
+        launchSignal = spec.signal;
+        spec.onWindowsProcessOwned?.(child);
+        return launch.promise;
+      };
+      const pending = runBrowserCodeInChild({ code: "return 'private-source'", signal: controller.signal, dispatch: vi.fn() });
+      void pending.catch(() => {});
+
+      if (scenario === "abort" || scenario === "launch timeout") {
+        if (scenario === "abort") controller.abort();
+        else {
+          await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs - 1);
+          expect(launchSignal?.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        await expect(pending).rejects.toMatchObject({ code: scenario === "abort" ? "sandbox-aborted" : "sandbox-startup-timeout" });
+        expect(launchSignal?.aborted).toBe(true);
+        launch.resolve({ confinement: "windows-mxc", process: child, release });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(release).toHaveBeenCalledOnce();
+        expect(stdin.readableLength).toBe(0);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(warn.mock.calls[0]?.[0]).toMatchObject({
+          stage: scenario === "abort" ? "cancelled" : "launch-timeout", phase: "launch-pending", holderState: "unknown",
+        });
+        return;
+      }
+
+      if (scenario === "slow launch") {
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeStartupMs + 1);
+        stdin.once("data", () => stdout.write(encodeCodeSandboxFrame({ type: "done", value: 7, logs: [] })));
+      }
+      if (scenario === "early exit") {
+        expect(stderr.listenerCount("data")).toBe(1);
+        stderr.write(`MODULE_NOT_FOUND ${"prefix-dropped".repeat(150)}Error [ERR_ACCESS_DENIED]: 'c:/Program Files/Ave/resources/app.asar' token=private-token\u001b[31m\u202e`);
+      }
+      launch.resolve({ confinement: "windows-mxc", process: child, release });
+      await vi.advanceTimersByTimeAsync(0);
+
+      if (scenario === "slow launch") {
+        stdout.write(encodeCodeSandboxFrame({ type: "ready" }));
+        await expect(pending).resolves.toMatchObject({ value: 7, confinement: "windows-mxc" });
+        expect(warn).not.toHaveBeenCalled();
+        return;
+      }
+
+      const partialStdout = scenario === "partial stdout";
+      if (partialStdout) stdout.write(Buffer.alloc(3));
+      if (scenario === "early exit") completion.resolve({ exitCode: 23 });
+      else await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeStartupMs);
+      await expect(pending).rejects.toMatchObject({ code: scenario === "early exit" ? "sandbox-exited" : "sandbox-startup-timeout" });
+      expect(release).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledOnce();
+      const record = JSON.parse(emittedWarnings[0] ?? "{}");
+      expect(record).toMatchObject({
+        stage: scenario === "early exit" ? "worker-ready" : "ready-timeout",
+        phase: partialStdout ? "bytes-seen" : "launched",
+        admissionMs: expect.any(Number),
+        launchMs: expect.any(Number),
+        workerReadyWaitMs: scenario === "early exit" ? expect.any(Number) : TOOL_TIMEOUT_POLICY.browserCodeStartupMs,
+        holderState: scenario === "early exit" ? "exited" : "unknown",
+        ...(scenario === "early exit" ? { exitCode: 23, stderrTail: expect.stringContaining("ERR_ACCESS_DENIED") } : { stderrTail: "" }),
+        stdoutBytes: partialStdout ? 3 : 0,
+        completeFrames: 0,
+      });
+      expect(record.stderrTail).not.toMatch(/MODULE_NOT_FOUND|prefix-dropped|private-token|Program Files|[\p{Cc}\p{Cf}]/u);
+      expect(emittedWarnings[0]).not.toContain("private-source");
+    },
+  );
+
   it.each(["abort", "timeout"])("releases a holder that becomes ready after startup %s without writing a run frame", async cause => {
+    stubPlatform("darwin");
+    runtime.offlineConfinement = true;
     const controller = new AbortController();
     const stdin = new PassThrough();
     const stdout = new PassThrough();
@@ -622,6 +745,7 @@ describe("browser-code-sandbox child process confinement", () => {
   });
 
   it.each(["immediate", "late", "unrecognized"])("emits a bounded structured record for launch failure (%s)", async scenario => {
+    stubPlatform("darwin");
     let rejectStartup!: (error: Error) => void;
     const startup = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });
     const privatePayload = { env: "private-env", source: "private-source", body: "private-body" };
@@ -654,6 +778,7 @@ describe("browser-code-sandbox child process confinement", () => {
   });
 
   it.each(["deadline", "cancellation"])("logs a startup %s once when launch rejects with the same signal reason", async scenario => {
+    stubPlatform("darwin");
     const controller = new AbortController();
     const launching = deferred<void>();
     const spawn = (input: unknown) => new Promise<never>((_resolve, reject) => {
@@ -679,6 +804,7 @@ describe("browser-code-sandbox child process confinement", () => {
   });
 
   it("logs a late independent launch rejection after the caller aborts", async () => {
+    stubPlatform("darwin");
     const controller = new AbortController();
     let rejectStartup!: (error: Error) => void;
     const startup = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });

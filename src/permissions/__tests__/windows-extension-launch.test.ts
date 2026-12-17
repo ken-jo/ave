@@ -690,6 +690,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.spawnPluginChild.mockImplementation(async (spec: MxcConfinedChildSpec) => {
       spec.assertStillValid?.("create");
       return admittedMxcChild({
+        workerStatus: { state: "unknown" },
         id: 5, stdin, stdout, stderr: new PassThrough(), completion: completion.promise, dispose,
         diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
         startEvidence: undefined, fenceInput() {},
@@ -1065,6 +1066,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       spec.assertStillValid?.("create");
       finishReplacement();
       return admittedMxcChild({
+        workerStatus: { state: "unknown" },
         id: 6, stdin: replacement.job.stdin, stdout: replacement.job.stdout, stderr: replacement.job.stderr,
         completion: replacement.job.exit.then(({ code }) => ({ exitCode: code, timedOut: false })),
         dispose: async () => { await replacement.job.stop(); },

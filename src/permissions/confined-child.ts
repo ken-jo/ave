@@ -143,6 +143,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly deferUnverifiedTermination?: () => boolean;
   /** Exposes this Windows worker lifetime before native creation can fail. */
   readonly onLifetimeRegistered?: (released: Promise<void>) => void;
+  /** Observe workload streams and receipts while the Windows launch is still pending. */
+  readonly onWindowsProcessOwned?: (process: Pick<OwnedMxcExtensionProcess, "stderr" | "workerStatus">) => void;
   readonly holder: object;
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
@@ -930,7 +932,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             },
           }),
           signal: startSignal,
-          onOwned: (process) => { windowsProcess = native = process; },
+          onOwned: (process) => {
+            windowsProcess = native = process;
+            spec.onWindowsProcessOwned?.(process);
+          },
           onLifecycle: (event) => {
             if (event.type !== "creating") return;
             const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];

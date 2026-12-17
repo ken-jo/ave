@@ -43,7 +43,11 @@ function notifyLifecycle(observer: LifecycleObserver | undefined, event: MxcProc
     throw new MxcProcessContractError("Extension lifecycle observer failed", { cause });
   }
 }
+type MxcWorkerStatus = { readonly state: "not-created" | "unknown" } | { readonly state: "exited"; readonly exitCode: number };
+
 export interface OwnedMxcExtensionProcess {
+  /** Latest authenticated workload evidence. An open supervisor channel does not prove worker liveness. */
+  readonly workerStatus: MxcWorkerStatus;
   readonly id: number;
   readonly stdin: Writable;
   readonly stdout: PassThrough;
@@ -71,6 +75,10 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   private readonly liveness: Duplex;
   private readonly closed: Promise<void>;
   private result: ProcessResult | undefined;
+  get workerStatus(): MxcWorkerStatus {
+    if (this.result) return { state: "exited", exitCode: this.result.exitCode };
+    return { state: this.creationStarted ? "unknown" : "not-created" };
+  }
   private failure: Error | undefined;
   private lifecycleFailure: Error | undefined;
   private creationRequested = false;

@@ -50,6 +50,7 @@ function fixture() {
   let reject!: (error: Error) => void;
   const completion = new Promise<{ exitCode: number; timedOut: boolean }>((yes, no) => { resolve = yes; reject = no; });
   const owned: OwnedMxcExtensionProcess = {
+    workerStatus: { state: "unknown" },
     id: 42, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), completion,
     diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
     startEvidence: undefined,

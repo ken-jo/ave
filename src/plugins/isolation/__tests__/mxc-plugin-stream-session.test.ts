@@ -24,6 +24,7 @@ describe("plugin acceptance fixture over portable process pipes", () => {
         child.once("close", (code) => resolve({ exitCode: code ?? 1, timedOut: false }));
       });
       const owned: OwnedMxcExtensionProcess = {
+        workerStatus: { state: "unknown" },
         id: child.pid!, stdin: child.stdin!, stdout: child.stdout as PassThrough, stderr: child.stderr as PassThrough,
         completion, diagnostics: { nodeVersion: process.version, nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
         startEvidence: undefined,
