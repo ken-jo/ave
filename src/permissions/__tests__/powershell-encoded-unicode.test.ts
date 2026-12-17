@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { encodedPowerShellExecutionReason } from "../rules/powershell-encoded-command.js";
 import { proveLiteralPowerShell } from "../rules/powershell-exfiltration.js";
 import { proveLiteralShell } from "../rules/shell-rule-matcher.js";
 import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { assignedRejectedCodePoints, DIALECTS, POSITIONS, hex,
-  PAYLOAD, RUNTIME_WHITE_SPACE, optionWith, rejectedCategory, representativeCodePoints, useEncodedUnicodeFixture } from "../../__tests__/support/encoded-unicode-fixtures.js";
+  PAYLOAD, RUNTIME_WHITE_SPACE, optionWith, rejectedCategory, representativeCodePoints, createEncodedUnicodeFixture } from "../../__tests__/support/encoded-unicode-fixtures.js";
 
-const fixture = useEncodedUnicodeFixture();
-const { checkCommand, traceCommand } = fixture;
+const fixture = createEncodedUnicodeFixture();
+const { assertExhaustiveDecisionRejection, checkCommand, traceCommand } = fixture;
 
 describe("full-pipeline representatives", () => {
   it("cover every Cc, Cf and Z point and the edges of each Co and Cs run", () => {
@@ -28,10 +29,12 @@ describe("full-pipeline representatives", () => {
   });
 
   it.each(DIALECTS.flatMap((dialect) => POSITIONS.map((position) => ({ dialect, position }))))("reject every representative through all four layers ($dialect, $position)", ({ dialect, position }) => {
-    for (const point of representativeCodePoints) {
-      const { failure } = traceCommand(dialect, optionWith(point, position));
-      if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
-    }
+    withLocalityDecision(() => {
+      for (const point of representativeCodePoints) {
+        const { failure } = traceCommand(dialect, optionWith(point, position));
+        if (failure !== null) throw new Error(`${hex(point)} ${position}: ${failure}`);
+      }
+    });
   }, 120_000);
 });
 
@@ -96,6 +99,10 @@ it("proves the complete generated rejection set at each character boundary", () 
     }
   }
 }, 30_000);
+
+it.each(POSITIONS)("rejects every assigned code point through exact-rule and rule-decision layers (powershell, %s)", (position) => {
+  assertExhaustiveDecisionRejection("powershell", position);
+}, 120_000);
 
 it("generates the complete assigned category census without sampling", () => {
   console.info(JSON.stringify({ unicode: process.versions.unicode, assignedRejectedCodePoints: assignedRejectedCodePoints.length, commandCases: assignedRejectedCodePoints.length * POSITIONS.length * DIALECTS.length, asciiSpaceCases: POSITIONS.length * DIALECTS.length, totalAssignedCommandCases: (assignedRejectedCodePoints.length + 1) * POSITIONS.length * DIALECTS.length }));
