@@ -136,6 +136,8 @@ function runtimeFixture(
     acquireExact: (pluginId, generationId) =>
       coordinator.acquireExact(pluginId, generationId),
     runWithLease: (lease, operation) => coordinator.runWithLease(lease, operation),
+    pauseRestartAdmission: (pluginId, generationId, reason) =>
+      coordinator.pauseRestartAdmission(pluginId, generationId, reason),
     runInLifecycleQueue: (_pluginId, operation) => operation(),
     replaceRuntime: async () => undefined,
     replaceRuntimeWithCommit: async (_candidate, _receiptRaw, durableCommit) => {
