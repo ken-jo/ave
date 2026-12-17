@@ -86,10 +86,20 @@ function aliasGates(texts, multiline) {
   ]);
 }
 
+const HAS_WIN_MARKER = /(?:win32|windows|\bis_?win\b)/iu;
+const matchCache = new Map();
+
 function matches(root, file, suites, patterns, multiline) {
+  const key = `${join(root, file)}\0${multiline ? "s" : "g"}\0${suites.size}`;
+  const cached = matchCache.get(key);
+  if (cached !== undefined) return cached;
   const texts = supportTexts(root, file, suites);
-  const all = [...patterns, ...aliasGates(texts, multiline)];
-  return texts.some(text => all.some(pattern => pattern.test(text)));
+  const hit = texts.some(text => HAS_WIN_MARKER.test(text)) && (() => {
+    const all = [...patterns, ...aliasGates(texts, multiline)];
+    return texts.some(text => all.some(pattern => pattern.test(text)));
+  })();
+  matchCache.set(key, hit);
+  return hit;
 }
 
 /** The suites Windows runs on every pull request: Windows-named suites and suites gated to Windows directly or through test support. */
