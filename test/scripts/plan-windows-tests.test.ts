@@ -18,9 +18,9 @@ const committedPlan = () => planWindowsTests(collected, windowsTestDurations(tim
 const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native"]);
 
 describe("Windows shard planning", () => {
-  it("assigns every collected suite outside the native tier to exactly one of eight shards", () => {
+  it("assigns every collected suite outside the native tier to exactly one of twenty shards", () => {
     const plan = committedPlan();
-    expect(plan.shards.map(shard => shard.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(plan.shards.map(shard => shard.id)).toEqual([...WINDOWS_TEST_SHARDS]);
     expect(plan.suites).toBe(defaultSuites.length);
     expect(defaultSuites.length).toBe(collected.length - NATIVE_TIER_TESTS.length);
     expect(plan.shards.flatMap(shard => shard.files).sort()).toEqual(defaultSuites);
@@ -56,10 +56,11 @@ describe("Windows shard planning", () => {
   });
 
   it("weighs concurrent regular workers separately", () => {
-    const files = defaultSuites.slice(0, 16);
-    const plan = planWindowsTests(files, file => 2000 - 100 * files.indexOf(file));
-    expect(plan.shards.map(shard => shard.files)).toEqual(files.slice(0, 8).map((file, index) => [file, files[15 - index]]));
-    for (const shard of plan.shards) expect(shard.elapsedMs).toBe(2000 + 3000 - 100 * (shard.id - 1));
+    const shardCount = WINDOWS_TEST_SHARDS.length;
+    const files = defaultSuites.slice(0, shardCount * 2);
+    const plan = planWindowsTests(files, file => 4000 - 100 * files.indexOf(file));
+    expect(plan.shards.map(shard => shard.files)).toEqual(files.slice(0, shardCount).map((file, index) => [file, files[shardCount * 2 - 1 - index]]));
+    for (const shard of plan.shards) expect(shard.elapsedMs).toBe(2000 + 5000 - 100 * (shard.id - 1));
   });
 
   it("keeps every shard but the one holding the longest suite within ten percent on the committed timings", () => {
@@ -127,7 +128,7 @@ describe("Windows shard planning", () => {
     });
     expect([duration("src/a/__tests__/both.test.ts"), duration("src/a/__tests__/mac.test.ts"), duration("src/a/__tests__/none.test.ts")])
       .toEqual([7, 5, 1000]);
-    const plan = planWindowsTests(["src/a/__tests__/both.test.ts", ...collected.slice(0, 9)], duration);
+    const plan = planWindowsTests(["src/a/__tests__/both.test.ts", ...collected.slice(0, WINDOWS_TEST_SHARDS.length + 1)], duration);
     expect(plan.shards.flatMap(shard => shard.files)).not.toContain("src/a/__tests__/gone.test.ts");
   });
 
@@ -199,7 +200,7 @@ it.each([
 
   const shards: number[] = job.strategy.matrix.shard;
   expect(shards).toEqual([...WINDOWS_TEST_SHARDS]);
-  expect(shards).toHaveLength(8);
+  expect(shards).toHaveLength(20);
   expect(job.env.AVE_VITEST_MAX_WORKERS).toBe("2");
   const tierShards: number[] = workflow.jobs["windows-tier-tests"].strategy.matrix.shard;
   expect(tierShards).toEqual([...WINDOWS_TIER_TEST_SHARDS]);

@@ -113,7 +113,7 @@ it("pins the existing mixed PR and main push plan bytes", (t) => {
   repo.file(suite, "// modified\n");
   repo.file("package.json", '{"private":true}\n');
   merge(repo);
-  const outputs = "shards=[1,2]\nshard_count=2\nplatform_checks=true\n";
+  const outputs = "shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n";
   assert.deepEqual(writePlan(repo.root, "pull_request", repo.base), [
     '{"mode":"full","reason":"pull request into main; package.json is a global test or build input","tests":[]}\n', outputs,
   ]);
@@ -184,7 +184,7 @@ for (const base of ["main", "integration/core"]) {
     assert.deepEqual(JSON.parse(plan), {
       mode: "full", reason: "HEAD has 0 parent(s), not a pull request merge commit", tests: [],
     });
-    assert.equal(outputs, "shards=[1,2]\nshard_count=2\nplatform_checks=true\n");
+    assert.equal(outputs, "shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n");
     const tierPlanner = fileURLToPath(new URL("../../scripts/plan-vitest-tiers.mjs", import.meta.url));
     const tiers = spawnSync(process.execPath, [tierPlanner, "ci-plan.json"], {
       cwd: repo.root, encoding: "utf8", env: {
@@ -272,7 +272,7 @@ it("preserves the shell boundary report check whenever a selected suite runs", a
 
 it("lets an empty Windows shard succeed only after validating the full assignment", (t) => {
   const repo = fixture(t);
-  const extra = Array.from({ length: 6 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
+  const extra = Array.from({ length: 18 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
   for (const path of extra) repo.file(path, "// unrelated suite\n");
   repo.git("add", ".");
   const windowsPlan = join(repo.root, "windows.json");
@@ -322,7 +322,7 @@ for (const { name, tier, declaration, error } of [
   },
 ]) it(name, (t) => {
   const repo = fixture(t);
-  const extra = Array.from({ length: 6 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
+  const extra = Array.from({ length: 18 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`);
   const files = [suite, mustRun, ...extra];
   const shards = paths => paths.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
   const native = [
@@ -413,7 +413,7 @@ for (const [label, command, contents] of [
 
 it("rejects an empty-tier Windows artifact when the build selected native", (t) => {
   const repo = fixture(t);
-  const defaultFiles = [suite, mustRun, ...Array.from({ length: 6 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
+  const defaultFiles = [suite, mustRun, ...Array.from({ length: 18 }, (_, index) => `src/core/__tests__/extra-${index}.test.ts`)];
   const native = "src/permissions/__tests__/mxc-linux-boundary.native.test.ts";
   const shards = files => files.map((path, index) => ({ id: index + 1, files: [path], batches: [[path]] }));
   for (const path of [...defaultFiles, native]) repo.file(path, "// suite\n");

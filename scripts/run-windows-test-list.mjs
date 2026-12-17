@@ -10,7 +10,7 @@ import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 
 // Shard IDs are fixed; the planner assigns each selected suite to exactly one
 // shard and splits each shard into the command batches the runner executes.
-export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
+export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 export const WINDOWS_TEST_WORKERS = 2;
 export const WINDOWS_TIER_TEST_SHARDS = [1, 2];
 const TEST_ARGS = ["run", "test:vitest", "--", "run"];

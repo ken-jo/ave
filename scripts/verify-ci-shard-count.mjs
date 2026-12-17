@@ -13,9 +13,9 @@ export function runsCoverage(eventName, plan) {
 
 export const FULL_RUN_SHARDS = 4;
 
-export function ciShardCount(plan, coverage, nativeChecks = false) {
+export function ciShardCount(plan, coverage, _nativeChecks = false) {
   if (plan.mode !== "full" || coverage) return 1;
-  return nativeChecks ? 2 : FULL_RUN_SHARDS;
+  return FULL_RUN_SHARDS;
 }
 
 export function validateCiShardCount(plan, coverage, nativeChecks, reportedCount) {

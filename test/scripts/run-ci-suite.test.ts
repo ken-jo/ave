@@ -273,7 +273,7 @@ describe("CI test selection fallbacks", () => {
     expect(FULL_RUN_SHARDS).toBe(4);
     expect(ciShardCount(fullPlan, false)).toBe(FULL_RUN_SHARDS);
     expect(ciShardCount(fullPlan, true)).toBe(1);
-    expect(ciShardCount(fullPlan, false, true)).toBe(2);
+    expect(ciShardCount(fullPlan, false, true)).toBe(FULL_RUN_SHARDS);
     expect(ciShardCount(fullPlan, true, true)).toBe(1);
     expect(ciShardCount(affected, false)).toBe(1);
     expect(ciShardCount(affected, false, true)).toBe(1);
@@ -290,7 +290,7 @@ describe("CI test selection fallbacks", () => {
   });
 
   it.each([
-    ["full", "push", true, "2", "1"],
+    ["full", "push", true, "4", "2"],
     ["full", "push", false, "4", "2"],
     ["full", "schedule", true, "1", "2"],
     ["full", "workflow_dispatch", false, "1", "4"],
@@ -304,11 +304,11 @@ describe("CI test selection fallbacks", () => {
     expect(() => validateCiShardCount(plan, runsCoverage(event, plan), platforms, expected)).not.toThrow();
   });
 
-  it("selects every project and file in the full plan exactly once across the two native-check shards", async () => {
+  it("selects every project and file in the full plan exactly once across the four shards", async () => {
     const event = "push";
     const plan = readPlanFile(JSON.stringify(planCiSuite(event, { ref: "refs/tags/v1.0.0" })));
     const count = ciShardCount(plan, runsCoverage(event, plan), platformChecksRequired(event, plan));
-    expect(count).toBe(2);
+    expect(count).toBe(4);
 
     const context = await createVitest({ root, run: true, watch: false });
     try {

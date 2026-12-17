@@ -1840,7 +1840,7 @@ describe("installer smoke and packaging discipline", () => {
 
   const makePlanDir = useTempDirs("linux-vitest-plan-");
 
-  it("publishes two Linux matrix entries alongside native jobs for a full run without coverage", () => {
+  it("publishes four Linux matrix entries alongside native jobs for a full run without coverage", () => {
     const planDir = makePlanDir();
     const plan = resolve(planDir, "ci-plan.json");
     const output = resolve(planDir, "output");
@@ -1857,7 +1857,7 @@ describe("installer smoke and packaging discipline", () => {
       },
     });
     expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-    expect(readFileSync(output, "utf8")).toBe("shards=[1,2]\nshard_count=2\nplatform_checks=true\n");
+    expect(readFileSync(output, "utf8")).toBe("shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n");
     expect(JSON.parse(readFileSync(plan, "utf8"))).toEqual({
       mode: "full", reason: "push runs the full suite", tests: [],
     });
