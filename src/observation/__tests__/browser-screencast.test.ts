@@ -3,6 +3,7 @@ import { OBSERVATION_LIMITS } from "../../shared/agent-observation.js";
 import { BrowserScreencast, ScreencastClosedError, type ScreencastCallbacks, type ScreencastTransport } from "../browser-screencast.js";
 
 class FakeSession implements ScreencastTransport {
+  captureFallbackFrame?: ScreencastTransport["captureFallbackFrame"];
   readonly sent: { method: string; params?: Record<string, unknown> }[] = [];
   readonly open = new Map<string, { resolve(value?: unknown): void; reject(error: Error): void }[]>();
   readonly rejectOnce = new Map<string, Error>();

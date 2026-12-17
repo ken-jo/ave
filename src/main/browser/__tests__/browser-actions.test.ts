@@ -99,6 +99,7 @@ class FakeCdp implements CdpSession {
   // Text inserts lost (focus moved away) before one lands.
   dropTexts = 0;
   private focusedNode: number | undefined;
+  hasNodeFocus(id: number): boolean { return this.focusedNode === id; }
   private emulatedFocus = false;
   private pressed = false;
   focusPage(): void { this.pressed = true; this.checksSincePress = 0; }
@@ -3988,6 +3989,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(readRes).toEqual({ __aveEditableProbe: true, editable: true, value: "old" });
     const syncEditable = runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(el, "hello world")`, {
       el: editableTarget,
+      document: { activeElement: editableTarget },
       HTMLInputElement: FakeHTMLInputElement,
       HTMLTextAreaElement: FakeHTMLTextAreaElement,
       HTMLElement: fakeHtmlElement,
@@ -3998,8 +4000,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
     expect(editableTarget.dispatched).toEqual(["input", "change"]);
 
     // Network.disable on navigation watch stop
-    const navGuest = new EventEmitter() as unknown as NavigableGuest;
-    Object.assign(navGuest, { id: 77, isDestroyed: () => false, getURL: () => "https://a.example/" });
+    const navGuest = Object.assign(new EventEmitter(), { id: 77, isDestroyed: () => false, getURL: () => "https://a.example/", isLoading: () => false });
     const nav = await watchActionNavigation(navGuest, cdp);
     nav.stop();
     await Promise.resolve();
@@ -4200,7 +4201,7 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
         return {
           nodes: [{
             ...found,
-            properties: [...(found.properties ?? []), { name: "focused", value: { value: cdp.focusedNode === id } }],
+            properties: [...(found.properties ?? []), { name: "focused", value: { value: cdp.hasNodeFocus(id) } }],
             ...(id === 303 && typedValue ? { value: { type: "string", value: typedValue } } : {}),
           }],
         };
@@ -4280,9 +4281,8 @@ describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annot
       origin: "https://a.example:443",
       documentId: 1,
       ref: "f1e5",
-      title: "Upload",
-      accept: [],
-      multiple: false,
+      controlGeneration: 1,
+      signal: new AbortController().signal,
       pickFiles: async () => ["/tmp/test.txt"],
     }, refs)).rejects.toMatchObject({ code: "wrong-input-target" });
 

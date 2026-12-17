@@ -1,10 +1,11 @@
 import type { WebContents } from "electron";
+import { encodeBrowserPreview } from "./browser/browser-workspace-preview.js";
 import { ownsPageSession } from "./browser/browser-action-guard.js";
 import { BrowserScreencast, type ScreencastCallbacks, type ScreencastTransport } from "../observation/browser-screencast.js";
 import { subscribeBrowserGuestDestroyed } from "./browser/browser-guest-lifecycle.js";
 
 /** The parts of an agent guest a preview uses: its already attached page session and main-frame commits. */
-export type PreviewGuest = Pick<WebContents, "id" | "isDestroyed" | "debugger" | "on" | "removeListener" | "once">;
+export type PreviewGuest = Pick<WebContents, "id" | "capturePage" | "isDestroyed" | "debugger" | "on" | "removeListener" | "once">;
 
 export interface BrowserPreviewHandle {
   rendered(frame: number): void;
@@ -19,7 +20,18 @@ export interface BrowserPreviewHandle {
 export function startBrowserPreview(guest: PreviewGuest, callbacks: ScreencastCallbacks): BrowserPreviewHandle {
   if (guest.isDestroyed() || !ownsPageSession(guest) || !guest.debugger.isAttached()) throw new Error("Browser preview requires the agent's page session.");
   const pageDebugger = guest.debugger;
+  let documentGeneration = 0;
+  const canCapture = () => !guest.isDestroyed() && ownsPageSession(guest) && pageDebugger.isAttached();
   const transport: ScreencastTransport = {
+    captureFallbackFrame: async () => {
+      if (!canCapture()) return null;
+      const generation = documentGeneration;
+      const image = await guest.capturePage(undefined, { stayHidden: true, stayAwake: false });
+      if (!canCapture() || generation !== documentGeneration) return null;
+      const preview = encodeBrowserPreview(image);
+      if (!preview) return null;
+      return { data: preview.dataUrl.slice("data:image/jpeg;base64,".length), width: preview.width, height: preview.height };
+    },
     send: async (method, params) => pageDebugger.sendCommand(method, params ?? {}) as Promise<unknown>,
     onEvent: (listener) => {
       const onMessage = (_event: unknown, method: string, params: Record<string, unknown>) => listener(method, params);
@@ -35,7 +47,7 @@ export function startBrowserPreview(guest: PreviewGuest, callbacks: ScreencastCa
     },
   };
   // `did-navigate` is main-frame only and fires at commit; same-document navigation keeps its screencast client.
-  const committed = (): void => screencast.navigationCommitted();
+  const committed = (): void => { documentGeneration += 1; screencast.navigationCommitted(); };
   const screencast = new BrowserScreencast(transport, { ...callbacks, ended: (error) => {
     guest.removeListener("did-navigate", committed);
     callbacks.ended(error);
