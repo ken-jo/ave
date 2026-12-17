@@ -190,6 +190,13 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "Chat, the Work Board and the sidebar have updated spacing and contrast in light and dark themes. Recent chats and notification badges are easier to find, and a distinct signal marks cards that need your attention. (#585, #850, #857, #861, #864, #866, #868, #875, #876, #897, #902, #904)"
           ]
+        },
+        {
+          title: "Faster browser automation with batched actions",
+          points: [
+            "Reduced navigation and input wait overhead, and added `browser_batch` to run multiple browser actions in order alongside guarded coordinate clicks and visual target markers.",
+            "Every step in a batch passes the same permission checks and safety guards as a standalone call, stopping immediately on the first refusal or failure."
+          ]
         }
       ]
     },
