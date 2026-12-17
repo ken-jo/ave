@@ -291,6 +291,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         await expect(fixture.launch(undefined, undefined, undefined, undefined, {
           managedPythonImage: image, managedPythonImageSha256: digest,
         })).rejects.toMatchObject({ code: "managed-python-unverified" });
+        expect(fixture.probe).not.toHaveBeenCalled();
         expect(fixture.spawn).not.toHaveBeenCalled();
       }
     },
