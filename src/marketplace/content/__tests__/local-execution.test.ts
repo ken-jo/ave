@@ -12,7 +12,6 @@ import { type PendingExtensionStart, ExtensionStartConsentRequiredError, listPen
   TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner } from "../../../permissions/extension-start-consent.js";
 import * as sandbox from "../../../permissions/os-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
-import { createDynamicTool } from "../../../tools/base.js";
 import type { LocalExecutionCandidate } from "../local-execution.js";
 import { LocalContent } from "../local-content.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
@@ -22,7 +21,7 @@ import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { parseSourcePattern } from "../../net/source-url.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
-import { createLocalExecutionFixture, localPackage, stubMcpClientClass } from "./local-execution-fixture.js";
+import { createLocalExecutionFixture, localPackage } from "./local-execution-fixture.js";
 
 const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
@@ -36,10 +35,14 @@ vi.mock("../../../lib/permission-log.js", async (original) => ({
   ...await original<typeof import("../../../lib/permission-log.js")>(),
   logPermissionEvent: calls.audit,
 }));
-vi.mock("../../../mcp/mcp-client.js", () => ({
-  McpClient: stubMcpClientClass(calls, createDynamicTool),
-  scrubSecrets: (value: string) => value,
-}));
+vi.mock("../../../mcp/mcp-client.js", async () => {
+  const { stubMcpClientClass } = await import("./local-execution-fixture.js");
+  const { createDynamicTool } = await import("../../../tools/base.js");
+  return {
+    McpClient: stubMcpClientClass(calls, createDynamicTool),
+    scrubSecrets: (value: string) => value,
+  };
+});
 
 const env = createLocalExecutionFixture(calls);
 const generationRoot = () => env.generationRoot();

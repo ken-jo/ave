@@ -5,11 +5,10 @@ import { CHANNELS } from "../../../contract/app-contract.js";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { addAllowedDirectoryPersist } from "../../../permissions/permission-settings-store.js";
 import { reconcileWorkspaceRoots, removeWorkspaceRootWithIntent } from "../../../permissions/workspace-root-reconciler.js";
-import { createDynamicTool } from "../../../tools/base.js";
 import { policyLoad } from "../../__tests__/fixtures/policy.js";
 import { parseSourcePattern } from "../../net/source-url.js";
 import { forgetRemovedWorkspaceReceipts } from "../local-content.js";
-import { createLocalExecutionFixture, INITIAL_HOOK, localPackage, MCP_DEFINITION, stubMcpClientClass } from "./local-execution-fixture.js";
+import { createLocalExecutionFixture, INITIAL_HOOK, localPackage, MCP_DEFINITION } from "./local-execution-fixture.js";
 
 const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
@@ -23,10 +22,14 @@ vi.mock("../../../lib/permission-log.js", async (original) => ({
   ...await original<typeof import("../../../lib/permission-log.js")>(),
   logPermissionEvent: calls.audit,
 }));
-vi.mock("../../../mcp/mcp-client.js", () => ({
-  McpClient: stubMcpClientClass(calls, createDynamicTool),
-  scrubSecrets: (value: string) => value,
-}));
+vi.mock("../../../mcp/mcp-client.js", async () => {
+  const { stubMcpClientClass } = await import("./local-execution-fixture.js");
+  const { createDynamicTool } = await import("../../../tools/base.js");
+  return {
+    McpClient: stubMcpClientClass(calls, createDynamicTool),
+    scrubSecrets: (value: string) => value,
+  };
+});
 
 const env = createLocalExecutionFixture(calls);
 
