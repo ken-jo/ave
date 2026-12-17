@@ -35,15 +35,30 @@ export function liveDirectoryReadSupervisor(pid: number): DirectoryReadSuperviso
   return { pid, creationTime: observed.creationTime };
 }
 
-/** Read the local OS restart time. Missing or invalid evidence cannot clear a fence. */
-export async function windowsDirectoryReadBootTime(): Promise<number | undefined> {
+const SYSTEM_BOOT_ENVIRONMENT_INFORMATION = 90;
+
+/** Read the GUID for the current OS boot. Missing evidence cannot clear a fence. */
+export function windowsDirectoryReadBootIdentifier(): string | undefined {
   if (process.platform !== "win32") return undefined;
   try {
     const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
     const ffi: typeof Ffi = requireNative("koffi");
-    const uptime = Number(ffi.load("kernel32.dll").func("uint64_t __stdcall GetTickCount64()")());
-    const bootTime = Date.now() - uptime;
-    return Number.isFinite(uptime) && uptime >= 0 && bootTime > 0 ? bootTime : undefined;
+    const query = ffi.load("ntdll.dll").func("int32_t __stdcall NtQuerySystemInformation(int, void *, uint32_t, void *)");
+    // SYSTEM_BOOT_ENVIRONMENT_INFORMATION begins with a GUID, followed by firmware type and boot flags.
+    const info = Buffer.alloc(32);
+    const returned = Buffer.alloc(4);
+    if (query(SYSTEM_BOOT_ENVIRONMENT_INFORMATION, info, info.length, returned) !== 0 || returned.readUInt32LE() < 16) {
+      return undefined;
+    }
+    const guid = info.subarray(0, 16);
+    if (guid.every(byte => byte === 0)) return undefined;
+    return [
+      guid.readUInt32LE().toString(16).padStart(8, "0"),
+      guid.readUInt16LE(4).toString(16).padStart(4, "0"),
+      guid.readUInt16LE(6).toString(16).padStart(4, "0"),
+      guid.toString("hex", 8, 10),
+      guid.toString("hex", 10, 16),
+    ].join("-");
   } catch {
     return undefined;
   }

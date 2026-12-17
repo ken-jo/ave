@@ -22,7 +22,7 @@ import {
   type PluginDirectoryReadGrantDirectory,
   type PluginDirectoryReadGrantPrincipal,
 } from "./plugin-directory-read-grant-types.js";
-import { windowsDirectoryReadBootTime } from "./windows-directory-read-supervisor.js";
+import { windowsDirectoryReadBootIdentifier } from "./windows-directory-read-supervisor.js";
 import {
   JudgeSettingsError,
   normalizeJudgeSettings,
@@ -228,9 +228,9 @@ function assertPermissionContainer(document: Record<string, unknown>): void {
   }
 }
 
-function readSettingsDocument(filePath: string, allowEmpty = true, metadata?: { modifiedAt?: number }): Record<string, unknown> {
+function readSettingsDocument(filePath: string, allowEmpty = true): Record<string, unknown> {
   filePath = resolveConfigurationFile(filePath);
-  const bytes = readAveHomeConfigurationFile(filePath, metadata);
+  const bytes = readAveHomeConfigurationFile(filePath);
   if (bytes === undefined) {
     const error: NodeJS.ErrnoException = new Error("Configuration file does not exist");
     error.code = "ENOENT";
@@ -242,9 +242,9 @@ function readSettingsDocument(filePath: string, allowEmpty = true, metadata?: { 
 }
 
 // Read the settings object a write path is about to merge into. Refusing an unparseable file is the whole point: the previous `catch {}` here merged into an empty object, so the next successful write replaced the user's entire settings document — every unrelated top-level key included — with whatever that one mutation happened to hold.
-function readSettingsObjectForUpdate(filePath: string, metadata?: { modifiedAt?: number }): Record<string, unknown> {
+function readSettingsObjectForUpdate(filePath: string): Record<string, unknown> {
   try {
-    return readSettingsDocument(filePath, true, metadata);
+    return readSettingsDocument(filePath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
     if (err instanceof AveHomeConfigurationUntrustedError) throw err;
@@ -648,7 +648,7 @@ function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryR
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw refuse();
     const {
       grantId, pluginId, installSourceIdentity, approvedScopeHash, workerId,
-      canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities, approvedAt, revocationPending, supervisors, holderHistoryWrittenAt,
+      canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities, approvedAt, revocationPending, supervisors, holderBootIdentifier,
     } = entry as Partial<PluginDirectoryReadGrant>;
     if (typeof grantId !== "string" || !UUID_PATTERN.test(grantId) || ids.has(grantId)
       || typeof pluginId !== "string" || !/^[a-z][a-z0-9-]*$/u.test(pluginId)
@@ -662,7 +662,9 @@ function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryR
       || !ancestorIdentities.every((id: unknown) => typeof id === "string" && /^[a-f0-9]{48}$/u.test(id))
       || typeof approvedAt !== "string" || !Number.isFinite(Date.parse(approvedAt))
       || (revocationPending !== undefined && revocationPending !== true)
-      || (holderHistoryWrittenAt !== undefined && (!Number.isSafeInteger(holderHistoryWrittenAt) || holderHistoryWrittenAt <= 0))) throw refuse();
+      || (holderBootIdentifier !== undefined && (typeof holderBootIdentifier !== "string"
+        || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(holderBootIdentifier)
+        || holderBootIdentifier === "00000000-0000-0000-0000-000000000000"))) throw refuse();
     if (supervisors !== undefined && (!Array.isArray(supervisors) || supervisors.some(owner => !owner
       || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.pid > 0xffffffff
       || typeof owner.creationTime !== "string" || !/^[1-9][0-9]{0,19}$/u.test(owner.creationTime)))) throw refuse();
@@ -671,7 +673,7 @@ function parsePluginDirectoryReadGrants(raw: unknown): readonly PluginDirectoryR
       grantId, pluginId, installSourceIdentity, approvedScopeHash, workerId,
       canonicalPath, volumeIdentity, directoryIdentity, ancestorIdentities: Object.freeze([...ancestorIdentities]),
       approvedAt, ...(revocationPending === true ? { revocationPending } : {}),
-      ...(holderHistoryWrittenAt === undefined ? {} : { holderHistoryWrittenAt }),
+      ...(holderBootIdentifier === undefined ? {} : { holderBootIdentifier }),
       ...(supervisors === undefined ? {} : {
         supervisors: Object.freeze(supervisors.map(({ pid, creationTime }) => Object.freeze({ pid, creationTime }))),
       }),
@@ -699,7 +701,7 @@ export function onPluginDirectoryReadGrantsChanged(listener: () => void): () => 
 }
 
 async function mutatePluginDirectoryReadGrants(
-  mutation: (grants: readonly PluginDirectoryReadGrant[], writtenAt?: number) =>
+  mutation: (grants: readonly PluginDirectoryReadGrant[]) =>
     readonly PluginDirectoryReadGrant[] | Promise<readonly PluginDirectoryReadGrant[]>,
   pathOverride?: string,
   authority?: ApprovalPersistenceGuard,
@@ -708,11 +710,10 @@ async function mutatePluginDirectoryReadGrants(
   const filePath = pathOverride ?? permissionSettingsPath();
   await withPermissionSettingsWrite(filePath, async (boundPath) => {
     if (authority) await refreshApprovalPersistence(authority);
-    const metadata: { modifiedAt?: number } = {};
-    const document = readSettingsObjectForUpdate(boundPath, metadata);
+    const document = readSettingsObjectForUpdate(boundPath);
     const permissions = (document.permissions ?? {}) as Record<string, unknown>;
     const current = parsePluginDirectoryReadGrants(permissions.pluginDirectoryReadGrants);
-    const next = await mutation(current, metadata.modifiedAt);
+    const next = await mutation(current);
     if (next === current) return;
     const body = JSON.stringify({
       ...document,
@@ -761,7 +762,7 @@ export async function approvePluginDirectoryReadGrant(
       saved = {
         ...approval,
         ...(previous.supervisors === undefined ? {} : { supervisors: previous.supervisors }),
-        ...(previous.holderHistoryWrittenAt === undefined ? {} : { holderHistoryWrittenAt: previous.holderHistoryWrittenAt }),
+        ...(previous.holderBootIdentifier === undefined ? {} : { holderBootIdentifier: previous.holderBootIdentifier }),
       };
     }
     return [...current.filter(record => !matchingRoot(record)), saved];
@@ -781,10 +782,11 @@ export async function recordPluginDirectoryReadSupervisor(
       if (grant?.revocationPending) throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
       if (grant?.supervisors === undefined) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
     }
+    const holderBootIdentifier = windowsDirectoryReadBootIdentifier();
     return current.map(record => grantIds.includes(record.grantId) ? {
       ...record,
       supervisors: [...(record.supervisors ?? []), supervisor],
-      holderHistoryWrittenAt: Math.max(Date.now(), record.holderHistoryWrittenAt ?? 0),
+      holderBootIdentifier,
     } : record);
   }, pathOverride, undefined, false);
 }
@@ -810,27 +812,29 @@ export async function beginPluginDirectoryReadRevocation(grantId: string, pathOv
     const grant = current.find(record => record.grantId === grantId);
     if (!grant) throw new PluginDirectoryReadGrantError("plugin-read-root-unapproved");
     if (grant.revocationPending) return current;
-    return current.map(record => record === grant ? {
-      ...record, revocationPending: true, holderHistoryWrittenAt: record.holderHistoryWrittenAt ?? Date.now(),
-    } : record);
+    return current.map(record => record === grant ? { ...record, revocationPending: true } : record);
   }, pathOverride);
 }
 
 export async function finishPluginDirectoryReadRevocation(grantId: string, pathOverride?: string): Promise<void> {
-  await mutatePluginDirectoryReadGrants(async (current, settingsWrittenAt) => {
+  let fenced = false;
+  await mutatePluginDirectoryReadGrants(current => {
     const grant = current.find(record => record.grantId === grantId && record.revocationPending);
     if (!grant) return current;
     if (grant.supervisors?.length !== 0) {
-      const bootTime = await windowsDirectoryReadBootTime();
-      // For a pending record written without a timestamp, the bound settings
-      // file's last write time bounds when the persisted fence took effect.
-      const writtenAt = grant.holderHistoryWrittenAt ?? settingsWrittenAt;
-      if (bootTime === undefined || writtenAt === undefined || !Number.isFinite(writtenAt) || writtenAt <= 0 || bootTime <= writtenAt) {
-        throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
+      const bootIdentifier = windowsDirectoryReadBootIdentifier();
+      if (bootIdentifier === undefined || grant.holderBootIdentifier === bootIdentifier) {
+        fenced = true;
+        return current;
+      }
+      if (grant.holderBootIdentifier === undefined) {
+        fenced = true;
+        return current.map(record => record === grant ? { ...record, holderBootIdentifier: bootIdentifier } : record);
       }
     }
     return current.filter(record => record.grantId !== grantId);
   }, pathOverride);
+  if (fenced) throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
 }
 
 function persistJudgeSubtree(

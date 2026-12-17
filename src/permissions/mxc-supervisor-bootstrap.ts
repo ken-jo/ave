@@ -11,6 +11,7 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mx
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { assertMxcSupervisorRuntimeSupported } from "./mxc-supervisor-transport.js";
 import { adoptMxcApprovedReadHold, adoptMxcSupervisorDirectoryHold, type MxcApprovedReadHold } from "./mxc-supervisor-cwd-hold.js";
+import { holdMxcApprovedReadChild } from "./mxc-supervisor-approved-child.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
@@ -161,7 +162,7 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
       return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage, managedPythonImageSha256);
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
-    holdApprovedReadDirectory: source => adoptMxcApprovedReadHold(kernel, source),
+    holdApprovedReadDirectory: source => adoptMxcApprovedReadHold(kernel, source, leaf => holdMxcApprovedReadChild(ffi, kernel, leaf)),
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");
       // Retain only query/synchronize rights; observing termination must not

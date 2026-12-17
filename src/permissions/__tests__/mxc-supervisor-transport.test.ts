@@ -22,6 +22,7 @@ import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-b
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -727,7 +728,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     }
   });
 
-  it.each(["reparse", "query failed", "job still active"] as const)(
+  it.each(["empty", "reparse", "query failed", "job still active"] as const)(
     "checks adopted handles and verified release before reporting an approved-read refusal (%s)", async (scenario) => {
       const root = mkdtempSync(join(tmpdir(), "mxc-approved-read-"));
       const source = { pid: 52, creationTime: "53", handles: ["54"] };
@@ -757,7 +758,10 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           throw new Error(`Unexpected native call: ${signature}`);
         },
       } as unknown as Ffi.LibraryHandle;
-      f.runtime.holdApprovedReadDirectory = input => adoptMxcApprovedReadHold(ffi, input);
+      f.runtime.holdApprovedReadDirectory = input => adoptMxcApprovedReadHold(ffi, input, () => {
+        if (scenario === "empty") throw new PluginDirectoryReadGrantError("plugin-read-root-empty");
+        return () => {};
+      });
       f.runtime.isLifetimeJobDrained = () => scenario !== "job still active";
       f.spawn.mockImplementation(async () => {
         nativeCreated = true;
@@ -766,11 +770,17 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       const events: string[] = [];
       try {
         const launch = f.launch(undefined, event => { events.push(event.type); }, undefined, undefined, { release });
+        if (scenario === "empty") {
+          await expect(launch).rejects.toMatchObject({ code: "plugin-read-root-empty" });
+          expect(f.spawn).not.toHaveBeenCalled();
+          expect(close).toHaveBeenCalledWith(55n);
+          return;
+        }
         if (scenario === "job still active") await expect(launch).rejects.toBeInstanceOf(MxcProcessCleanupError);
         else await expect(launch).rejects.toMatchObject({
           code: scenario === "reparse" ? "plugin-read-root-reparse" : "plugin-read-root-unverified",
         });
-        expect(attributes).toHaveBeenCalledTimes(2);
+        expect(attributes).toHaveBeenCalledTimes(3);
         expect(events).not.toContain("native-created");
         expect(f.fixture.native.kill).toHaveBeenCalledOnce();
         expect(f.fixture.native.dispose).toHaveBeenCalledOnce();

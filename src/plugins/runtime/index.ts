@@ -7008,7 +7008,10 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
             this.quarantinePluginLifecycle(pluginId, err.message);
           }
           logPluginLifecycle("error", { pluginId, phase: PluginPhase.RESTART_START_FAIL, err }, "start after restart failed");
-          if (withdrawalStarted) this.markFailed(pluginId, undefined, { installFailureMessage: errorMessage(err) }, replacementAttempt);
+          if (withdrawalStarted) {
+            const failure = err instanceof PluginDirectoryReadGrantError ? containerRefusalDetail(err) : undefined;
+            this.markFailed(pluginId, undefined, failure ?? { installFailureMessage: errorMessage(err) }, replacementAttempt);
+          }
           await this.releaseAttempt(replacementAttempt, "failed restart start");
           if (opts.throwOnFailure) throw err;
           return "failed";

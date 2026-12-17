@@ -11,6 +11,7 @@ export function PluginDirectoryReadGrants({ pluginId, request, onPluginRuntimeUp
   const { t } = useTranslation();
   const [listing, setListing] = useState<Extract<PluginDirectoryReadSettingsResult, { ok: true }>>();
   const [error, setError] = useState<Extract<PluginDirectoryReadSettingsResult, { ok: false }>["error"]>();
+  const [restart, setRestart] = useState<Extract<PluginDirectoryReadSettingsResult, { ok: true }>["restart"]>();
   const [busy, setBusy] = useState(false);
   const listingRevision = useRef(0);
 
@@ -18,7 +19,10 @@ export function PluginDirectoryReadGrants({ pluginId, request, onPluginRuntimeUp
     const refresh = () => {
       const revision = ++listingRevision.current;
       void request({ action: "list", pluginId }).then(result => {
-        if (revision === listingRevision.current && result.ok) setListing(result);
+        if (revision === listingRevision.current && result.ok) {
+          setListing(result);
+          setRestart(current => current === "deferred" ? undefined : current);
+        }
       }).catch(() => {});
     };
     const unsubscribe = onPluginRuntimeUpdated?.(payload => {
@@ -35,12 +39,17 @@ export function PluginDirectoryReadGrants({ pluginId, request, onPluginRuntimeUp
     const revision = ++listingRevision.current;
     setBusy(true);
     setError(undefined);
+    setRestart(undefined);
     try {
       const result = await request(input);
       if (result.ok) {
-        if (revision === listingRevision.current) setListing(result);
-      }
-      else {
+        if (revision === listingRevision.current) {
+          setListing(result);
+          setRestart(result.restart);
+        } else if (result.restart === "failed") {
+          setRestart(result.restart);
+        }
+      } else {
         setError(result.error);
         const refreshed = await request({ action: "list", pluginId });
         if (revision === listingRevision.current && refreshed.ok) setListing(refreshed);
@@ -64,7 +73,7 @@ export function PluginDirectoryReadGrants({ pluginId, request, onPluginRuntimeUp
       {listing.approvalUnavailable && (
         <p className="text-dense text-muted-foreground">{t(`pluginDirectoryRead.${listing.approvalUnavailable}`)}</p>
       )}
-      {listing.restart && <p role="status">{t(`pluginDirectoryRead.restart-${listing.restart}`)}</p>}
+      {restart && <p role="status">{t(`pluginDirectoryRead.restart-${restart}`)}</p>}
       {listing.rows.map(row => (
         <div className="flex items-center justify-between gap-3" key={row.grantId}>
           <div className="min-w-0">

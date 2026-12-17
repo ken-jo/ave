@@ -7,6 +7,8 @@ import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { parseMxcHolderCommand } from "./mxc-holder-command.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
+import { isMxcApprovedReadHoldRefusal, type MxcApprovedReadHoldRefusal } from "./plugin-directory-read-grant-types.js";
+
 export const MXC_FRAME_MAX_BYTES = 64 * 1024;
 
 /** Exactly the four fields of a native creation call's failure, each in the SDK's own format. */
@@ -60,7 +62,7 @@ type FailureFrame = { type: "error"; message: string } & (
   | { code: "image-path-unverified" }
   | { code: "install-acl-weak" }
   | { code: "managed-python-unverified" }
-  | { code: "plugin-read-root-reparse" | "plugin-read-root-unverified"; backendLoss?: never }
+  | { code: MxcApprovedReadHoldRefusal; backendLoss?: never }
   | { code: "start-refused"; sdkCode?: string }
   | { code: "launch-rejected"; launch: MxcLaunchRejection }
 );
@@ -163,14 +165,14 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["exitCode", "timedOut"];
       break;
     case "error":
-      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified", "plugin-read-root-reparse", "plugin-read-root-unverified"].includes(String(frame.code))
+      if ((!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified"].includes(String(frame.code)) && !isMxcApprovedReadHoldRefusal(frame.code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
       if (frame.code === "launch-rejected") {
         if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
         fields.push("launch");
       } else if (frame.code === "image-path-unverified" || frame.code === "install-acl-weak" || frame.code === "managed-python-unverified"
-        || frame.code === "plugin-read-root-reparse" || frame.code === "plugin-read-root-unverified") {
+        || isMxcApprovedReadHoldRefusal(frame.code)) {
         if (protocol !== "windows-extension") fail();
       } else if (frame.code === "start-refused") {
         if (Object.hasOwn(frame, "sdkCode") && (typeof frame.sdkCode !== "string" || !/^[a-z_]{1,64}$/.test(frame.sdkCode))) fail();

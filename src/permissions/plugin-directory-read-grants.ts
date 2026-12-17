@@ -38,7 +38,7 @@ export function samePluginDirectoryReadPrincipal(
 }
 
 export interface PluginDirectoryReadGrantSnapshot {
-  readonly grants: readonly PluginDirectoryReadGrant[];
+  readonly grants: readonly Omit<PluginDirectoryReadGrant, "supervisors" | "holderBootIdentifier">[];
   assertCurrent(): void;
 }
 
@@ -48,7 +48,7 @@ export function capturePluginDirectoryReadGrants(
   pathOverride?: string,
 ): PluginDirectoryReadGrantSnapshot {
   const read = () => readPluginDirectoryReadGrants(pathOverride).filter(record => record.pluginId === principal.pluginId)
-    .map(({ supervisors: _, ...approval }) => approval);
+    .map(({ supervisors: _, holderBootIdentifier: _boot, ...approval }) => approval);
   const grants = read();
   if (grants.some(grant => grant.revocationPending)) {
     throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");

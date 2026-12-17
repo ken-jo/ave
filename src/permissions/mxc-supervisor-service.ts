@@ -11,7 +11,7 @@ import { mxcImageToken } from "./mxc-holder-command.js";
 import { assertMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { MxcApprovedReadHold } from "./mxc-supervisor-cwd-hold.js";
-import { PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
+import { isMxcApprovedReadHoldRefusal, PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 function classifyBackendFailure(error: unknown): unknown {
   return error instanceof Error && "code" in error && error.code === "backend_unavailable"
@@ -205,7 +205,6 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (!directory) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
                   approvedReadDirectories.push(directory);
                   isLifetimeJobDrained = runtime.isLifetimeJobDrained;
-                  directory.assertOrdinary();
                 }
                 assertMxcStartAuthorization(release);
               }, () => {
@@ -357,8 +356,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
     const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
       : failure instanceof MxcImagePathUnverifiedError || failure instanceof MxcInstallAclWeakError
         || failure instanceof ManagedPythonUnverifiedError ? failure.code
-      : failure instanceof PluginDirectoryReadGrantError && failure.code === "plugin-read-root-reparse" ? "plugin-read-root-reparse"
-      : failure instanceof PluginDirectoryReadGrantError && failure.code === "plugin-read-root-unverified" ? "plugin-read-root-unverified"
+      : failure instanceof PluginDirectoryReadGrantError && isMxcApprovedReadHoldRefusal(failure.code) ? failure.code
       : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"
       : failure instanceof MxcCapabilityUnavailableError ? "capability-unavailable"
@@ -369,9 +367,9 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       // refused creation call carries its native failure on top of it.
       const message = failure instanceof Error ? failure.message.slice(0, 1024) : "Supervisor failed";
       await channel.send(failure instanceof MxcLaunchRejectedError ? { type: "error", code: "launch-rejected", message, launch: failure.launch }
-        : code === "plugin-read-root-reparse" || code === "plugin-read-root-unverified" ? { type: "error", code, message }
+        : isMxcApprovedReadHoldRefusal(code) ? { type: "error", code, message }
         : backendLoss ? { type: "error", code: code as "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost", backendLoss, message }
-        : { type: "error", code: code as Exclude<typeof code, "launch-rejected" | "plugin-read-root-reparse" | "plugin-read-root-unverified">, message });
+        : { type: "error", code: code as Exclude<typeof code, "launch-rejected">, message });
       await channel.end();
     } catch { /* The parent may already be gone; process exit closes the native job. */ }
     throw failure;

@@ -1,6 +1,7 @@
 import "../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { t } from "../../../i18n/index.js";
 import type { PluginDirectoryReadSettingsRequest, PluginDirectoryReadSettingsResult } from "../../../shared/plugin-directory-read-settings.js";
 import { PluginDirectoryReadGrants } from "../components/PluginDirectoryReadGrants.js";
@@ -38,6 +39,30 @@ describe("extension folder read settings", () => {
     expect(screen.queryByRole("button", { name: t("pluginDirectoryRead.choose") })).toBeNull();
     expect(screen.getByText(t("pluginDirectoryRead.saved"))).toBeVisible();
     expect(screen.getByText(t("pluginDirectoryRead.active"))).toBeVisible();
+  });
+
+  it("shows the failed restart when the runtime refresh arrives before the action response", async () => {
+    let notify: ((payload: { pluginId: string }) => void) | undefined;
+    const approval = deferred<PluginDirectoryReadSettingsResult>();
+    const initial = { ok: true, workerId: "worker", rows: [] } as const;
+    const saved = { ...initial, rows: [{
+      grantId: "grant", workerId: "worker", canonicalPath: String.raw`D:\approved`, revocationPending: false, active: false,
+    }] };
+    const request = vi.fn(async ({ action }: PluginDirectoryReadSettingsRequest) =>
+      action === "approve" ? approval.promise : initial);
+    request.mockResolvedValueOnce(initial);
+    render(<PluginDirectoryReadGrants pluginId="indexer" request={request}
+      onPluginRuntimeUpdated={handler => { notify = handler; return () => {}; }} />);
+    fireEvent.click(await screen.findByRole("button", { name: t("pluginDirectoryRead.choose") }));
+    request.mockResolvedValueOnce(saved);
+    act(() => { notify?.({ pluginId: "indexer" }); });
+    expect(await screen.findByText(t("pluginDirectoryRead.saved"))).toBeVisible();
+    approval.resolve({ ...initial, restart: "failed" });
+    expect(await screen.findByRole("status")).toHaveTextContent(t("pluginDirectoryRead.restart-failed"));
+    expect(screen.getByText(t("pluginDirectoryRead.saved"))).toBeVisible();
+    request.mockResolvedValueOnce(saved);
+    await act(async () => { notify?.({ pluginId: "indexer" }); });
+    expect(screen.getByRole("status")).toHaveTextContent(t("pluginDirectoryRead.restart-failed"));
   });
 
   it("refreshes the open panel when a deferred restart activates the saved grant", async () => {

@@ -28,7 +28,7 @@ import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
-import { PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
+import { isMxcApprovedReadHoldRefusal, PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
 
 interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
@@ -219,7 +219,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         if (frame.code === "image-path-unverified") throw new MxcImagePathUnverifiedError();
         if (frame.code === "install-acl-weak") throw new MxcInstallAclWeakError();
         if (frame.code === "managed-python-unverified") throw new ManagedPythonUnverifiedError();
-        if (frame.code === "plugin-read-root-reparse" || frame.code === "plugin-read-root-unverified") {
+        if (isMxcApprovedReadHoldRefusal(frame.code)) {
           throw new PluginDirectoryReadGrantError(frame.code);
         }
         if (frame.code !== "start-refused" && frame.code !== "launch-rejected" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);

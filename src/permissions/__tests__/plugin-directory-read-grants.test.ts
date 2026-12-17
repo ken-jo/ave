@@ -15,7 +15,7 @@ import {
 import { holdPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
 
 vi.mock("../windows-directory-read-supervisor.js", () => ({
-  windowsDirectoryReadBootTime: async () => undefined,
+  windowsDirectoryReadBootIdentifier: () => "01234567-89ab-4def-8123-456789abcdef",
 }));
 
 const principal = {
@@ -65,6 +65,20 @@ describe("plugin directory read authority", () => {
     await finishPluginDirectoryReadRevocation(grant.grantId, path);
     expect(snapshot.assertCurrent).toThrow("plugin-read-root-changed");
     expect(capturePluginDirectoryReadGrants(principal, path).grants).toEqual([]);
+  });
+
+  it("keeps an approved launch and delegated read paths current through supervisor registration", async () => {
+    const grant = await approvePluginDirectoryReadGrant(principal, directory, authority, path);
+    const snapshot = capturePluginDirectoryReadGrants(principal, path);
+    const holder = { pid: 52, creationTime: "100" };
+    const worker = { pid: 53, creationTime: "200" };
+    await recordPluginDirectoryReadSupervisor([grant.grantId], holder, path);
+    expect(() => snapshot.assertCurrent()).not.toThrow();
+    await recordPluginDirectoryReadSupervisor([grant.grantId], worker, path);
+    expect(partitionPluginDirectoryReadPaths([directory.canonicalPath], principal.workerId, snapshot))
+      .toEqual({ approved: [directory.canonicalPath], ordinary: [] });
+    expect(readPluginDirectoryReadGrants(path)[0]).toMatchObject({ supervisors: [holder, worker],
+      holderBootIdentifier: "01234567-89ab-4def-8123-456789abcdef" });
   });
 
   it("keeps a revocation pending when the previous supervisor release cannot be established", async () => {

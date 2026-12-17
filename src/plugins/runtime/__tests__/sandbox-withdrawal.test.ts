@@ -8,14 +8,14 @@ import { join } from "node:path";
 import { PluginRuntime, createNoopHostApiForTests } from "../../runtime.js";
 
 const removeRetainedPluginGeneration = vi.hoisted(() => vi.fn(async () => undefined));
-const readBootTime = vi.hoisted(() => vi.fn<() => Promise<number | undefined>>());
+const readBootIdentifier = vi.hoisted(() => vi.fn<() => string | undefined>());
 vi.mock("../../plugin-contributions.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../plugin-contributions.js")>(),
   removeRetainedPluginGeneration,
 }));
 vi.mock("../../../permissions/windows-directory-read-supervisor.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../permissions/windows-directory-read-supervisor.js")>(),
-  windowsDirectoryReadBootTime: readBootTime,
+  windowsDirectoryReadBootIdentifier: readBootIdentifier,
 }));
 import { derivePluginChildEnvelope } from "../../isolation/out-of-process-plugin.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
@@ -30,6 +30,8 @@ import { liveDirectoryReadSupervisor } from "../../../permissions/windows-direct
 import { bindTestPluginRuntimeGeneration, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";
 
 const PLUGIN_ID = "sandbox-candidate";
+const FIRST_BOOT = "01234567-89ab-4def-8123-456789abcdef";
+const LATER_BOOT = "12345678-9abc-4efa-9234-56789abcdef0";
 let root: string;
 let previousHome: string | undefined;
 
@@ -55,6 +57,10 @@ class WithdrawalRuntime extends PluginRuntime {
 
   failureKind(pluginId = PLUGIN_ID): string | undefined {
     return this.loadFailureInfo.get(pluginId)?.installFailureKind;
+  }
+
+  directoryReadFenced(): boolean {
+    return this.directoryReadRevocationFences.has(PLUGIN_ID);
   }
 
   running(pluginId = PLUGIN_ID): boolean {
@@ -99,7 +105,7 @@ function runtime(registryPath?: string): WithdrawalRuntime {
 }
 
 beforeEach(async () => {
-  readBootTime.mockReset();
+  readBootIdentifier.mockReset();
   root = mkdtempSync(join(tmpdir(), "ave-sandbox-withdrawal-"));
   setFixtureOwner(root);
   previousHome = process.env.AVE_HOME;
@@ -175,6 +181,7 @@ describe("plugin directory read revocation at boot", () => {
         approvedAt: "2026-12-17T00:00:00.000Z",
         revocationPending: true,
         supervisors: [supervisor],
+        holderBootIdentifier: FIRST_BOOT,
       };
       writePermissionSettingsFixture(home, JSON.stringify({ permissions: { pluginDirectoryReadGrants: [record] } }));
       const registryPath = join(home, "plugins", "registry.json");
@@ -185,17 +192,26 @@ describe("plugin directory read revocation at boot", () => {
       setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
       try {
         await subject.load();
+        expect(subject.directoryReadFenced()).toBe(true);
         expect(readPluginDirectoryReadGrants()).toEqual([record]);
         expect(() => capturePluginDirectoryReadGrants(principal)).toThrow("plugin-read-root-revocation-pending");
         await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
         previousSupervisor.stdin.end();
         await closed;
         expect(liveDirectoryReadSupervisor(supervisor.pid)).toBeUndefined();
-        await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
-        expect(readPluginDirectoryReadGrants()).toEqual([record]);
-        readBootTime.mockResolvedValue(Date.now() + 60_000);
+        readBootIdentifier.mockReturnValue(FIRST_BOOT);
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_400_000);
+        try {
+          await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
+          expect(readPluginDirectoryReadGrants()).toEqual([record]);
+          expect(subject.directoryReadFenced()).toBe(true);
+        } finally {
+          clock.mockRestore();
+        }
+        readBootIdentifier.mockReturnValue(LATER_BOOT);
         await subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId);
         expect(readPluginDirectoryReadGrants()).toEqual([]);
+        expect(subject.directoryReadFenced()).toBe(false);
         expect(capturePluginDirectoryReadGrants(principal).grants).toEqual([]);
       } finally {
         try {
@@ -240,16 +256,23 @@ describe("plugin directory read revocation at boot", () => {
     });
     setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
     try {
-      readBootTime.mockResolvedValue(Date.now() - 60_000);
+      readBootIdentifier.mockReturnValue(FIRST_BOOT);
       await subject.load();
-      expect(readPluginDirectoryReadGrants()).toEqual([record]);
-      await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
-      expect(start).not.toHaveBeenCalled();
-      expect(() => capturePluginDirectoryReadGrants(principal)).toThrow("plugin-read-root-revocation-pending");
-      readBootTime.mockResolvedValue(Date.now() + 60_000);
+      expect(readPluginDirectoryReadGrants()).toEqual([{ ...record, holderBootIdentifier: FIRST_BOOT }]);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_400_000);
+      try {
+        await expect(subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId)).rejects.toThrow("plugin-read-root-revocation-pending");
+        expect(start).not.toHaveBeenCalled();
+        expect(subject.directoryReadFenced()).toBe(true);
+        expect(() => capturePluginDirectoryReadGrants(principal)).toThrow("plugin-read-root-revocation-pending");
+      } finally {
+        clock.mockRestore();
+      }
+      readBootIdentifier.mockReturnValue(LATER_BOOT);
       await subject.revokeDirectoryReadGrant(PLUGIN_ID, record.grantId);
       expect(start).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID);
       expect(subject.running()).toBe(true);
+      expect(subject.directoryReadFenced()).toBe(false);
       expect(readPluginDirectoryReadGrants()).toEqual([]);
     } finally {
       try {

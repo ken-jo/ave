@@ -22,6 +22,7 @@ import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js
 import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
+import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
@@ -38,10 +39,13 @@ import * as sandboxCapability from "../sandbox-capability.js";
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { liveMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 import { assertOrdinaryManagedPythonPath, selectManagedPythonWorker } from "../managed-python-worker.js";
-import { recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease } from "../permission-settings-store.js";
+import {
+  approvePluginDirectoryReadGrant, beginPluginDirectoryReadRevocation, readPluginDirectoryReadGrants,
+  recordPluginDirectoryReadSupervisor, recordPluginDirectoryReadSupervisorRelease,
+} from "../permission-settings-store.js";
+import { capturePluginDirectoryReadGrants } from "../plugin-directory-read-grants.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
 import { holdPluginDirectoryReadRoot, type HeldPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
-import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 
 function publishVerifiedLauncher(): void {
   const identity = getHostWxcExecIdentity();
@@ -210,6 +214,14 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const lease = vi.mocked(openMxcEgressLease);
       const pluginId = "fixture-indexer";
       const workerId = "index-worker";
+      const settingsPath = join(root, "settings.json");
+      const store = await vi.importActual<typeof import("../permission-settings-store.js")>("../permission-settings-store.js");
+      const registrations = vi.mocked(recordPluginDirectoryReadSupervisor);
+      registrations.mockReset().mockImplementation((ids, supervisor) =>
+        store.recordPluginDirectoryReadSupervisor(ids, supervisor, settingsPath));
+      const releases = vi.mocked(recordPluginDirectoryReadSupervisorRelease);
+      releases.mockReset().mockImplementation(supervisor => store.recordPluginDirectoryReadSupervisorRelease(supervisor, settingsPath));
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
       let child: Awaited<ReturnType<typeof spawnMxcPluginChild>> | undefined;
       let worker: OutputOnlyWorker | undefined;
       let relayStarted = false;
@@ -218,11 +230,12 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         writeFileSync(join(approved, "source.txt"), "approved");
         writeFileSync(join(sibling, "source.txt"), "sibling");
         const hold = holdPluginDirectoryReadRoot(approved);
-        const grant = {
-          ...hold.directory, pluginId, workerId, installSourceIdentity: "fixture-install",
-          approvedScopeHash: "a".repeat(64), grantId: "approved-fixture", approvedAt: new Date().toISOString(),
-        };
+        const { directory } = hold;
         hold.release();
+        const principal = { pluginId, workerId, installSourceIdentity: "fixture-install", approvedScopeHash: "a".repeat(64) };
+        const grant = await approvePluginDirectoryReadGrant(principal, directory,
+          { isCurrent: () => true, refresh: async () => true }, settingsPath);
+        const snapshot = capturePluginDirectoryReadGrants(principal, settingsPath);
         const requireNative = createRequire(import.meta.url);
         const ffi = requireNative("koffi") as typeof import("koffi");
         const kernel = ffi.load("kernel32.dll");
@@ -278,23 +291,15 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         const egress = await vi.importActual<typeof import("../egress-host-listener.js")>("../egress-host-listener.js");
         start.mockReset().mockImplementation(native.spawnMxcExtensionProcess);
         lease.mockReset().mockImplementation(egress.openMxcEgressLease);
-        let revoked = false;
-        const assertCurrent = () => {
-          if (revoked) throw new PluginDirectoryReadGrantError("plugin-read-root-revocation-pending");
-        };
         const systemRoot = windowsSystemRoot();
         const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
         const intent = {
           pluginId, command: fixture.executable, args: [entry, grant.canonicalPath, siblingFile], cwd, baseEnv, floorPierces: [],
-          envelope: { read: [cwd, grant.canonicalPath], write: [], directoryReadGrants: { grants: [grant], assertCurrent } },
+          envelope: { read: [cwd, grant.canonicalPath], write: [], directoryReadGrants: snapshot },
         };
         const startNode = async () => spawnMxcPluginChild(
           await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "plugin-data") }), intent,
         );
-        const registrations = vi.mocked(recordPluginDirectoryReadSupervisor);
-        registrations.mockClear();
-        const releases = vi.mocked(recordPluginDirectoryReadSupervisorRelease);
-        releases.mockClear();
         let hostHolds: readonly HeldPluginDirectoryReadRoot[] = [];
         start.mockImplementationOnce((request, options) => {
           hostHolds = options.approvedReadHolds ?? [];
@@ -328,7 +333,6 @@ describe.runIf(process.platform === "win32")("native extension container filesys
           args: [workerScript, grant.canonicalPath, siblingFile],
           allowReadPaths: [cwd, grant.canonicalPath], control: "output-only-v1" as const,
         };
-        const snapshot = intent.envelope.directoryReadGrants;
         await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker(workerSpec), undefined, snapshot))
           .rejects.toThrow("plugin-read-root-worker-ineligible");
         expect(start).toHaveBeenCalledOnce();
@@ -358,6 +362,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         expect(registrations).toHaveBeenCalledTimes(2);
         expect(releases).toHaveBeenCalledTimes(2);
         for (const [, identity] of registrations.mock.calls) expect(releases).toHaveBeenCalledWith(identity);
+        expect(readPluginDirectoryReadGrants(settingsPath)[0]?.supervisors).toEqual([]);
 
         const moved = `${approved}-moved`;
         renameSync(approved, moved);
@@ -372,7 +377,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         renameSync(moved, approved);
         start.mockImplementationOnce(async (request, options) => {
           const owned = await native.spawnMxcExtensionProcess(request, options);
-          revoked = true;
+          await beginPluginDirectoryReadRevocation(grant.grantId, settingsPath);
           return owned;
         });
         await expect(startNode()).rejects.toThrow("plugin-read-root-revocation-pending");
@@ -390,6 +395,9 @@ describe.runIf(process.platform === "win32")("native extension container filesys
           sandboxCapability.__resetWindowsSandboxSubstrateForTest();
           fixtureBootstrap.verifiedInstall = false;
           start.mockReset();
+          registrations.mockReset();
+          releases.mockReset();
+          setAveHomeConfigurationOwner(undefined);
           lease.mockClear();
           if (relayStarted) await stopEgressRelayService();
           rmSync(root, { recursive: true, force: true });

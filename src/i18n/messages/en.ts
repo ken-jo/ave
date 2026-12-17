@@ -3794,6 +3794,7 @@ export const en = {
   "pluginDirectoryRead.retryRevoke": "Retry revocation",
   "pluginDirectoryRead.plugin-read-root-unapproved": "Approve this folder in extension settings.",
   "pluginDirectoryRead.plugin-read-root-not-fixed": "Choose a folder on a local fixed drive.",
+  "pluginDirectoryRead.plugin-read-root-empty": "Add a file directly to the approved folder, then try again.",
   "pluginDirectoryRead.plugin-read-root-reparse": "Choose a folder whose path contains no links or junctions.",
   "pluginDirectoryRead.plugin-read-root-changed": "The approved folder or extension installation changed.",
   "pluginDirectoryRead.plugin-read-root-holder-unavailable": "Folder approval requires a running Windows MXC extension with a verified installation.",

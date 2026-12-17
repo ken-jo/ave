@@ -3796,6 +3796,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginDirectoryRead.retryRevoke": "권한 취소 다시 시도",
   "pluginDirectoryRead.plugin-read-root-unapproved": "익스텐션 설정에서 이 폴더를 승인하세요.",
   "pluginDirectoryRead.plugin-read-root-not-fixed": "로컬 고정 드라이브의 폴더를 선택하세요.",
+  "pluginDirectoryRead.plugin-read-root-empty": "승인한 폴더에 파일을 추가한 후 다시 시도하세요.",
   "pluginDirectoryRead.plugin-read-root-reparse": "경로에 링크 또는 정션이 없는 폴더를 선택하세요.",
   "pluginDirectoryRead.plugin-read-root-changed": "승인한 폴더 또는 익스텐션 설치가 변경되었습니다.",
   "pluginDirectoryRead.plugin-read-root-holder-unavailable": "폴더를 승인하려면 설치가 확인된 Windows MXC 익스텐션이 실행 중이어야 합니다.",

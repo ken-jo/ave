@@ -13,11 +13,20 @@ export interface MxcApprovedReadHold {
   release(): void;
 }
 
-export function adoptMxcApprovedReadHold(kernel: Ffi.LibraryHandle, source: WindowsDirectoryHandleSource): MxcApprovedReadHold {
+export function adoptMxcApprovedReadHold(
+  kernel: Ffi.LibraryHandle,
+  source: WindowsDirectoryHandleSource,
+  holdChild: (leaf: bigint) => () => void,
+): MxcApprovedReadHold {
+  let releaseDirectories: (() => void) | undefined;
+  let releaseChild: (() => void) | undefined;
   try {
     const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
     const { handles, release } = adoptDirectoryHandles(kernel, source);
-    return {
+    releaseDirectories = release;
+    const leaf = handles.at(-1);
+    if (leaf === undefined) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+    const hold = {
       assertOrdinary() {
         if (handles.length === 0) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
         for (const handle of handles) {
@@ -30,9 +39,17 @@ export function adoptMxcApprovedReadHold(kernel: Ffi.LibraryHandle, source: Wind
           if ((flags & 0x10) === 0) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
         }
       },
-      release,
+      release() {
+        try { releaseChild?.(); } finally { releaseChild = undefined; release(); }
+      },
     };
+    hold.assertOrdinary();
+    releaseChild = holdChild(leaf);
+    hold.assertOrdinary();
+    return hold;
   } catch (error) {
+    try { releaseChild?.(); } finally { releaseDirectories?.(); }
+    if (error instanceof PluginDirectoryReadGrantError) throw error;
     throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
   }
 }
