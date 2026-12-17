@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vite
 import type { SpawnOptionsWithoutStdio } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, type as osType } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -359,9 +359,17 @@ describe("PythonRuntimeBootstrapper", () => {
     const [first, joined] = await Promise.all([prepare(), prepare()]);
     expect(first?.managedPython?.image).toBe(expectedImage);
     expect(joined?.managedPython?.image).toBe(expectedImage);
+    const pythonDir = path.dirname(path.dirname(expectedImage));
+    const [bootstrap, ...duplicates] = readdirSync(pythonDir).filter(name => name.startsWith("ave-selfpipe-"));
+    if (!bootstrap) throw new Error("Expected the prepared bootstrap file");
+    expect(duplicates).toEqual([]);
+    const bootstrapPath = path.join(pythonDir, bootstrap);
+    expect(bootstrap).toBe(`ave-selfpipe-${createHash("sha256").update(readFileSync(bootstrapPath)).digest("hex")}.py`);
+    const identity = statSync(bootstrapPath, { bigint: true });
     expect(JSON.parse(readFileSync(ready, "utf8"))).toMatchObject({ lockDigest: digest, target: "win32-x64",
       build: pin.key, archiveSha256: pin.sha256, uvSha256: pin.uvBinarySha256 });
     expect((await prepare())?.managedPython?.image).toBe(expectedImage);
+    expect(statSync(bootstrapPath, { bigint: true })).toMatchObject({ ino: identity.ino, mtimeNs: identity.mtimeNs });
     expect(mockedSpawn).toHaveBeenCalledTimes(4);
   });
 
@@ -396,7 +404,27 @@ describe("PythonRuntimeBootstrapper", () => {
 
     const prepare = () => new PythonRuntimeBootstrapper().ensureReadyForPluginManifest(path.join(fixture, "plugin.json"), null, undefined, true);
     writeFileSync(metadata, JSON.stringify({ binarySha256: pin.uvBinarySha256, managedPython: pin }));
+    const ready = await prepare();
+    expect(ready).toMatchObject({ managedPython: { image } });
+    const pythonDir = path.dirname(path.dirname(image));
+    const bootstrap = readdirSync(pythonDir).find(name => name.startsWith("ave-selfpipe-"));
+    const managedPython = ready?.managedPython;
+    if (!bootstrap || !managedPython) throw new Error("Expected a bootstrap for the existing-ready runtime");
+    const bootstrapPath = path.join(pythonDir, bootstrap);
+    const contents = readFileSync(bootstrapPath);
+    const unverified = { code: "managed-python-unverified", reason: expect.any(String) };
+    unlinkSync(bootstrapPath);
+    expect(() => managedPython.assertCurrent()).toThrow(expect.objectContaining(unverified));
     await expect(prepare()).resolves.toMatchObject({ managedPython: { image } });
+    expect(readFileSync(bootstrapPath)).toEqual(contents);
+    const changed = Buffer.from(contents);
+    changed[0] = changed.readUInt8(0) ^ 1;
+    for (const invalid of [changed, contents.subarray(0, -1), Buffer.concat([contents, Buffer.from("x")])]) {
+      writeFileSync(bootstrapPath, invalid);
+      await expect(prepare()).rejects.toMatchObject(unverified);
+      expect(readFileSync(bootstrapPath)).toEqual(invalid);
+    }
+    writeFileSync(bootstrapPath, contents);
 
     const { sha256: _digest, ...withoutDigest } = pin;
     writeFileSync(metadata, JSON.stringify({ binarySha256: pin.uvBinarySha256, managedPython: withoutDigest }));

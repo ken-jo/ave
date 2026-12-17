@@ -1575,7 +1575,7 @@ abstract class PluginRuntimeState {
   protected readonly pluginConfigRevisions = new Map<string, number>();
   protected readonly appliedConfigByScope = new WeakMap<PluginLifecycleHookScope, {
     readonly revision: number;
-    drainFollowUps?: { revision: number; attempts: number };
+    drainFollowUps?: number;
   }>();
   protected readonly leaseDeferredRestarts = new Set<string>();
 
@@ -6523,8 +6523,6 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     if (opts.wildcardConfigOnly && incumbentConfig?.revision === initialConfigRevision) {
       return "started";
     }
-    const drainFollowUpsFor = (revision: number) => incumbentConfig?.drainFollowUps?.revision === revision
-      ? incumbentConfig.drainFollowUps.attempts : 0;
     // Supersede the old drain waiter while keeping the incumbent's revision and retry count.
     this.pendingRestartCancellations.get(canonicalPluginId)?.cancel();
     const cancellation = this.createPendingRestartCancellation();
@@ -6594,7 +6592,7 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
             const latestRevision = this.configRevision(canonicalPluginId);
             if (!cancellation.cancelled && this.plugins.get(canonicalPluginId) === incumbent
               && incumbentConfig && incumbentConfig.revision < latestRevision) {
-              if (drainFollowUpsFor(latestRevision) < MAX_RESTART_DRAIN_FOLLOW_UPS) retryAfterDrain = drained;
+              if ((incumbentConfig.drainFollowUps ?? 0) < MAX_RESTART_DRAIN_FOLLOW_UPS) retryAfterDrain = drained;
               else log.warn(`Plugin '${canonicalPluginId}' saved config is not yet applied after restart drain retries`);
             }
             if (opts.throwOnFailure) throw error;
@@ -6641,10 +6639,10 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
         || lifecycle?.getActive(canonicalPluginId)?.generationId !== activeGeneration
       ) return;
       if (retryAfterDrain && incumbentConfig) {
-        const attempts = drainFollowUpsFor(latestRevision);
+        const attempts = incumbentConfig.drainFollowUps ?? 0;
         if (this.confinedRestartClaims.get(canonicalPluginId) !== recoveryClaim
           || this.inactivePluginIds.has(canonicalPluginId) || attempts >= MAX_RESTART_DRAIN_FOLLOW_UPS) return;
-        incumbentConfig.drainFollowUps = { revision: latestRevision, attempts: attempts + 1 };
+        incumbentConfig.drainFollowUps = attempts + 1;
       }
       return this.restartPlugin(canonicalPluginId, { wildcardConfigOnly: true });
     };

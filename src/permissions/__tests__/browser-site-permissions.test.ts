@@ -48,4 +48,14 @@ describe("agent browser site permissions", () => {
     expect(sites.revoke("s1", "https://b.example/")).toBe(true);
     expect(sites.granted("s1", "https://b.example/")).toBeNull();
   });
+
+  it("distinguishes exact-origin this-site grants from any-site grants via hasExactOriginGrant", () => {
+    const sites = new BrowserSitePermissions();
+    sites.allow("s1", "https://exact.example/page", "this-site");
+    sites.allow("s1", "https://wild.example/page", "any-site");
+    expect(sites.hasExactOriginGrant("s1", "https://exact.example/other")).toBe(true);
+    expect(sites.hasExactOriginGrant("s1", "https://sub.exact.example/")).toBe(false);
+    expect(sites.hasExactOriginGrant("s1", "https://wild.example/")).toBe(false);
+    expect(sites.hasExactOriginGrant("s1", "https://other.example/")).toBe(false);
+  });
 });

@@ -190,6 +190,13 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "Chat, the Work Board and the sidebar have updated spacing and contrast in light and dark themes. Recent chats and notification badges are easier to find, and a distinct signal marks cards that need your attention. (#585, #850, #857, #861, #864, #866, #868, #875, #876, #897, #902, #904)"
           ]
+        },
+        {
+          title: "Faster browser automation with batched actions",
+          points: [
+            "Reduced navigation and input wait overhead, and added `browser_batch` to run multiple browser actions in order alongside guarded coordinate clicks and visual target markers.",
+            "Every step in a batch passes the same permission checks and safety guards as a standalone call, stopping immediately on the first refusal or failure."
+          ]
         }
       ]
     },
@@ -223,6 +230,13 @@ const EN: Record<string, EnBlock[]> = {
           title: "Stronger protections for the home folder, downloads and extension views",
           points: [
             "Ave shows home-permission problems and how to repair them. Download destinations are checked again before files are moved, and MCP views can use only capabilities declared by their resource. App logs mask encoded credentials and personal home paths. (#567, #598, #608, #619, #639, #649, #650, #684, #780, #853, #858)"
+          ]
+        },
+        {
+          title: "Scoped script evaluation and read-only page fetch on allowed sites",
+          points: [
+            "In attended conversations, agent-opened tabs with an exact-origin `this-site` grant can run `browser_eval` and same-origin `GET`/`HEAD` `browser_fetch`.",
+            "Neither tool is covered by `any-site` grants, popup tabs, or headless and unattended runs. Mutating HTTP methods and cross-origin redirects are rejected, and credential headers are stripped from results."
           ]
         }
       ]

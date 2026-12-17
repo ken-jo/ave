@@ -193,12 +193,34 @@ export class BrowserRefTable {
     let isDelta = false;
     if (options.delta === true && previous !== undefined) {
       isDelta = true;
-      const before = new Set(previous);
-      const after = new Set(lines);
-      body = [
-        ...previous.filter((line) => !after.has(line)).map((line) => `- ${line.trimStart()}`),
-        ...lines.filter((line) => !before.has(line)).map((line) => `+ ${line.trimStart()}`),
-      ];
+      const countLines = (entries: readonly string[]): Map<string, number> => {
+        const counts = new Map<string, number>();
+        for (const entry of entries) counts.set(entry, (counts.get(entry) ?? 0) + 1);
+        return counts;
+      };
+      const beforeCounts = countLines(previous);
+      const afterCounts = countLines(lines);
+      const removedRemaining = new Map<string, number>();
+      for (const [line, before] of beforeCounts) {
+        const diff = before - (afterCounts.get(line) ?? 0);
+        if (diff > 0) removedRemaining.set(line, diff);
+      }
+      const addedRemaining = new Map<string, number>();
+      for (const [line, after] of afterCounts) {
+        const diff = after - (beforeCounts.get(line) ?? 0);
+        if (diff > 0) addedRemaining.set(line, diff);
+      }
+      const removed: string[] = [];
+      for (const line of previous) {
+        const left = removedRemaining.get(line) ?? 0;
+        if (left > 0) { removedRemaining.set(line, left - 1); removed.push(`- ${line.trimStart()}`); }
+      }
+      const added: string[] = [];
+      for (const line of lines) {
+        const left = addedRemaining.get(line) ?? 0;
+        if (left > 0) { addedRemaining.set(line, left - 1); added.push(`+ ${line.trimStart()}`); }
+      }
+      body = [...removed, ...added];
       if (body.length === 0) body = ["(no changes since the previous snapshot)"];
     }
     const capped = capLines(body, options.maxChars ?? SNAPSHOT_MAX_CHARS);
@@ -207,6 +229,18 @@ export class BrowserRefTable {
 
   get(ref: string): RefTarget | undefined {
     return this.refs.get(ref);
+  }
+
+  /** Lists live refs currently bound to `tabId` and the matching document. */
+  listForTab(tabId: string, pageUrl: string, documentId?: number): readonly RefTarget[] {
+    const key = pageKey(pageUrl);
+    const entries: RefTarget[] = [];
+    for (const target of this.refs.values()) {
+      if (target.tabId !== tabId || target.pageUrl !== key) continue;
+      if (documentId !== undefined && target.documentId !== undefined && target.documentId !== documentId) continue;
+      entries.push(target);
+    }
+    return entries;
   }
 
   // The page re-rendered the ref's element as a new node: point the ref at it.

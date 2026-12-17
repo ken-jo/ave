@@ -5,10 +5,25 @@ import { createDynamicTool, type Tool, type ToolPolicyContext } from "./base.js"
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
 import { resolveSessionWindow, type SessionWindowScopeDeps } from "./session-window-scope.js";
 import type { BrowserScreenshotOptions, BrowserScreenshot } from "../shared/browser-capture.js";
-import { BROWSER_TOOL, BROWSER_OUTPUT_MAX_CHARS, browserOrigin, type BrowserToolName, type BrowserPageReadiness, type BrowserPageSnapshot, type BrowserPageText } from "../shared/browser-tools.js";
+import {
+  BROWSER_BATCH_ACTIONS,
+  BROWSER_FETCH_ALLOWED_REQUEST_HEADERS,
+  BROWSER_MODIFIER_KEYS,
+  BROWSER_OUTPUT_MAX_CHARS,
+  BROWSER_EVAL_MAX_EXPRESSION_CHARS,
+  BROWSER_TOOL,
+  browserOrigin,
+  isAllowedBrowserFetchRequestHeader,
+  type BrowserModifierKey,
+  type BrowserPageReadiness,
+  type BrowserPageSnapshot,
+  type BrowserPageText,
+  type BrowserToolName,
+} from "../shared/browser-tools.js";
 export { browserOrigin } from "../shared/browser-tools.js";
 import { validateExternalUrl } from "../shared/external-url.js";
-import type { ApprovalMemoryScope, BrowserTabOpener } from "../shared/permissions-events.js";
+import type { ApprovalMemory, ApprovalMemoryScope, BrowserTabOpener } from "../shared/permissions-events.js";
+import type { BrowserSitePermissions } from "../permissions/browser-site-permissions.js";
 import type { ToolCategory } from "../shared/permission-review-status.js";
 import type {
   BrowserGuest,
@@ -22,6 +37,7 @@ import type { BrowserSessionActor, BrowserControlLease } from "../shared/browser
 import type { BrowserObservationElement } from "../shared/agent-observation.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import type { BrowserUploadPickerRequest, BrowserUploadResult } from "../main/browser/browser-upload.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
@@ -66,6 +82,7 @@ export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
   readonly authorizeSite?: (url: string, signal?: AbortSignal) => Promise<void>;
   readonly openSitePopup?: (url: string) => Promise<void>;
   readonly approval?: { readonly tabId: string; readonly origin: string; readonly documentId: number; readonly controlGeneration: number };
+  readonly assertGrantCurrent?: () => void;
   readonly onObservationTarget?: (element: BrowserObservationElement, downloadUrl?: string) => void;
 }
 
@@ -80,7 +97,8 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   capturePreview?(target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined>;
   /** With `download`, ends when a download of the page ends that no result has reported yet. */
   waitFor(target: BrowserActionTab<G>, options: { text?: string; timeMs?: number; download?: boolean }): Promise<{ found: boolean; waitedMs: number }>;
-  click(target: BrowserActionTab<G>, ref: string): Promise<void>;
+  click(target: BrowserActionTab<G>, ref: string, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
+  clickAt(target: BrowserActionTab<G>, x: number, y: number, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
   hover(target: BrowserActionTab<G>, ref: string): Promise<void>;
   drag(target: BrowserActionTab<G>, sourceRef: string, targetRef: string): Promise<void>;
   select(target: BrowserActionTab<G>, ref: string, value: string): Promise<void>;
@@ -90,10 +108,39 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
     pickFiles: (request: BrowserUploadPickerRequest) => Promise<readonly string[] | null>;
   }): Promise<BrowserUploadResult>;
   type(target: BrowserActionTab<G>, ref: string, text: string, options: { submit?: boolean }): Promise<void>;
-  pressKey(target: BrowserActionTab<G>, key: string, ref?: string): Promise<void>;
+  pressKey(target: BrowserActionTab<G>, key: string, ref?: string, modifiers?: readonly BrowserModifierKey[]): Promise<void>;
   navigate(target: BrowserActionTab<G>, url: string, approvedOrigin: string): Promise<BrowserPageReadiness>;
   /** Wait for a committed main document; subresources may still be loading. */
   settle(target: BrowserActionTab<G>): Promise<BrowserPageReadiness>;
+  evalPage(target: BrowserActionTab<G>, expression: string, args: readonly unknown[] | undefined, timeoutMs: number): Promise<BrowserEvalResult>;
+  fetchPage(target: BrowserActionTab<G>, options: BrowserPageFetchOptions): Promise<BrowserPageFetchResult>;
+}
+
+export interface BrowserEvalResult {
+  readonly url: string;
+  readonly title: string;
+  readonly value: unknown;
+  readonly truncated: boolean;
+}
+
+export interface BrowserPageFetchOptions {
+  readonly url: string;
+  readonly method?: "GET" | "HEAD";
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly approvedOrigin: string;
+  readonly timeoutMs: number;
+  readonly assertAuthorized?: () => void;
+  readonly authorizeHop?: (url: URL, signal?: AbortSignal) => Promise<void>;
+}
+
+export interface BrowserPageFetchResult {
+  readonly url: string;
+  readonly finalUrl: string;
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly truncated: boolean;
 }
 
 export interface BrowserToolDeps<G extends BrowserGuest = BrowserGuest> extends SessionWindowScopeDeps {
@@ -110,9 +157,11 @@ export const BROWSER_PRESSABLE_KEYS = [
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown",
 ] as const;
 
-const MAX_WAIT_MS = 30_000;
+const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
 const canonicalBrowserNavigationTools = new WeakSet<object>();
+const canonicalBrowserFetchTools = new WeakSet<object>();
 const canonicalBrowserTools = new WeakSet<object>();
+const browserTabResolvers = new WeakMap<object, (raw: unknown, sessionId: string | undefined) => ResolvedBrowserTab<BrowserGuest> | undefined>();
 
 
 export function userOwnedBrowserScopeOf(tool: Tool, memory: import("../shared/permissions-events.js").ApprovalMemory | undefined): Extract<ApprovalMemoryScope, { kind: "browser-origin" }> | undefined {
@@ -136,6 +185,82 @@ export function agentBrowserScopeOf(tool: Tool, memory: import("../shared/permis
 
 export function isCanonicalBrowserNavigationTool(tool: unknown): boolean {
   return typeof tool === "object" && tool !== null && canonicalBrowserNavigationTools.has(tool);
+}
+
+export function isCanonicalBrowserFetchTool(tool: unknown): boolean {
+  return typeof tool === "object" && tool !== null && canonicalBrowserFetchTools.has(tool);
+}
+
+export function browserExactOriginAdmissionDenial(
+  tool: Tool,
+  input: BrowserToolInput,
+  approvalMemory: ApprovalMemory | undefined,
+  sessionId: string | undefined,
+  browserSites: Pick<BrowserSitePermissions, "hasExactOriginGrant"> | undefined,
+): { code: string; reason: string } | undefined {
+  if (!canonicalBrowserTools.has(tool)) return undefined;
+  if (tool.name !== BROWSER_TOOL.eval && tool.name !== BROWSER_TOOL.fetch) return undefined;
+  if (tool.name === BROWSER_TOOL.fetch && input.method !== undefined) {
+    if (typeof input.method !== "string" || !/^(?:GET|HEAD)$/i.test(input.method.trim())) {
+      return {
+        code: "browser-fetch-method-not-allowed",
+        reason: "browser_fetch only supports read-only GET and HEAD requests; mutating methods are not allowed.",
+      };
+    }
+  }
+  if (tool.name === BROWSER_TOOL.fetch && input.headers !== undefined) {
+    if (input.headers === null || typeof input.headers !== "object" || Array.isArray(input.headers)) {
+      return {
+        code: "browser-fetch-header-not-allowed",
+        reason: "browser_fetch headers must be a plain object mapping safe read-only request header names to strings.",
+      };
+    }
+    for (const [headerName, headerValue] of Object.entries(input.headers as Record<string, unknown>)) {
+      if (typeof headerValue !== "string" || !isAllowedBrowserFetchRequestHeader(headerName)) {
+        return {
+          code: "browser-fetch-header-not-allowed",
+          reason: `header ${headerName} is not allowed on read-only browser_fetch; allowed headers: ${BROWSER_FETCH_ALLOWED_REQUEST_HEADERS.join(", ")}.`,
+        };
+      }
+    }
+  }
+  const resolved = browserTabResolvers.get(tool)?.(input, sessionId);
+  if (resolved) {
+    if (resolved.tab.targetKind === "popup" || resolved.tab.openerTabId !== null) {
+      return {
+        code: "browser-popup-disallowed",
+        reason: `${tool.name} is not allowed in popup tabs with an opener.`,
+      };
+    }
+    if (resolved.origin === null) {
+      return {
+        code: "browser-origin-required",
+        reason: `${tool.name} requires a tab on an http:// or https:// origin.`,
+      };
+    }
+    if (tool.name === BROWSER_TOOL.fetch && typeof input.url === "string") {
+      const checked = validateExternalUrl(input.url);
+      if (!checked.ok || browserOrigin(checked.url) !== resolved.origin) {
+        return {
+          code: "browser-fetch-cross-origin",
+          reason: `browser_fetch URL must match the tab's exact origin (${resolved.origin}).`,
+        };
+      }
+    }
+  }
+  const memoryScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
+  const memoryOrigin = memoryScope?.kind === "browser-origin" ? memoryScope : undefined;
+  const isAgentOpened = memoryOrigin ? memoryOrigin.tabOpener === "agent" : resolved?.opener === "agent";
+  if (isAgentOpened) {
+    const origin = resolved?.origin ?? memoryOrigin?.origin ?? null;
+    if (!origin || !sessionId || !browserSites?.hasExactOriginGrant(sessionId, origin)) {
+      return {
+        code: "browser-exact-origin-grant-required",
+        reason: `${tool.name} requires an exact-origin this-site grant; any-site grants do not cover it.`,
+      };
+    }
+  }
+  return undefined;
 }
 
 /** A tab handle from browser_tabs (minted by the main-side registry). */
@@ -265,6 +390,13 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
 
   const tabIdProperty = { type: "string", description: t("be_browserTools.tabIdDescription") };
   const refProperty = { ref: { type: "string", description: t("be_browserTools.refDescription") } };
+  const modifiersProperty = {
+    type: "array",
+    items: { type: "string", enum: [...BROWSER_MODIFIER_KEYS] },
+    maxItems: 4,
+    uniqueItems: true,
+    description: t("be_browserTools.modifiersDescription"),
+  };
   const common = { source: "builtin" as const, arbitraryEgress: true } as const;
   const pageAction = {
     category: "write" as const,
@@ -335,6 +467,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       jsonSchema: object({
         tabId: tabIdProperty,
         fullPage: { type: "boolean", description: t("be_browserTools.fullPageDescription") },
+        annotate: { type: "boolean", description: t("be_browserTools.screenshotAnnotateDescription") },
         ref: { ...refProperty.ref, pattern: "^e\\d+$", maxLength: 100 },
         clip: { type: "object", additionalProperties: false, required: ["x", "y", "width", "height"], properties: {
           x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 },
@@ -384,7 +517,13 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       ...pageAction,
       name: BROWSER_TOOL.click,
       description: t("be_browserTools.clickDescription"),
-      jsonSchema: object({ tabId: tabIdProperty, ...refProperty }, ["ref"]),
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        ...refProperty,
+        x: { type: "number", minimum: 0, description: t("be_browserTools.clickXDescription") },
+        y: { type: "number", minimum: 0, description: t("be_browserTools.clickYDescription") },
+        modifiers: modifiersProperty,
+      }),
       execute: execute(BROWSER_TOOL.click),
     }),
     ...([
@@ -427,8 +566,74 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
           enum: [...BROWSER_PRESSABLE_KEYS],
           description: t("be_browserTools.keyDescription", { keys: BROWSER_PRESSABLE_KEYS.join(", ") }),
         },
+        modifiers: modifiersProperty,
       }, ["key"]),
       execute: execute(BROWSER_TOOL.pressKey),
+    }),
+    createDynamicTool({
+      ...common,
+      ...pageAction,
+      name: BROWSER_TOOL.batch,
+      description: t("be_browserTools.batchDescription"),
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserBatchMaxMs + 15_000,
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          description: t("be_browserTools.batchStepsDescription"),
+          items: object({
+            action: { type: "string", enum: [...BROWSER_BATCH_ACTIONS] },
+            ...refProperty,
+            x: { type: "number", minimum: 0 },
+            y: { type: "number", minimum: 0 },
+            modifiers: modifiersProperty,
+            text: { type: "string" },
+            submit: { type: "boolean" },
+            key: { type: "string", enum: [...BROWSER_PRESSABLE_KEYS] },
+            value: { type: "string", maxLength: 1000 },
+            direction: { type: "string", enum: ["up", "down", "left", "right"] },
+            pixels: { type: "integer", minimum: 1, maximum: 2000 },
+            timeMs: { type: "integer", minimum: 1, maximum: MAX_WAIT_MS },
+          }, ["action"]),
+        },
+        returnDelta: { type: "boolean", description: t("be_browserTools.batchReturnDeltaDescription") },
+      }, ["steps"]),
+      execute: execute(BROWSER_TOOL.batch),
+    }),
+    createDynamicTool({
+      ...common,
+      ...pageAction,
+      name: BROWSER_TOOL.eval,
+      description: t("be_browserTools.evalDescription"),
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserEvalMs + 15_000,
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        expression: { type: "string", minLength: 1, maxLength: BROWSER_EVAL_MAX_EXPRESSION_CHARS, description: t("be_browserTools.evalExpressionDescription") },
+        args: { type: "array", maxItems: 16, description: t("be_browserTools.evalArgsDescription") },
+      }, ["expression"]),
+      execute: execute(BROWSER_TOOL.eval),
+    }),
+    createDynamicTool({
+      ...common,
+      name: BROWSER_TOOL.fetch,
+      description: t("be_browserTools.fetchDescription"),
+      category: "network",
+      isReadOnly: () => true,
+      approvalMemoryScope: pageScope,
+      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserFetchMs + 15_000,
+      jsonSchema: object({
+        tabId: tabIdProperty,
+        url: { type: "string", minLength: 1, description: t("be_browserTools.fetchUrlDescription") },
+        method: { type: "string", enum: ["GET", "HEAD"], description: t("be_browserTools.fetchMethodDescription") },
+        headers: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: t("be_browserTools.fetchHeadersDescription"),
+        },
+      }, ["url"]),
+      execute: execute(BROWSER_TOOL.fetch),
     }),
     createDynamicTool({
       ...common,
@@ -478,6 +683,8 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
       });
     };
     if (tool.name === BROWSER_TOOL.navigate || tool.name === BROWSER_TOOL.tabNew) canonicalBrowserNavigationTools.add(tool);
+    if (tool.name === BROWSER_TOOL.fetch) canonicalBrowserFetchTools.add(tool);
+    browserTabResolvers.set(tool, (raw, sessionId) => policy.resolveTab(asInput(raw), sessionId));
     return tool;
   });
 }

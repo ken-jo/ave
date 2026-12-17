@@ -3,7 +3,7 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
-import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { isConfinedHostShellExecution, isWindowsContainerShell } from "../permissions/host-shell-execution-plan.js";
 import { randomUUID } from "node:crypto";
@@ -489,7 +489,15 @@ export async function authorizeToolInvocation(
             fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
             floor,
             ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-            admissionDenial: context.admissionDenial ?? projectApprovalDenial,
+            admissionDenial: context.admissionDenial
+              ?? browserExactOriginAdmissionDenial(
+                tool,
+                finalInput,
+                invocationPermissionContext.approvalMemory,
+                sessionId,
+                services.permissionManager?.browserSites,
+              )
+              ?? projectApprovalDenial,
             ...(hostTerminalScope ? { hostTerminalTurn: hostTerminalScope } : {}),
             userOwnedBrowser: userOwnedBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),
             agentBrowser: agentBrowserScopeOf(tool, invocationPermissionContext.approvalMemory),

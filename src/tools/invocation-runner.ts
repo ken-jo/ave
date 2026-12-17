@@ -7,7 +7,7 @@ import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
-import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { issueReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { makeRecentlyDeniedInvocationRef } from "../permissions/reviewer/recently-denied-replay.js";
@@ -3155,10 +3155,18 @@ async function runToolInvocationAttempt(
       paths: invocationPermissionContext.paths,
       secretRead: invocationPermissionContext.secretRead,
       floor: invocationPermissionContext.floor,
-      admissionDenial: invocationPermissionContext.admissionDenial ?? (() => {
-        const reason = services.skillAdmissionCheck?.(sessionId, toolUse.name, finalInput);
-        return reason ? { code: "mcp-skill-consent", reason } : undefined;
-      })(),
+      admissionDenial: invocationPermissionContext.admissionDenial
+        ?? browserExactOriginAdmissionDenial(
+          tool,
+          finalInput,
+          invocationPermissionContext.approvalMemory,
+          sessionId,
+          services.permissionManager?.browserSites,
+        )
+        ?? (() => {
+          const reason = services.skillAdmissionCheck?.(sessionId, toolUse.name, finalInput);
+          return reason ? { code: "mcp-skill-consent", reason } : undefined;
+        })(),
       fileWritePolicy,
       services,
       tool,
@@ -3326,6 +3334,7 @@ async function runToolInvocationAttempt(
       approvalCacheKey,
       approvalPurpose,
       approvalReasonPrefix,
+      overlayTriggerOrigin,
       targetFilePaths,
       sensitivePathPattern,
       invocationAllowedScope,
@@ -3334,6 +3343,7 @@ async function runToolInvocationAttempt(
       finalInput,
       sessionId,
       invocationPermissionContext,
+      stepBasePermissionContext: providedPermissionContext,
       rationaleResumeContext,
       returnRationaleResumeBlock,
       startTime,

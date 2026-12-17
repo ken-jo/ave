@@ -62,6 +62,7 @@ export class BrowserScreencast {
   private hasShownFrame = false;
   private pageHidden = false;
   private frameNumber = 0;
+  private lastDelivered: Omit<ScreencastFrame, "frame"> | undefined;
 
   constructor(private readonly transport: ScreencastTransport, private readonly callbacks: ScreencastCallbacks) {}
 
@@ -82,6 +83,7 @@ export class BrowserScreencast {
   navigationCommitted(): void {
     if (!this.armed) return;
     this.committedAt = Date.now();
+    this.lastDelivered = undefined;
     this.callbacks.updating();
     this.rearm();
   }
@@ -146,7 +148,10 @@ export class BrowserScreencast {
     this.hasShownFrame = true;
     const size = (value: unknown, limit: number) => typeof value === "number" && Number.isFinite(value) && value > 0
       ? Math.min(Math.round(value), limit) : limit;
-    this.queued = { data, width: size(metadata?.deviceWidth, 100_000), height: size(metadata?.deviceHeight, 100_000) };
+    const next = { data, width: size(metadata?.deviceWidth, 100_000), height: size(metadata?.deviceHeight, 100_000) };
+    const prev = this.queued ?? this.lastDelivered;
+    if (prev && prev.data === next.data && prev.width === next.width && prev.height === next.height) return;
+    this.queued = next;
     this.flush();
   }
 
@@ -161,6 +166,7 @@ export class BrowserScreencast {
     }
     const queued = this.queued;
     this.queued = undefined;
+    this.lastDelivered = queued;
     this.frameNumber += 1;
     this.inFlight = this.frameNumber;
     this.inFlightAt = Date.now();
@@ -239,6 +245,7 @@ export class BrowserScreencast {
     this.finished = true;
     this.armed = false;
     this.queued = undefined;
+    this.lastDelivered = undefined;
     if (this.watchdog) clearTimeout(this.watchdog);
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.watchdog = undefined;

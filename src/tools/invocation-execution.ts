@@ -34,8 +34,18 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { browserApprovalCardFacts, isCanonicalBrowserTool } from "./browser-tools.js";
-import { BROWSER_TOOL, browserOrigin } from "../shared/browser-tools.js";
+import { browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
+import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
+
+const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
+  BROWSER_TOOL.click,
+  BROWSER_TOOL.type,
+  BROWSER_TOOL.pressKey,
+  BROWSER_TOOL.select,
+  BROWSER_TOOL.hover,
+  BROWSER_TOOL.scroll,
+  BROWSER_TOOL.wait,
+]);
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
@@ -258,6 +268,8 @@ export interface ExecutionStageContext {
   commandRoute: CommandRoute | undefined;
   hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
   approvalReasonPrefix: string | undefined;
+  overlayTriggerOrigin?: string | null;
+  stepBasePermissionContext?: ToolPermissionContext;
   parentEffectLedger: EffectLedger | undefined;
   effectLedger: EffectLedger;
   targetFilePath: string | undefined;
@@ -327,6 +339,8 @@ export async function executeAuthorizedToolInvocation(
     hostShellExecutionPlanAudit,
     commandRoute,
     approvalReasonPrefix,
+    overlayTriggerOrigin,
+    stepBasePermissionContext,
     parentEffectLedger,
     effectLedger,
     targetFilePath,
@@ -860,6 +874,99 @@ export async function executeAuthorizedToolInvocation(
         if (choice === undefined) throw browserApprovalRejected();
         siteSignal.throwIfAborted();
         manager.browserSites.allow(sessionId, url, choice);
+      },
+      hasExactBrowserSiteGrant: (url: string) => Boolean(sessionId && services.permissionManager?.browserSites.hasExactOriginGrant(sessionId, url)),
+      onBrowserSiteRevoked: (targetUrl: string, listener: () => void) => {
+        const manager = services.permissionManager;
+        const targetOrigin = browserOrigin(targetUrl) ?? targetUrl;
+        if (!sessionId || !manager) return () => {};
+        return manager.browserSites.onRevoked((revokedSession, revokedOrigin) => {
+          if (revokedSession !== sessionId) return;
+          if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
+        });
+      },
+      ...(tool.name === BROWSER_TOOL.batch ? (() => {
+        let batchStepIndex = 0;
+        const stepCallbacks = callbacks
+          ? {
+              ...(callbacks.onPermissionReview ? { onPermissionReview: callbacks.onPermissionReview } : {}),
+              ...(callbacks.onToolOutput ? { onToolOutput: callbacks.onToolOutput } : {}),
+            }
+          : undefined;
+        const replaySubInvocation = async (
+          id: string,
+          stepToolName: BrowserToolName,
+          stepInput: Record<string, unknown>,
+          stepLifecycleSignal?: AbortSignal,
+        ): Promise<{ content: string; isError: boolean; hostRefused?: true }> => {
+          const stepSignal = AbortSignal.any([
+            ...(abortSignal ? [abortSignal] : []),
+            ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
+          ]);
+          const stepResult = await services.executeReplay(
+            { id, name: stepToolName, input: stepInput },
+            {
+              ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
+              ...(sessionId === undefined ? {} : { sessionId }),
+              ...(overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin }),
+              ...(spawnDepth === undefined ? {} : { spawnDepth }),
+              ...(stageSubAgents === undefined ? {} : { stageSubAgents }),
+              ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
+              ...(turnMessageId === undefined ? {} : { turnMessageId }),
+              ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
+              ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
+              abortSignal: stepSignal,
+              ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
+              ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
+              ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
+              executionCwd,
+              ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
+            },
+          );
+          return {
+            content: stepResult.content,
+            isError: stepResult.is_error === true,
+            ...(stepResult.hostRefused ? { hostRefused: true as const } : {}),
+          };
+        };
+        return {
+          runBrowserBatchStep: async (
+            stepToolName: BrowserToolName,
+            stepInput: Record<string, unknown>,
+            stepLifecycleSignal?: AbortSignal,
+          ) => {
+            if (!BROWSER_BATCH_STEP_TOOLS.has(stepToolName)) {
+              throw new Error(`Tool ${stepToolName} is not allowed inside browser_batch`);
+            }
+            const stepIndex = batchStepIndex++;
+            return replaySubInvocation(`${toolUse.id}:step:${stepIndex}`, stepToolName, stepInput, stepLifecycleSignal);
+          },
+          runBrowserBatchDeltaSnapshot: (tabId: string, stepLifecycleSignal?: AbortSignal) =>
+            replaySubInvocation(
+              `${toolUse.id}:delta`,
+              BROWSER_TOOL.snapshot,
+              { tabId, interactive: false, delta: true },
+              stepLifecycleSignal,
+            ),
+        };
+      })() : {}),
+    } : {}),
+    ...(isCanonicalBrowserFetchTool(tool) && services.permissionManager ? {
+      checkBrowserFetchTarget: async (url: URL, signal?: AbortSignal): Promise<void> => {
+        signal?.throwIfAborted();
+        const permissionManager = services.permissionManager;
+        if (!permissionManager) {
+          throw new Error("Permission manager unavailable for browser fetch");
+        }
+        const egress = screenEgressRequest({ url: url.href, allowPrivateNetwork: false });
+        if (egress.outcome === "screened") {
+          throw new Error(`Browser fetch blocked by egress screen (${egress.signal})`);
+        }
+        const rules = await permissionManager.checkNetworkRules(url.href, executionCwd, false);
+        signal?.throwIfAborted();
+        if (rules.admissionDenial) throw new Error(rules.admissionDenial);
+        if (rules.decision === "deny") throw new Error("Network destination requires a new permission decision");
       },
     } : {}),
     ...(isCanonicalWebFetchTool(tool) && services.permissionManager && typeof finalInput.url === "string" ? {

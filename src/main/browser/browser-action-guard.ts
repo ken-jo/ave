@@ -2,6 +2,9 @@ import { BrowserDocumentChangedError } from "./browser-tab-registry.js";
 import { browserOrigin } from "../../shared/browser-tools.js";
 import { browserDragData, type BrowserDragData } from "./browser-drag-data.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "./browser-select-script.js";
+import { SYNC_CONTROLLED_INPUT_VALUE } from "./browser-action-scripts.js";
+
+const HOST_NODE_SCRIPTS: ReadonlySet<string> = new Set([SELECT_NATIVE_OPTION, SYNC_CONTROLLED_INPUT_VALUE]);
 import type { BrowserCaptureScroll, BrowserViewportImage } from "../../shared/browser-capture.js";
 
 interface NativeDragReceipt { intercepted(): BrowserDragData | undefined }
@@ -11,6 +14,8 @@ export interface CdpSession {
   readonly fullPageTiling?: boolean;
   clearDeviceMetrics?(): Promise<void>;
   restoreCaptureScroll?(position: BrowserCaptureScroll): Promise<void>;
+  restoreCaptureSticky?(executionContextId: number): Promise<void>;
+  clearCaptureSomOverlay?(executionContextId: number): Promise<void>;
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (method: string, params: Record<string, unknown>) => void): () => void;
 }
@@ -27,6 +32,14 @@ export class BrowserActionError extends Error {
   constructor(readonly code: string, message: string, readonly effectCommitted = false) {
     super(message);
     this.name = "BrowserActionError";
+  }
+}
+
+/** Thrown when a page modal dialog interrupts a running browser_batch sequence. */
+export class DialogOpenError extends BrowserActionError {
+  constructor(readonly dialogType: string, readonly dialogMessage: string) {
+    super("dialog-open", `batch aborted: a ${dialogType} dialog opened (${dialogMessage.slice(0, 120)})`, true);
+    this.name = "DialogOpenError";
   }
 }
 
@@ -51,8 +64,11 @@ export interface ActionTarget {
   iframeOrigins?(): readonly string[];
   documentId?(): number;
   readonly handbackGeneration?: number | undefined;
+  readonly initialFrameId?: string;
+  readonly initialLoaderId?: string;
   captureViewport?(): Promise<BrowserViewportImage>;
-  // Revalidate host identity in the same turn that dispatches the command.
+  // Revalidate host identity and site grant in the same turn that dispatches the command.
+  assertGrantCurrent?(): void;
   assertCurrent?(keyboard: boolean): void;
 }
 
@@ -64,8 +80,33 @@ export interface FrameTree {
 interface DomNode {
   backendNodeId?: number;
   nodeName?: string;
+  attributes?: string[];
   children?: DomNode[];
   shadowRoots?: DomNode[];
+}
+
+export function nodeAttributes(node: { attributes?: string[] } | undefined): Record<string, string> {
+  const values: Record<string, string> = {};
+  const attributes = node?.attributes;
+  if (!attributes) return values;
+  for (let index = 0; index + 1 < attributes.length; index += 2) {
+    const key = attributes[index];
+    const value = attributes[index + 1];
+    if (key !== undefined && value !== undefined) {
+      values[key.toLowerCase()] = value;
+    }
+  }
+  return values;
+}
+
+/** Reason a field is refused for agent typing, or null when it is not sensitive. */
+export function sensitiveFieldReason(attributes: Readonly<Record<string, string>>): string | null {
+  if ((attributes.type ?? "").trim().toLowerCase() === "password") return "a password field";
+  const tokens = (attributes.autocomplete ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.some((token) => token.startsWith("cc-"))) return "a payment card field";
+  if (tokens.includes("one-time-code")) return "a one-time code field";
+  if (tokens.includes("current-password") || tokens.includes("new-password")) return "a password field";
+  return null;
 }
 
 export function throwIfAborted(signal: AbortSignal): void {
@@ -100,6 +141,8 @@ export function mainDocumentContainsNode(node: DomNode | undefined, id: number):
 export async function withGuardedAction(
   target: ActionTarget,
   work: (target: ActionTarget & {
+    readonly initialFrameId: string;
+    readonly initialLoaderId: string;
     expectNode(id: number): void;
     finishWithInput<T>(dispatch: () => Promise<T>): Promise<T>;
   }) => Promise<void>,
@@ -120,6 +163,7 @@ export async function withGuardedAction(
   const assertCurrent = (keyboard = false) => {
     throwIfAborted(target.signal);
     if (invalidated || browserOrigin(target.url()) !== origin) changed();
+    target.assertGrantCurrent?.();
     target.assertCurrent?.(keyboard);
   };
   const read = async (method: string, params?: Record<string, unknown>) => {
@@ -137,6 +181,8 @@ export async function withGuardedAction(
     assertCurrent();
     const guarded: Parameters<typeof work>[0] = {
       ...target,
+      initialFrameId: frameId,
+      initialLoaderId: loaderId,
       assertCurrent,
       expectNode: (id) => { inputNode = id; },
       // A navigation after this dispatch is a completed effect. Unwind the sequence without sending releases, verification or submit to a new page.
@@ -150,8 +196,18 @@ export async function withGuardedAction(
           assertCurrent();
           const input = method.startsWith("Input.");
           const keyboard = method === "Input.dispatchKeyEvent" || method === "Input.insertText";
+          const controlledInput = method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE;
+          const requiresFocus = keyboard || controlledInput;
           const upload = method === "DOM.setFileInputFiles";
-          const effect = input || upload || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === "Runtime.callFunctionOn";
+          const runtimeEval = method === "Runtime.evaluate";
+          const runtimeToggle = method === "Runtime.enable" || method === "Runtime.disable";
+          const effect = input || upload || runtimeEval || method === "DOM.focus" || method === "DOM.scrollIntoViewIfNeeded" || method === "Runtime.callFunctionOn";
+          if (runtimeToggle && params !== undefined && Object.keys(params).length > 0) wrongTarget();
+          if (runtimeEval) {
+            const hasUniqueContextId = typeof params?.uniqueContextId === "string" && params.uniqueContextId.length > 0;
+            const hasContextId = typeof params?.contextId === "number" && Number.isInteger(params.contextId);
+            if (hasUniqueContextId === hasContextId) wrongTarget();
+          }
           if (method === "Page.createIsolatedWorld" && (params?.frameId !== frameId || params.worldName !== BROWSER_ACTION_WORLD
             || Object.keys(params).some(key => key !== "frameId" && key !== "worldName"))) wrongTarget();
           if (method === "DOM.resolveNode") {
@@ -161,7 +217,8 @@ export async function withGuardedAction(
             if (!mainDocumentContainsNode(document.root, inputNode)) wrongTarget();
           }
           if (method === "Runtime.callFunctionOn" && (selectionObjectId === undefined || params?.objectId !== selectionObjectId
-            || params.functionDeclaration !== SELECT_NATIVE_OPTION || params.returnByValue !== true
+            || typeof params.functionDeclaration !== "string" || !HOST_NODE_SCRIPTS.has(params.functionDeclaration)
+            || params.returnByValue !== true
             || !Array.isArray(params.arguments) || params.arguments.length !== 1 || typeof params.arguments[0]?.value !== "string"
             || Object.keys(params.arguments[0]).length !== 1
             || Object.keys(params).some(key => !["objectId", "functionDeclaration", "arguments", "returnByValue"].includes(key)))) wrongTarget();
@@ -171,6 +228,14 @@ export async function withGuardedAction(
             const current = await frameTree({ ...target.cdp, send: read });
             if (current.frame.id !== frameId || current.frame.loaderId !== loaderId
               || browserOrigin(current.frame.url) !== origin) changed();
+            if (controlledInput) {
+              if (inputNode === undefined) wrongTarget();
+              const described = await read("DOM.describeNode", { backendNodeId: inputNode }) as { node?: DomNode };
+              const sensitive = sensitiveFieldReason(nodeAttributes(described.node));
+              if (sensitive) {
+                throw new BrowserActionError("sensitive-field", `refused: target is ${sensitive}; the user types those themselves`);
+              }
+            }
             if (method === "Input.setInterceptDrags" && (!params || Object.keys(params).length !== 1 || typeof params.enabled !== "boolean")) wrongTarget();
             if (method === "Input.cancelDragging" && params && Object.keys(params).length !== 0) wrongTarget();
             if (method === "Input.dispatchDragEvent") {
@@ -219,7 +284,7 @@ export async function withGuardedAction(
                 || attributes.some((attribute, index) => index % 2 === 0 && attribute.toLowerCase() === "disabled")
                 || (params.files.length > 1 && !attributes.some((attribute, index) => index % 2 === 0 && attribute.toLowerCase() === "multiple"))) wrongTarget();
             }
-            if (keyboard && inputNode !== undefined) {
+            if (requiresFocus && inputNode !== undefined) {
               const tree = await read("Accessibility.getPartialAXTree", { backendNodeId: inputNode, fetchRelatives: false }) as {
                 nodes?: { backendDOMNodeId?: number; properties?: { name: string; value?: { value?: unknown } }[] }[];
               };
@@ -228,7 +293,7 @@ export async function withGuardedAction(
             }
           }
           // No await separates this host identity/focus check from dispatch.
-          assertCurrent(keyboard);
+          assertCurrent(requiresFocus);
           if (effect) completedInput = input && finishingInput;
           const result = await target.cdp.send(method, params);
           if (method === "Page.createIsolatedWorld") {

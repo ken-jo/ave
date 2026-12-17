@@ -80,6 +80,20 @@ interface ApprovalsFile {
 
 // Session-scoped approvals held in-process only. Not written to disk. Cleared on process exit.
 const sessionStore = new Map<string, UserApprovalEntry>();
+const siteRevocations = new Set<(sessionId: string, origin: string) => void>();
+
+export function onSessionSiteRevoked(listener: (sessionId: string, origin: string) => void): () => void {
+  siteRevocations.add(listener);
+  return () => { siteRevocations.delete(listener); };
+}
+
+function removeStoredApproval(key: string): void {
+  const entry = sessionStore.get(key);
+  sessionStore.delete(key);
+  if (entry?.scope === "session" && entry.siteOrigin && entry.sessionId) {
+    for (const listener of siteRevocations) listener(entry.sessionId, entry.siteOrigin);
+  }
+}
 let approvalGeneration = 0;
 
 // Monotonic identity for Store B approval mutations.
@@ -658,7 +672,7 @@ export async function revokeApproval(
   const keys = new Set([approvalCacheKey, canonicalWriteIdentity(approvalCacheKey)]
     .map((identity) => entryKey(toolName, args, source, trustOrigin, identity, directory)));
 
-  for (const key of keys) sessionStore.delete(key);
+  for (const key of keys) removeStoredApproval(key);
   await mutatePersistentApprovals((file) => {
     for (const key of keys) {
       const existing = file.approvals[key];
@@ -672,7 +686,7 @@ export async function revokeApproval(
 export async function revokeApprovalByKey(rawKey: string): Promise<void> {
   const held = sessionStore.get(rawKey)?.scope;
   if (held === "session" || held === "run") {
-    sessionStore.delete(rawKey);
+    removeStoredApproval(rawKey);
     approvalGeneration += 1;
     return;
   }
@@ -682,7 +696,7 @@ export async function revokeApprovalByKey(rawKey: string): Promise<void> {
     if (!existing) return;
     existing.revokedAt = new Date().toISOString();
   });
-  sessionStore.delete(rawKey);
+  removeStoredApproval(rawKey);
   approvalGeneration += 1;
 }
 
@@ -715,7 +729,7 @@ export function revokeSessionSiteOrigin(sessionId: string, origin: string): bool
   let revoked = false;
   for (const [key, entry] of sessionStore) {
     if (entry.scope === "session" && entry.sessionId === sessionId && entry.siteOrigin === origin) {
-      sessionStore.delete(key);
+      removeStoredApproval(key);
       revoked = true;
     }
   }
@@ -762,7 +776,7 @@ export function dropSessionApprovals(sessionId: string): number {
   for (const [key, entry] of sessionStore) {
     if (entry.scope === "session" && entry.sessionId !== undefined && (entry.sessionId === sessionId
       || (root === sessionId && approvalConversationRoot(entry.sessionId) === root))) {
-      sessionStore.delete(key);
+      removeStoredApproval(key);
       dropped += 1;
     }
   }
@@ -775,7 +789,7 @@ export function dropRunApprovals(runKey: string): number {
   let dropped = 0;
   for (const [key, entry] of sessionStore) {
     if (entry.scope === "run" && entry.runKey === runKey) {
-      sessionStore.delete(key);
+      removeStoredApproval(key);
       dropped += 1;
     }
   }

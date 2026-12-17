@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
 import { dirname, join, parse, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { resolveUvTarget } from "../../../scripts/uv-targets.mjs";
@@ -9,9 +9,20 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
-import { assertOrdinaryManagedPythonPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
+import { protectAveHomeFixture, testRunHome } from "../../__tests__/support/ave-home-privacy.js";
+import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
+import { win32SystemBinary } from "../../shared/ave-home.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
+import { assertManagedPythonBootstrap, assertOrdinaryManagedPythonPath, managedPythonBootstrapPath, managedPythonMarkerMatches, selectManagedPythonWorker } from "../managed-python-worker.js";
+import { prepareManagedPythonBootstrap } from "../managed-python-bootstrap-publish.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+import { SHELL_FLOOR_INPUT_LIMIT, shellFloorInputExceeded } from "../rules/shell-floor-policy.js";
+import { prepareShellFloorInput } from "../rules/shell-literal-data.js";
+import { MAX_LITERAL_COMMAND_LENGTH } from "../rules/shell-prefix-values.js";
 
 const FORBID_INET = `
 import os
@@ -39,9 +50,9 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
   beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
   beforeEach(() => {
-    root = realpathSync.native(mkdtempSync(join(tmpdir(), "managed python ")));
+    root = realpathSync.native(mkdtempSync(join(testRunHome(), "managed python's 예제 ")));
     vi.stubEnv("AVE_HOME", join(root, "home"));
-    const environment = join(root, "home", "runtime", "python-envs", "environment");
+    const environment = join(root, "home", "runtime", "python-envs", `${selection.target}-py312-${selection.lockDigest.slice(0, 24)}`);
     image = join(environment, "python", selection.build, "python.exe");
     launcher = join(environment, "venv", "Scripts", "python.exe");
     marker = join(environment, "venv", ".ready");
@@ -51,6 +62,8 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
       writeFileSync(file, "fixture");
     }
     writeFileSync(marker, JSON.stringify(selection));
+    protectAveHomeFixture(join(root, "home"));
+    protectAveHomeFixture(join(root, "home", "runtime"));
   });
 
   afterEach(async () => {
@@ -61,15 +74,26 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
   it("selects the base with a fixed bootstrap and keeps payload arguments separate", () => {
     const worker = { workerId: "indexer", control: "stdio-control-v1", command: launcher,
       args: [script, "one two", "--flag"], allowReadPaths: [dirname(script)] } as const;
-    const assertCurrent = () => assertOrdinaryManagedPythonPath(image, false);
+    const bootstrapPath = prepareManagedPythonBootstrap(image);
+    const assertCurrent = () => assertManagedPythonBootstrap(image);
     const sitePackages = join(dirname(dirname(launcher)), "Lib", "site-packages");
     const binding = { launcher, image, sitePackages, assertCurrent };
     const effective = selectManagedPythonWorker(worker, binding);
     expect(effective.command).toBe(image);
     expect(effective.args?.slice(0, 4)).toEqual(["-I", "-S", "-B", "-c"]);
-    expect(effective.args?.slice(5)).toEqual([sitePackages, dirname(script), script, "one two", "--flag"]);
+    expect(effective.args?.slice(5)).toEqual([bootstrapPath, sitePackages, dirname(script), script, "one two", "--flag"]);
     const { command } = createMxcHolderRequest(effective.command, effective.args);
     expect(parseMxcHolderCommand(command)?.originalImage).toBe(image);
+    expect(parseMxcHolderCommand(command)?.originalLine).toBe(windowsCommandLine(image, effective.args ?? []));
+    const subjectFor = (spec: typeof effective) => [spec.command, ...(spec.args ?? [])]
+      .map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
+    const subject = subjectFor(effective);
+    expect(subject.length).toBeLessThan(MAX_LITERAL_COMMAND_LENGTH);
+    expect(subject.length).toBeLessThan(SHELL_FLOOR_INPUT_LIMIT / 2);
+    expect(shellFloorInputExceeded(subject)).toBe(false);
+    expect(prepareShellFloorInput(subject, "bash")).not.toBeNull();
+    const longer = selectManagedPythonWorker({ ...worker, args: [script, "data".repeat(500)] }, binding);
+    expect(shellFloorInputExceeded(subjectFor(longer))).toBe(false);
     for (const command of [launcher, image]) {
       expect(() => selectManagedPythonWorker({ ...worker, command })).toThrow(expect.objectContaining({ code: "managed-python-unverified" }));
     }
@@ -80,7 +104,8 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
   });
 
   it("installs the event proactor before loading any managed worker payload", () => {
-    const binding = { image, launcher, sitePackages: dirname(launcher), assertCurrent: () => {} };
+    const path = prepareManagedPythonBootstrap(image);
+    const binding = { image, launcher, sitePackages: dirname(launcher), assertCurrent: () => assertManagedPythonBootstrap(image) };
     const worker = { workerId: "fixture", control: "stdio-control-v1", command: launcher,
       args: [script], allowReadPaths: [dirname(script)] } as const;
     const bootstrap = selectManagedPythonWorker(worker, binding).args?.[4];
@@ -89,36 +114,44 @@ describe.runIf(process.platform === "win32")("managed Python worker on NTFS", ()
     if (!otherArgs) throw new Error("Expected managed Python worker arguments");
     expect(otherArgs[4]).toBe(bootstrap);
     for (const character of ["\0", "\r", "\n"]) expect(bootstrap).not.toContain(character);
-    expect(bootstrap).toMatch(/asyncio\.set_event_loop_policy\(EventProactorPolicy\(\)\).*sys\.path\.extend.*runpy\.run_path/u);
-    expect(bootstrap).toContain("_loop_factory = EventProactorLoop");
-    expect(bootstrap).toContain("_proactor.wait_for_handle(self._wake_event)");
-    expect(bootstrap).not.toMatch(/socketpair|AF_INET|super\(\)\._make_self_pipe/u);
+    expect(otherArgs[5]).toBe(path);
+    expect(bootstrap).toMatch(/exec\(data\).*sys\.path\.extend.*runpy\.run_path/u);
+    const contents = readFileSync(path, "utf8");
+    expect(contents).toContain("asyncio.set_event_loop_policy(EventProactorPolicy())");
+    expect(contents).toContain("_loop_factory = EventProactorLoop");
+    expect(contents).toContain("_proactor.wait_for_handle(self._wake_event)");
+    expect(contents).toContain("expected_self_pipe_fingerprints = {");
+    expect(contents).not.toMatch(/\r|socketpair|AF_INET|super\(\)\._make_self_pipe/u);
+    expect(path).toBe(join(dirname(dirname(image)), `ave-selfpipe-${createHash("sha256").update(contents).digest("hex")}.py`));
     expect(bootstrap).toContain("ManagedPythonSelfPipeUnavailable");
     expect(bootstrap).toContain("os._exit(78)");
   });
 
-  function pinnedInterpreter(context: TestContext, payload: string) {
+  async function pinnedInterpreter(context: TestContext, payload: string) {
     const source = process.env.AVE_TEST_MXC_MANAGED_PYTHON_ENV;
     if (source === undefined) {
       context.skip("Set AVE_TEST_MXC_MANAGED_PYTHON_ENV to a provisioned managed runtime environment");
       return;
     }
-    const executable = join(source, "python", selection.build, "python.exe");
-    if (!source || !existsSync(executable)) throw new Error(`AVE_TEST_MXC_MANAGED_PYTHON_ENV has no pinned interpreter: ${executable}`);
+    const build = join(source, "python", selection.build);
+    if (!source || !existsSync(join(build, "python.exe"))) throw new Error(`AVE_TEST_MXC_MANAGED_PYTHON_ENV has no pinned interpreter: ${build}`);
+    await cp(build, dirname(image), { recursive: true });
+    const path = prepareManagedPythonBootstrap(image);
     writeFileSync(script, payload);
     const effective = selectManagedPythonWorker({
       workerId: "interpreter", control: "stdio-control-v1", command: launcher,
       args: [script, 'space and quote "value"'], allowReadPaths: [dirname(script)],
-    }, { image: executable, launcher, sitePackages: dirname(launcher), assertCurrent: () => {} });
+    }, { image, launcher, sitePackages: dirname(launcher), assertCurrent: () => assertManagedPythonBootstrap(image) });
     const [isolated, noSite, noBytecode, command, bootstrap, ...payloadArgs] = effective.args ?? [];
     if (!isolated || !noSite || !noBytecode || !command || !bootstrap) throw new Error("Expected managed Python worker arguments");
     const options = { encoding: "utf8", timeout: 10_000, windowsHide: true } as const;
-    return (patch = "") => spawnSync(executable, [isolated, noSite, noBytecode, command,
+    expect(payloadArgs[0]).toBe(path);
+    return (patch = "") => spawnSync(image, [isolated, noSite, noBytecode, command,
       `exec(${JSON.stringify(FORBID_INET)}); ${patch ? `exec(${JSON.stringify(patch)}); ` : ""}${bootstrap}`, ...payloadArgs], options);
   }
 
-  it("ends the worker when an interrupt lands right after a loop re-checks the wakeup fd", (context) => {
-    const runPython = pinnedInterpreter(context, `
+  it("ends the worker when an interrupt lands right after a loop re-checks the wakeup fd", async (context) => {
+    const runPython = await pinnedInterpreter(context, `
 import asyncio
 
 async def main():
@@ -148,8 +181,8 @@ print("payload-continued", flush=True)
     expect(interrupted.stderr).not.toContain("Unexpected INET socket");
   });
 
-  it("uses the event policy in the pinned interpreter and fails closed on incompatible runtimes or event creation failure", (context) => {
-    const runPython = pinnedInterpreter(context, `
+  it("uses the event policy in the pinned interpreter and fails closed on incompatible runtimes or event creation failure", async (context) => {
+    const runPython = await pinnedInterpreter(context, `
 import asyncio
 import signal
 import sys
@@ -263,8 +296,8 @@ os.set_blocking(write_fd, False)
 signal.set_wakeup_fd(write_fd)
 `],
   ] as const) {
-    it(`exits before loading the payload when ${name}`, (context) => {
-      const run = pinnedInterpreter(context, 'print("payload ran", flush=True)')?.(patch);
+    it(`exits before loading the payload when ${name}`, async (context) => {
+      const run = (await pinnedInterpreter(context, 'print("payload ran", flush=True)'))?.(patch);
       if (!run) return;
       expect(run.error).toBeUndefined();
       expect(run.status, run.stderr).toBe(78);
@@ -274,8 +307,8 @@ signal.set_wakeup_fd(write_fd)
     });
   }
 
-  it("refuses a later main-thread loop after the signal bridge is displaced", (context) => {
-    const run = pinnedInterpreter(context, `
+  it("refuses a later main-thread loop after the signal bridge is displaced", async (context) => {
+    const run = (await pinnedInterpreter(context, `
 import asyncio
 import os
 import signal
@@ -286,7 +319,7 @@ read_fd, other_fd = os.pipe()
 os.set_blocking(other_fd, False)
 signal.set_wakeup_fd(other_fd)
 asyncio.run(asyncio.sleep(0))
-`)?.();
+`))?.();
     if (!run) return;
     expect(run.error).toBeUndefined();
     expect(run.status, run.stderr).toBe(78);
@@ -382,14 +415,126 @@ finally:
     live_loop.close()
 `],
   ] as const) {
-    it(name, (context) => {
-      const run = pinnedInterpreter(context, payload)?.();
+    it(name, async (context) => {
+      const run = (await pinnedInterpreter(context, payload))?.();
       if (!run) return;
       expect(run.error).toBeUndefined();
       expect(run.status, run.stderr).toBe(0);
       expect(run.stderr).toBe("");
     });
   }
+
+  it("fails before the payload when the verified bootstrap is replaced or removed", async (context) => {
+    const runPython = await pinnedInterpreter(context, 'print("payload ran", flush=True)');
+    if (!runPython) return;
+    const path = prepareManagedPythonBootstrap(image);
+    const original = readFileSync(path);
+    const substitute = Buffer.from('print("substitute ran", flush=True)\n');
+    const changed = Buffer.alloc(original.length, 0x20);
+    substitute.copy(changed);
+    for (const bytes of [changed, original.subarray(0, -1), Buffer.concat([original, Buffer.from("x")]), undefined]) {
+      if (bytes) writeFileSync(path, bytes);
+      else unlinkSync(path);
+      expect(() => assertManagedPythonBootstrap(image)).toThrow(expect.objectContaining({ code: "managed-python-unverified" }));
+      const refused = runPython();
+      expect(refused.error).toBeUndefined();
+      expect(refused.status, refused.stderr).toBe(78);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toContain("ManagedPythonSelfPipeUnavailable stage=compatibility");
+    }
+  });
+
+  it("allows an AppContainer read ACE and refuses an extra writer even with matching bytes", () => {
+    const path = prepareManagedPythonBootstrap(image);
+    const contents = readFileSync(path);
+    const addGrant = (sid: string, rights: string) => {
+      const script = "$ErrorActionPreference='Stop'; "
+        + "$acl=[System.IO.File]::GetAccessControl($env:AVE_TEST_TARGET); "
+        + `$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('${sid}'), '${rights}', 'Allow')); `
+        + "[System.IO.File]::SetAccessControl($env:AVE_TEST_TARGET, $acl)";
+      const result = spawnSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", script], {
+        windowsHide: true, encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+        env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: path }),
+      });
+      expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    };
+    addGrant("S-1-15-2-1", "ReadAndExecute"); // All Application Packages
+    expect(() => assertManagedPythonBootstrap(image)).not.toThrow();
+    expect(prepareManagedPythonBootstrap(image)).toBe(path);
+    const cleanDacl = windowsPathFacts.readWindowsDacls([path])[0]?.dacl;
+    if (!cleanDacl) throw new Error("Expected a readable fixture DACL");
+
+    addGrant("S-1-1-0", "WriteData"); // Everyone
+    const unverified = expect.objectContaining({ code: "managed-python-unverified", reason: expect.stringContaining("untrusted writer") });
+    expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
+    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+    expect(readFileSync(path)).toEqual(contents);
+
+    // Report the earlier clean DACL with fresh path metadata so the retained handle decides admission.
+    const [facts] = windowsPathFacts.readWindowsDacls([path]);
+    if (!facts) throw new Error("Expected fresh fixture path facts");
+    const pathDacl = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockReturnValueOnce([{ ...facts, dacl: cleanDacl }]);
+    try {
+      expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
+      expect(pathDacl).toHaveBeenCalledWith([path]);
+    } finally {
+      pathDacl.mockRestore();
+    }
+  });
+
+  it.each([true, false])("verifies a competing publisher after a create-only collision (valid=%s)", (valid) => {
+    const path = managedPythonBootstrapPath(image);
+    expect(existsSync(path)).toBe(false);
+    const create = aveHomeAuthority.createAveHomeAuthorityFileIf;
+    let winner: { contents: string; ino: bigint; mtimeNs: bigint } | undefined;
+    const publisher = vi.spyOn(aveHomeAuthority, "createAveHomeAuthorityFileIf")
+      .mockImplementationOnce((destination, source, precondition) => {
+        const result = create(destination, source, () => {
+          const allowed = precondition();
+          expect(allowed).toBe(true);
+          expect(existsSync(path)).toBe(false);
+          const contents = valid ? source : `#${source.slice(1)}`;
+          writeFileSync(path, contents, { flag: "wx" });
+          const { ino, mtimeNs } = statSync(path, { bigint: true });
+          winner = { contents, ino, mtimeNs };
+          return allowed;
+        });
+        expect(result).toBe("skipped");
+        return result;
+      });
+    try {
+      if (valid) expect(prepareManagedPythonBootstrap(image)).toBe(path);
+      else expect(() => prepareManagedPythonBootstrap(image)).toThrow(expect.objectContaining({
+        code: "managed-python-unverified", reason: "self-pipe bootstrap digest mismatch",
+      }));
+      expect(publisher).toHaveBeenCalledTimes(1);
+      if (!winner) throw new Error("Expected the competing publisher to create the bootstrap");
+      expect(readFileSync(path, "utf8")).toBe(winner.contents);
+      expect(statSync(path, { bigint: true })).toMatchObject({ ino: winner.ino, mtimeNs: winner.mtimeNs });
+    } finally {
+      publisher.mockRestore();
+    }
+  });
+
+  it("refuses a bootstrap with a leaf or ancestor reparse point even when the target has matching bytes", () => {
+    const path = prepareManagedPythonBootstrap(image);
+    const pythonDir = dirname(path);
+    const realPythonDir = join(dirname(pythonDir), "ordinary-python");
+    renameSync(pythonDir, realPythonDir);
+    symlinkSync(realPythonDir, pythonDir, "junction");
+    const unverified = expect.objectContaining({ code: "managed-python-unverified", reason: expect.any(String) });
+    expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
+    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+    unlinkSync(pythonDir);
+    renameSync(realPythonDir, pythonDir);
+
+    const target = join(pythonDir, "ordinary-bootstrap.py");
+    renameSync(path, target);
+    if (canCreateSymlinks()) symlinkSync(target, path, "file");
+    else symlinkSync(pythonDir, path, "junction");
+    expect(() => assertManagedPythonBootstrap(image)).toThrow(unverified);
+    expect(() => prepareManagedPythonBootstrap(image)).toThrow(unverified);
+  });
 
   it("requires a parsed marker matching the selected build and full lock digest", () => {
     expect(managedPythonMarkerMatches(marker, selection)).toBe(true);

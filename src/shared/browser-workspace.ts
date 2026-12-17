@@ -395,7 +395,7 @@ export function parseBrowserWorkspaceCapture(value: unknown): BrowserCapture | n
   const captureMetadataFields = Object.hasOwn(value, "captureMethod") || Object.hasOwn(value, "stickyHeadersDeduplicated")
     ? ["captureMethod", "stickyHeadersDeduplicated"] : [];
   if (!keys(value, ["tabId", "documentGeneration", "dataUrl", "width", "height", "bytes", "originalWidth", "originalHeight", "scale", "truncated", ...captureMetadataFields]) || !target(value)) return null;
-  if (captureMetadataFields.length > 0 && (value.captureMethod !== "scroll-and-stitch" || value.stickyHeadersDeduplicated !== false)) return null;
+  if (captureMetadataFields.length > 0 && (value.captureMethod !== "scroll-and-stitch" || typeof value.stickyHeadersDeduplicated !== "boolean")) return null;
   if (typeof value.dataUrl !== "string" || value.dataUrl.length > Math.ceil(BROWSER_CAPTURE_LIMITS.bytes * 4 / 3) + 22
     || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value.dataUrl)) return null;
   const dimensions = [value.width, value.height, value.originalWidth, value.originalHeight];

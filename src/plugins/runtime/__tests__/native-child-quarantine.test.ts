@@ -837,6 +837,64 @@ describe("native plugin child quarantine through the runtime", () => {
     }
   }, 15_000);
 
+  it("keeps the drain retry budget when the route changes during the second follow-up", async () => {
+    const { runtime, lifecycle, create } = await restartFixture();
+    spawnNativeChild.mockReset().mockResolvedValueOnce(ownedChild(0).owned).mockResolvedValueOnce(ownedChild(0).owned);
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    let heldLease = await lifecycle.acquire(PLUGIN_ID);
+    const generationId = heldLease.generation.generationId;
+    const pause = vi.spyOn(lifecycle, "pauseRestartAdmission");
+    const warn = vi.spyOn(console, "warn");
+    const holdNextDrain = async () => {
+      // Wake the timed-out drain and take a fresh lease before its follow-up pauses admission.
+      heldLease.release();
+      heldLease = await lifecycle.acquireExact(PLUGIN_ID, generationId);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      runtime.setWildcardConfigOverride({ hostApiVendor: "requested-route" });
+      runtime.noteWildcardRouteChange();
+      const initial = runtime.restartPlugin(PLUGIN_ID, { wildcardConfigOnly: true });
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+      await expect(initial).resolves.toBe("failed");
+
+      await holdNextDrain();
+      expect(pause).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+
+      await holdNextDrain();
+      expect(pause).toHaveBeenCalledTimes(3);
+      runtime.setWildcardConfigOverride({ hostApiVendor: "newest-route" });
+      runtime.noteWildcardRouteChange();
+      const coalesced = runtime.restartPlugin(PLUGIN_ID, { wildcardConfigOnly: true });
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs);
+      await expect(coalesced).resolves.toBe("failed");
+      expect(lifecycle.getActive(PLUGIN_ID)?.generationId).toBe(generationId);
+
+      heldLease.release();
+      await vi.advanceTimersByTimeAsync(0);
+      const exhaustionWarnings = warn.mock.calls.filter(([message]) =>
+        typeof message === "string" && message.includes("saved config is not yet applied after restart drain retries"));
+      expect(exhaustionWarnings).toEqual([
+        [`[plugin-runtime] Plugin '${PLUGIN_ID}' saved config is not yet applied after restart drain retries`],
+      ]);
+      expect(pause).toHaveBeenCalledTimes(3);
+      expect(create.mock.calls).toEqual([[undefined]]);
+
+      vi.useRealTimers();
+      await expect(runtime.restartPlugin(PLUGIN_ID)).resolves.toBe("started");
+      expect(create.mock.calls).toEqual([[undefined], ["newest-route"]]);
+      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
+    } finally {
+      vi.useRealTimers();
+      heldLease.release();
+      await runtime.stopAll();
+    }
+  }, 15_000);
+
   it("applies saved config after two drain timeouts when the detached write is denied", async () => {
     const fixture = await configRestartFixture();
     const { runtime, lifecycle, config, saved, setPluginConfig, permissionManager } = fixture;

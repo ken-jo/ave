@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { captureBrowserPage, captureBrowserViewport } from "../browser-capture.js";
 import { captureScrollParameters } from "../browser-capture-scroll.js";
 import type { CdpSession } from "../browser-action-guard.js";
@@ -51,9 +52,12 @@ function tiledSession(pixelRatio = 1, zoom = 1, captureTile?: (pageY: number) =>
     if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
     if (method === "Page.createIsolatedWorld") return { executionContextId: 73 };
     if (method === "Runtime.callFunctionOn") {
-      const values = params?.arguments as Array<{ value: unknown }>;
-      pageY = Math.min(Number(values[1]?.value), contentHeight - viewportHeight);
-      return {};
+      const values = params?.arguments as Array<{ value: unknown }> | undefined;
+      if (Array.isArray(values) && values.length === 2) {
+        pageY = Math.min(Number(values[1]?.value), contentHeight - viewportHeight);
+        return {};
+      }
+      return { result: { value: true } };
     }
     if (method === "Page.captureScreenshot") {
       const png = captureTile ? await captureTile(pageY) : await sharp(Buffer.from(await tile(pageY), "base64"))
@@ -92,7 +96,7 @@ describe("browser capture tiles", () => {
   it.each([{ pixelRatio: 1, zoom: 1 }, { pixelRatio: 2, zoom: 1 }, { pixelRatio: 3, zoom: 1 }, { pixelRatio: 2, zoom: 1.25 }])("stitches every document row and clips the overlap at density $pixelRatio and zoom $zoom", async ({ pixelRatio, zoom }) => {
     const { cdp, send, restore, captureViewport } = tiledSession(pixelRatio, zoom);
     const result = await captureBrowserPage(cdp, new AbortController().signal, { fullPage: true }, 1, 10_000, captureViewport);
-    expect(result).toMatchObject({ width: WIDTH, height: CONTENT_HEIGHT, originalHeight: CONTENT_HEIGHT, truncated: false, captureMethod: "scroll-and-stitch" });
+    expect(result).toMatchObject({ width: WIDTH, height: CONTENT_HEIGHT, originalHeight: CONTENT_HEIGHT, truncated: false, captureMethod: "scroll-and-stitch", stickyHeadersDeduplicated: true });
     const decoded = await sharp(Buffer.from(result.data, "base64")).raw().toBuffer({ resolveWithObject: true });
     expect(decoded.info).toMatchObject({ width: WIDTH, height: CONTENT_HEIGHT, channels: 4 });
     const pixel = (row: number) => [...decoded.data.subarray(row * WIDTH * 4, row * WIDTH * 4 + 3)];
@@ -105,9 +109,15 @@ describe("browser capture tiles", () => {
     expect(pixel(7)).toEqual(COLORS[2]);
     expect(pixel(8)).toEqual(COLORS[3]);
     expect(pixel(9)).toEqual(COLORS[3]);
-    expect(send.mock.calls.filter(([method]) => method === "Runtime.callFunctionOn").map(([, params]) =>
+    expect(send.mock.calls.filter(([method, params]) =>
+      method === "Runtime.callFunctionOn" && Array.isArray((params as { arguments?: unknown[] }).arguments) && (params as { arguments: unknown[] }).arguments.length === 2,
+    ).map(([, params]) =>
       (params as { arguments: Array<{ value: unknown }> }).arguments.slice(0, 2).map((argument) => argument.value),
     )).toEqual([[0, 0], [0, 4], [0, 8]]);
+    const stickyCalls = send.mock.calls.filter(([method, params]) =>
+      method === "Runtime.callFunctionOn" && (!Array.isArray((params as { arguments?: unknown[] }).arguments) || (params as { arguments: unknown[] }).arguments.length === 0),
+    );
+    expect(stickyCalls).toHaveLength(2);
     expect(restore).toHaveBeenCalledWith({ executionContextId: 73, x: 0, y: 0 });
     expect(send.mock.calls.filter(([method]) => method === "Page.captureScreenshot")).toEqual(Array.from({ length: 3 }, () => [
       "Page.captureScreenshot", { format: "png", captureBeyondViewport: false, fromSurface: true },
@@ -353,5 +363,56 @@ describe("browser capture tiles", () => {
     await expect(captureBrowserPage(cdp, new AbortController().signal, { fullPage: true }, 1, 10_000, captureViewport)).rejects.toThrow("Temporary restoration failure");
     await expect(captureBrowserPage(cdp, new AbortController().signal, { fullPage: true }, 1, 10_000, captureViewport)).resolves.toMatchObject({ height: CONTENT_HEIGHT });
     expect(restore).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores sticky elements via document-bound cleanup when tiled capture is cancelled during or after sticky hiding", async () => {
+    // 1. Cancel while hideCaptureStickyElements is still in flight.
+    {
+      const { cdp, send, captureViewport } = tiledSession();
+      const restoreSticky = vi.fn(async () => {});
+      cdp.restoreCaptureSticky = restoreSticky;
+      const abort = new AbortController();
+      const hideEntered = deferred<void>();
+      const hideReply = deferred<unknown>();
+      const original = send.getMockImplementation();
+      if (!original) throw new Error("Tile fixture has no protocol session");
+      send.mockImplementation(async (method, params) => {
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("__aveCaptureHiddenSticky") && !String(params?.functionDeclaration).includes("delete globalThis.__aveCaptureHiddenSticky")) {
+          hideEntered.resolve();
+          return hideReply.promise;
+        }
+        return original(method, params);
+      });
+      const pending = captureBrowserPage(cdp, abort.signal, { fullPage: true }, 1, 10_000, captureViewport);
+      await hideEntered.promise;
+      abort.abort(new Error("cancelled while hiding sticky"));
+      hideReply.resolve({ result: { value: 2 } });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      expect(restoreSticky).toHaveBeenCalledWith(73);
+    }
+
+    // 2. Cancel after hideCaptureStickyElements resolved, during a later tile capture.
+    {
+      const { cdp, send, captureViewport } = tiledSession();
+      const restoreSticky = vi.fn(async () => {});
+      cdp.restoreCaptureSticky = restoreSticky;
+      const abort = new AbortController();
+      let captures = 0;
+      const tileEntered = deferred<void>();
+      const original = send.getMockImplementation();
+      if (!original) throw new Error("Tile fixture has no protocol session");
+      send.mockImplementation(async (method, params) => {
+        if (method === "Page.captureScreenshot" && ++captures === 2) {
+          tileEntered.resolve();
+          return new Promise(() => {});
+        }
+        return original(method, params);
+      });
+      const pending = captureBrowserPage(cdp, abort.signal, { fullPage: true }, 1, 10_000, captureViewport);
+      await tileEntered.promise;
+      abort.abort(new Error("cancelled during second tile"));
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      expect(restoreSticky).toHaveBeenCalledWith(73);
+    }
   });
 });

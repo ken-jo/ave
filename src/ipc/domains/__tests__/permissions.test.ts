@@ -1562,6 +1562,55 @@ it("revokes a host-enumerated source-scoped rule without dropping its source", a
   expect(permissionManager.removeRulePersist).toHaveBeenCalledWith(row, { kind: "user" });
 });
 
+it("revokes a remembered browser grant through Permissions during connect before any HTTP bytes", async () => {
+  const store = await vi.importActual<typeof import("../../../permissions/user-approval-store.js")>("../../../permissions/user-approval-store.js");
+  const { BrowserSitePermissions } = await import("../../../permissions/browser-site-permissions.js");
+  const { createPinnedFetch } = await import("../../../marketplace/net/pinned-fetch.js");
+  const { createServer } = await import("node:net");
+  const sites = new BrowserSitePermissions();
+  const sessionId = "revoke-on-connect";
+  const revoked = vi.fn();
+  const stop = sites.onRevoked(revoked);
+  const server = createServer();
+  let bytes = 0;
+  try {
+    await setup();
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing test address");
+    const origin = `http://app.example:${address.port}`;
+    await store.recordApproval("web_fetch", "{}", "builtin", {
+      scope: "session", verdictAtApproval: "low", nlJustification: null, sessionId,
+      approvalCacheKey: { memoryKey: `web_fetch:${JSON.stringify({ scope: { kind: "origin", origin }, executionPlan: null })}` },
+    });
+    const row = store.listSessionApprovals().find(item => item.sessionId === sessionId);
+    expect(sites.hasExactOriginGrant(sessionId, origin)).toBe(true);
+    if (!row) throw new Error("missing test setup");
+    let result: unknown;
+    server.once("connection", socket => {
+      socket.on("data", chunk => { bytes += chunk.length; socket.destroy(); });
+      socket.on("error", () => {});
+    });
+    const fetch = createPinnedFetch({
+      lookup: async () => {
+        result = invoke(PERMISSIONS.userApprovalRevoke, { key: row.key, intent: USER_INTENT });
+        return ["127.0.0.1"];
+      },
+      beforeRequest: () => {
+        if (!sites.hasExactOriginGrant(sessionId, origin)) throw new Error("grant revoked");
+      },
+    });
+    await expect(fetch(origin, {}, () => ["127.0.0.1"])).rejects.toThrow("grant revoked");
+    expect(await result).toMatchObject({ ok: true });
+    expect(revoked).toHaveBeenCalledWith(sessionId, origin);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    stop();
+    store.dropSessionApprovals(sessionId);
+  }
+  expect(bytes).toBe(0);
+});
+
 it("lists and revokes in-memory sessions through IPC while the persistent file stays corrupt", async () => {
   const home = mkdtempSync(join(tmpdir(), "ave-session-list-"));
   vi.stubEnv("AVE_HOME", home);

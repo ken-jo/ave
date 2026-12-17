@@ -17,9 +17,18 @@ export const BROWSER_TOOL = {
   scroll: "browser_scroll",
   upload: "browser_upload",
   pressKey: "browser_press_key",
+  batch: "browser_batch",
+  eval: "browser_eval",
+  fetch: "browser_fetch",
   tabNew: "browser_tab_new",
   tabClose: "browser_tab_close",
 } as const;
+
+export const BROWSER_MODIFIER_KEYS = ["Alt", "Control", "Meta", "Shift", "Primary"] as const;
+export type BrowserModifierKey = (typeof BROWSER_MODIFIER_KEYS)[number];
+
+export const BROWSER_BATCH_ACTIONS = ["click", "type", "press_key", "select", "hover", "scroll", "wait"] as const;
+export type BrowserBatchAction = (typeof BROWSER_BATCH_ACTIONS)[number];
 
 export type BrowserToolName = (typeof BROWSER_TOOL)[keyof typeof BROWSER_TOOL];
 
@@ -37,6 +46,7 @@ export function browserToolResultHeader(output: string): Record<string, unknown>
   return isRecord(value) ? value : null;
 }
 
+export const BROWSER_EVAL_MAX_EXPRESSION_CHARS = 32_768;
 export const BROWSER_PAGE_STRING_MAX_CHARS = 200;
 export const BROWSER_OUTPUT_MAX_CHARS = 50_000;
 
@@ -60,6 +70,23 @@ export type BrowserPageText = Pick<BrowserPageSnapshot, "url" | "title" | "text"
 const BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set(Object.values(BROWSER_TOOL));
 
 const BROWSER_URL_TOOL_NAMES: ReadonlySet<string> = new Set([BROWSER_TOOL.navigate, BROWSER_TOOL.tabNew]);
+
+/** Safe read-only request headers permitted on browser_fetch (all method-override, credential, and transport headers are excluded). */
+export const BROWSER_FETCH_ALLOWED_REQUEST_HEADERS = [
+  "accept",
+  "accept-language",
+  "cache-control",
+  "if-modified-since",
+  "if-none-match",
+  "pragma",
+  "range",
+] as const;
+
+const BROWSER_FETCH_ALLOWED_HEADER_SET: ReadonlySet<string> = new Set(BROWSER_FETCH_ALLOWED_REQUEST_HEADERS);
+
+export function isAllowedBrowserFetchRequestHeader(name: string): boolean {
+  return BROWSER_FETCH_ALLOWED_HEADER_SET.has(name.toLowerCase());
+}
 
 export function isBrowserToolName(name: string): name is BrowserToolName {
   return BROWSER_TOOL_NAMES.has(name);

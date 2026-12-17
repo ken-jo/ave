@@ -12,14 +12,18 @@ import { tmpdir } from "node:os";
 import {
   BrowserActionError,
   click,
+  clickAt,
+  DialogOpenError,
   hover,
   upload,
   drag,
+  modifierMask,
   scroll,
   select,
   createBrowserPageActions,
   navigate,
   pressKey,
+  projectPointIntoQuad,
   resolveRef,
   screenshot,
   sensitiveFieldReason,
@@ -46,6 +50,8 @@ import { userPermissionContext } from "../../../tools/__tests__/tool-context-fix
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
 import { BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
+import { SYNC_CONTROLLED_INPUT_VALUE } from "../browser-action-scripts.js";
+import { runInNewContext } from "node:vm";
 
 const captureRuntime = vi.hoisted(() => ({ mainDir: undefined as string | undefined }));
 vi.mock("../../main-paths.js", async (importOriginal) => {
@@ -408,6 +414,33 @@ describe("manual final submissions", () => {
     const { cdp, refs } = await fixture("Search");
     cdp.nodes = cdp.nodes.map((node) => ({ ...node, properties: [{ name: "focused", value: { value: node.nodeId === "root" } }] }));
     await expect(pressKey(target(cdp), "Enter", undefined, refs)).rejects.toMatchObject({ code: "activation-unavailable" });
+    expect(cdp.inputs()).toEqual([]);
+  });
+
+  it("re-evaluates focus immediately before Enter or Space if focus moves to an irreversible control during setup", async () => {
+    const { refs, cdp } = snapshotFixture();
+    const ordinary = ax("ordinary", "button", "Continue", {
+      backendDOMNodeId: 5,
+      properties: [{ name: "focused", value: { value: true } }],
+    });
+    const payNow = ax("pay", "button", "Pay now", { backendDOMNodeId: 6 });
+    cdp.nodes = page([ordinary, payNow]);
+    const firstRoot = cdp.nodes[0];
+    if (!firstRoot) throw new Error("Missing root AX node");
+    cdp.nodes[0] = { ...firstRoot, properties: [{ name: "focused", value: { value: true } }] };
+    const tab = {
+      ...target(cdp),
+      preparePageFocus: async () => {
+        const root = cdp.nodes[0];
+        if (!root) throw new Error("Missing root AX node");
+        cdp.nodes = [
+          { ...root, properties: [{ name: "focused", value: { value: true } }] },
+          { ...ordinary, parentId: "root", properties: [] },
+          { ...payNow, parentId: "root", properties: [{ name: "focused", value: { value: true } }] },
+        ];
+      },
+    };
+    await expect(pressKey(tab, "Enter", undefined, refs)).rejects.toMatchObject({ code: "manual-submit-required" });
     expect(cdp.inputs()).toEqual([]);
   });
 });
@@ -3167,4 +3200,650 @@ it("does not demand a native handoff after the user switches away from the host 
     guest.hostWebContents.focusedFrame = guest.mainFrame;
   });
   await expect(onFakeClock(() => actions.click(live, ref))).resolves.toBeUndefined();
+});
+
+describe("Stage 1 performance and accuracy refinements", () => {
+  it("projects transformed quads and clips partially offscreen boxes into the visible viewport", () => {
+    expect(projectPointIntoQuad([10, 10, 30, 10, 30, 20, 10, 20])).toEqual({ x: 20, y: 15 });
+    expect(projectPointIntoQuad([20, 10, 40, 20, 30, 40, 10, 30])).toEqual({ x: 25, y: 25 });
+    expect(projectPointIntoQuad([-100, 10, 20, 10, 20, 30, -100, 30], { width: 100, height: 100 })).toEqual({ x: 10, y: 20 });
+    expect(projectPointIntoQuad([-200, 10, -10, 10, -10, 30, -200, 30], { width: 100, height: 100 })).toBeNull();
+  });
+
+  it("avoids duplicate full-AX-tree walks on click and verifies select via partial AX tree", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
+      ax("sel", "combobox", "Choice", { backendDOMNodeId: 11, value: { type: "string", value: "Alpha" } }),
+      ax("a", "option", "Alpha", { backendDOMNodeId: 21, properties: [{ name: "selected", value: { value: true } }] }),
+      ax("b", "option", "Beta", { backendDOMNodeId: 22, properties: [{ name: "selected", value: { value: false } }] }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const clickCallStart = cdp.calls.length;
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.slice(clickCallStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toHaveLength(2);
+
+    cdp.focusPage();
+    const focusedClickStart = cdp.calls.length;
+    await click(target(cdp), "e1", refs);
+    expect(cdp.calls.slice(focusedClickStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toHaveLength(1);
+
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.describeNode") return { node: { nodeName: "SELECT", backendNodeId: 11, children: [
+        { nodeName: "OPTION", backendNodeId: 21, attributes: ["value", "a"], children: [{ nodeName: "#text", nodeValue: "Alpha" }] },
+        { nodeName: "OPTION", backendNodeId: 22, attributes: ["value", "b"], children: [{ nodeName: "#text", nodeValue: "Beta" }] },
+      ] } };
+      const result = await send(method, params);
+      if (method === "Runtime.callFunctionOn") {
+        cdp.nodes = page([
+          ax("btn", "button", "Continue", { backendDOMNodeId: 5 }),
+          ax("sel", "combobox", "Choice", { backendDOMNodeId: 11, value: { type: "string", value: "Beta" } }),
+          ax("a", "option", "Alpha", { backendDOMNodeId: 21, properties: [{ name: "selected", value: { value: false } }] }),
+          ax("b", "option", "Beta", { backendDOMNodeId: 22, properties: [{ name: "selected", value: { value: true } }] }),
+        ]);
+      }
+      return result;
+    });
+    const selectCallStart = cdp.calls.length;
+    await expect(select(target(cdp), "e2", "b", refs)).resolves.toBeUndefined();
+    expect(cdp.calls.slice(selectCallStart).filter((call) => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+
+  it("tracks duplicate sibling lines accurately in multiset snapshot deltas", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("b1", "button", "Remove", { backendDOMNodeId: 5 }),
+      ax("b2", "button", "Remove", { backendDOMNodeId: 6 }),
+    ]);
+    const refs = new BrowserRefTable();
+    const first = await snapshot(target(cdp), { interactive: true, delta: true }, refs);
+    expect(first.delta).toBe(false);
+    cdp.nodes = page([ax("b1", "button", "Remove", { backendDOMNodeId: 5 })]);
+    const second = await snapshot(target(cdp), { interactive: true, delta: true }, refs);
+    expect(second.delta).toBe(true);
+    expect(second.text).toContain('- - button "Remove" [ref=e2]');
+  });
+
+  it("synchronizes controlled or masked inputs via native setter and value tracker on non-empty mismatch", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: "stale" } })]);
+    const refs = new BrowserRefTable();
+    const ref = /\[ref=(e\d+)\]/.exec((await snapshot(target(cdp), {}, refs)).text)?.[1];
+    if (!ref) throw new Error("Missing field ref");
+    let currentValue = "partial";
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Input.insertText") {
+        currentValue = "partial";
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: currentValue } })]);
+        return {};
+      }
+      if (method === "Runtime.callFunctionOn" && params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE) {
+        currentValue = "12345";
+        cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5, value: { type: "string", value: currentValue } })]);
+        return send(method, params);
+      }
+      return send(method, params);
+    });
+    await onFakeClock(() => typeInto(target(cdp), ref, "12345", {}, refs));
+    expect(cdp.calls.some((call) => call.method === "Runtime.callFunctionOn" && call.params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE)).toBe(true);
+
+    class FakeHTMLInputElement {
+      type = "text";
+      autocomplete = "";
+      disabled = false;
+      readOnly = false;
+      private internalValue = "old";
+      dispatched: string[] = [];
+      _valueTracker = { setValue: vi.fn() };
+      get value() { return this.internalValue; }
+      set value(v: string) { this.internalValue = v; }
+      getAttribute(name: string) { return name === "autocomplete" ? this.autocomplete : null; }
+      dispatchEvent(event: Event) { this.dispatched.push(event.type); return true; }
+    }
+    class FakeHTMLTextAreaElement {}
+    const input = new FakeHTMLInputElement();
+    const synced = runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(input, "expected-value")`, {
+      input,
+      document: { activeElement: input },
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      Event,
+    });
+    expect(synced).toBe(true);
+    expect(input.value).toBe("expected-value");
+    expect(input._valueTracker.setValue).toHaveBeenCalledWith("old");
+    expect(input.dispatched).toEqual(["input", "change"]);
+
+    // Rejects unfocused or newly masked/sensitive inputs inside the isolated world too.
+    expect(runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(input, "blocked")`, {
+      input,
+      document: { activeElement: null },
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      Event,
+    })).toBe(false);
+    input.type = "password";
+    expect(runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(input, "blocked")`, {
+      input,
+      document: { activeElement: input },
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      Event,
+    })).toBe(false);
+    input.type = "text";
+    input.autocomplete = "one-time-code";
+    expect(runInNewContext(`(${SYNC_CONTROLLED_INPUT_VALUE}).call(input, "blocked")`, {
+      input,
+      document: { activeElement: input },
+      HTMLInputElement: FakeHTMLInputElement,
+      HTMLTextAreaElement: FakeHTMLTextAreaElement,
+      Event,
+    })).toBe(false);
+    expect(input.value).toBe("expected-value");
+  });
+
+  it("refuses controlled-input native setter fallback if the field turns sensitive or loses focus", async () => {
+    // 1. Field turns from text into password during the post-insertText value poll before fallback runs.
+    {
+      const cdp = new FakeCdp();
+      cdp.attributes.set(5, { type: "text" });
+      cdp.nodes = page([ax("f", "textbox", "Secret later", { backendDOMNodeId: 5, value: { type: "string", value: "stale" } })]);
+      const refs = new BrowserRefTable();
+      const ref = /\[ref=(e\d+)\]/.exec((await snapshot(target(cdp), {}, refs)).text)?.[1];
+      if (!ref) throw new Error("Missing field ref");
+      const send = cdp.send.bind(cdp);
+      vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "Input.insertText") {
+          cdp.nodes = page([ax("f", "textbox", "Secret later", { backendDOMNodeId: 5, value: { type: "string", value: "partial" } })]);
+          cdp.attributes.set(5, { type: "password" });
+          return {};
+        }
+        return send(method, params);
+      });
+      await expect(onFakeClock(() => typeInto(target(cdp), ref, "12345", {}, refs))).rejects.toMatchObject({ code: "sensitive-field" });
+      expect(cdp.calls.some((call) => call.method === "Runtime.callFunctionOn" && call.params?.functionDeclaration === SYNC_CONTROLLED_INPUT_VALUE)).toBe(false);
+    }
+
+    // 2. withGuardedAction boundary rejects SYNC_CONTROLLED_INPUT_VALUE when the field is unfocused or sensitive.
+    {
+      const cdp = new FakeCdp();
+      cdp.attributes.set(5, { type: "text" });
+      cdp.nodes = page([ax("f", "textbox", "Code", { backendDOMNodeId: 5 })]);
+      await expect(withGuardedAction(target(cdp), async (guarded) => {
+        guarded.expectNode(5);
+        await guarded.cdp.send("Page.createIsolatedWorld", { frameId: "main", worldName: BROWSER_ACTION_WORLD });
+        await guarded.cdp.send("DOM.resolveNode", { backendNodeId: 5, executionContextId: 23 });
+        await guarded.cdp.send("Runtime.callFunctionOn", {
+          objectId: "select-5",
+          functionDeclaration: SYNC_CONTROLLED_INPUT_VALUE,
+          arguments: [{ value: "12345" }],
+          returnByValue: true,
+        });
+      })).rejects.toMatchObject({ code: "wrong-input-target" });
+      expect(cdp.calls.some((call) => call.method === "Runtime.callFunctionOn")).toBe(false);
+
+      cdp.attributes.set(5, { type: "password" });
+      await expect(withGuardedAction(target(cdp), async (guarded) => {
+        guarded.expectNode(5);
+        await guarded.cdp.send("DOM.focus", { backendNodeId: 5 });
+        await guarded.cdp.send("Page.createIsolatedWorld", { frameId: "main", worldName: BROWSER_ACTION_WORLD });
+        await guarded.cdp.send("DOM.resolveNode", { backendNodeId: 5, executionContextId: 23 });
+        await guarded.cdp.send("Runtime.callFunctionOn", {
+          objectId: "select-5",
+          functionDeclaration: SYNC_CONTROLLED_INPUT_VALUE,
+          arguments: [{ value: "12345" }],
+          returnByValue: true,
+        });
+      })).rejects.toMatchObject({ code: "sensitive-field" });
+      expect(cdp.calls.some((call) => call.method === "Runtime.callFunctionOn")).toBe(false);
+    }
+  });
+});
+
+describe("Stage 2 batch helpers, guarded coordinate clicks, modifiers, SoM annotations, and shadow DOM", () => {
+  it("computes platform-aware CDP modifier bitmasks", () => {
+    expect(modifierMask(undefined)).toBe(0);
+    expect(modifierMask(["Alt", "Control", "Shift", "Meta"])).toBe(15);
+    expect(modifierMask(["Primary", "Shift"], "darwin")).toBe(8 | 4);
+    expect(modifierMask(["Primary", "Alt"], "linux")).toBe(2 | 1);
+    expect(modifierMask(["Primary"], "win32")).toBe(2);
+  });
+
+  it("forwards modifiers on click and pressKey", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("b", "button", "Open", { backendDOMNodeId: 5 }),
+      ax("in", "textbox", "Search", { backendDOMNodeId: 6 }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    await click(target(cdp), "e1", refs, undefined, ["Primary", "Shift"]);
+    const expectedPrimary = process.platform === "darwin" ? 8 : 2;
+    expect(cdp.calls).toContainEqual({
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchStart", touchPoints: [{ x: 20, y: 15, id: 1 }], modifiers: expectedPrimary | 4 },
+    });
+    cdp.focusPage();
+    await pressKey(target(cdp), "Tab", undefined, refs, ["Shift"]);
+    expect(cdp.calls).toContainEqual({
+      method: "Input.dispatchKeyEvent",
+      params: expect.objectContaining({ type: "rawKeyDown", key: "Tab", modifiers: 4 }),
+    });
+  });
+
+  it("permits guarded main-document coordinate clicks and refuses foreign frames or irreversible submits", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("ok", "button", "Save", { backendDOMNodeId: 5 }),
+      ax("pay", "button", "Pay now", { backendDOMNodeId: 6 }),
+    ]);
+    cdp.hit = { backendNodeId: 5, frameId: "main" };
+    await expect(clickAt(target(cdp), 25.4, 30.8, ["Alt"])).resolves.toBeUndefined();
+    expect(cdp.calls).toContainEqual({
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchStart", touchPoints: [{ x: 25, y: 30, id: 1 }], modifiers: 1 },
+    });
+
+    cdp.calls.length = 0;
+    cdp.hit = { backendNodeId: 5, frameId: "child-frame" };
+    await expect(clickAt(target(cdp), 25, 30)).rejects.toMatchObject({ code: "wrong-input-target" });
+    expect(cdp.calls.some((call) => call.method.startsWith("Input."))).toBe(false);
+
+    cdp.hit = { backendNodeId: 6, frameId: "main" };
+    await expect(clickAt(target(cdp), 25, 30)).rejects.toMatchObject({ code: "manual-submit-required" });
+    expect(cdp.calls.some((call) => call.method.startsWith("Input."))).toBe(false);
+
+    await expect(clickAt(target(cdp), 2000, 10)).rejects.toMatchObject({ code: "out-of-viewport" });
+  });
+
+  it("refuses coordinate clicks hitting a child of an irreversible control outside a form", async () => {
+    // 1. Child exposed in the AX tree under an enclosing irreversible button outside any form.
+    {
+      const cdp = new FakeCdp();
+      cdp.nodes = [
+        ax("root", "RootWebArea", "Fixture", { childIds: ["pay"] }),
+        ax("pay", "button", "Pay now", { parentId: "root", backendDOMNodeId: 6, childIds: ["child"] }),
+        ax("child", "generic", "Icon", { parentId: "pay", backendDOMNodeId: 16 }),
+      ];
+      cdp.hit = { backendNodeId: 16, frameId: "main" };
+      await expect(clickAt(target(cdp), 25, 30)).rejects.toMatchObject({ code: "manual-submit-required" });
+      expect(cdp.calls.some((call) => call.method.startsWith("Input."))).toBe(false);
+    }
+
+    // 2. Hit node is an unlabelled child inside a DOM <button> whose AX node lacks the AX parent link.
+    {
+      const cdp = new FakeCdp();
+      cdp.nodes = page([
+        ax("pay", "button", "Pay now", { backendDOMNodeId: 6 }),
+        ax("span", "StaticText", "Icon", { backendDOMNodeId: 16 }),
+      ]);
+      const send = cdp.send.bind(cdp);
+      vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getDocument") {
+          return {
+            root: {
+              nodeName: "#document",
+              children: [{
+                nodeName: "BUTTON",
+                backendNodeId: 6,
+                children: [{ nodeName: "SPAN", backendNodeId: 16 }],
+              }],
+            },
+          };
+        }
+        return send(method, params);
+      });
+      cdp.hit = { backendNodeId: 16, frameId: "main" };
+      await expect(clickAt(target(cdp), 25, 30)).rejects.toMatchObject({ code: "manual-submit-required" });
+      expect(cdp.calls.some((call) => call.method.startsWith("Input."))).toBe(false);
+    }
+  });
+
+  it("cleans up SoM overlays via document-bound cleanup when screenshot is cancelled before or after overlay reply, unless document changes", async () => {
+    const { default: sharp } = await import("sharp");
+    const png = (await sharp({ create: { width: 1024, height: 768, channels: 3, background: "#fff" } }).png().toBuffer()).toString("base64");
+
+    // 1. Cancel while renderCaptureSomOverlay is in flight (overlay inserted before reply).
+    {
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      const caller = new AbortController();
+      const live = { ...baseLive, callerSignal: caller.signal, signal: AbortSignal.any([fixture.tab.actions.signal, caller.signal]) } as typeof baseLive;
+      await fixture.actions.snapshot(live, {});
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      const renderEntered = deferred<void>();
+      const renderReply = deferred<unknown>();
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getBoxModel") return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+          fixture.cdp.calls.push({ method, ...(params ? { params } : {}) });
+          renderEntered.resolve();
+          return renderReply.promise;
+        }
+        return send(method, params);
+      });
+      const pending = fixture.actions.screenshot(live, { annotate: true });
+      const captureRejected = pending.then(() => undefined, () => undefined);
+      await renderEntered.promise;
+      caller.abort(new Error("user cancelled during render"));
+      renderReply.resolve({ result: { value: 1 } });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      await captureRejected;
+      const isClearSom = (c: { method: string; params?: Record<string, unknown> }) => {
+        const decl = String(c.params?.functionDeclaration ?? "");
+        return c.method === "Runtime.callFunctionOn" && decl.includes("existing.remove()") && !decl.includes("itemsJson");
+      };
+      expect(fixture.cdp.calls.some(isClearSom)).toBe(true);
+      expect(fixture.cdp.calls.some((c) => c.method === "Page.captureScreenshot")).toBe(false);
+    }
+
+    // 2. Cancel after render reply during capture while live.signal is aborted; document-bound cleanup survives.
+    {
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      const caller = new AbortController();
+      const live = { ...baseLive, callerSignal: caller.signal, signal: AbortSignal.any([fixture.tab.actions.signal, caller.signal]) } as typeof baseLive;
+      await fixture.actions.snapshot(live, {});
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      const captureEntered = deferred<void>();
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getBoxModel") return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+          await send(method, params);
+          return { result: { value: 1 } };
+        }
+        if (method === "Page.captureScreenshot") {
+          captureEntered.resolve();
+          return new Promise(() => {});
+        }
+        return send(method, params);
+      });
+      const pending = fixture.actions.screenshot(live, { annotate: true });
+      await captureEntered.promise;
+      caller.abort(new Error("user cancelled during capture"));
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      const isClearSom = (c: { method: string; params?: Record<string, unknown> }) => {
+        const decl = String(c.params?.functionDeclaration ?? "");
+        return c.method === "Runtime.callFunctionOn" && decl.includes("existing.remove()") && !decl.includes("itemsJson");
+      };
+      expect(fixture.cdp.calls.some(isClearSom)).toBe(true);
+    }
+
+    // 3. Do not send cleanup after the approved document navigated away.
+    {
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      const caller = new AbortController();
+      const live = { ...baseLive, callerSignal: caller.signal, signal: AbortSignal.any([fixture.tab.actions.signal, caller.signal]) } as typeof baseLive;
+      await fixture.actions.snapshot(live, {});
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getBoxModel") return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+          await send(method, params);
+          return { result: { value: 1 } };
+        }
+        if (method === "Page.captureScreenshot") {
+          fixture.navigate("https://a.example/next");
+          caller.abort(new Error("navigated"));
+          return { data: png };
+        }
+        return send(method, params);
+      });
+      const isClearSom = (c: { method: string; params?: Record<string, unknown> }) => {
+        const decl = String(c.params?.functionDeclaration ?? "");
+        return c.method === "Runtime.callFunctionOn" && decl.includes("existing.remove()") && !decl.includes("itemsJson");
+      };
+      const cleanupBefore = fixture.cdp.calls.filter(isClearSom).length;
+      await expect(fixture.actions.screenshot(live, { annotate: true })).rejects.toMatchObject({ code: "document-changed" });
+      const cleanupAfter = fixture.cdp.calls.filter(isClearSom).length;
+      expect(cleanupAfter).toBe(cleanupBefore);
+    }
+  });
+
+  it("draws Set-of-Mark annotations during screenshot capture and always cleans up overlays", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const { default: sharp } = await import("sharp");
+    const png = (await sharp({ create: { width: 1024, height: 768, channels: 3, background: "#fff" } }).png().toBuffer()).toString("base64");
+    const send = cdp.send.bind(cdp);
+    let failCapture = false;
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.getBoxModel") {
+        return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+      }
+      if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+        await send(method, params);
+        return { result: { value: 1 } };
+      }
+      if (method === "Page.captureScreenshot") {
+        if (failCapture) throw new Error("capture fault");
+        return { data: png };
+      }
+      return send(method, params);
+    });
+    const shot = await screenshot(target(cdp), 1000, { annotate: true }, refs, 1);
+    expect(shot.annotatedRefs).toBe(1);
+    const runtimeCalls = cdp.calls.filter((c) => c.method === "Runtime.callFunctionOn");
+    expect(runtimeCalls.length).toBeGreaterThanOrEqual(2);
+    expect(String(runtimeCalls.at(-1)?.params?.functionDeclaration)).toContain("existing.remove()");
+
+    cdp.calls.length = 0;
+    failCapture = true;
+    await expect(screenshot(target(cdp), 1000, { annotate: true }, refs, 1)).rejects.toThrow("capture fault");
+    const cleanupCalls = cdp.calls.filter((c) => c.method === "Runtime.callFunctionOn");
+    expect(String(cleanupCalls.at(-1)?.params?.functionDeclaration)).toContain("existing.remove()");
+  });
+
+  it("allows open shadow DOM refs in the main document while blocking iframe shadow DOM targets", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("shadowBtn", "button", "Shadow Save", { backendDOMNodeId: 77 }),
+      ax("iframeBtn", "button", "Embedded Button", { backendDOMNodeId: 88 }),
+    ]);
+    const refs = new BrowserRefTable();
+    await snapshot(target(cdp), {}, refs);
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "DOM.getDocument") {
+        return {
+          root: {
+            nodeName: "#document",
+            children: [
+              {
+                nodeName: "DIV",
+                backendNodeId: 50,
+                shadowRoots: [{
+                  nodeName: "#shadow-root",
+                  children: [{ nodeName: "BUTTON", backendNodeId: 77 }],
+                }],
+              },
+              {
+                nodeName: "IFRAME",
+                backendNodeId: 60,
+                shadowRoots: [{
+                  nodeName: "#shadow-root",
+                  children: [{ nodeName: "BUTTON", backendNodeId: 88 }],
+                }],
+              },
+            ],
+          },
+        };
+      }
+      if (method === "DOM.describeNode" && params?.backendNodeId === 77) {
+        return { node: { nodeName: "BUTTON", backendNodeId: 77, attributes: [] } };
+      }
+      if (method === "DOM.describeNode" && params?.backendNodeId === 88) {
+        return { node: { nodeName: "IFRAME", backendNodeId: 60, shadowRoots: [{ nodeName: "#shadow-root", children: [{ nodeName: "BUTTON", backendNodeId: 88 }] }] } };
+      }
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: cdp.hit.backendNodeId, frameId: "main" };
+      }
+      return send(method, params);
+    });
+    cdp.hit = { backendNodeId: 77, frameId: "main" };
+    await expect(click(target(cdp), "e1", refs)).resolves.toBeUndefined();
+
+    cdp.hit = { backendNodeId: 88, frameId: "main" };
+    await expect(click(target(cdp), "e2", refs)).rejects.toMatchObject({ code: "wrong-input-target" });
+  });
+
+  it("constructs DialogOpenError with effectCommitted=true", () => {
+    const err = new DialogOpenError("confirm", "Delete item?");
+    expect(err.code).toBe("dialog-open");
+    expect(err.effectCommitted).toBe(true);
+    expect(err.message).toContain("confirm");
+  });
+
+  it("blocks no-ref Enter activation if focus moves to a protected control during dispatch guard awaits", async () => {
+    const cdp = new FakeCdp();
+    cdp.nodes = page([
+      ax("cont", "button", "Continue", { backendDOMNodeId: 10 }),
+      ax("pay", "button", "Pay now", { backendDOMNodeId: 11 }),
+    ]);
+    let focusedId = 10;
+    let fullTreeCalls = 0;
+    const send = cdp.send.bind(cdp);
+    vi.spyOn(cdp, "send").mockImplementation(async (method, params) => {
+      if (method === "Accessibility.getFullAXTree") {
+        fullTreeCalls += 1;
+        return {
+          nodes: cdp.nodes.map((node, index) => ({
+            ...node,
+            ...(index === 0 || node.backendDOMNodeId === focusedId
+              ? { properties: [{ name: "focused", value: { type: "booleanOrUndefined", value: true } }] }
+              : {}),
+          })),
+        };
+      }
+      if (method === "Accessibility.getPartialAXTree") {
+        const match = cdp.nodes.find((candidate) => candidate.backendDOMNodeId === params?.backendNodeId);
+        return {
+          nodes: match
+            ? [{ ...match, properties: [{ name: "focused", value: { value: focusedId === params?.backendNodeId } }] }]
+            : [],
+        };
+      }
+      // After pressKey's final assertOrdinaryActivation (2nd fullTree), move focus inside dispatch's Page.getFrameTree await.
+      if (method === "Page.getFrameTree" && fullTreeCalls >= 2) {
+        focusedId = 11;
+      }
+      return send(method, params);
+    });
+
+    await expect(pressKey(target(cdp), "Enter", undefined, new BrowserRefTable())).rejects.toMatchObject({
+      code: "wrong-input-target",
+    });
+    expect(cdp.calls.some((call) => call.method === "Input.dispatchKeyEvent")).toBe(false);
+  });
+
+  it("still runs overlay and sticky capture cleanup when control is paused in the same document", async () => {
+    const { default: sharp } = await import("sharp");
+    const viewportPng = (await sharp({ create: { width: 1024, height: 768, channels: 3, background: "#fff" } }).png().toBuffer()).toString("base64");
+
+    // 1. Paused annotated capture advances controlGeneration within the same document: SoM overlay still cleans up.
+    {
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      await fixture.actions.snapshot(baseLive, {});
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      const renderEntered = deferred<void>();
+      const renderReply = deferred<unknown>();
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "DOM.getBoxModel") return { model: { border: [10, 10, 80, 10, 80, 40, 10, 40] } };
+        if (method === "Runtime.callFunctionOn" && String(params?.functionDeclaration).includes("itemsJson")) {
+          fixture.cdp.calls.push({ method, ...(params ? { params } : {}) });
+          renderEntered.resolve();
+          return renderReply.promise;
+        }
+        return send(method, params);
+      });
+      const pending = fixture.actions.screenshot(baseLive, { annotate: true });
+      const settled = pending.then(() => undefined, () => undefined);
+      await renderEntered.promise;
+      expect(fixture.registry.pause(1, "user")).toBe(true);
+      renderReply.resolve({ result: { value: 1 } });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      await settled;
+      const isClearSom = (c: { method: string; params?: Record<string, unknown> }) => {
+        const decl = String(c.params?.functionDeclaration ?? "");
+        return c.method === "Runtime.callFunctionOn" && decl.includes("existing.remove()") && !decl.includes("itemsJson");
+      };
+      expect(fixture.cdp.calls.some(isClearSom)).toBe(true);
+    }
+
+    // 2. Paused full-page tiled capture after hiding sticky elements still restores sticky elements in the same document.
+    {
+      const cacheDir = childBundleDir("");
+      mkdirSync(cacheDir, { recursive: true });
+      const outdir = mkdtempSync(join(cacheDir, "browser-actions-pause-sticky-"));
+      onTestFinished(async () => {
+        captureRuntime.mainDir = undefined;
+        await cleanupTmpDir(outdir);
+      });
+      await buildBrowserCaptureStitchChild(outdir);
+      captureRuntime.mainDir = outdir;
+
+      const fixture = adapterFixture({ agent: true });
+      fixture.cdp.nodes = page([ax("btn", "button", "Continue", { backendDOMNodeId: 5 })]);
+      const baseLive = await fixture.approve("browser_screenshot");
+      const send = fixture.cdp.send.bind(fixture.cdp);
+      let tileCount = 0;
+      let currentScrollY = 0;
+      const stickyHiddenEntered = deferred<void>();
+      vi.spyOn(fixture.cdp, "send").mockImplementation(async (method, params) => {
+        if (method === "Runtime.callFunctionOn") {
+          const decl = String(params?.functionDeclaration ?? "");
+          fixture.cdp.calls.push({ method, ...(params ? { params } : {}) });
+          if (decl.includes("__aveCaptureHiddenSticky") && !decl.includes("delete globalThis.__aveCaptureHiddenSticky")) {
+            stickyHiddenEntered.resolve();
+            return { result: { value: 1 } };
+          }
+          if (decl.includes("delete globalThis.__aveCaptureHiddenSticky")) {
+            return { result: { value: true } };
+          }
+          const args = params?.arguments as Array<{ value?: number }> | undefined;
+          currentScrollY = Number(args?.[1]?.value ?? currentScrollY);
+          return { result: { value: { x: 0, y: currentScrollY } } };
+        }
+        const result = await send(method, params);
+        if (method === "Page.getLayoutMetrics") {
+          return {
+            ...(result as object),
+            cssVisualViewport: { pageX: 0, pageY: currentScrollY, clientWidth: 1024, height: 768, clientHeight: 768 },
+            cssContentSize: { x: 0, y: 0, width: 1024, height: 1536 },
+          };
+        }
+        if (method === "Page.captureScreenshot") {
+          tileCount += 1;
+          if (tileCount === 2) {
+            await stickyHiddenEntered.promise;
+            expect(fixture.registry.pause(1, "user")).toBe(true);
+          }
+          return { data: viewportPng };
+        }
+        return result;
+      });
+      const pending = fixture.actions.screenshot(baseLive, { fullPage: true });
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      await vi.waitFor(() => {
+        expect(
+          fixture.cdp.calls.some(
+            (c) =>
+              c.method === "Runtime.callFunctionOn" &&
+              String(c.params?.functionDeclaration ?? "").includes("delete globalThis.__aveCaptureHiddenSticky"),
+          ),
+        ).toBe(true);
+      });
+    }
+  });
 });
