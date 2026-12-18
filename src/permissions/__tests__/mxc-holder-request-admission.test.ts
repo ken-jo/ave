@@ -164,14 +164,14 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
-import { _admitWindowsHolderFilesystemForTest, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
-import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
+import type { MxcConfinedChildSpawn, MxcConfinedChildSpec } from "../confined-child.js";
+import { admitMxcExtensionFilesystem, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
 import { MxcImagePathUnverifiedError } from "../mxc-extension-errors.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "../mxc-extension-request.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
-import { buildMxcShellRequest, powerShellMxcCommandLine } from "../mxc-windows.js";
+import { buildMxcShellRequest, powerShellMxcCommandLine, rankMxcFilesystem } from "../mxc-windows.js";
 import { observeMxcShellFilesystem } from "../../tools/mxc-shell-launch.js";
 import { _powerShellMxcFilesystemForTest } from "../../tools/shell-tools.js";
 import { forgetIssuedContainerHome, liveSandboxProcessHomes, recordIssuedContainerHome } from "../sandbox-home-registry.js";
@@ -227,8 +227,19 @@ let oversizedRoot: string | undefined;
 function admitAtLaunchBoundary(spec: MxcConfinedChildSpec): never {
   captured.push(spec);
   try {
-    const { grants } = withLocalityDecision(() =>
-      _admitWindowsHolderFilesystemForTest(spec, BOOTSTRAP, spec.approvedDirectoryReads ?? [], () => {}));
+    const grants = withLocalityDecision(() => {
+      const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
+      const windows = admitMxcExtensionFilesystem({
+        allowRead: [...(spec.allowRead ?? []), BOOTSTRAP], allowWrite: [...(spec.allowWrite ?? [])],
+        ...(approvedDirectoryReads.length === 0 ? {} : {
+          approvedDirectoryReads: approvedDirectoryReads.map(grant => grant.canonicalPath),
+        }),
+        denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [win32.join(spec.stagingRoot, ".ave")])],
+        floorPierces: spec.floorPierces,
+      }, spec.filesystemOwnership, spec.stagingRoot);
+      return rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
+        && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" ? () => {} : undefined);
+    });
     const request = buildMxcConfinedChildRequest({
       ...spec, grants, bootstrap: BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY, proxyUrl: PROXY,
     });
