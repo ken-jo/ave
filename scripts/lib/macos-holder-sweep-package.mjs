@@ -60,14 +60,18 @@ function codesignDetails(file, run) {
  */
 export function assertSignedMacosHolderSweep(appOutDir, resourcesDir, appBundle, arch, run = spawnSync) {
   const { imageSha256 } = recordedBuild(appOutDir, arch);
-  const helper = packagedMacosHolderSweep(resourcesDir, arch);
-  if (machoImageDigest(readFileSync(helper)) !== imageSha256) throw new Error("The signed macOS holder helper is not the before-pack build");
+  assertSignedMacosHelper(packagedMacosHolderSweep(resourcesDir, arch), appBundle, imageSha256, "holder helper", run);
+}
+
+export function assertSignedMacosHelper(helper, appBundle, imageSha256, label, run = spawnSync) {
+  if (machoImageDigest(readFileSync(helper)) !== imageSha256) throw new Error(`The signed macOS ${label} is not the before-pack build`);
   const verify = run("codesign", ["--verify", "--strict", helper], { encoding: "utf8", shell: false });
-  if (verify.error || verify.status !== 0) throw new Error("The signed macOS holder helper does not pass codesign --verify --strict");
+  if (verify.error || verify.status !== 0) throw new Error(`The signed macOS ${label} does not pass codesign --verify --strict`);
   const app = codesignDetails(appBundle, run);
-  if (app.team === undefined) return;
+  if (app.team === undefined) return false;
   const own = codesignDetails(helper, run);
   if (own.team !== app.team || !own.runtime) {
-    throw new Error("The macOS holder helper must be signed with the app's team and the hardened runtime");
+    throw new Error(`The macOS ${label} must be signed with the app's team and the hardened runtime`);
   }
+  return true;
 }

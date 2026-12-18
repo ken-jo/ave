@@ -20,16 +20,24 @@ const PATH_KIND_SHA256 = createHash("sha256").update(PATH_KIND_HELPER).digest("h
 const PATH_KIND_BUNDLE = `const __aveWindowsPathKindPin = "${PATH_KIND_SHA256}";\n`;
 // The macOS holder helper's before-pack record, as the packager process holds it for after-pack (byte check only here).
 const HOLDER_SWEEP_HELPER = "fixture holder helper";
+const DIR_OPS_HELPER = "fixture download helper";
+const DIR_OPS_SHA256 = createHash("sha256").update(DIR_OPS_HELPER).digest("hex");
 const HOLDER_SWEEP_SHA256 = createHash("sha256").update(HOLDER_SWEEP_HELPER).digest("hex");
+const DIR_OPS_PACKAGE = pathToFileURL(require.resolve("../../scripts/lib/macos-dir-ops-package.mjs")).href;
 const HOLDER_SWEEP_PACKAGE = pathToFileURL(require.resolve("../../scripts/lib/macos-holder-sweep-package.mjs")).href;
-function recordMacHolderSweep(appOutDir: string): void {
+function recordMacHelpers(appOutDir: string): void {
+  const { macosDirOpsBundlePinDeclaration, recordMacosDirOpsPackageBuild } = require("../../scripts/lib/macos-dir-ops-package.mjs") as typeof import("../../scripts/lib/macos-dir-ops-package.mjs");
   const { macosHolderSweepBundlePinDeclaration, recordMacosHolderSweepPackageBuild } = require("../../scripts/lib/macos-holder-sweep-package.mjs") as {
     macosHolderSweepBundlePinDeclaration(imageSha256: string): string;
     recordMacosHolderSweepPackageBuild(input: { appOutDir: string; arch: string; build: { binarySha256: string; imageSha256: string }; bundleDir: string }): void;
   };
   const bundleDir = join(appOutDir, "holder-staging");
   mkdirSync(bundleDir, { recursive: true });
-  writeFileSync(join(bundleDir, "main.js"), `${macosHolderSweepBundlePinDeclaration(HOLDER_SWEEP_SHA256)}\n`);
+  writeFileSync(join(bundleDir, "main.js"), `${macosHolderSweepBundlePinDeclaration(HOLDER_SWEEP_SHA256)}\n${macosDirOpsBundlePinDeclaration(DIR_OPS_SHA256)}\n`);
+  recordMacosDirOpsPackageBuild({ appOutDir, bundleDir, build: {
+    helper: "", target: "aarch64-apple-darwin", toolchain: "1.92.0", feature: null,
+    sourceSha256: DIR_OPS_SHA256, binarySha256: DIR_OPS_SHA256, imageSha256: DIR_OPS_SHA256,
+  } });
   recordMacosHolderSweepPackageBuild({ appOutDir, arch: "arm64", build: { binarySha256: HOLDER_SWEEP_SHA256, imageSha256: HOLDER_SWEEP_SHA256 }, bundleDir });
 }
 const packageHook = require("../../scripts/electron-after-pack.cjs") as (
@@ -49,7 +57,7 @@ const substitutedMacPins = new Map<string, string>();
 
 async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["context"], copy?: { mapping: "file" | "directory"; substitute: boolean }): Promise<void> {
   const macPins = substitutedMacPins.get(context.appOutDir);
-  if (context.electronPlatformName === "darwin") recordMacHolderSweep(context.appOutDir);
+  if (context.electronPlatformName === "darwin") recordMacHelpers(context.appOutDir);
   if (context.electronPlatformName === "darwin" && macPins === undefined) return packageHook(context);
   if (context.electronPlatformName === "linux") {
     if (process.platform !== "win32") return packageHook(context);
@@ -77,7 +85,7 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
     import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { createHash } from 'node:crypto';
     import { dirname, join } from 'node:path';
-    import { registerHooks, createRequire } from 'node:module';
+    import { registerHooks, createRequire, syncBuiltinESMExports } from 'node:module';
     const context = JSON.parse(process.argv[1]);
     const pins = readFileSync(process.argv[2], 'utf8');
     registerHooks({ load(url, options, nextLoad) {
@@ -150,7 +158,7 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(context),
     macPins ?? join(context.appOutDir, "resources", "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
     pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER,
-    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href], {
+    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href, DIR_OPS_PACKAGE, DIR_OPS_HELPER], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;
@@ -199,7 +207,12 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
     binarySha256: createHash("sha256").update(uv).digest("hex"),
   }));
   putFile(join(resources, "licenses", "uv", "LICENSE-MIT"));
-  if (platform === "darwin") putFile(join(resources, "macos-holder-sweep", "arm64", "ave-holder-sweep"), HOLDER_SWEEP_HELPER);
+  if (platform === "darwin") {
+    putFile(join(resources, "macos-holder-sweep", "arm64", "ave-holder-sweep"), HOLDER_SWEEP_HELPER);
+    const helper = join(resources, "macos-dir-ops", "arm64", "ave-dir-ops");
+    putFile(helper, DIR_OPS_HELPER);
+    chmodSync(helper, 0o755);
+  }
   for (const file of platform === "win32"
     ? ["pty.node", "conpty.node", "conpty_console_list.node", "winpty.dll", "winpty-agent.exe"]
     : platform === "darwin" ? ["pty.node", "spawn-helper"] : ["pty.node"]) {

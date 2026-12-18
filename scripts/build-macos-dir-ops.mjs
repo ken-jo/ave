@@ -1,35 +1,35 @@
-// Builds the macOS helper that moves, copies and removes staged browser downloads relative to held directory descriptors
-// (native/macos-dir-ops/README.md), with the installed command-line tools; it downloads nothing.
-//
-//   node scripts/build-macos-dir-ops.mjs [--arch arm64] [--if-stale] [--test-builds]
-//
-// `--if-stale` rebuilds only a missing helper or one older than its sources, and does nothing on another platform, so the app
-// build and the test preparation can run it everywhere. `--test-builds` also builds the test-only variants that inject a fault (see
-// MACOS_DIR_OPS_TEST_BUILDS); they are never packaged.
+// Build the held-directory helper and optional fault variants with the installed, pinned Rust toolchain.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { macosHolderSweepToolchain } from "./build-macos-holder-sweep.mjs";
+import { machoImageDigest } from "./lib/macho-image-digest.mjs";
+
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_DIRECTORY = path.join("native", "macos-dir-ops");
-const SOURCE = path.join(SOURCE_DIRECTORY, "dir-ops.c");
+const TARGET = "aarch64-apple-darwin";
+const RECIPE_FILES = ["package.json", "rust-toolchain.toml", "scripts/build-macos-dir-ops.mjs",
+  "scripts/build-macos-holder-sweep.mjs", "scripts/lib/macho-image-digest.mjs"];
 export const MACOS_DIR_OPS_EXECUTABLE = "ave-dir-ops";
-// Each test variant enables the faults named by its build flags.
+// Each test variant selects its own Cargo feature.
 export const MACOS_DIR_OPS_TEST_BUILDS = Object.freeze([
-  Object.freeze({ executable: "ave-dir-ops-short-writes", defines: ["AVE_DIR_OPS_TEST_WRITE_LIMIT=4093"] }),
-  Object.freeze({ executable: "ave-dir-ops-stalled-writes", defines: ["AVE_DIR_OPS_TEST_STALLED_WRITES"] }),
-  Object.freeze({ executable: "ave-dir-ops-never-ready", defines: ["AVE_DIR_OPS_TEST_NEVER_READY"] }),
-  Object.freeze({ executable: "ave-dir-ops-ignores-eof", defines: ["AVE_DIR_OPS_TEST_IGNORES_EOF"] }),
-  Object.freeze({ executable: "ave-dir-ops-reused-file-id", defines: ["AVE_DIR_OPS_TEST_REUSED_FILE_ID"] }),
-  Object.freeze({ executable: "ave-dir-ops-swap-restored", defines: ["AVE_DIR_OPS_TEST_SWAP_RESTORED"] }),
-  Object.freeze({ executable: "ave-dir-ops-swap-rollback", defines: ["AVE_DIR_OPS_TEST_SWAP_COMMIT", "AVE_DIR_OPS_TEST_SWAP_ROLLBACK"] }),
-  Object.freeze({ executable: "ave-dir-ops-swap-commit", defines: ["AVE_DIR_OPS_TEST_SWAP_COMMIT"] }),
-  Object.freeze({ executable: "ave-dir-ops-fail-restored", defines: ["AVE_DIR_OPS_TEST_FAIL_RESTORED"] }),
-  Object.freeze({ executable: "ave-dir-ops-copy-commit-failure", defines: ["AVE_DIR_OPS_TEST_COPY_COMMIT_FAILURE"] }),
-  Object.freeze({ executable: "ave-dir-ops-copy-restore-failure", defines: ["AVE_DIR_OPS_TEST_COPY_RESTORE_FAILURE"] }),
-  Object.freeze({ executable: "ave-dir-ops-copy-occupied", defines: ["AVE_DIR_OPS_TEST_COPY_OCCUPIED"] }),
-  Object.freeze({ executable: "ave-dir-ops-volume-unknown", defines: ["AVE_DIR_OPS_TEST_VOLUME_UNKNOWN"] }),
+  Object.freeze({ executable: "ave-dir-ops-short-writes", feature: "short-writes" }),
+  Object.freeze({ executable: "ave-dir-ops-stalled-writes", feature: "stalled-writes" }),
+  Object.freeze({ executable: "ave-dir-ops-never-ready", feature: "never-ready" }),
+  Object.freeze({ executable: "ave-dir-ops-ignores-eof", feature: "ignores-eof" }),
+  Object.freeze({ executable: "ave-dir-ops-reused-file-id", feature: "reused-file-id" }),
+  Object.freeze({ executable: "ave-dir-ops-swap-restored", feature: "swap-restored" }),
+  Object.freeze({ executable: "ave-dir-ops-swap-rollback", feature: "swap-rollback" }),
+  Object.freeze({ executable: "ave-dir-ops-swap-commit", feature: "swap-commit" }),
+  Object.freeze({ executable: "ave-dir-ops-fail-restored", feature: "fail-restored" }),
+  Object.freeze({ executable: "ave-dir-ops-copy-commit-failure", feature: "copy-commit-failure" }),
+  Object.freeze({ executable: "ave-dir-ops-copy-restore-failure", feature: "copy-restore-failure" }),
+  Object.freeze({ executable: "ave-dir-ops-copy-occupied", feature: "copy-occupied" }),
+  Object.freeze({ executable: "ave-dir-ops-volume-unknown", feature: "volume-unknown" }),
 ]);
 
 export function macosDirOpsOutput(root, arch, executable = MACOS_DIR_OPS_EXECUTABLE) {
@@ -37,60 +37,132 @@ export function macosDirOpsOutput(root, arch, executable = MACOS_DIR_OPS_EXECUTA
   return path.join(root, "resources", "macos-dir-ops", arch, executable);
 }
 
-function sources(root) {
-  return [
-    path.join(root, "package.json"),
-    path.join(root, "scripts", "build-macos-dir-ops.mjs"),
-    ...readdirSync(path.join(root, SOURCE_DIRECTORY)).map((name) => path.join(root, SOURCE_DIRECTORY, name)),
-  ];
+/** Complete crate inputs, relative to the repository root, in stable order. */
+export function macosDirOpsCrateFiles(root) {
+  const sourceFiles = readdirSync(path.join(root, SOURCE_DIRECTORY, "src"), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => path.relative(root, path.join(entry.parentPath, entry.name)));
+  return ["Cargo.toml", "Cargo.lock"].map(file => path.join(SOURCE_DIRECTORY, file)).concat(sourceFiles.sort());
 }
 
-function fresh(root, output) {
-  if (!existsSync(output)) return false;
-  const built = statSync(output).mtimeMs;
-  return sources(root).every((source) => statSync(source).mtimeMs <= built);
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+const receiptPath = output => `${output}.build.json`;
+
+function readFresh(output, sourceSha256, target, toolchain, feature) {
+  try {
+    const receipt = JSON.parse(readFileSync(receiptPath(output), "utf8"));
+    const bytes = readFileSync(output);
+    if (receipt.sourceSha256 !== sourceSha256 || receipt.target !== target || receipt.toolchain !== toolchain || receipt.feature !== feature ||
+        receipt.binarySha256 !== sha256(bytes) || receipt.imageSha256 !== machoImageDigest(bytes) ||
+        (statSync(output).mode & 0o111) !== 0o111) return null;
+    return receipt;
+  } catch {
+    return null;
+  }
 }
 
-// The packaged app's minimum macOS version is the helper's too.
-function minimumSystemVersion(root) {
-  const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).build?.mac?.minimumSystemVersion;
-  if (typeof version !== "string" || !/^\d+\.\d+$/u.test(version)) throw new Error("package.json build.mac.minimumSystemVersion is missing");
-  return version;
+function publish(file, bytes, mode) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, bytes, { flag: "wx", mode });
+    renameSync(temp, file);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
-function compile(root, output, defines, spawn) {
-  mkdirSync(path.dirname(output), { recursive: true });
-  const args = [
-    "--sdk", "macosx", "clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-    `-mmacosx-version-min=${minimumSystemVersion(root)}`, "-arch", "arm64",
-    ...defines.map((define) => `-D${define}`), "-o", output, path.join(root, SOURCE),
-  ];
-  const result = spawn("xcrun", args, { stdio: "inherit", shell: false });
-  if (result.error) throw new Error(`xcrun could not start; install the command-line developer tools (${result.error.message})`);
-  if (result.status !== 0) throw new Error(`the macOS download file helper build failed (exit ${result.status})`);
+function sdkValue(spawn, argument) {
+  const result = spawn("/usr/bin/xcrun", ["--sdk", "macosx", ...argument], { encoding: "utf8", shell: false });
+  const value = result.stdout?.trim();
+  if (result.error || result.status !== 0 || !value || !path.isAbsolute(value)) {
+    throw new Error("macOS SDK or linker is unavailable; install the command-line developer tools");
+  }
+  return realpathSync(value);
 }
 
-// `spawn` runs the compiler; tests replace it so they need no toolchain.
 export function buildMacosDirOps({
-  root = PROJECT_ROOT, arch = process.arch, ifStale = false, testBuilds = false, platform = process.platform, log = console.log, spawn = spawnSync,
+  root = PROJECT_ROOT, arch = process.arch, ifStale = false, testBuilds = false, platform = process.platform,
+  log = console.log, spawn = spawnSync, env = process.env,
 } = {}) {
   if (platform !== "darwin") {
-    if (ifStale) return [];
+    if (ifStale) return null;
     throw new Error("the macOS download file helper builds on macOS only");
   }
-  const builds = [{ executable: MACOS_DIR_OPS_EXECUTABLE, defines: [] }, ...(testBuilds ? MACOS_DIR_OPS_TEST_BUILDS : [])];
-  const built = [];
-  for (const { executable, defines } of builds) {
-    const output = macosDirOpsOutput(root, arch, executable);
-    if (ifStale && fresh(root, output)) {
-      log(`[macos-dir-ops] up to date: ${path.relative(root, output)}`);
-      continue;
-    }
-    log(`[macos-dir-ops] building ${path.relative(root, output)}`);
-    compile(root, output, defines, spawn);
-    built.push(output);
+  const helper = macosDirOpsOutput(root, arch);
+  const toolchain = macosHolderSweepToolchain(root);
+  const rustupHome = path.resolve(env.RUSTUP_HOME ?? path.join(homedir(), ".rustup"));
+  const installed = path.join(rustupHome, "toolchains", `${toolchain}-${TARGET}`);
+  const cargo = path.join(installed, "bin", "cargo");
+  const rustc = path.join(installed, "bin", "rustc");
+  const targetLib = path.join(installed, "lib", "rustlib", TARGET, "lib");
+  if (![cargo, rustc, targetLib].every(file => statSync(file, { throwIfNoEntry: false }) !== undefined)) {
+    throw new Error(`Install the pinned Rust ${toolchain} toolchain for ${TARGET} before building the macOS download file helper`);
   }
-  return built;
+  const sdk = sdkValue(spawn, ["--show-sdk-path"]);
+  const linker = sdkValue(spawn, ["--find", "clang"]);
+  const deploymentTarget = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).build?.mac?.minimumSystemVersion;
+  if (typeof deploymentTarget !== "string" || !/^\d+\.\d+$/u.test(deploymentTarget)) {
+    throw new Error("package.json build.mac.minimumSystemVersion is missing");
+  }
+
+  const crateFiles = macosDirOpsCrateFiles(root).map(file => [file, readFileSync(path.join(root, file))]);
+  const identity = { target: TARGET, toolchain, sdk: sha256(readFileSync(path.join(sdk, "SDKSettings.json"))),
+    linker: sha256(readFileSync(linker)), rustc: sha256(readFileSync(rustc)), cargo: sha256(readFileSync(cargo)), deploymentTarget };
+  const recipeFiles = RECIPE_FILES.map(file => [file, readFileSync(path.join(root, file))]);
+  const sourceSha256 = sha256(JSON.stringify([identity, [...recipeFiles, ...crateFiles].map(([file, bytes]) => [file, sha256(bytes)])]));
+  const builds = [{ executable: MACOS_DIR_OPS_EXECUTABLE, feature: null }, ...(testBuilds ? MACOS_DIR_OPS_TEST_BUILDS : [])];
+  const receipts = new Map();
+  const pending = builds.filter(({ executable, feature }) => {
+    const output = macosDirOpsOutput(root, arch, executable);
+    const receipt = ifStale && readFresh(output, sourceSha256, TARGET, toolchain, feature);
+    if (!receipt) return true;
+    receipts.set(executable, receipt);
+    log(`[macos-dir-ops] up to date: ${path.relative(root, output)}`);
+    return false;
+  });
+  if (pending.length === 0) return { ...receipts.get(MACOS_DIR_OPS_EXECUTABLE), helper };
+
+  const scratch = mkdtempSync(path.join(realpathSync(tmpdir()), "ave-dir-ops-cargo-"));
+  try {
+    const crate = path.join(scratch, SOURCE_DIRECTORY);
+    const cargoHome = path.join(scratch, "cargo-home");
+    const targetDir = path.join(scratch, "target");
+    for (const [file, bytes] of crateFiles) {
+      const destination = path.join(scratch, file);
+      mkdirSync(path.dirname(destination), { recursive: true });
+      writeFileSync(destination, bytes, { flag: "wx" });
+    }
+    mkdirSync(cargoHome);
+    const cargoEnv = {
+      PATH: "/usr/bin:/bin", HOME: env.HOME ?? homedir(), TMPDIR: scratch, SDKROOT: sdk,
+      RUSTUP_AUTO_INSTALL: "0", CARGO_HOME: cargoHome, RUSTC: rustc, MACOSX_DEPLOYMENT_TARGET: deploymentTarget,
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: linker,
+      CARGO_ENCODED_RUSTFLAGS: [
+        `--remap-path-prefix=${crate}=/ave/native/macos-dir-ops`,
+        `--remap-path-prefix=${cargoHome}=/ave/cargo-home`,
+        `--remap-path-prefix=${rustupHome}=/ave/rustup-home`,
+      ].join("\x1f"),
+    };
+    for (const { executable, feature } of pending) {
+      const output = macosDirOpsOutput(root, arch, executable);
+      const args = ["build", "--locked", "--offline", "--release", "--target", TARGET, "--target-dir", targetDir,
+        "--manifest-path", path.join(crate, "Cargo.toml"), "--bin", MACOS_DIR_OPS_EXECUTABLE,
+        ...(feature === null ? [] : ["--features", feature])];
+      log(`[macos-dir-ops] building ${path.relative(root, output)} with Rust ${toolchain}`);
+      const result = spawn(cargo, args, { cwd: scratch, env: cargoEnv, stdio: ["ignore", "inherit", "inherit"], shell: false });
+      if (result.error) throw new Error(`The pinned Cargo could not start: ${result.error.message}`);
+      if (result.status !== 0) throw new Error(`the macOS download file helper build failed (exit ${result.status})`);
+      const bytes = readFileSync(path.join(targetDir, TARGET, "release", MACOS_DIR_OPS_EXECUTABLE));
+      const receipt = { sourceSha256, toolchain, target: TARGET, feature, binarySha256: sha256(bytes), imageSha256: machoImageDigest(bytes) };
+      publish(output, bytes, 0o755);
+      publish(receiptPath(output), `${JSON.stringify(receipt)}\n`, 0o644);
+      receipts.set(executable, receipt);
+    }
+    return { ...receipts.get(MACOS_DIR_OPS_EXECUTABLE), helper };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
