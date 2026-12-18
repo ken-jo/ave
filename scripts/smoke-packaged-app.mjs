@@ -146,6 +146,13 @@ function smokeArgs(platform, env) {
     // Use a deterministic virtual display on Linux; this smoke measures startup rather than display isolation.
     args.push("--disable-gpu", "--no-sandbox", "--password-store=gnome-libsecret");
   }
+  if (platform === "darwin") {
+    // The smoke runs on an isolated home with nobody to answer a Keychain
+    // prompt. Unsigned builds prompt on first secure-storage access, which
+    // would hold boot readiness until the kill. Match the escape gate's
+    // test keychain so the smoke measures startup, not a pending dialog.
+    args.push("--use-mock-keychain");
+  }
   if (platform === "win32") {
     return prepareElectronLaunchArgs(args, env, {
       profileName: "Ave",

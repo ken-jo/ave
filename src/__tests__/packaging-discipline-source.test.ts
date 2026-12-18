@@ -279,6 +279,10 @@ describe("installer smoke and packaging discipline", () => {
 
     expect(workflow).toContain("Smoke launch packaged app");
     expect(workflow).toContain("scripts/smoke-packaged-app.mjs --target");
+    // An unanswered Keychain prompt on the isolated macOS home held boot
+    // readiness in the first unsigned dev smoke; both launchers use the test keychain.
+    expect(smokeScript).toMatch(/platform === "darwin"\) \{[^}]*"--use-mock-keychain"/);
+    expect(readRepoFile("scripts/packaged-escape-gate.mjs")).toContain('if (process.platform === "darwin") args.push("--use-mock-keychain");');
     expect(linux).toContain('xvfb-run -a node "scripts/$1.mjs" --target linux');
     expect(linux).toContain("x86_64) tools+=(xvfb-run:xvfb dbus-run-session:dbus dbus-launch:dbus-x11 gnome-keyring-daemon:gnome-keyring) ;;");
     expect(linux).toContain(`sudo apt-get install -y --no-install-recommends --no-upgrade "\${missing[@]}"`);
