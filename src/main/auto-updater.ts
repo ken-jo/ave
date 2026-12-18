@@ -71,6 +71,7 @@ export interface UpdaterLike {
 // Keep the last good state on transient feed or download errors; log failures without inventing a renderer state.
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+const STABLE_UPDATE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 
 // macOS self-install requires matching developer signing; unsigned builds need manual installation. Cache the immutable running signature.
 let _canSelfInstall: boolean | null = null;
@@ -186,6 +187,11 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
 
   const broadcastOrSkip = (state: UpdateState): void => {
     if (state.kind === "available" || state.kind === "downloaded") {
+      if (!STABLE_UPDATE_VERSION.test(state.version)) {
+        log.warn("update v%s refused: the stable feed requires a stable version", state.version);
+        broadcast({ kind: "idle" });
+        return;
+      }
       if (!isNewerThanRunning(state.version)) {
         log.warn(
           "update v%s refused: not newer than the running v%s",

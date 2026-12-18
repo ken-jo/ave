@@ -233,7 +233,7 @@ describe("installer smoke and packaging discipline", () => {
     };
     expect(parsed.on.workflow_dispatch.inputs.installer_scope).toMatchObject({
       default: "all",
-      options: ["all", "windows-disposable"],
+      options: ["all", "windows-disposable", "dev"],
     });
     // Every installer entry already runs on a disposable hosted image
     // (workflow-runner-policy.ts needs a statically readable matrix), so the
@@ -259,9 +259,9 @@ describe("installer smoke and packaging discipline", () => {
     expect(build.split("elif")[0]).toContain('if [ "$INSTALLER_SCOPE" = "windows-disposable" ]; then');
     expect(build.split("elif")[0]).toContain('args+=("--skip-code-sign" "--publish" "never")');
     expect(build.split("elif")[0]).toContain('echo "skip_sign=true" >> "$GITHUB_OUTPUT"');
-    for (const id of ["publish-release", "publish-r2"]) {
-      expect(jobs.get(id)).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
-    }
+    expect(jobs.get("publish-release")).toContain("&& github.event_name == 'push'");
+    expect(jobs.get("publish-r2")).toContain("github.event_name == 'push' || (github.ref == 'refs/heads/main' && needs.dev-plan.outputs.build == 'true')");
+    expect(jobs.get("dev-plan")).toContain("github.event_name == 'schedule' || inputs.installer_scope == 'dev'");
     const disposableWindows = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
     const smokeGrant = githubExpression(`${disposableWindows} && '1' || ''`);
     expect(installers).toContain(`AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${smokeGrant}`);
@@ -403,7 +403,7 @@ describe("installer smoke and packaging discipline", () => {
     // Before the installer matrix: tag builds only, like the tag checks beside it.
     const profile = gateStep("release-profile");
     expect(profile.match(/^\s+if:.*$/gmu)).toEqual(["        if: github.event_name == 'push'"]);
-    expect(jobs.get("installers")).toMatch(/^ {4}needs: release-profile$/mu);
+    expect(jobs.get("installers")).toMatch(/^ {4}needs: \[release-profile, dev-plan\]$/mu);
 
     // Before anything is downloaded or attached: unconditional.
     const publishStep = gateStep("publish-release");
@@ -424,10 +424,8 @@ describe("installer smoke and packaging discipline", () => {
     const r2 = jobs.get("publish-r2");
     if (r2 === undefined) throw new Error("build-installers.yml has no publish-r2 job");
 
-    // Tag builds only, after the profile and every installer, like
-    // publish-release, and never behind the GitHub Release draft.
-    expect(r2).toMatch(/^ {4}needs: \[release-profile, installers\]$/mu);
-    expect(r2).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
+    expect(r2).toMatch(/^ {4}needs: \[release-profile, dev-plan, installers\]$/mu);
+    expect(r2).toContain("needs.installers.result == 'success'");
     expect(r2).toMatch(/^ {6}contents: read$/mu);
     expect(r2).not.toContain("continue-on-error");
     expectPinnedAction(r2, "actions/download-artifact");
@@ -438,19 +436,20 @@ describe("installer smoke and packaging discipline", () => {
     // The plan is printed with no secret in scope, then the upload runs with
     // all four; the script refuses a missing one rather than skipping.
     const commands = jobRunCommands(r2)
-      .filter((command) => command.includes("scripts/upload-release-r2.mjs"))
+      .filter((command) => command.includes("scripts/upload-release-r2.mjs --dir"))
       .map((command) => command.trimEnd());
-    expect(commands).toEqual([
-      'set -euo pipefail\nnode scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG" --dry-run',
-      'set -euo pipefail\naws --version\nnode scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG"',
-    ]);
+    expect(commands).toHaveLength(2);
+    for (const command of commands) {
+      expect(command).toContain('if [ "$GITHUB_EVENT_NAME" = "push" ]; then\nargs=(--tag "$RELEASE_TAG")\nelse\nargs=(--dev-date "${DEV_BUILD_DATE:?missing dev date}")\nfi');
+    }
+    expect(commands[0]).toContain('node scripts/upload-release-r2.mjs --dir release-staging "${args[@]}" --dry-run');
+    expect(commands[1]).toContain('node scripts/upload-release-r2.mjs --dir release-staging "${args[@]}"');
     const planAt = r2.indexOf("- name: Plan the R2 upload");
     const uploadAt = r2.indexOf("- name: Upload to R2");
     expect(planAt).toBeGreaterThanOrEqual(0);
     expect(uploadAt).toBeGreaterThan(planAt);
     const tagBinding = `RELEASE_TAG: ${githubExpression("github.ref_name")}`;
-    expect(r2.slice(planAt, r2.indexOf("\n      - ", planAt + 1))).toContain(tagBinding);
-    expect(r2.slice(uploadAt)).toContain(tagBinding);
+    expect(r2.slice(0, planAt)).toContain(tagBinding);
     for (const name of ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]) {
       expect(r2.slice(uploadAt)).toContain(`${name}: \${{ secrets.${name} }}`);
     }
@@ -1094,17 +1093,15 @@ describe("installer smoke and packaging discipline", () => {
     }
   });
 
-  it("runs every release Linux job on the pinned hosted ARM64 image", () => {
+  it("pins release coordination to hosted ARM64 and runs Linux installers on hosted x64", () => {
     const linuxRunner = "runs-on: ubuntu-24.04-arm";
     const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml"));
-    for (const id of ["release-profile", "publish-release", "publish-r2"]) {
+    for (const id of ["release-profile", "dev-plan", "publish-release", "publish-r2", "installer-gate"]) {
       const body = installers.get(id);
       if (body === undefined) throw new Error(`build-installers.yml has no ${id} job`);
       expect(body.match(/^ {4}runs-on: .*$/gmu), id).toEqual([`    ${linuxRunner}`]);
     }
-    for (const id of ["installers", "publish-release", "publish-r2"]) {
-      expect(installers.get(id), id).toMatch(/^ {4}needs: (?:release-profile|\[release-profile, installers\])$/mu);
-    }
+    expect(installers.get("installers")).toMatch(/^ {12}os: ubuntu-24\.04\n {12}target: linux$/mu);
     const probe = workflowJobs(readRepoFile(".github/workflows/r2-probe.yml")).get("probe");
     if (probe === undefined) throw new Error("r2-probe.yml has no probe job");
     expect(probe.match(/^ {4}runs-on: .*$/gmu)).toEqual([`    ${linuxRunner}`]);
@@ -1143,7 +1140,7 @@ describe("installer smoke and packaging discipline", () => {
     for (const step of ["Smoke launch packaged app", "Packaged escape gate"]) {
       const at = installers.indexOf(`- name: ${step}`);
       expect(installers.slice(at, installers.indexOf("\n      - ", at + 1)), step).toContain(
-        "if: >-\n          steps.launch.outputs.run == 'true'\n          && (matrix.target != 'mac' || steps.build.outputs.skip_sign != 'true')\n",
+        "if: >-\n          steps.launch.outputs.run == 'true'\n          && (matrix.target != 'mac' || steps.build.outputs.skip_sign != 'true' || needs.dev-plan.outputs.build == 'true')\n",
       );
     }
 
@@ -1163,11 +1160,10 @@ describe("installer smoke and packaging discipline", () => {
     const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml")).get("installers");
     if (installers === undefined) throw new Error("build-installers.yml has no installers job");
 
-    // Each matrix entry names a pinned hosted image; the Linux entry
-    // cross-builds x64 on the ARM64 image.
+    // Each matrix entry names a pinned hosted image.
     expect(installers.match(/^ {12}os: .*$/gmu)).toEqual([
       "            os: macos-15",
-      "            os: ubuntu-24.04-arm",
+      "            os: ubuntu-24.04",
       "            os: windows-2025",
     ]);
     expect(installers.match(/^ {4}runs-on: .*$/gmu)).toEqual(["    runs-on: ${{ matrix.os }}"]);

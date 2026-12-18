@@ -120,6 +120,7 @@ describe("release channel source of truth", () => {
     ["two path segments", [{ ...entry, url: "https://downloads.example.invalid/a/b" }]],
     ["a query", [{ ...entry, url: "https://downloads.example.invalid/releases?x=1" }]],
     ["the alias prefix", [{ ...entry, url: "https://downloads.example.invalid/latest" }]],
+    ["the dev prefix", [{ ...entry, url: "https://downloads.example.invalid/dev" }]],
   ])("fails closed for %s", (_label, publish) => {
     expect(() => releaseChannel({ build: { publish } })).toThrow("[release-channel]");
   });

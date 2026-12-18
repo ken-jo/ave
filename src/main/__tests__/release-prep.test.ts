@@ -562,6 +562,23 @@ describe("auto-updater", () => {
     expect(svc._testOnly.getState()).toEqual({ kind: "idle" });
   });
 
+  it("pins the stable channel and refuses a dev version with a newer core", async () => {
+    const fw = fakeWindow();
+    const u = fakeUpdater();
+    const svc = createTestAutoUpdater(fw.win, u, { getRunningVersion: () => "0.15.0" });
+    await svc.triggerCheck();
+    expect(u.channel).toBe("latest");
+
+    const version = "0.16.0-dev.20261218.g0123456789";
+    u.emit("update-available", { version });
+    expect(svc._testOnly.getState()).toEqual({ kind: "idle" });
+    u.emit("update-downloaded", { version });
+    expect(svc._testOnly.getState()).toEqual({ kind: "idle" });
+
+    u.emit("update-available", { version: "0.16.0" });
+    expect(svc._testOnly.getState()).toEqual({ kind: "available", version: "0.16.0" });
+  });
+
   it("refuses an older version that arrives already downloaded", async () => {
     // Both offers reach the user through the same broadcast, so the comparison lives there rather than on the available event alone.
     const fw = fakeWindow();

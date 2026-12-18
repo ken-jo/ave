@@ -13,7 +13,8 @@ source repository is private, so installed apps never read it.
   packaged `app-update.yml`.
 - `scripts/lib/release-channel.mjs`: object layout, upload order, headers.
 - `scripts/upload-release-r2.mjs`: runs the plan (`--dry-run` prints it).
-- `.github/workflows/build-installers.yml`, job `publish-r2`: tag builds only.
+- `.github/workflows/build-installers.yml`, job `publish-r2`, publishes the
+  stable channel on protected tag pushes and the dev channel from `main`.
 - `web/lib/downloads.ts`: the website's download buttons.
 - Tests: `test/scripts/release-channel.test.ts`,
   `src/__tests__/packaging-discipline-source.test.ts`.
@@ -37,6 +38,32 @@ kept when its bytes are identical and is a failure when they differ.
 
 Website links: `https://downloads.agent-connector.ai/latest/mac-arm64.dmg`,
 `.../latest/windows-x64-setup.exe`, `.../latest/linux-x86_64.AppImage`.
+
+## Internal Dev Builds
+
+The installer workflow checks `main` daily at 18:23 UTC. An operator can also
+dispatch it from `main` with `installer_scope: dev`. The workflow reads the full
+SHA in `dev/latest` through the authenticated object API and skips the matrix
+when that SHA matches the event SHA. A rerun also checks the pointer before
+uploading so an older workflow run cannot replace a newer publication.
+
+macOS, Windows, and Linux installers carry a dev version such as
+`0.16.0-dev.20261218.g0123456789`. The matrix runs the existing packaged
+smoke before upload. Builds use no release signing credentials. The arm64
+macOS app uses a local ad-hoc signature for launch. Installers and blockmaps go under
+`dev/<UTC YYYYMMDD>-<10-character SHA>/`. After all writes succeed, the uploader
+updates `dev/latest` with a JSON object containing the build's SHA, version,
+prefix, and workflow run number. After that, retention keeps the pointer
+target and six preceding build directories. Seven builds cover a week of
+daily changes while bounding storage. The cleanup lists `dev/` and deletes
+exact keys in matching build directories.
+
+Install internal builds manually using the pointer. Stable installations read
+the packaged `/releases` feed with the runtime channel pinned to `latest`.
+The stable updater also rejects prerelease versions. The dev uploader writes
+no feed metadata or website aliases and the release job runs only on tag pushes.
+Direct dev object URLs use the same bucket access rules as other objects on
+the download domain.
 
 ## One-Time Cloudflare Setup (owner)
 
