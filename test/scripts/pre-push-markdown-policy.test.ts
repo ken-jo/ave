@@ -307,7 +307,9 @@ describe("documentation impact policy", () => {
     const { jobs } = parse(workflow);
     for (const jobName of ["build", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"]) {
       const steps = jobs[jobName].steps;
-      expect(steps[0].with["fetch-depth"]).toBe(jobName === "build" ? 0 : 2);
+      // The macOS job compiles the pinned C oracle for the dir-ops differential,
+      // so it needs full history.
+      expect(steps[0].with["fetch-depth"]).toBe(jobName === "build" || jobName === "macos-permission-tests" ? 0 : 2);
       const classify = steps.findIndex((step: { id?: string }) => step.id === "docs-impact");
       expect(classify).toBeGreaterThan(0);
       // Only runner preflight may precede documentation classification.
