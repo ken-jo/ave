@@ -334,7 +334,7 @@ describe("browser-code-sandbox child process confinement", () => {
 
   it.each([
     "slow launch", "ready timeout", "partial stdout", "early exit",
-    "bootstrap refusal", "bootstrap refusal after abort", "abort", "launch timeout",
+    "bootstrap refusal", "bootstrap refusal after abort", "abort", "launch timeout", "launch timeout after settlement",
   ] as const)(
     "scopes MXC startup and reports only safe evidence (%s)", async scenario => {
       stubPlatform("win32");
@@ -365,6 +365,8 @@ describe("browser-code-sandbox child process confinement", () => {
         spec.onWindowsProcessOwned?.(child);
         return launch.promise;
       };
+      const confinement = deferred<void>();
+      if (scenario === "launch timeout after settlement") publishWindowsBootConfinement(confinement.promise);
       const pending = runBrowserCodeInChild({ code: "return 'private-source'", signal: controller.signal, dispatch: vi.fn() });
       void pending.catch(() => {});
 
@@ -405,7 +407,14 @@ describe("browser-code-sandbox child process confinement", () => {
         return;
       }
 
-      if (scenario === "abort" || scenario === "launch timeout") {
+      if (scenario === "launch timeout after settlement") {
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
+        expect(warn).not.toHaveBeenCalled();
+        expect(launchSignal).toBeUndefined();
+        confinement.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (scenario === "abort" || scenario === "launch timeout" || scenario === "launch timeout after settlement") {
         if (scenario === "abort") controller.abort();
         else {
           await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs - 1);

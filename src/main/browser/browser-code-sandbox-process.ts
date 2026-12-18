@@ -350,7 +350,7 @@ function adaptOfflineHolder(
 async function spawnCodeSandboxChild(
   entryPath: string,
   signal: AbortSignal,
-  windowsStartup: { launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
+  windowsStartup: { confinementSettled(): void; launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
 ): Promise<SpawnedCodeSandboxChild> {
   if (process.platform === "win32") {
     const startup = pendingWindowsBootConfinement();
@@ -358,6 +358,7 @@ async function spawnCodeSandboxChild(
       await raceWithAbort(startup, signal);
       signal.throwIfAborted();
     }
+    windowsStartup.confinementSettled();
   }
   let isFile: boolean;
   try {
@@ -562,11 +563,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         failStartup("ready-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox worker did not become ready in time"));
       }, startupTimeoutMs);
     };
-    if (windows) {
-      startupTimer = setTimeout(() => {
-        failStartup("launch-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox holder launch timed out"));
-      }, TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
-    } else startReadyTimer();
+    if (!windows) startReadyTimer();
 
     const handleChildMessage = (raw: unknown): void => {
       if (settled || combinedSignal.aborted || !child) return;
@@ -656,6 +653,11 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     // A late holder is released without connecting its command pipe or sending code.
     let startupStage: StartupStage = "holder-launch";
     void spawnCodeSandboxChild(entryPath, combinedSignal, {
+      confinementSettled: () => {
+        startupTimer = setTimeout(() => {
+          failStartup("launch-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox holder launch timed out"));
+        }, TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
+      },
       launchPending: () => { launchStartedAt = performance.now(); },
       onOwned: (owned) => {
         startupProcess = owned;
