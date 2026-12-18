@@ -376,7 +376,8 @@ describe("Windows path facts transport", () => {
     }
   });
 
-  it.each([false, true])("matches the CLI holder decision with lexical-only guard evidence %s", async lexicalFallback => {
+  // Admission normalizes drive paths before pinning, which requires the host's Windows path implementation.
+  it.runIf(process.platform === "win32").each([false, true])("matches the CLI holder decision with lexical-only guard evidence %s", async lexicalFallback => {
     const canonical = "C:/host/runtime";
     const executable = "C:\\host\\runtime\\holder.exe";
     const alias = "C:\\write-alias";
@@ -425,7 +426,7 @@ describe("Windows path facts transport", () => {
     }
   });
 
-  it("recovers a readable batch row on the same holder session after a path refusal", () => {
+  it.runIf(process.platform === "win32")("recovers a readable batch row on the same holder session after a path refusal", () => {
     const denied = "C:/blocked";
     const readable = "C:/readable";
     const child = new BootChild();
