@@ -13,6 +13,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
+import { admitWindowsLookupPaths } from "../../permissions/admitted-obligation.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 
@@ -170,6 +171,12 @@ const children = new Map<number, BootChild>();
 const workers: BootWorker[] = [];
 let delayWorkerStart = false;
 
+const DIRECTORY = {
+  ...MISSING, exists: true, canonical: "C:/host/runtime", directory: true, attributes: 16,
+  volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001",
+  volumeSerialNumber: "0x0000000000000001", fileIndex: "0x0000000000000001", changeTime: "0x0000000000000001",
+};
+
 function startChild(child: BootChild): void {
   startProcess.mockImplementationOnce(() => {
     const id = startProcess.mock.calls.length;
@@ -299,16 +306,11 @@ describe("Windows path facts transport", () => {
     const child = new BootChild();
     startChild(child);
     const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("not-equal").mockReturnValueOnce("timed-out");
-    const directory = {
-      ...MISSING, exists: true, canonical, directory: true, attributes: 16,
-      volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001",
-      volumeSerialNumber: "0x0000000000000001", fileIndex: "0x0000000000000001", changeTime: "0x0000000000000001",
-    };
     child.respond = frame => {
       const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
-      child.chunks.push(Buffer.from(`${id}0${JSON.stringify([{ ...directory, canonical: executable, directory: false, attributes: 0 }])}\r\n`));
+      child.chunks.push(Buffer.from(`${id}0${JSON.stringify([{ ...DIRECTORY, canonical: executable, directory: false, attributes: 0 }])}\r\n`));
     };
-    replyOnce(Buffer.from(JSON.stringify([directory]) + "\r\n"));
+    replyOnce(Buffer.from(JSON.stringify([DIRECTORY]) + "\r\n"));
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     try {
       await expect(spawnMxcBundledHolder({
@@ -321,6 +323,34 @@ describe("Windows path facts transport", () => {
       expect(execute).toHaveBeenCalledOnce();
     } finally {
       wait.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("recovers a readable batch row on the same holder session after a path refusal", () => {
+    const denied = "C:/blocked";
+    const readable = "C:/readable";
+    const child = new BootChild();
+    child.respond = frame => {
+      const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+      const operands = frame.subarray(8).toString("utf16le").split("\0").slice(1);
+      const refused = operands.some(path => path.endsWith("blocked"));
+      const payload = refused ? "4" : `0${JSON.stringify([{ ...DIRECTORY, canonical: readable }])}`;
+      child.chunks.push(Buffer.from(`${id}${payload}\r\n`));
+    };
+    startChild(child);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      const rows = withWindowsRuntimePathFacts(() => admitWindowsLookupPaths([denied, readable], "mxc-launch"));
+      expect(rows.has(denied)).toBe(false);
+      expect(rows.get(readable)?.target).toBe(readable);
+      expect(child.write).toHaveBeenCalledTimes(3);
+      expect(child.signalStop).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      // Exercise retirement through the same transport before the next case.
+      child.respond = frame => { child.chunks.push(Buffer.from(frame.subarray(0, 8))); };
+      expect(() => withWindowsRuntimePathFacts(() => pinWindowsPaths([readable]))).toThrow();
+    } finally {
       vi.unstubAllGlobals();
     }
   });
@@ -751,9 +781,10 @@ describe("Windows path facts transport", () => {
     startup.exitStatus = () => 2;
     execute.mockImplementationOnce(() => { throw Object.assign(new Error("private launch details"), { code: "EACCES", syscall: "spawn" }); });
     const exit = new BootChild();
-    exit.respond = frame => { exit.chunks.push(Buffer.from(`${frame.readUInt32LE(4).toString(16).padStart(8, "0")}4\r\n`)); };
-    const framing = new BootChild();
-    framing.respond = () => { framing.chunks.push(Buffer.from("garbled\r\n")); };
+    exit.respond = frame => {
+      exit.chunks.push(Buffer.from(`${frame.readUInt32LE(4).toString(16).padStart(8, "0")}4\r\n`));
+      exit.respond = () => { exit.chunks.push(Buffer.from("garbled\r\n")); };
+    };
     const overrun = new BootChild();
     overrun.respond = () => { overrun.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
     const crashed = new BootChild();
@@ -761,7 +792,7 @@ describe("Windows path facts transport", () => {
     crashed.exitStatus = () => 0xc0000005;
     crashed.terminate = () => { throw new Error("Job termination failed after helper exit"); };
     crashed.exited = () => true;
-    for (const child of [startup, exit, framing, overrun, crashed]) startChild(child);
+    for (const child of [startup, exit, overrun, crashed]) startChild(child);
     vi.stubEnv("SystemRoot", "C:\\Windows");
     try {
       await runBoot(() => {

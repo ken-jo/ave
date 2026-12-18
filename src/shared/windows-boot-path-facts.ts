@@ -165,6 +165,7 @@ class WindowsBootPathFactsSession {
     frame.writeUInt32LE(id, 4);
     argv.copy(frame, 8);
     let canRecoverTransport = recoverTransport;
+    let nativeRefusal: Error | undefined;
     try {
       if (this.ownsHelper) {
         const identity = identify?.();
@@ -199,13 +200,17 @@ class WindowsBootPathFactsSession {
         if (decodeInvalidFrameAsOneShot) decode(reply.bytes);
         throw requestFailure({ kind: "framing" });
       }
-      if (reply.kind === "native-refusal") canRecoverTransport = false;
-      if (reply.kind !== "facts") throw requestFailure(reply);
+      if (reply.kind !== "facts" && reply.kind !== "native-refusal") throw requestFailure(reply);
       if (Atomics.load(state, 0) !== replied || (this.ownsHelper && connection.child.exited(0))) throw requestFailure({ kind: "framing" });
+      if (reply.kind === "native-refusal") {
+        nativeRefusal = requestFailure(reply);
+        throw nativeRefusal;
+      }
       const result = decode(reply.bytes);
       this.assertCurrent?.();
       return result;
     } catch (error) {
+      if (error === nativeRefusal && nativeRefusal !== undefined) throw error;
       if (this.ownsHelper) this.refused = true;
       this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
       // Preserve the original CLI observation when transport failed before producing native facts.
