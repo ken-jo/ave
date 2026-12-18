@@ -19,7 +19,7 @@ import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
-import { t } from "../i18n/index.js";
+import { getLocale, t } from "../i18n/index.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { parseWorkBoardOriginSessionId } from "../shared/work-board-types.js";
 import type { CheckpointTrigger } from "./memory-manager.js";
@@ -226,6 +226,7 @@ export interface RestoredSubAgentSession {
 }
 
 export interface ListSessionsOptions {
+  includeSummary?: boolean;
   kind?: SessionKind | "all";
   // True selects item runs; false selects children with a conversation origin.
   workBoardRuns?: boolean;
@@ -812,6 +813,7 @@ export class SessionRepository {
   protected readonly unpublishedOutputCaptures: Map<string, Set<string>>;
   // Keep one search index per manager namespace, never a global singleton.
   protected readonly searchIndex: SessionSearchIndex;
+  private readonly sessionSummaries = new Map<string, { stamp: string; title: string; preview: string }>();
   // Root guards block stale writers until re-add; only newly created sessions may bind again.
   protected readonly detachedProjectRoots = new Set<string>();
   // Session tombstones survive root re-add so old conversations remain detached.
@@ -1969,6 +1971,7 @@ export class SessionRepository {
           id: f.replace(".jsonl", ""),
           modifiedAt: stat.mtime,
           size: stat.size,
+          mtimeMs: stat.mtimeMs,
         };
       })
       .filter((session) => {
@@ -1986,7 +1989,7 @@ export class SessionRepository {
     for (const session of candidates) {
       const metadata = this.loadSessionMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
-      page.push(this.toSessionListEntry({ ...session, metadata }));
+      page.push(this.toSessionListEntry({ ...session, metadata }, options.includeSummary));
       if (page.length === limit) break;
     }
     return page;
@@ -1997,23 +2000,23 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) return null;
     const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (!stat) return null;
-    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: this.loadSessionMetadata(sessionId) });
+    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, mtimeMs: stat.mtimeMs, metadata: this.loadSessionMetadata(sessionId) });
   }
 
-  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; metadata: SessionMetadata | null }): SessionListEntry {
+  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; mtimeMs: number; metadata: SessionMetadata | null }, includeSummary = true): SessionListEntry {
     const metadata = session.metadata;
     const sessionKind = metadata?.sessionKind ?? normalizeSessionKind(undefined);
     const workBoardItemId = sessionKind === "subagent"
       ? parseWorkBoardOriginSessionId(metadata?.originSessionId)
       : null;
-    const summary = session.size > MAX_SESSION_FILE_BYTES
+    const summary = !includeSummary ? { title: "", preview: "" } : session.size > MAX_SESSION_FILE_BYTES
       ? {
           title: metadata?.routineTitle
             ? t("be_memoryManager.sessionTitleWithRoutine", { routineTitle: metadata.routineTitle })
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : this.readSessionSummary(session.id);
+      : this.readSessionSummary(session.id, session.mtimeMs, session.size, metadata);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -2527,8 +2530,18 @@ export class SessionRepository {
     };
   }
 
-  // Reuse in-memory summaries during indexing to avoid rereading the transcript.
-  private readSessionSummary(sessionId: string): { title: string; preview: string } {
-    return this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
+  private readSessionSummary(sessionId: string, mtimeMs: number, size: number, metadata: SessionMetadata | null) {
+    // Recovery can change the summary while the transcript itself stays unchanged.
+    if (metadata?.checkpoints?.length || statPathIfPresent(turnInflightPath(this.sessionsDir, sessionId))) {
+      this.sessionSummaries.delete(sessionId);
+      return this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
+    }
+    const stamp = `${mtimeMs}:${size}:${getLocale()}`;
+    const cached = this.sessionSummaries.get(sessionId);
+    if (cached?.stamp === stamp) return cached;
+    const summary = this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
+    if (this.sessionSummaries.size >= 1024) this.sessionSummaries.clear();
+    this.sessionSummaries.set(sessionId, { stamp, ...summary });
+    return summary;
   }
 }

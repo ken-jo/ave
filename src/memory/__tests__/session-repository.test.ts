@@ -47,6 +47,19 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  it("reuses a transcript summary until the file changes", () => {
+    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${sessionId}.jsonl`);
+    writeFileSync(path, `${JSON.stringify({ role: "user", content: "First prompt" })}\n`);
+    const load = vi.spyOn(repository, "loadSession");
+    expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "First prompt", preview: "First prompt" });
+    expect(repository.listSessions()[0]).toMatchObject({ title: "First prompt", preview: "First prompt" });
+    expect(load).toHaveBeenCalledTimes(1);
+    writeFileSync(path, `${JSON.stringify({ role: "user", content: "Changed prompt" })}\n`);
+    expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "Changed prompt", preview: "Changed prompt" });
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { outcome: "success", writeFails: false },
     { outcome: "file", writeFails: false },

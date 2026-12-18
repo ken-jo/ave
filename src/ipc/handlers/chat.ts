@@ -1080,9 +1080,7 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredS
 export function handleChatGetHistory(deps: IpcDeps): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
   const messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
-  const currentListEntry = memoryManager.sessions
-    .listSessions({ kind: "all", limit: Number.POSITIVE_INFINITY })
-    .find((session) => session.id === conversationLoop.getSessionId());
+  const currentListEntry = memoryManager.sessions.getSessionListEntry(conversationLoop.getSessionId());
   return {
     sessionId: conversationLoop.getSessionId(),
     sessionTitle: currentListEntry?.title,
@@ -1141,9 +1139,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): Save
   } catch {
   }
   if (!sessionTitle) {
-    sessionTitle = memoryManager.sessions
-      .listSessions({ kind: "all", limit: Number.POSITIVE_INFINITY })
-      .find((session) => session.id === sessionId)?.title;
+    sessionTitle = memoryManager.sessions.getSessionListEntry(sessionId)?.title;
   }
   return {
     ok: true,
