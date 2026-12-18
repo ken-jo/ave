@@ -6,11 +6,10 @@ import { proveLiteralShell } from "../rules/shell-rule-matcher.js";
 import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { assignedRejectedCodePoints, DIALECTS, POSITIONS, hex,
-  PAYLOAD, RUNTIME_WHITE_SPACE, optionWith, rejectedCategory, representativeCodePoints, createEncodedUnicodeFixture, splitCodePointChunks } from "../../__tests__/support/encoded-unicode-fixtures.js";
+  PAYLOAD, RUNTIME_WHITE_SPACE, optionWith, rejectedCategory, representativeCodePoints, createEncodedUnicodeFixture } from "../../__tests__/support/encoded-unicode-fixtures.js";
 
 const fixture = createEncodedUnicodeFixture();
-const { assertExhaustiveDecisionRejection, checkCommand, traceCommand } = fixture;
-const headChunks = splitCodePointChunks(6);
+const { checkCommand, traceCommand } = fixture;
 
 describe("full-pipeline representatives", () => {
   it("cover every Cc, Cf and Z point and the edges of each Co and Cs run", () => {
@@ -100,10 +99,6 @@ it("proves the complete generated rejection set at each character boundary", () 
     }
   }
 }, 30_000);
-
-it.each(headChunks)("rejects every assigned code point through exact-rule and checkDetailed decision layers (powershell, head, chunk $chunk/6)", ({ points }) => {
-  assertExhaustiveDecisionRejection("powershell", "head", points);
-});
 
 it("generates the complete assigned category census without sampling", () => {
   console.info(JSON.stringify({ unicode: process.versions.unicode, assignedRejectedCodePoints: assignedRejectedCodePoints.length, commandCases: assignedRejectedCodePoints.length * POSITIONS.length * DIALECTS.length, asciiSpaceCases: POSITIONS.length * DIALECTS.length, totalAssignedCommandCases: (assignedRejectedCodePoints.length + 1) * POSITIONS.length * DIALECTS.length }));

@@ -9,6 +9,8 @@ import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
 import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
+import { intersectTestOnlyFiles, testOnlyLinuxTests, TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
+import { windowsDefaultSelection } from "../../scripts/lib/windows-test-requirements.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const collected = collectedVitestFiles(root);
@@ -18,6 +20,30 @@ const committedPlan = () => planWindowsTests(collected, windowsTestDurations(tim
 const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native"]);
 
 describe("Windows shard planning", () => {
+  it("runs each moved PowerShell Unicode head chunk once when only its original file changes", () => {
+    const stem = "src/permissions/__tests__/powershell-encoded-unicode";
+    const original = `${stem}.test.ts`;
+    const expected = [original, ...["first", "second", "third", "fourth", "fifth", "sixth"]
+      .map(chunk => `${stem}-${chunk}.test.ts`)].sort();
+    const changed = [original];
+    const tests = testOnlyLinuxTests(changed, [], collected);
+    const impact: CiSuitePlan = { mode: "affected", reason: TEST_ONLY_REASON, tests: changed, testOnlyFiles: changed };
+    const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", impact);
+    const plan = planWindowsTests(collected, windowsTestDurations(times), [], selection);
+    const scheduled = plan.shards.flatMap(shard => shard.batches.flatMap(batch => intersectTestOnlyFiles(batch, changed)));
+    expect(scheduled.sort()).toEqual(expected);
+    expect(tests).toEqual(expected);
+  });
+
+  it("keeps recorded suites over 200 seconds on distinct shards", () => {
+    const duration = windowsTestDurations(times);
+    const heavyFiles = defaultSuites.filter(file => duration(file) > 200_000);
+    const assignments = committedPlan().shards.map(shard => shard.files.filter(file => duration(file) > 200_000));
+    expect(heavyFiles.length).toBeGreaterThan(1);
+    expect(assignments.flat().sort()).toEqual(heavyFiles);
+    expect(assignments.every(files => files.length <= 1)).toBe(true);
+  });
+
   it("assigns every collected suite outside the native tier to exactly one of twenty-eight shards", () => {
     const plan = committedPlan();
     expect(plan.shards.map(shard => shard.id)).toEqual([...WINDOWS_TEST_SHARDS]);
@@ -63,16 +89,14 @@ describe("Windows shard planning", () => {
     for (const shard of plan.shards) expect(shard.elapsedMs).toBe(2000 + 11000 - 100 * (shard.id - 1));
   });
 
-  it("keeps every shard but the one holding the longest suite within ten percent on the committed timings", () => {
+  it("keeps each shard near the shared load or its longest suite on the committed timings", () => {
     const plan = committedPlan();
     const duration = windowsTestDurations(times);
-    const longest = defaultSuites.reduce((a, b) => duration(b) > duration(a) ? b : a);
-    const holder = plan.shards.find(shard => shard.files.includes(longest));
-    if (holder === undefined) throw new Error("No shard holds the longest suite");
-    const others = plan.shards.filter(shard => shard !== holder).map(shard => shard.elapsedMs);
-    expect(Math.max(...others) / Math.min(...others)).toBeLessThan(1.1);
-    // The holder exceeds the others only when the longest suite fills it on its own.
-    expect(holder.elapsedMs).toBeLessThanOrEqual(Math.max(1000 + duration(longest) + 4000, Math.min(...others) * 1.1));
+    const lightest = Math.min(...plan.shards.map(shard => shard.elapsedMs));
+    for (const shard of plan.shards) {
+      const longest = Math.max(...shard.files.map(file => duration(file)));
+      expect(shard.elapsedMs).toBeLessThanOrEqual(Math.max(longest + 5000, lightest * 1.1));
+    }
   });
 
   it("plans the command batches the runner executes within the Windows command-line budget", () => {
