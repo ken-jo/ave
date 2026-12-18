@@ -116,18 +116,24 @@ function Find-ClaimDirectoryAccessFailures($descriptor) {
   $expectedSids = @($user, $foreign)
   $expectedLabels = @('claimant', 'system')
   $inheritFlags = [Security.AccessControl.AceFlags]'ObjectInherit, ContainerInherit'
+  # Complement the integer mask so PowerShell does not coerce it to the byte-backed enum.
+  $explicitFlagsMask = -bnot [int][Security.AccessControl.AceFlags]::Inherited
   for ($i = 0; $null -ne $acl -and $i -lt $acl.Count; $i++) {
     $ace = $acl[$i]
     if ($ace.IsInherited) { "directory ACE $i must be explicit" }
+    if ($ace -isnot [Security.AccessControl.CommonAce]) {
+      "directory ACE $i has unsupported type $($ace.AceType)"
+      continue
+    }
     if ($i -ge $expectedSids.Count) { continue }
-    if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.SecurityIdentifier.Value -cne $expectedSids[$i]) {
+    if ($ace.SecurityIdentifier.Value -cne $expectedSids[$i]) {
       "directory ACE $i must be for $($expectedLabels[$i])"
     }
     if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed) { "directory ACE $i must be allow" }
-    if (($ace.AceFlags -band (-bnot [Security.AccessControl.AceFlags]::Inherited)) -ne $inheritFlags) {
+    if (([int]$ace.AceFlags -band $explicitFlagsMask) -ne [int]$inheritFlags) {
       "directory ACE $i must have OI and CI as its only inheritance settings"
     }
-    if ($ace -isnot [Security.AccessControl.KnownAce] -or $ace.AccessMask -ne 0x1F01FF) {
+    if ($ace.AccessMask -ne 0x1F01FF) {
       "directory ACE $i must grant full control"
     }
   }
@@ -162,13 +168,24 @@ function Get-ClaimFixtureEvidence($descriptor) {
   return [pscustomobject]@{ owner = Get-PrincipalLabel $descriptor.Owner.Value; aces = $aces }
 }
 
+function Get-FixtureAccessSnapshot($descriptor) {
+  $flagsMask = [Security.AccessControl.ControlFlags]'DiscretionaryAclPresent, DiscretionaryAclProtected, DiscretionaryAclAutoInherited, DiscretionaryAclAutoInheritRequired'
+  $flags = $descriptor.ControlFlags -band $flagsMask
+  $acl = $descriptor.DiscretionaryAcl
+  if ($null -eq $acl) { return "$flags/null" }
+  # Compare the DACL in binary form because some valid ACE types cannot be represented in SDDL.
+  $bytes = [byte[]]::new($acl.BinaryLength)
+  $acl.GetBinaryForm($bytes, 0)
+  return "$flags/$([Convert]::ToBase64String($bytes))"
+}
+
 function Read-Fixtures($paths) {
   foreach ($path in $paths) {
     $reply = Invoke-NativeRequest $FactsHelper @('--executable-acl-facts') 'descriptor' $path
     $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String($reply.value), 0)
     [pscustomobject]@{
       Owner = $descriptor.Owner.Value
-      Access = $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+      Access = Get-FixtureAccessSnapshot $descriptor
       DirectoryAccessFailures = @(Find-ClaimDirectoryAccessFailures $descriptor)
       Evidence = Get-ClaimFixtureEvidence $descriptor
     }
@@ -320,12 +337,25 @@ if ($resolvedRoot -ine $root -or [IO.Path]::GetDirectoryName($resolvedRoot) -ine
 try {
   Compare-DiscoveryEvidence
   foreach ($scenario in @('foreign', 'repeated', 'directory')) {
-    $old = Invoke-Scenario $scenario 'old'
-    $new = Invoke-Scenario $scenario 'new'
-    if ((ConvertTo-Json $old -Depth 8 -Compress) -cne (ConvertTo-Json $new -Depth 8 -Compress)) {
-      $oldEvidence = Format-ClaimEvidence $old.Outcomes $old.OwnerChanged @() $old.After
-      $newEvidence = Format-ClaimEvidence $new.Outcomes $new.OwnerChanged @() $new.After
-      Stop-ClaimAssertion "Owner claim implementations differ for $scenario. old: $oldEvidence new: $newEvidence"
+    try {
+      $implementation = 'old'
+      $old = Invoke-Scenario $scenario $implementation
+      $implementation = 'new'
+      $new = Invoke-Scenario $scenario $implementation
+      $implementation = 'comparison'
+      if ((ConvertTo-Json $old -Depth 8 -Compress) -cne (ConvertTo-Json $new -Depth 8 -Compress)) {
+        $oldEvidence = Format-ClaimEvidence $old.Outcomes $old.OwnerChanged @() $old.After
+        $newEvidence = Format-ClaimEvidence $new.Outcomes $new.OwnerChanged @() $new.After
+        Stop-ClaimAssertion "Owner claim implementations differ for $scenario. old: $oldEvidence new: $newEvidence"
+      }
+    } catch {
+      # Emit only the frame names and line numbers from ScriptStackTrace.
+      $stack = @(foreach ($frame in ($_.ScriptStackTrace -split '\r?\n')) {
+        if ($frame -cmatch '^at ([A-Za-z-]+|<ScriptBlock>), .*: line ([0-9]+)$') {
+          "at $($Matches[1]): line $($Matches[2])"
+        }
+      })
+      Stop-ClaimAssertion "Owner claim ($implementation) threw $($_.Exception.GetType().Name) for $scenario.`n$($stack -join "`n")"
     }
     Write-Output "Owner claim differential passed for $scenario"
   }
