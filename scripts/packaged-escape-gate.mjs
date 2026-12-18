@@ -276,5 +276,5 @@ if (process.argv[2] === "--gate-worker") {
     process.exitCode = 1;
   }
 } else {
-  process.exitCode = await runWithGateLog(supervise);
+  process.exitCode = await runWithGateLog(supervise, process.argv.slice(2));
 }

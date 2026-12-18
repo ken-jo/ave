@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -64,12 +64,15 @@ const [fixture, mode, directory] = process.argv.slice(2);
 if (fixture === "--worker-fixture") await childFixture(mode, directory);
 else if (fixture === "--supervisor-fixture") await supervisorFixture(mode, directory);
 else if (fixture === "--redaction-fixture") {
+  const [releaseDir, otherValue] = process.argv.slice(3);
   process.exitCode = await runWithGateLog(async (write) => {
     const home = join(homedir(), "private", "control.log");
     write(Buffer.from(`streamed path=${home.slice(0, 5)}`));
     write(Buffer.from(`${home.slice(5)}\n`));
-    throw new Error(JSON.stringify({ hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir() }));
-  });
+    write(`release=${releaseDir}, option=${otherValue}\n`);
+    throw new Error(`release=${resolve(releaseDir)}\n`
+      + JSON.stringify({ hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir(), releaseDir }));
+  }, ["--release-dir", releaseDir, `--option=${otherValue}`]);
 }
 else if (fixture === "--posix-worker") {
   const wrapper = fileURLToPath(new URL("../../scripts/lib/packaged-escape-gate-control.mjs", import.meta.url));
@@ -93,7 +96,9 @@ else {
   test("CI diagnostics redact paths and logger identity but the local failure retains them", async () => {
     const directory = mkdtempSync(join(tmpdir(), "ave-escape-redaction-"));
     try {
-      const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture"], {
+      const releaseDir = String.raw`C:\Private Builds\Ave\release`;
+      const otherValue = "private option value";
+      const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture", releaseDir, otherValue], {
         env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
         encoding: "utf8", timeout: 8_000, windowsHide: true,
       });
@@ -101,6 +106,10 @@ else {
       assert.match(result.stdout, /streamed path=<home>[\\/]/);
       assert.match(result.stdout, /"home":"<home>/);
       assert.match(result.stdout, /"temp":"<temp>"/);
+      assert.match(result.stdout, /release=<argument>, option=<argument>/);
+      assert.match(result.stdout, /FAILED: release=<argument>/);
+      assert.match(result.stdout, /"releaseDir":"<argument>"/);
+      assert(!result.stdout.includes("Builds"));
       for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "failure.log"]) {
         assert(!result.stdout.includes(privateText), "CI output contains private diagnostic text");
       }
@@ -108,6 +117,8 @@ else {
       const failure = readFileSync(join(directory, diagnostic, "failure.log"), "utf8");
       assert(failure.includes(JSON.stringify(join(homedir(), "private", "control.log"))));
       assert.match(failure, /"hostname":"unrelated-runner.example"/);
+      assert(failure.includes(releaseDir));
+      assert(failure.includes(otherValue));
     } finally {
       await runGateFilesystem("remove", directory);
     }

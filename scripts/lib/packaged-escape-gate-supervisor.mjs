@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
+import { resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -16,7 +17,22 @@ const FILESYSTEM_MS = 3_000;
 const FILESYSTEM_WORKER = fileURLToPath(new URL("./packaged-escape-gate-filesystem.mjs", import.meta.url));
 const WORKSPACE = fileURLToPath(new URL("../../", import.meta.url)).replace(/[\\/]$/, "");
 
-function createDiagnosticRedactor() {
+function pathVariants(path) {
+  const forward = path.replaceAll("\\", "/");
+  const back = path.replaceAll("/", "\\");
+  return [path, forward, encodeURI(forward), back, JSON.stringify(back).slice(1, -1)];
+}
+
+function createDiagnosticRedactor(args) {
+  const values = args.flatMap((arg, index) => {
+    if (args[index - 1] === "--release-dir") return [...pathVariants(arg), ...pathVariants(resolve(arg))];
+    if (!arg.startsWith("-")) return [arg];
+    const equals = arg.indexOf("=");
+    return equals < 0 ? [] : [arg.slice(equals + 1)];
+  });
+  const argumentPatterns = [...new Set(values.filter(Boolean))]
+    .sort((left, right) => right.length - left.length)
+    .map((value) => new RegExp(`(?<![\\w-])${escapeRegExp(value)}(?![\\w-])`, "gu"));
   const roots = [
     [tmpdir(), "<temp>"],
     [process.env.RUNNER_TEMP, "<temp>"],
@@ -25,15 +41,11 @@ function createDiagnosticRedactor() {
     [process.env.GITHUB_WORKSPACE, "<workspace>"],
     [WORKSPACE, "<workspace>"],
   ].filter(([root]) => root && root.length > 1).sort(([left], [right]) => right.length - left.length);
-  const pathRoots = roots.flatMap(([root, placeholder]) => {
-    const forward = root.replaceAll("\\", "/");
-    const back = root.replaceAll("/", "\\");
-    const variants = new Set([root, forward, encodeURI(forward), back, JSON.stringify(back).slice(1, -1)]);
-    return [...variants].map((path) => [
+  const pathRoots = roots.flatMap(([root, placeholder]) =>
+    [...new Set(pathVariants(root))].map((path) => [
       new RegExp(`(?:file:\\/\\/+)?${escapeRegExp(path)}(?=$|[\\\\/\\s"':;,)}\\]])`, "giu"),
       placeholder,
-    ]);
-  });
+    ]));
   const identities = new Set([hostname(), process.env.COMPUTERNAME, userInfo().username, process.env.USERNAME, process.env.USER]);
   const identityPatterns = [...identities].filter(Boolean).map((identity) =>
     new RegExp(`(?<![\\w-])${escapeRegExp(identity)}(?![\\w-])`, "giu"));
@@ -42,6 +54,7 @@ function createDiagnosticRedactor() {
       .replace(/"(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?/gi, "")
       .replace(/\b(?:hostname|pid|worker|control|probe)=("[^"]*"|[^\s,;\]]+)/gi, (field) =>
         field.replace(/=.*/, "=<redacted>"));
+    for (const pattern of argumentPatterns) result = result.replace(pattern, "<argument>");
     for (const [pattern, placeholder] of pathRoots) result = result.replace(pattern, placeholder);
     // Other absolute paths can appear in a custom release directory or a stack trace.
     result = result.replace(/(?<![\w<>:/\\])(?:file:\/\/+|[a-z]:[\\/]|\\\\|\/)[^\s"'<>|,;)}\]]+/gi, "<path>");
@@ -109,7 +122,7 @@ export async function ownPosixControl(executable) {
       const [helloToken, group, tail] = request.split("\n")[0].split(" ");
       const groupId = Number(group);
       if (helloToken !== token || !/^[1-9]\d*$/.test(group) || !Number.isSafeInteger(groupId)
-        || groupId <= 1 || groupId > 0x7fffffff || tail !== undefined || control || stopping) return socket.destroy();
+        || groupId <= 1 || groupId <= 1 || groupId <= 1 || groupId > 0x7fffffff || tail !== undefined || control || stopping) return socket.destroy();
       pgid = groupId;
       control = socket;
       socket.removeListener("data", authenticate);
@@ -208,8 +221,8 @@ async function stopOwnedProcesses(worker, receipt) {
 
 // The runner's output sink may block synchronous writes on Windows. Give it
 // a separate process and never wait indefinitely for that process to drain.
-export async function runWithGateLog(run) {
-  const redact = createDiagnosticRedactor();
+export async function runWithGateLog(run, args = []) {
+  const redact = createDiagnosticRedactor(args);
   const relay = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
     stdio: ["pipe", "inherit", "ignore"], windowsHide: true,
   });
