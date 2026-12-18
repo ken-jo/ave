@@ -1318,12 +1318,12 @@ export class SessionRepository {
     return raw === null ? null : this.parseSessionTranscript(sessionId, raw);
   }
 
-  readSessionSnapshot(sessionId: string): { stamp?: string; load: () => unknown[] | null } {
+  readSessionSnapshot(sessionId: string, metadata?: SessionMetadata | null): { stamp?: string; load: () => unknown[] | null } {
     if (!isValidSessionId(sessionId)) return { load: () => null };
     const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (raw === null) return { load: () => null };
     // The digest and parser share one read, even if another writer replaces the file.
-    const hasRecovery = this.loadSessionMetadata(sessionId)?.checkpoints?.length
+    const hasRecovery = (metadata === undefined ? this.loadSessionMetadata(sessionId) : metadata)?.checkpoints?.length
       || statPathIfPresent(turnInflightPath(this.sessionsDir, sessionId));
     return {
       stamp: hasRecovery ? undefined : createHash("sha256").update(raw).digest("hex"),
@@ -2006,7 +2006,7 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : this.readSessionSummary(session.id);
+      : this.readSessionSummary(session.id, metadata);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -2520,8 +2520,8 @@ export class SessionRepository {
     };
   }
 
-  private readSessionSummary(sessionId: string) {
-    const snapshot = this.readSessionSnapshot(sessionId);
+  private readSessionSummary(sessionId: string, metadata: SessionMetadata | null) {
+    const snapshot = this.readSessionSnapshot(sessionId, metadata);
     // Recovery can change the summary while the transcript itself stays unchanged.
     if (snapshot.stamp === undefined) {
       this.sessionSummaries.delete(sessionId);

@@ -235,14 +235,16 @@ export class SessionSearchIndex {
   }
 
   rowCount(): number {
-    if (!this.db) return -1;
+    const db = this.db;
+    if (!db) return -1;
     try {
-      const row = this.db.prepare("SELECT COUNT(*) as c FROM sessions_fts").all()[0] as
+      const row = db.prepare("SELECT COUNT(*) as c FROM sessions_fts").all()[0] as
         | { c: number }
         | undefined;
       return row?.c ?? 0;
     } catch {
-      this.close();
+      // A rebuild must roll back first. Its outer catch closes the handle.
+      if (!db.inTransaction) this.close();
       return -1;
     }
   }
@@ -360,9 +362,9 @@ export class SessionSearchIndex {
           insertSessionRow(db, input, indexHash(input));
           expectedRows += 1;
         }
-        const { count } = db.prepare("SELECT COUNT(*) AS count FROM sessions_fts").get() as { count: number };
-        if (count !== expectedRows) {
-          throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${count})`);
+        const actualRows = this.rowCount();
+        if (actualRows !== expectedRows) {
+          throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
         }
       })();
     } catch (error) {
