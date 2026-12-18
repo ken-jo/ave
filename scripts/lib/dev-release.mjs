@@ -66,7 +66,7 @@ export function writeDevLatest(aws, bucket, build) {
 
 // Only direct children of a build directory belong to retention. The pointer,
 // sibling channels, and keys containing path traversal never match.
-export function devRetentionKeys(objects, latestPrefix) {
+function devRetentionKeys(objects, latestPrefix) {
   const builds = new Map();
   for (const { Key: key, LastModified: lastModified } of objects) {
     const prefix = /^(dev\/[0-9]{8}-[0-9a-f]{10}\/)[A-Za-z0-9][A-Za-z0-9._-]*$/u.exec(key)?.[1];
