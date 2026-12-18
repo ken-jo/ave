@@ -5,9 +5,9 @@ import { expect, it } from "vitest";
 const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/u;
 const TWO_PATHS = /^(?:copyFile|cp|link|rename|symlink)(?:Sync)?$/u;
 
-// These calls bind the directory itself or locate an executable. They never address a part, hidden name, or record.
+// These calls bind the directory itself or locate and verify a packaged executable. They never address a part, hidden name, or record.
 const DIRECTORY_OPERATIONS: Readonly<Record<string, readonly string[]>> = {
-  heldFileOperations: ["existsSync(helper)"],
+  heldFileOperations: ["existsSync(helper)", "readFileSync(helper)"],
   holdDescriptor: ["openSync(directory.path,", "fstatSync(fd,", "closeSync(fd)"],
   holding: ["closeSync(alsoFd)", "closeSync(fd)"],
   holdingSync: ["closeSync(fd)"],

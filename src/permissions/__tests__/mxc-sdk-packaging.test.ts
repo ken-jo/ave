@@ -57,8 +57,9 @@ describe("packaged launcher inventory", () => {
     const binary = path.join(resources, "app.asar.unpacked/node_modules", PINS.package, library.member);
     mkdirSync(path.dirname(binary), { recursive: true });
     copyFileSync(path.join("node_modules", PINS.package, library.member), binary);
-    // The holder helper's own signing checks have their unit test (macos-holder-sweep-package); here the hook must
-    // reach them with this package's paths, after the library check, which runs for real.
+    const app = path.join(appOutDir, `${productFilename}.app`);
+    // Exercise the real library hash check and record the two helper checks at the hook boundary.
+    // Their signing behavior is covered in the helper packaging tests.
     const require = createRequire(import.meta.url);
     const script = `
       import { createRequire, registerHooks } from "node:module";
@@ -66,6 +67,10 @@ describe("packaged launcher inventory", () => {
       const calls = [];
       globalThis.recordCall = (...args) => calls.push(args);
       registerHooks({ load(url, context, nextLoad) {
+        if (url.endsWith("/scripts/lib/macos-dir-ops-package.mjs")) return {
+          format: "module", shortCircuit: true,
+          source: 'export const assertSignedMacosDirOps = (...args) => globalThis.recordCall("dir-ops", ...args);',
+        };
         if (url.endsWith("/scripts/lib/macos-holder-sweep-package.mjs")) return {
           format: "module", shortCircuit: true,
           source: 'export const assertSignedMacosHolderSweep = (...args) => globalThis.recordCall("holder-sweep", ...args);',
@@ -73,7 +78,9 @@ describe("packaged launcher inventory", () => {
         return nextLoad(url, context);
       }});
       try {
-        await createRequire(import.meta.url)(hook)({ electronPlatformName: "darwin", appOutDir, packager: { appInfo: { productFilename } } });
+        await createRequire(import.meta.url)(hook)({ electronPlatformName: "darwin", appOutDir, packager: {
+          appInfo: { productFilename }, platformSpecificBuildOptions: { identity: null },
+        } });
         console.log(JSON.stringify({ calls }));
       } catch (error) {
         console.log(JSON.stringify({ calls, message: error.message }));
@@ -85,8 +92,10 @@ describe("packaged launcher inventory", () => {
       expect(result.status, result.stderr).toBe(0);
       return JSON.parse(result.stdout) as { calls: unknown[][]; message?: string };
     };
-    const app = path.join(appOutDir, `${productFilename}.app`);
-    expect(run()).toEqual({ calls: [["holder-sweep", appOutDir, resources, app, "arm64"]] });
+    expect(run()).toEqual({ calls: [
+      ["dir-ops", appOutDir, resources, app, { verifyAppSeal: false }],
+      ["holder-sweep", appOutDir, resources, app, "arm64"],
+    ] });
     writeFileSync(binary, "changed");
     expect(run()).toEqual({ calls: [], message: expect.stringMatching(/hash mismatch/u) });
   });
