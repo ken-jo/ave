@@ -72,6 +72,11 @@ function Set-FixtureOwner($path, $owner) {
   }
 }
 
+function Hide-PrivateSids([string]$text) {
+  $safe = $text -replace 'S-1-5-21(?:-[0-9]+)+', 'S-1-5-21-X'
+  return $safe -replace 'S-(?!(?:1-5-21-X|1-5-18|1-5-32-544|1-1-0)(?![0-9-]))[0-9]+(?:-[0-9]+)+', 'SID-X'
+}
+
 function Write-NativeFrameDiagnostic($helper, $operation, $exitCode, $frame) {
   $encoding = [Console]::OutputEncoding
   $leaf = [IO.Path]::GetFileName($helper)
@@ -85,8 +90,7 @@ function Write-NativeFrameDiagnostic($helper, $operation, $exitCode, $frame) {
     $claimEntry + '(?:,' + $claimEntry + ')*\]\})[\uFEFF\x00-\x1F]*\z'
   for ($i = 0; $i -lt $frame.Count; $i++) {
     $line = [string]$frame[$i]
-    $safe = $line -replace 'S-1-5-21(?:-[0-9]+)+', 'S-1-5-21-X'
-    $safe = $safe -replace 'S-(?!(?:1-5-21-X|1-5-18|1-5-32-544|1-1-0)(?![0-9-]))[0-9]+(?:-[0-9]+)+', 'SID-X'
+    $safe = Hide-PrivateSids $line
     # Descriptor bytes can contain binary SIDs. Only known protocol text may reach the log.
     if ($safe -cmatch '^([\uFEFF\x00-\x1F]*\{"value":")[A-Za-z0-9+/=]+("\}[\uFEFF\x00-\x1F]*)\z') {
       $safe = $Matches[1] + '[redacted]' + $Matches[2]
@@ -121,6 +125,25 @@ function Invoke-NativeRequest($helper, $arguments, $operation, $operand) {
   return ConvertFrom-Json $frame[1]
 }
 
+function Test-ClaimDirectoryAccess($descriptor) {
+  $acl = $descriptor.DiscretionaryAcl
+  if (($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) -eq 0 -or
+      $null -eq $acl -or $acl.Count -ne 2) {
+    return $false
+  }
+  # Read the ACEs directly. SDDL can include AI, render a SID as an alias, or list SYSTEM first.
+  $sids = @(foreach ($ace in $acl) {
+    if ($ace -isnot [Security.AccessControl.CommonAce] -or
+        $ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
+        $ace.AceFlags -ne [Security.AccessControl.AceFlags]'ObjectInherit, ContainerInherit' -or
+        $ace.AccessMask -ne 0x1F01FF) {
+      return $false
+    }
+    $ace.SecurityIdentifier.Value
+  })
+  return ($sids -ccontains $user) -and ($sids -ccontains $foreign)
+}
+
 function Read-Fixtures($paths) {
   foreach ($path in $paths) {
     $reply = Invoke-NativeRequest $FactsHelper @('--executable-acl-facts') 'descriptor' $path
@@ -128,8 +151,18 @@ function Read-Fixtures($paths) {
     [pscustomobject]@{
       Owner = $descriptor.Owner.Value
       Access = $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+      HasClaimDirectoryAccess = Test-ClaimDirectoryAccess $descriptor
     }
   }
+}
+
+function Format-ClaimEvidence($outcomes, $ownerChanged, $before, $after) {
+  $safeOutcomes = @(foreach ($outcome in $outcomes) {
+    if ($outcome -cin @('kept', 'set', 'unclaimed', 'refused')) { $outcome } else { '[unknown]' }
+  }) -join ','
+  $beforeText = Hide-PrivateSids (ConvertTo-Json -InputObject @($before | Select-Object Owner, Access) -Compress)
+  $afterText = Hide-PrivateSids (ConvertTo-Json -InputObject @($after | Select-Object Owner, Access) -Compress)
+  return "outcomes=[$safeOutcomes] ownerChanged=$ownerChanged before=$beforeText after=$afterText"
 }
 
 function Read-PackageEvidence($source) {
@@ -231,10 +264,23 @@ function Invoke-Scenario($scenario, $implementation) {
     if (!$ownerChanged -or $outcomes.Count -ne 0 -or $after[0].Owner -cne $user -or $after[1].Owner -cne $administrator) {
       throw 'An owner change did not withhold success and stop subsequent writes'
     }
-  } elseif (($outcomes -join ',') -cne 'set,set,set' -or @($after | Where-Object Owner -CNE $user).Count -ne 0 -or
-      $before[0].Access -cne $after[0].Access -or $before[2].Access -cne $after[2].Access -or
-      $after[1].Access -cne "D:P(A;OICI;FA;;;$user)(A;OICI;FA;;;SY)") {
-    throw 'File, directory, or junction claim changed the wrong security information'
+  } else {
+    $failures = @(
+      if (($outcomes -join ',') -cne 'set,set,set') { 'expected outcomes set,set,set' }
+      $kinds = @('file', 'directory', 'junction')
+      for ($i = 0; $i -lt $kinds.Count; $i++) {
+        if ($after[$i].Owner -cne $user) { "$($kinds[$i]) owner is not the current user" }
+      }
+      if ($before[0].Access -cne $after[0].Access) { 'file DACL changed' }
+      if ($before[2].Access -cne $after[2].Access) { 'junction DACL changed' }
+      if (!$after[1].HasClaimDirectoryAccess) {
+        'directory DACL must be protected with exactly two explicit inheritable full-control allows for the user and SYSTEM'
+      }
+    )
+    if ($failures.Count -ne 0) {
+      $evidence = Format-ClaimEvidence $outcomes $ownerChanged $before $after
+      throw "Owner claim ($implementation) failed for ${scenario}: $($failures -join '; '). Fixture order: file,directory,junction. $evidence"
+    }
   }
   return [pscustomobject]@{ After = $after; Outcomes = $outcomes; OwnerChanged = $ownerChanged }
 }
