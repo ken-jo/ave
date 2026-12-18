@@ -142,6 +142,22 @@ describe("CI job path selection", () => {
     }
   });
 
+  it("selects the hosted installer smoke for the packaged desktop startup path", () => {
+    for (const path of [
+      "src/app-entry.ts",
+      "src/main.ts",
+      "src/main/startup-dependencies.ts",
+      "src/desktop-boot.ts",
+      "src/boot.ts",
+      "src/boot/desktop-host-runtime.ts",
+      "src/lib/logger.ts",
+      "src/shared/ave-home.ts",
+      "src/shared/windows-boot-path-facts.ts",
+    ]) {
+      expect(pr([path], { platformChecks: false }).windows_nsis_smoke, path).toBe(true);
+    }
+  });
+
   it("never enables preparation-dependent jobs when preparation is disabled", () => {
     expect(pr(["src/permissions/mxc-launcher-pins.json", "scripts/check-mxc-pins.mjs"], {
       platformChecks: false,
