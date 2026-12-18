@@ -93,14 +93,16 @@ describe("installed hook activation", () => {
     await expect(runtime.activate(first, [{ kind: "hook", index: 0, digest: "c".repeat(64) }])).rejects.toThrow(/does not match/);
     await runtime.activate(first, [{ kind: "hook", index: 0, digest: "b".repeat(64) }]);
     expect(manager.size()).toBe(1);
-    expect((await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read",
-      input: {}, sessionId: "hook", trustOrigin: "user-keyboard" })).decision).toBe("allow");
+    const [reviewed] = manager.hooksOfType("pre");
+    expect(reviewed?.owner?.generationId).toBe(first.generationId);
+    expect(reviewed?.validateTrust?.()).toBe(true);
 
     const update = item("1.0.1", "d".repeat(64), "b".repeat(64));
     await runtime.sync([update]);
     expect(manager.size()).toBe(0);
     await runtime.activate(update, [{ kind: "hook", index: 0, digest: "b".repeat(64) }]);
     expect(manager.size()).toBe(1);
+    expect(manager.hooksOfType("pre")[0]?.owner?.generationId).toBe(update.generationId);
     await runtime.deactivate(update.name);
     expect(manager.size()).toBe(0);
   });
