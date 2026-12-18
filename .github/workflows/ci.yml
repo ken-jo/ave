@@ -1712,6 +1712,7 @@ jobs:
         run: bash .github/scripts/install-macos-libreoffice.sh
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
+        timeout-minutes: 15
         if: steps.docs-impact.outputs.docs_only != 'true' && (needs.build.outputs.test_only != 'true' || matrix.shard == 1)
         working-directory: ave
         env:
