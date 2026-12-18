@@ -52,6 +52,9 @@ function runAggregate(step, env) {
 
 it("requires the hosted NSIS result exactly when selected", () => {
   const { jobs } = parse(workflow);
+  assert.equal(jobs.build.outputs.windows_nsis_smoke.trim(),
+    "${{ github.event_name != 'pull_request' || " +
+    "(steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}");
   const job = jobs["windows-nsis-smoke"];
   const step = jobs["build-and-test"].steps[0];
   assert.equal(job.if, "needs.build.outputs.windows_nsis_smoke == 'true'");
@@ -60,7 +63,7 @@ it("requires the hosted NSIS result exactly when selected", () => {
   assert.equal(job.steps.find(entry => entry.name === "Upload NSIS smoke evidence")?.if, "always()");
   for (const [smoke, status] of [
     ["true:success", 0], ["true:skipped", 1], ["true:failure", 1], ["true:cancelled", 1],
-    ["false:skipped", 0], ["false:success", 1], [":skipped", 1],
+    ["false:skipped", 0], ["false:success", 1], [":skipped", 1], ["unknown:skipped", 1],
   ]) {
     const result = runAggregate(step, {
       GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",

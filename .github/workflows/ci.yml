@@ -49,7 +49,10 @@ jobs:
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       windows_payload_packaging: ${{ steps.jobs.outputs.windows_payload_packaging || 'false' }}
-      windows_nsis_smoke: ${{ github.event_name != 'pull_request' || steps.jobs.outputs.windows_nsis_smoke == 'true' }}
+      # Missing or unexpected planner output requires the smoke on a code PR.
+      windows_nsis_smoke: >-
+        ${{ github.event_name != 'pull_request' ||
+        (steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}
       windows_script_tests: ${{ steps.jobs.outputs.windows_script_tests || 'false' }}
       windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
       background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
