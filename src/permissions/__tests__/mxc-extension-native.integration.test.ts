@@ -2,12 +2,14 @@
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, win32 as winPath } from "node:path";
+import { basename, dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPackage } from "@electron/asar";
+import { buildBrowserCodeSandboxChild } from "../../__tests__/support/browser-code-sandbox-bundle.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
@@ -15,6 +17,8 @@ import { mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
+import { buildWindowsCodeSandboxHolderRequest } from "../../main/browser/browser-code-sandbox-process.js";
+import { CODE_SANDBOX_CHILD_FILE, encodeCodeSandboxFrame } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
@@ -23,9 +27,11 @@ import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
+import * as osSandbox from "../os-sandbox.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
@@ -92,13 +98,25 @@ process.stdin.on("data", (chunk) => chunks.push(chunk)).on("end", async () => {
   try {
     const sdk = await import("@microsoft/mxc-sdk/v1");
     const request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (request.binary) {
+    if (request.binary || request.readyBytes) {
       const { buffer } = await import("node:stream/consumers");
-      const child = await sdk.spawn({ ...request.container, timeoutMs: 60000 });
+      const child = await sdk.spawn(request.readyBytes ? request.container : { ...request.container, timeoutMs: 60000 });
       try {
         const stdout = buffer(child.standardOutput);
         const stderr = buffer(child.standardError);
-        child.standardInput.end(Buffer.from(request.binary, "hex"));
+        if (request.readyBytes) {
+          let bytes = 0;
+          const closeInput = chunk => {
+            bytes += chunk.length;
+            if (bytes >= request.readyBytes) {
+              child.standardOutput.off("data", closeInput);
+              child.standardInput.end();
+            }
+          };
+          child.standardOutput.on("data", closeInput);
+        } else {
+          child.standardInput.end(Buffer.from(request.binary, "hex"));
+        }
         const stopped = (async () => {
           if (!request.grandchildJournal) return;
           const { readFile } = await import("node:fs/promises");
@@ -565,6 +583,79 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       expect(cancelled).toMatchObject({ stdout: binary, stderr: "4156454d5843303100000000ff", grandchildSignaled: true });
       expect(cancelled.exitCode).not.toBe(94);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("loads the archived browser code worker with its private staging HOME as cwd", { timeout: 180_000 }, async (context) => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    await requireMxcCapability(context.skip);
+    establishMxcRuntimeRoot();
+    publishVerifiedLauncher();
+
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "browser-code-holder-native-")));
+    const start = vi.mocked(spawnMxcExtensionProcess);
+    const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
+    const getPlan = vi.spyOn(sandboxCapability, "getWindowsHolderBackendPlan").mockReturnValue(plan);
+    // The native canary above proves the backend without running the desktop boot sequence.
+    const bootGuard = vi.spyOn(osSandbox, "assertExtensionStartAllowed").mockImplementation(() => {});
+    let release: (() => Promise<void>) | undefined;
+    try {
+      const install = join(root, "install");
+      cpSync(dirname(process.execPath), install, { recursive: true });
+      const command = join(install, basename(process.execPath));
+      const source = join(root, "archive-source");
+      const entryDir = join("dist", "src", "main");
+      await buildBrowserCodeSandboxChild(join(source, entryDir));
+      writeFileSync(join(source, "package.json"), JSON.stringify({ type: "module" }));
+      const archive = join(install, "resources", "app.asar");
+      mkdirSync(dirname(archive), { recursive: true });
+      await createPackage(source, archive);
+
+      fixtureBootstrap.path = join(root, "ave-job.exe");
+      copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), fixtureBootstrap.path);
+      const input = buildWindowsCodeSandboxHolderRequest(command, join(archive, entryDir, CODE_SANDBOX_CHILD_FILE), archive);
+      const systemRoot = windowsSystemRoot();
+      const ready = encodeCodeSandboxFrame({ type: "ready" });
+      start.mockImplementationOnce(async (request, options) => {
+        options.beforeSpawn();
+        const home = request.environment?.HOME;
+        if (home === undefined) throw new Error("The admitted browser holder has no HOME");
+        expect(request.workingDirectory).toBe(home);
+        expect(request.filesystem?.readwritePaths).toEqual([dirname(home)]);
+        expect(request.filesystem?.readonlyPaths).toEqual(expect.arrayContaining([install, archive, fixtureBootstrap.path]));
+        expect(request.filesystem?.readonlyPaths?.some(path => isWindowsPathAtOrUnder(path, systemRoot))).toBe(false);
+
+        const environment = mxcSupervisorEnvironment(undefined, join(root, "state"));
+        const result = runMxcRequest(environment, { container: request, readyBytes: ready.length });
+        expect(result).toMatchObject({ exitCode: 0, stdout: ready.toString("hex") });
+        expect(result.stderr?.startsWith("4156454d5843303100000000")).toBe(true);
+
+        const owned: OwnedMxcExtensionProcess = {
+          workerStatus: { state: "exited", exitCode: 0 },
+          id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+          completion: new Promise(() => {}),
+          diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
+          startEvidence: { requestDigest: mxcRequestDigest(request), evidence: {
+            installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
+            uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
+          } },
+          fenceInput: vi.fn(),
+          retryDisposal: async () => owned.dispose(),
+          dispose: async () => {},
+        };
+        options.onOwned?.(owned);
+        return owned;
+      });
+
+      const holder = await spawnMxcBundledHolder(input);
+      release = holder.release;
+      expect(start).toHaveBeenCalledOnce();
+    } finally {
+      await release?.();
+      start.mockReset();
+      bootGuard.mockRestore();
+      getPlan.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   });

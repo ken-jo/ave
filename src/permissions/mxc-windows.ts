@@ -21,7 +21,7 @@ import { expandWindowsEnvRefs, stripExtendedPathPrefix } from "./sandbox-path-sp
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { parseStrictJson } from "../shared/strict-json.js";
 import { assertMxcGitDiscoveryCeiling, gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
-import { windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { openMxcPolicyPipe } from "./mxc-policy-pipe.js";
 import { isPolicyFloorRow, userDenyCoversPierce, type PolicyModel, type PolicyRow } from "./policy-model.js";
 import {
@@ -962,7 +962,7 @@ function expandPatternDenies(
   patterns: readonly SpelledPatternDeny[],
   rules: readonly MxcRule[],
   exists: (path: string) => boolean,
-  list: ((directory: string) => Iterable<MxcDirectoryEntry>) | undefined,
+  list: ((directory: string) => Iterable<MxcDirectoryEntry> | undefined) | undefined,
   allowWritableMatches = false,
   // Whether a lookup of the path opens an object; a `~digit` name it opens that no listing holds is a short name.
   named?: (path: string) => boolean,
@@ -1031,10 +1031,13 @@ function expandPatternDenies(
     if (matched(root, winPath.basename(root))) { out.push(root); continue; }
     for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
       if (listed.has(foldPath(directory))) continue;
-      listed.add(foldPath(directory));
       const names = new Set<string>();
       try {
-        for (const entry of list(directory)) {
+        const entries = list(directory);
+        // A skipped file does not count as a listing of its case-equivalent sibling.
+        if (entries === undefined) continue;
+        listed.add(foldPath(directory));
+        for (const entry of entries) {
           strict?.spend();
           if (++visited > MXC_PATTERN_WALK_LIMIT) break;
           const name = entry.name.toLowerCase();
@@ -1685,12 +1688,29 @@ function rankAdmittedMxcFilesystem(
       ...markerReads.filter(entry => entry.kind !== "missing").map(entry => ({ path: entry.target, kind: "readonly" as const })),
       ...readDenies.filter(deny => discoveryReach.some(grant => inside(grant, deny))).map(entry => ({ path: entry.target, kind: "deny" as const })),
     ];
+    // Native admission identifies physical files even when the runtime presents an archive as a virtual directory.
+    const fileGrants = new Map(discoveryReach.filter(entry => entry.kind === "file").map(entry => [entry.target, entry.anchor]));
     const { matches, outcomes } = expandPatternDenies(patterns, rules, path => {
       const route = admitLocalRoute(path, { projectMissing: true });
       // Roots are admitted final paths: one that now follows a link changed during the walk.
       if (route.followedLink) throw new Error("A pattern deny root changed while expanding a read deny");
       return localFs.lstat(route.verdict) !== undefined;
-    }, directory => listMxcPatternDirectory(directory, spend !== undefined), true,
+    }, directory => {
+      const admitted = fileGrants.get(directory);
+      if (admitted !== undefined) {
+        try {
+          const route = admitLocalRoute(directory);
+          if (!route.followedLink) {
+            const [current] = pinWindowsPaths([route.verdict.path]);
+            if (current?.exists === true && !current.directory && admitWindowsReparse(current) === true
+              && current.volumeSerial === admitted.volumeSerial && current.fileId === admitted.fileId) return undefined;
+          }
+        } catch {
+          // Without a fresh identity match, use the usual directory checks.
+        }
+      }
+      return listMxcPatternDirectory(directory, spend !== undefined);
+    }, true,
     path => {
       spend?.();
       return localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;

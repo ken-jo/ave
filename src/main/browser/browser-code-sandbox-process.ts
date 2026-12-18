@@ -8,7 +8,7 @@ import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
-import { isMxcBootstrapWin32Status } from "../../permissions/mxc-extension-errors.js";
+import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
@@ -19,7 +19,6 @@ import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
 import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
-import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { mainDir, projectRoot } from "../main-paths.js";
 import {
@@ -43,6 +42,30 @@ const KNOWN_ERRNOS = new Set([
   ...Array.from(getSystemErrorMap().values(), ([name]) => name),
   "ABORT_ERR", "ERR_ACCESS_DENIED", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
   "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "ERR_DLOPEN_FAILED", "ERR_UNKNOWN_FILE_EXTENSION",
+]);
+
+const MXC_STARTUP_ERROR_CODES = new Map([
+  ["MxcBootstrapRefusedError", "bootstrap-refused"],
+  ["MxcCapabilityUnavailableError", "capability-unavailable"],
+  ["MxcBaseContainmentUnavailableError", "capability-unavailable"],
+  ["MxcNativeCallStackError", "capability-unavailable"],
+  ["MxcIntegrityError", "integrity"],
+  ["MxcLaunchRejectedError", "launch-rejected"],
+  ["MxcProcessCleanupError", "cleanup-unverified"],
+  ["MxcProcessContractError", "contract"],
+  ["MxcSupervisorLostError", "supervisor-lost"],
+  ["MxcWritableDenyAncestorError", "writable-deny-ancestor"],
+  ["MxcProtectedNameLimitationError", "writable-deny-ancestor"],
+  ["MxcImagePathUnverifiedError", "image-path-unverified"],
+  ["MxcInstallAclWeakError", "install-acl-weak"],
+  ["MxcExecutableNotAdmissibleError", "executable-not-admissible"],
+  ["MxcHolderEnvironmentRefusedError", "holder-environment-refused"],
+]);
+// The SDK accepts future wire codes at runtime. Only the pinned SDK's closed set may reach the log.
+const MXC_SDK_ERROR_CODES = new Set([
+  "malformed_request", "unsupported_containment", "unsupported_phase", "backend_unavailable",
+  "malformed_id", "stale_id", "not_provisioned", "not_started", "already_started",
+  "already_stopped", "policy_validation", "backend_error",
 ]);
 
 type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
@@ -72,8 +95,26 @@ class BrowserCodeHolderAdmissionError extends BrowserCodeSandboxProcessError {
   }
 }
 
-function ownErrorCode(error: unknown): unknown {
-  return !types.isProxy(error) && isRecord(error) ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+function ownData(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && !types.isProxy(value)
+    ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+}
+
+function startupSdkCode(error: unknown): string | undefined {
+  // The lifetime and supervisor each wrap their startup failure in the first slot of a cleanup aggregate.
+  for (let depth = 0; depth <= 2 && !types.isProxy(error); depth++) {
+    if (error instanceof MxcLaunchRejectedError) {
+      const code = ownData(ownData(error, "launch"), "code");
+      return typeof code === "string" && MXC_SDK_ERROR_CODES.has(code) ? code : undefined;
+    }
+    if (!(error instanceof MxcProcessCleanupError)) return undefined;
+    const cause = ownData(error, "cause");
+    if (types.isProxy(cause) || !(cause instanceof AggregateError)) return undefined;
+    const errors = ownData(cause, "errors");
+    if (types.isProxy(errors) || !Array.isArray(errors)) return undefined;
+    error = ownData(errors, "0");
+  }
+  return undefined;
 }
 
 interface StartupDiagnostic {
@@ -89,15 +130,21 @@ interface StartupDiagnostic {
 }
 
 function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError, diagnostic?: StartupDiagnostic): void {
-  const causeCode = error.code === "sandbox-protocol" ? undefined : ownErrorCode(error.cause);
+  const cause: unknown = error.code === "sandbox-protocol" ? undefined : error.cause;
+  const causeCode = ownData(cause, "code");
+  const errorName = ownData(cause, "name");
+  const typedCode = typeof errorName === "string" ? MXC_STARTUP_ERROR_CODES.get(errorName) : undefined;
+  const sdkCode = startupSdkCode(cause);
   const errno = typeof causeCode === "string" && KNOWN_ERRNOS.has(causeCode) ? causeCode : undefined;
   const win32Status = stage === "holder-launch" && diagnostic && causeCode === "bootstrap-refused"
-    ? Object.getOwnPropertyDescriptor(error.cause, "win32Status")?.value
+    ? ownData(cause, "win32Status")
     : undefined;
   log.warn({
     stage,
     code: KNOWN_STARTUP_CODES.has(error.code) ? error.code : "sandbox-unavailable",
     reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : "failed",
+    ...(typedCode === undefined ? {} : { errorName, typedCode }),
+    ...(sdkCode === undefined ? {} : { sdkCode }),
     ...(errno === undefined ? {} : { errno }),
     ...(isMxcBootstrapWin32Status(win32Status) ? { win32Status } : {}),
     ...diagnostic,
@@ -108,18 +155,19 @@ function warnCleanupFailure(reason: "deadline" | "release-rejected"): void {
   log.warn({ stage: "cleanup", code: "sandbox-cleanup-unverified", reason });
 }
 
-function resolveWindowsPhysicalEntryRoot(entryPath: string): string {
+function resolveWindowsPhysicalReadRoots(command: string, entryPath: string, appRoot: string): string[] {
   try {
     // The archive-aware entry check already passed. Native grants need a physical filesystem row.
     const physicalFs = require("original-fs") as typeof import("node:fs");
-    const withinProject = relative(projectRoot, entryPath);
-    if (basename(projectRoot).toLowerCase() === "app.asar" && withinProject !== ""
+    const installDir = dirname(physicalFs.realpathSync.native(command));
+    const withinProject = relative(appRoot, entryPath);
+    if (basename(appRoot).toLowerCase() === "app.asar" && withinProject !== ""
       && !isAbsolute(withinProject) && withinProject !== ".." && !withinProject.startsWith(`..${sep}`)
-      && physicalFs.lstatSync(projectRoot, { throwIfNoEntry: false })?.isFile()) {
-      return projectRoot;
+      && physicalFs.lstatSync(appRoot, { throwIfNoEntry: false })?.isFile()) {
+      return [installDir, appRoot];
     }
     const entryDir = dirname(entryPath);
-    if (physicalFs.statSync(entryDir, { throwIfNoEntry: false })?.isDirectory()) return entryDir;
+    if (physicalFs.statSync(entryDir, { throwIfNoEntry: false })?.isDirectory()) return [...new Set([installDir, entryDir])];
   } catch (cause) {
     throw new BrowserCodeSandboxProcessError("sandbox-entry-boundary-invalid", "Code sandbox entry has no physical grant boundary", { cause });
   }
@@ -187,6 +235,25 @@ export function buildCodeSandboxNodeArgs(entryPath: string): string[] {
     ...resolveCodeSandboxReadRoots(entryPath).map((root) => `--allow-fs-read=${root}`),
     entryPath,
   ];
+}
+
+export function buildWindowsCodeSandboxHolderRequest(command: string, entryPath: string, appRoot: string): MxcBundledHolderInput {
+  // The Node read allowlist excludes System32. HostApi workers and plugin children also omit its MXC grant.
+  const physicalReadRoots = resolveWindowsPhysicalReadRoots(command, entryPath, appRoot);
+  return {
+    label: HOLDER_LABEL,
+    replacementScope: HOLDER_LABEL,
+    command,
+    args: buildCodeSandboxNodeArgs(entryPath),
+    // The bundled holder uses its issued staging HOME as cwd.
+    baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }),
+    holderEnv: {},
+    allowRead: physicalReadRoots,
+    ownedReadRoots: physicalReadRoots,
+    allowWrite: [],
+    egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
+    workerTransport: "stdio-control-v1",
+  };
 }
 
 const STDERR_TAIL_BYTES = 1024;
@@ -293,6 +360,33 @@ async function spawnCodeSandboxChild(
   if (!isFile) {
     throw new BrowserCodeSandboxProcessError("sandbox-entry-missing", "The code sandbox child entry is missing");
   }
+  if (process.platform === "win32") {
+    const winPlan = getWindowsHolderBackendPlan();
+    if (!winPlan) throw new BrowserCodeHolderAdmissionError("holder-plan-missing");
+    if (winPlan.selectedBackend !== "mxc" || winPlan.readiness !== "ready") {
+      throw new BrowserCodeHolderAdmissionError("holder-plan-not-ready");
+    }
+    if (!isWindowsBackgroundConfinementRuntimeActive()) throw new BrowserCodeHolderAdmissionError("runtime-inactive");
+    if (!isAveHomePrivacyVerifiedAtBoot()) throw new BrowserCodeHolderAdmissionError("home-privacy-unverified");
+
+    const request = buildWindowsCodeSandboxHolderRequest(process.execPath, entryPath, projectRoot);
+    assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
+    windowsStartup.launchPending();
+    let readStderr: (() => string) | undefined;
+    const holder = await spawnMxcBundledHolder({
+      ...request,
+      onWindowsProcessOwned: (owned) => {
+        readStderr = windowsStartup.onOwned(owned);
+      },
+      signal,
+    });
+    if (holder.confinement !== "windows-mxc") {
+      await verifyRelease(holder);
+      throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
+    }
+    return adaptOfflineHolder("windows-mxc", holder, readStderr);
+  }
+
   const nodeArgs = buildCodeSandboxNodeArgs(entryPath);
   const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" });
 
@@ -318,46 +412,6 @@ async function spawnCodeSandboxChild(
       signal,
     });
     return adaptOfflineHolder("linux-container", holder);
-  }
-
-  if (process.platform === "win32") {
-    const winPlan = getWindowsHolderBackendPlan();
-    if (!winPlan) throw new BrowserCodeHolderAdmissionError("holder-plan-missing");
-    if (winPlan.selectedBackend !== "mxc" || winPlan.readiness !== "ready") {
-      throw new BrowserCodeHolderAdmissionError("holder-plan-not-ready");
-    }
-    if (!isWindowsBackgroundConfinementRuntimeActive()) throw new BrowserCodeHolderAdmissionError("runtime-inactive");
-    if (!isAveHomePrivacyVerifiedAtBoot()) throw new BrowserCodeHolderAdmissionError("home-privacy-unverified");
-
-    const cwd = win32SystemBinary("");
-    const physicalEntryRoot = resolveWindowsPhysicalEntryRoot(entryPath);
-    const physicalReadRoots = [...new Set([dirname(process.execPath), physicalEntryRoot, cwd])];
-    assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
-    windowsStartup.launchPending();
-    let readStderr: (() => string) | undefined;
-    const holder = await spawnMxcBundledHolder({
-      label: HOLDER_LABEL,
-      replacementScope: HOLDER_LABEL,
-      command: process.execPath,
-      args: nodeArgs,
-      cwd,
-      baseEnv,
-      holderEnv: {},
-      allowRead: physicalReadRoots,
-      ownedReadRoots: physicalReadRoots,
-      allowWrite: [],
-      egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
-      workerTransport: "stdio-control-v1",
-      onWindowsProcessOwned: (owned) => {
-        readStderr = windowsStartup.onOwned(owned);
-      },
-      signal,
-    });
-    if (holder.confinement !== "windows-mxc") {
-      await verifyRelease(holder);
-      throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
-    }
-    return adaptOfflineHolder("windows-mxc", holder, readStderr);
   }
 
   throw new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable");
