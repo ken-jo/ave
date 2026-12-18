@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Measure escape probes against the packaged executable and compare the packaged main-process control.
 // Use isolated scratch profiles and no checkout module resolution.
-import { spawn } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { _electron as electron } from "playwright";
+import { superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
+import { bootReadinessTimestamp, readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
@@ -61,7 +63,7 @@ function expectEqual(actual, expected, what) {
   }
 }
 
-function run(executable, args, env, timeoutMs) {
+function run(executable, args, env) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
@@ -72,13 +74,12 @@ function run(executable, args, env, timeoutMs) {
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
     });
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    process.send({ phase: "probe exit and output drain", probePid: child.pid });
     child.once("error", (error) => {
-      clearTimeout(timer);
       reject(error);
     });
-    child.once("exit", (code, signal) => {
-      clearTimeout(timer);
+    child.once("close", (code, signal) => {
+      process.send({ phase: "probe report", probePid: null });
       resolvePromise({ code, signal, stdout, stderr });
     });
   });
@@ -98,7 +99,7 @@ async function measureProbes(executable, scratch) {
     "utf8",
   );
   const env = { ...packagedEscapeGateEnvironment(), ELECTRON_RUN_AS_NODE: "1", AVE_HOME: join(scratch, ".ave") };
-  const { code, signal, stdout, stderr } = await run(executable, [runner], env, PROBE_TIMEOUT_MS);
+  const { code, signal, stdout, stderr } = await run(executable, [runner], env);
   const line = stdout.split("\n").find((entry) => entry.startsWith("{"));
   if (code !== 0 || line === undefined) {
     fail(`the probes did not report (exit ${code}, signal ${signal}): ${stderr.slice(-2_000)}`);
@@ -144,17 +145,38 @@ async function measureControl(executable, scratch) {
   if (process.platform === "linux") args.push("--disable-gpu", "--no-sandbox", "--password-store=gnome-libsecret");
   // Use the test keychain switch so an interactive credential prompt cannot block API measurement.
   if (process.platform === "darwin") args.push("--use-mock-keychain");
-  const app = await electron.launch({ executablePath: executable, args, env, timeout: CONTROL_TIMEOUT_MS });
+  const { _electron: electron } = await import("playwright");
+  const launchedAt = Date.now();
+  const bootLogs = join(env.AVE_HOME, "logs");
+  process.send({ phase: "control inspector handshake", budget: "control", bootLogs, launchedAt });
+  process.stdout.write(`[packaged-escape-gate] control boot start: ${launchedAt}; boot logs=${bootLogs}\n`);
+  let app;
   try {
+    app = await electron.launch({ executablePath: executable, args, env, timeout: CONTROL_TIMEOUT_MS });
+    process.send({ phase: "control main-process evaluation" });
     const reported = await app.evaluate(({ BrowserWindow, ipcMain, session }) => ({
       BrowserWindow: typeof BrowserWindow,
       defaultSession: typeof session.defaultSession,
       ipcMain: typeof ipcMain,
     }));
     expectEqual(reported, { BrowserWindow: "function", defaultSession: "object", ipcMain: "object" }, "the packaged main process");
+    process.send({ phase: "control Ave boot readiness", launchedAt });
+    const child = app.process();
+    const logSnapshot = new Map();
+    let readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, logSnapshot));
+    while (readyAt === null && child.exitCode === null && child.signalCode === null) {
+      await delay(100);
+      readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, logSnapshot));
+    }
+    process.stdout.write(`[packaged-escape-gate] control startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt })}\n`);
+    if (readyAt === null) fail("control exited before Ave reported boot readiness");
     return reported;
   } finally {
-    await app.close();
+    if (app) {
+      process.send({ phase: "control close and output drain" });
+      await app.close();
+    }
+    process.send({ phase: "protocol verification", budget: "step only" });
     // Isolated launches must not claim the user's protocol handler; verify and undo any owned claim.
     assertNoWindowsProtocolClaim(executable);
   }
@@ -168,6 +190,7 @@ async function main() {
   try {
     const control = await measureControl(executable, scratch);
     process.stdout.write(`[packaged-escape-gate] control ${JSON.stringify(control)}\n`);
+    process.send({ phase: "probe setup", budget: "probe" });
     const probes = await measureProbes(executable, scratch);
     process.stdout.write(
       `[packaged-escape-gate] probes ${JSON.stringify({
@@ -181,11 +204,37 @@ async function main() {
     );
     process.stdout.write(`[packaged-escape-gate] passed for ${executable}\n`);
   } finally {
+    process.send({ phase: "scratch cleanup", budget: "step only" });
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`[packaged-escape-gate] FAILED: ${error.message}\n`);
-  process.exit(1);
-});
+async function supervise() {
+  const worker = fork(fileURLToPath(import.meta.url), process.argv.slice(2), {
+    detached: process.platform !== "win32",
+    env: { ...process.env, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
+    silent: true,
+  });
+  await superviseGate(worker, {
+    stepMs: 210_000,
+    phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
+  });
+}
+
+if (process.send) {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`[packaged-escape-gate] ${error.message}\n`);
+    process.exitCode = 1;
+  } finally {
+    process.disconnect();
+  }
+} else {
+  try {
+    await supervise();
+  } catch (error) {
+    process.exitCode = 1;
+    process.stderr.write(`[packaged-escape-gate] FAILED: ${error.message}\n`);
+  }
+}

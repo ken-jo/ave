@@ -78,13 +78,17 @@ test("dev Linux uses the native shared action and packages the prerelease unsign
 });
 
 test("the tag installer job matches main's Linux packaging baseline", () => {
-  const { if: condition, ...installers } = WORKFLOW.jobs.installers;
+  const { if: condition, ...installers } = structuredClone(WORKFLOW.jobs.installers);
   assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
   assert.equal(condition, "!cancelled() && needs.release-profile.result == 'success' "
     + "&& needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'");
   // Remove the dev routing to compare the parsed job against main at 8748385f8c.
   // Pin its fingerprint so the check also runs in shallow checkouts.
   installers.needs = "release-profile";
+  for (const job of ["installers", "dev-installers"]) {
+    assert.equal(step(job, "Packaged escape gate")["timeout-minutes"], 5);
+  }
+  delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
     "2008b4b077689d4f2b3b37893dae2c75112d9f3211581f3ca4fb603ba8a5788d");
 });
