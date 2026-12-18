@@ -702,11 +702,13 @@ export class McpManager {
     return servers;
   }
 
-  async connectAll(): Promise<{ connected: string[]; failed: Array<{ id: string; error: string }> }> {
+  async connectAll(signal?: AbortSignal): Promise<{ connected: string[]; failed: Array<{ id: string; error: string }> }> {
     const { servers: configs, loaded } = await this.withConfigFileLock(() => this.loadConfigFile());
+    signal?.throwIfAborted();
     if (loaded) await this.reconcileOAuthCredentials(configs);
     else log.warn("MCP server configuration was not loaded from its file; stored authorization cleanup skipped");
 
+    signal?.throwIfAborted();
     const results = await Promise.allSettled(
       configs.map((config) => this.connectServer(config).then(() => config.id)),
     );

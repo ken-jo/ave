@@ -823,7 +823,10 @@ export async function bootstrap(
   await setupMcp(ctx, startupSignal);
   // An interrupted bootstrap disconnects MCP before it stops the plugin
   // runtime, as the normal shutdown does (see runIncompleteBootShutdown).
-  registerBootMcpDisconnect(() => ctx.mcpManager.disconnectAll());
+  registerBootMcpDisconnect(async () => {
+    await ctx.stopMcpStartup?.();
+    await ctx.mcpManager.disconnectAll();
+  });
   recordBootPhase("mcp");
 
   // Skills, Hook runtime, and external MCP manager now all exist. Bind the

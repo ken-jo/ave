@@ -204,6 +204,7 @@ export class BootContext {
 
   declare mcpGovernance: McpGovernance;
   declare mcpManager: McpManager;
+  declare stopMcpStartup: (() => Promise<void>) | undefined;
   /** Owns each plugin's loopback MCP host; the loopback-first arm of the render IPC's `ui://` resolver. */
   declare pluginLoopbackManager: PluginLoopbackManager;
 
@@ -312,6 +313,7 @@ const BOOT_CONTEXT_FIELDS = [
   "workBoardReporter",
   "mcpGovernance",
   "mcpManager",
+  "stopMcpStartup",
   "pluginLoopbackManager",
   "starredStore",
   "telemetry",
