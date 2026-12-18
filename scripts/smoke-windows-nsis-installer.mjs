@@ -2503,7 +2503,7 @@ async function main() {
     await runInstallerPass(installer, options, {
       keepAppData: true,
       launchInstalledApp: true,
-      hostedProfile: { home: join(profileRoot, "home"), userData: join(profileRoot, "user-data") },
+      hostedProfile: { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
     });
     cleanupSmokeUserDataBestEffort();
     assertNoExistingUserDataTargets();

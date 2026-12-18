@@ -1446,7 +1446,7 @@ jobs:
           name: windows-nsis-smoke
           path: |
             ${{ runner.temp }}/ave-nsis-evidence/
-            ${{ runner.temp }}/ave-nsis-profile-*/home/logs/*.log
+            ${{ runner.temp }}/ave-nsis-profile-*/ave-home/logs/*.log
           if-no-files-found: error
 
   windows-payload-packaging:
