@@ -35,7 +35,7 @@ import * as osSandbox from "../os-sandbox.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
-import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
+import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, supervisorReleasePaths, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { assertMxcStartAuthorization, createMxcStartAuthorization } from "../mxc-start-authorization.js";
@@ -639,12 +639,14 @@ describe.runIf(process.platform === "win32")("native extension container filesys
 
         process.noAsar = false;
         try {
-          const authorization = createMxcStartAuthorization(root, [
-            request.workingDirectory, ...(filesystem.readwritePaths ?? []), ...(filesystem.readonlyPaths ?? []),
-            ...(filesystem.deniedPaths ?? []),
-          ], options.cwdHold.source);
+          const authorization = createMxcStartAuthorization(
+            root, supervisorReleasePaths(request, options.paths), options.cwdHold.source,
+          );
           try {
             assertMxcStartAuthorization(authorization);
+            expect(JSON.parse(readFileSync(authorization.path, "utf8"))).toMatchObject({
+              paths: expect.arrayContaining([archive]),
+            });
           } finally { authorization.revoke(); }
         } finally { process.noAsar = true; }
 
@@ -680,7 +682,11 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         bootGuard.mockRestore();
         getPlan.mockRestore();
         fixtureBootstrap.path = "";
-        physicalFs.rmSync(root, { recursive: true, force: true });
+        // Unlink the fixture and copied runtime archives before recursive cleanup can traverse them.
+        for (const file of [archive, join(install, "resources", "default_app.asar")]) {
+          if (physicalFs.existsSync(file)) physicalFs.unlinkSync(file);
+        }
+        await physicalFs.promises.rm(root, { recursive: true, force: true });
       } finally { process.noAsar = noAsar; }
     }
   });
