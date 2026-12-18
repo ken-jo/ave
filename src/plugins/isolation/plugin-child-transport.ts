@@ -132,6 +132,7 @@ export class PluginChildTransport {
   /** Mark termination started before calling the link because signal faults can reenter synchronously. */
   private terminating = false;
   private exitReason: string | undefined;
+  private retirementStopPending = false;
   private pipeLossGrace: Promise<void> | undefined;
   private finishPipeLossGrace: (() => void) | undefined;
   private resolveExited!: (reason: string) => void;
@@ -186,6 +187,8 @@ export class PluginChildTransport {
     this.link.onGone((reason) => this.peerGone(reason));
     this.link.onFault((reason) => this.fault(reason));
     const handlePipeLoss = (): void => {
+      // An in-flight retirement owns the stop deadline even if the reply pipe closes.
+      if (this.retirementStopPending) return;
       void this.beginPipeLossGrace(`[plugin-child-transport] ${this.pluginId}: channel closed`);
     };
     const handlePipeError = (error: Error): void => {
@@ -243,7 +246,15 @@ export class PluginChildTransport {
           + "MCP requests go through requestMcp",
       );
     }
-    return await this.send(method, params, timeoutMs, onDeadline);
+    if (method !== PLUGIN_INSTANCE_METHODS.stop || onDeadline === undefined) {
+      return await this.send(method, params, timeoutMs, onDeadline);
+    }
+    this.retirementStopPending = true;
+    try {
+      return await this.send(method, params, timeoutMs, onDeadline);
+    } finally {
+      this.retirementStopPending = false;
+    }
   }
 
   /** Stamp metadata once and preserve caller fields; tool calls use the existing ceiling cancellation. */
