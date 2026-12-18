@@ -2,8 +2,10 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, hostname, tmpdir, userInfo } from "node:os";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
+import { escapeRegExp } from "../../src/shared/escape-reg-exp.ts";
 
 const OUTPUT_LIMIT = 4_000;
 
@@ -11,6 +13,41 @@ const PHASE_PREFIX = "[gate phase] ";
 const JOB_STOP_MS = 6_000;
 const FILESYSTEM_MS = 3_000;
 const FILESYSTEM_WORKER = fileURLToPath(new URL("./packaged-escape-gate-filesystem.mjs", import.meta.url));
+const WORKSPACE = fileURLToPath(new URL("../../", import.meta.url)).replace(/[\\/]$/, "");
+
+function createDiagnosticRedactor() {
+  const roots = [
+    [tmpdir(), "<temp>"],
+    [process.env.RUNNER_TEMP, "<temp>"],
+    [homedir(), "<home>"],
+    [userInfo().homedir, "<home>"],
+    [process.env.GITHUB_WORKSPACE, "<workspace>"],
+    [WORKSPACE, "<workspace>"],
+  ].filter(([root]) => root && root.length > 1).sort(([left], [right]) => right.length - left.length);
+  const pathRoots = roots.flatMap(([root, placeholder]) => {
+    const forward = root.replaceAll("\\", "/");
+    const back = root.replaceAll("/", "\\");
+    const variants = new Set([root, forward, encodeURI(forward), back, JSON.stringify(back).slice(1, -1)]);
+    return [...variants].map((path) => [
+      new RegExp(`(?:file:\\/\\/+)?${escapeRegExp(path)}(?=$|[\\\\/\\s"':;,)}\\]])`, "giu"),
+      placeholder,
+    ]);
+  });
+  const identities = new Set([hostname(), process.env.COMPUTERNAME, userInfo().username, process.env.USERNAME, process.env.USER]);
+  const identityPatterns = [...identities].filter(Boolean).map((identity) =>
+    new RegExp(`(?<![\\w-])${escapeRegExp(identity)}(?![\\w-])`, "giu"));
+  return (message) => {
+    let result = message
+      .replace(/"(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?/gi, "")
+      .replace(/\b(?:hostname|pid|worker|control|probe)=("[^"]*"|[^\s,;\]]+)/gi, (field) =>
+        field.replace(/=.*/, "=<redacted>"));
+    for (const [pattern, placeholder] of pathRoots) result = result.replace(pattern, placeholder);
+    // Other absolute paths can appear in a custom release directory or a stack trace.
+    result = result.replace(/(?<![\w<>:/\\])(?:file:\/\/+|[a-z]:[\\/]|\\\\|\/)[^\s"'<>|,;)}\]]+/gi, "<path>");
+    for (const pattern of identityPatterns) result = result.replace(pattern, "<redacted>");
+    return result;
+  };
+}
 
 // The parent can exit even if the filesystem never completes the operation.
 export function runGateFilesystem(operation, path, input, timeoutMs = FILESYSTEM_MS) {
@@ -153,6 +190,7 @@ async function stopOwnedProcesses(worker, receipt) {
 // The runner's output sink may block synchronous writes on Windows. Give it
 // a separate process and never wait indefinitely for that process to drain.
 export async function runWithGateLog(run) {
+  const redact = createDiagnosticRedactor();
   const relay = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
     stdio: ["pipe", "inherit", "ignore"], windowsHide: true,
   });
@@ -160,23 +198,44 @@ export async function runWithGateLog(run) {
   relay.stdin.on("error", () => {});
   let closed = false;
   relay.once("close", () => { closed = true; });
-  const write = (chunk) => {
-    if (!relay.stdin.destroyed && relay.stdin.writableLength < 64 * 1024) relay.stdin.write(chunk);
+  const forward = (line) => {
+    if (!relay.stdin.destroyed && relay.stdin.writableLength < 64 * 1024) relay.stdin.write(redact(line));
   };
+  const decoder = new StringDecoder("utf8");
+  let transcript = "";
+  let partial = "";
+  let droppedLine = false;
+  function write(chunk) {
+    const decoded = typeof chunk === "string" ? chunk : decoder.write(chunk);
+    transcript = (transcript + decoded).slice(-OUTPUT_LIMIT);
+    // A path or logger field can span incoming chunks. Forward complete lines.
+    const lines = decoded.split("\n");
+    const tail = lines.pop();
+    for (const line of lines) {
+      if (!droppedLine && partial.length + line.length <= OUTPUT_LIMIT * 4) forward(`${partial}${line}\n`);
+      partial = "";
+      droppedLine = false;
+    }
+    if (!droppedLine && partial.length + tail.length <= OUTPUT_LIMIT * 4) partial += tail;
+    else droppedLine = true;
+  }
   let code = 0;
   let diagnostic = "";
   try {
     await run(write);
   } catch (error) {
     code = 1;
-    diagnostic = `[packaged-escape-gate] FAILED: ${error.message}\n`;
+    const failure = `[packaged-escape-gate] FAILED: ${error.message}\n`;
+    diagnostic = redact(failure);
     try {
-      const file = await runGateFilesystem("save", tmpdir(), diagnostic);
-      diagnostic += `[packaged-escape-gate] saved diagnostic: ${file}\n`;
+      await runGateFilesystem("save", tmpdir(), `${failure}\nlast forwarded output (before redaction):\n${transcript}\n`);
+      diagnostic += "[packaged-escape-gate] saved diagnostic locally\n";
     } catch (writeError) {
-      diagnostic += `[packaged-escape-gate] diagnostic file write failed: ${writeError.message}\n`;
+      diagnostic += redact(`[packaged-escape-gate] diagnostic file write failed: ${writeError.message}\n`);
     }
   }
+  write(decoder.end());
+  if (!droppedLine && partial) forward(`${partial}\n`);
   if (!closed) {
     await new Promise((resolve) => {
       const deadline = setTimeout(() => {

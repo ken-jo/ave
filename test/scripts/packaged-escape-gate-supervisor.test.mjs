@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -62,6 +62,14 @@ function fakeWorker() {
 const [fixture, mode, directory] = process.argv.slice(2);
 if (fixture === "--worker-fixture") await childFixture(mode, directory);
 else if (fixture === "--supervisor-fixture") await supervisorFixture(mode, directory);
+else if (fixture === "--redaction-fixture") {
+  process.exitCode = await runWithGateLog(async (write) => {
+    const home = join(homedir(), "private", "control.log");
+    write(Buffer.from(`streamed path=${home.slice(0, 5)}`));
+    write(Buffer.from(`${home.slice(5)}\n`));
+    throw new Error(JSON.stringify({ hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir() }));
+  });
+}
 else if (fixture === "--posix-worker") {
   const wrapper = fileURLToPath(new URL("../../scripts/lib/packaged-escape-gate-control.mjs", import.meta.url));
   const launcher = spawn(process.execPath, [wrapper, "-e", "console.log(process.pid); setInterval(() => {}, 1000)"], {
@@ -75,6 +83,29 @@ else if (fixture === "--posix-worker") {
   });
 }
 else {
+  test("CI diagnostics redact paths and logger identity but the local failure retains them", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ave-escape-redaction-"));
+    try {
+      const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture"], {
+        env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
+        encoding: "utf8", timeout: 8_000, windowsHide: true,
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stdout, /streamed path=<home>[\\/]/);
+      assert.match(result.stdout, /"home":"<home>/);
+      assert.match(result.stdout, /"temp":"<temp>"/);
+      for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "failure.log"]) {
+        assert(!result.stdout.includes(privateText), "CI output contains private diagnostic text");
+      }
+      const [diagnostic] = readdirSync(directory);
+      const failure = readFileSync(join(directory, diagnostic, "failure.log"), "utf8");
+      assert(failure.includes(JSON.stringify(join(homedir(), "private", "control.log"))));
+      assert.match(failure, /"hostname":"unrelated-runner.example"/);
+    } finally {
+      await runGateFilesystem("remove", directory);
+    }
+  });
+
   test("a stuck receipt read cannot hold the supervisor open", {
     skip: process.platform === "win32", timeout: 2_000,
   }, async (context) => {
