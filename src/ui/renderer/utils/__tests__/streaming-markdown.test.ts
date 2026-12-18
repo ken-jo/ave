@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampDanglingMarkdownLink } from "../streaming-markdown.js";
+import { clampDanglingMarkdownLink, splitStreamingMarkdown } from "../streaming-markdown.js";
 
 describe("clampDanglingMarkdownLink", () => {
   it("returns the input unchanged when there is no dangling link", () => {
@@ -42,5 +42,14 @@ describe("clampDanglingMarkdownLink", () => {
     // link earlier is left alone — only the actual streaming tail is rewritten.
     const text = "intro [a](https://x.test/a\nnext line here";
     expect(clampDanglingMarkdownLink(text)).toBe(text);
+  });
+});
+
+describe("splitStreamingMarkdown", () => {
+  it("keeps a completed paragraph stable while the open fence grows", () => {
+    const prefix = "Intro\n\n";
+    const tail = "```ts\nconst value = ";
+    expect(splitStreamingMarkdown(prefix + tail)).toEqual([prefix, tail]);
+    expect(splitStreamingMarkdown(`${prefix}${tail}2;`)).toEqual([prefix, `${tail}2;`]);
   });
 });

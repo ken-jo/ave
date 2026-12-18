@@ -125,19 +125,32 @@ export function useChatState(
   const [editingEntryIdx, setEditingEntryIdx] = useState<number | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
+  const textPublishTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   // Guard against setState after unmount.
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      clearTimeout(textPublishTimer.current);
+      textPublishTimer.current = undefined;
     };
+  }, []);
+
+  const flushStreamingText = useCallback(() => {
+    if (textPublishTimer.current === undefined) return;
+    clearTimeout(textPublishTimer.current);
+    textPublishTimer.current = undefined;
+    const text = streamRef.current;
+    if (text) setEntries((entries) => upsertStreamingAssistant(entries, text));
   }, []);
 
   // Stream subscription absorbed from App.tsx.
   useEffect(() => {
     const handleStreamEvent = (ev: Parameters<Parameters<typeof api.onChatStream>[0]>[0]) => {
       if (!aliveRef.current) return;
+      if (ev.type !== "text_delta") flushStreamingText();
       const debugStreamEnabled = isDebugStreamEnabled();
       // `process` is not defined in the renderer (browser context — esbuild
       // bundles with --platform=browser and no `define:process.env.*`). Read
@@ -199,6 +212,7 @@ export function useChatState(
             // own `done` would have. Ids climb, so only a higher one is the
             // successor — a straggler from an older stream must not take the
             // active slot while the interrupted turn is still armed.
+            flushStreamingText();
             const text = streamRef.current;
             const thought = thoughtRef.current;
             setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", interrupted: true }));
@@ -248,15 +262,8 @@ export function useChatState(
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
-        // The accumulator advances HERE, not inside the updater. React runs an
-        // updater at flush time, so a ref mutated in one only catches up when
-        // React decides to re-render — and any frame that arrives in the same
-        // tick reads it empty. `assistant_round` reading an empty accumulator
-        // is exactly how a finished turn ends up with a blank body.
-        // `reasoning_delta` below has always done it this way.
         streamRef.current += ev.text;
-        const streamedBody = streamRef.current;
-        setEntries((p) => upsertStreamingAssistant(p, streamedBody));
+        textPublishTimer.current ??= setTimeout(flushStreamingText, 32);
       } else if (ev.type === "reasoning_delta" && ev.text) {
         thoughtRef.current += ev.text;
         const thought = thoughtRef.current;
@@ -371,7 +378,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [api, releaseActiveStream, setStreaming, suggestions]);
+  }, [flushStreamingText, api, releaseActiveStream, setStreaming, suggestions]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -457,9 +464,10 @@ export function useChatState(
   /** Only mark the current tail turn interrupted; the abort initiator supplies the live badge and persisted metadata restores
    * it after reload. */
   const markLastAssistantInterrupted = useCallback(() => {
+    flushStreamingText();
     supersededStreamIdRef.current = activeStreamIdRef.current;
     setEntries(markTurnAssistantInterrupted);
-  }, []);
+  }, [flushStreamingText]);
   // The host refused the interrupting send at admission, so the turn it would have cut short is still running untouched.
   const unmarkLastAssistantInterrupted = useCallback(() => {
     supersededStreamIdRef.current = null;
@@ -752,6 +760,7 @@ export function useChatState(
     beginStreamingRequest,
     finishStreamingRequest,
     captureHostStreamOwnership,
+    flushStreamingText,
     markLastAssistantInterrupted,
     unmarkLastAssistantInterrupted,
     editingEntryIdx,

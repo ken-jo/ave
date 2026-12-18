@@ -66,6 +66,26 @@ describe("useChatState — remote-origin turn rendering", () => {
     });
   });
 
+  it.each(["done", "error", "abort"] as const)("flushes ordered text before %s", (terminal) => {
+    const { result, dispatch } = setup();
+    dispatch({ type: "user_message", streamId: 5, text: "Start", origin: "platform-bridge" });
+    const deltas = ["One", " two", " three."];
+    for (const text of deltas) dispatch({ type: "text_delta", streamId: 5, text });
+    expect(result.current.entries.filter((entry) => entry.kind === "assistant")).toHaveLength(0);
+    if (terminal === "error") dispatch({ type: "error", streamId: 5, error: "Failed" });
+    else {
+      if (terminal === "abort") {
+        act(() => result.current.flushStreamingText());
+        expect(result.current.entries.at(-1)).toMatchObject({ text: deltas.join(""), streaming: true });
+      }
+      dispatch({ type: "done", streamId: 5, ...(terminal === "abort" ? { interrupted: true } : {}) });
+    }
+    expect(result.current.entries.find((entry) => entry.kind === "assistant")).toMatchObject({
+      text: deltas.join(""),
+      streaming: false,
+    });
+  });
+
   it("does not duplicate the renderer's own optimistically echoed turn", () => {
     const { result, dispatch } = setup();
 

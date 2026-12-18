@@ -1,5 +1,5 @@
 /** Copy raw fenced source from the markdown AST so rendered UI and trailing newlines do not enter the clipboard. */
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { createContext, useContext, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import type { ExtraProps } from "react-markdown";
 import { useTranslation } from "../../../i18n/react.js";
@@ -65,6 +65,8 @@ function fenceLanguage(pre: HastLike | undefined): string | undefined {
   return undefined;
 }
 
+export const StreamingCodeSource = createContext<string | null>(null);
+
 export function MarkdownCodeBlock({ node, children, ...rest }: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyFlash();
@@ -72,7 +74,14 @@ export function MarkdownCodeBlock({ node, children, ...rest }: ComponentPropsWit
   const language = fenceLanguage(hast);
   const source = hastText(hast).replace(/\n$/, "");
   const label = copied ? t("assistantCard.codeCopied") : t("assistantCard.codeCopy");
-  const highlighted = useHighlightedCode(language, source);
+  const streamingText = useContext(StreamingCodeSource);
+  const position = node?.position;
+  const raw = streamingText?.slice(position?.start.offset, position?.end.offset);
+  const fence = raw?.match(/^(`{3,}|~{3,})/u)?.[0];
+  const lastLine = raw?.slice(raw.lastIndexOf("\n") + 1).replace(/^(?: {0,3}> ?)+/u, "").trim();
+  const closingFence = lastLine?.match(/^(\x60{3,}|~{3,})$/u)?.[0];
+  const closed = raw?.includes("\n") && fence !== undefined && closingFence?.startsWith(fence);
+  const highlighted = useHighlightedCode(fence && !closed ? undefined : language, source);
 
   return (
     <div className="group/code relative my-3 min-w-0 max-w-full" data-testid="markdown-code-block">

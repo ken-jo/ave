@@ -373,7 +373,7 @@ export function ChatGroupSession({
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editingEntryIdx, setEditingEntryIdx, editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
-    resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
+    flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
     insertImportedTriggerEntry,
@@ -724,6 +724,7 @@ export function ChatGroupSession({
   }), [api, turnSignalTracker]);
 
   const handleAbort = useCallback(async () => {
+    flushStreamingText();
     turnSignalTracker.noteUserStop();
     // The owned completion frame marks the interrupted draft.
     try {
@@ -733,7 +734,7 @@ export function ChatGroupSession({
       // The abort never reached the turn, so it is still running and its end is the agent's again.
       turnSignalTracker.clearUserStop();
     }
-  }, [api, turnSignalTracker]);
+  }, [api, flushStreamingText, turnSignalTracker]);
 
   const handleGuide = useCallback(async (
     text: string,
