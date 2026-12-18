@@ -10,6 +10,7 @@
 //!
 //! Exit: 0 clean (sweep) or proven (prove); 3 members remained after the pass bound; 4 a member refused the signal;
 //! 5 not proven; 64 usage; 70 the process list or a process query failed.
+use std::collections::HashSet;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::{Read, Write};
 
@@ -29,12 +30,40 @@ enum Membership {
 struct MemberPass {
     found: Vec<(c_int, AuditToken)>,
     incomplete: bool,
+    zombies: HashSet<ZombieIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SweepStep {
     Continue { clean: usize, pause: bool },
     Clean,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ZombieIdentity {
+    pid: c_int,
+    started_seconds: i64,
+    started_microseconds: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZombieState {
+    Zombie(ZombieIdentity),
+    NotZombie,
+    Unknown,
+}
+
+// Prefix of struct kinfo_proc: extern_proc begins with the process start time union.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct KinfoProcPrefix {
+    started_seconds: i64,
+    started_microseconds: i32,
+    start_padding: i32,
+    address_space: usize,
+    signal_actions: usize,
+    flags: i32,
+    status: i8,
 }
 
 // struct proc_uniqidentifierinfo (xnu bsd/sys/proc_info.h; not in the public SDK headers).
@@ -69,6 +98,10 @@ struct ProcBsdShortInfo {
 
 const PROC_PIDT_SHORTBSDINFO: c_int = 13;
 const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
+const CTL_KERN: c_int = 1;
+const KERN_PROC: c_int = 14;
+const KERN_PROC_PID: c_int = 1;
+const SZOMB: i8 = 5;
 const SANDBOX_FILTER_GLOBAL_NAME: c_int = 2;
 const SIGHUP: c_int = 1;
 const SIGINT: c_int = 2;
@@ -85,6 +118,14 @@ unsafe extern "C" {
     static SANDBOX_CHECK_NO_REPORT: c_int;
     fn proc_listallpids(buffer: *mut c_void, buffersize: c_int) -> c_int;
     fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, buffersize: c_int) -> c_int;
+    fn sysctl(
+        name: *mut c_int,
+        namelen: u32,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *mut c_void,
+        newlen: usize,
+    ) -> c_int;
     // Variadic on purpose: on arm64 macOS the name argument then goes on the stack, where the C function reads it.
     fn sandbox_check_by_audit_token(token: AuditToken, operation: *const c_char, kind: c_int, ...) -> c_int;
     fn proc_signal_with_audittoken(token: *const AuditToken, sig: c_int) -> c_int;
@@ -133,6 +174,50 @@ fn token(pid: c_int) -> Option<AuditToken> {
     Some(AuditToken { val: [0, short.uid, short.gid, short.ruid, short.rgid, pid as u32, 0, uniq.idversion as u32] })
 }
 
+fn zombie_state(pid: c_int) -> ZombieState {
+    let mut name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid];
+    let mut size = 0usize;
+    if unsafe {
+        sysctl(
+            name.as_mut_ptr(),
+            name.len() as u32,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+        || size < size_of::<KinfoProcPrefix>()
+    {
+        return ZombieState::Unknown;
+    }
+    let mut buffer = vec![0u8; size];
+    if unsafe {
+        sysctl(
+            name.as_mut_ptr(),
+            name.len() as u32,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+        || size < size_of::<KinfoProcPrefix>()
+    {
+        return ZombieState::Unknown;
+    }
+    let process = unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast::<KinfoProcPrefix>()) };
+    if process.status == SZOMB {
+        ZombieState::Zombie(ZombieIdentity {
+            pid,
+            started_seconds: process.started_seconds,
+            started_microseconds: process.started_microseconds,
+        })
+    } else {
+        ZombieState::NotZombie
+    }
+}
+
 fn check(token: &AuditToken, name: &CString) -> c_int {
     let filter = SANDBOX_FILTER_GLOBAL_NAME | unsafe { SANDBOX_CHECK_NO_REPORT };
     unsafe { sandbox_check_by_audit_token(*token, c"mach-lookup".as_ptr(), filter, name.as_ptr()) }
@@ -143,6 +228,13 @@ fn classify_membership(label_check: c_int, control_check: c_int, token_unchanged
         (0, 1) if token_unchanged => Membership::Member,
         (0, 0) | (1, 0) | (1, 1) => Membership::NotMember,
         _ => Membership::Retry,
+    }
+}
+
+fn classify_missing_token(zombie: ZombieState, previous_zombies: &HashSet<ZombieIdentity>) -> Membership {
+    match zombie {
+        ZombieState::Zombie(identity) if previous_zombies.contains(&identity) => Membership::NotMember,
+        ZombieState::Zombie(_) | ZombieState::NotZombie | ZombieState::Unknown => Membership::Retry,
     }
 }
 
@@ -167,16 +259,23 @@ fn membership(pid: c_int, first: &AuditToken, label: &CString, control: &CString
 }
 
 // Members of one pass, each with the token its checks used.
-fn members(label: &CString, control: &CString) -> Option<MemberPass> {
+fn members(label: &CString, control: &CString, previous_zombies: &HashSet<ZombieIdentity>) -> Option<MemberPass> {
     let me = unsafe { getpid() };
     let mut found = Vec::new();
     let mut incomplete = false;
+    let mut zombies = HashSet::new();
     for pid in pids()? {
         if pid <= 1 || pid == me {
             continue;
         }
         let Some(token) = token(pid) else {
-            incomplete = true;
+            let zombie = zombie_state(pid);
+            if matches!(classify_missing_token(zombie, previous_zombies), Membership::Retry) {
+                incomplete = true;
+            }
+            if let ZombieState::Zombie(identity) = zombie {
+                zombies.insert(identity);
+            }
             continue;
         };
         match membership(pid, &token, label, control) {
@@ -185,7 +284,7 @@ fn members(label: &CString, control: &CString) -> Option<MemberPass> {
             Membership::Retry => incomplete = true,
         }
     }
-    Some(MemberPass { found, incomplete })
+    Some(MemberPass { found, incomplete, zombies })
 }
 
 // Ok(()) signalled or already gone; Err(()) the kernel refused for another reason.
@@ -206,11 +305,13 @@ fn kill(_token: &AuditToken) -> Result<(), ()> {
 fn sweep(label: &CString, control: &CString) -> i32 {
     let mut clean = 0;
     let mut signalled = 0usize;
+    let mut previous_zombies = HashSet::new();
     for round in 0..PASS_BOUND {
-        let Some(pass) = members(label, control) else {
+        let Some(pass) = members(label, control, &previous_zombies) else {
             say(&format!("result failed signalled={signalled}"));
             return 70;
         };
+        previous_zombies = pass.zombies;
         let found = pass.found;
         let refused = found.iter().filter(|(_, token)| kill(token).is_err()).count();
         signalled += found.len() - refused;
@@ -239,7 +340,7 @@ fn sweep(label: &CString, control: &CString) -> i32 {
 // The kernel must refuse a token whose pid version is stale, for the check and for the signal alike, and the process
 // must still be a member afterwards.
 fn prove(label: &CString, control: &CString) -> i32 {
-    let Some(pass) = members(label, control) else {
+    let Some(pass) = members(label, control, &HashSet::new()) else {
         say("result failed");
         return 70;
     };
@@ -265,7 +366,23 @@ fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Membership, SweepStep, advance_sweep, classify_membership};
+    use std::collections::HashSet;
+
+    use super::{
+        Membership, SweepStep, ZombieIdentity, ZombieState, advance_sweep, classify_membership,
+        classify_missing_token,
+    };
+
+    const ZOMBIE_A: ZombieIdentity = ZombieIdentity {
+        pid: 101,
+        started_seconds: 1_000,
+        started_microseconds: 1,
+    };
+    const ZOMBIE_B: ZombieIdentity = ZombieIdentity {
+        pid: 102,
+        started_seconds: 1_001,
+        started_microseconds: 2,
+    };
 
     #[test]
     fn an_unchanged_identity_requires_the_exact_member_pattern() {
@@ -319,6 +436,74 @@ mod tests {
             panic!("first complete empty pass did not start a clean streak");
         };
         assert_eq!(advance_sweep(clean, 0, false), SweepStep::Clean);
+    }
+
+    #[test]
+    fn a_persistent_zombie_can_reach_clean_after_its_first_sighting() {
+        let zombie = ZombieState::Zombie(ZOMBIE_A);
+        let mut previous = HashSet::new();
+        assert_eq!(classify_missing_token(zombie, &previous), Membership::Retry);
+        assert_eq!(
+            advance_sweep(0, 0, true),
+            SweepStep::Continue {
+                clean: 0,
+                pause: true,
+            }
+        );
+
+        previous.insert(ZOMBIE_A);
+        assert_eq!(classify_missing_token(zombie, &previous), Membership::NotMember);
+        let SweepStep::Continue { clean, pause: false } = advance_sweep(0, 0, false) else {
+            panic!("the second zombie sighting did not start a clean streak");
+        };
+        assert_eq!(advance_sweep(clean, 0, false), SweepStep::Clean);
+    }
+
+    #[test]
+    fn a_first_sighting_zombie_is_incomplete() {
+        assert_eq!(
+            classify_missing_token(ZombieState::Zombie(ZOMBIE_A), &HashSet::new()),
+            Membership::Retry
+        );
+    }
+
+    #[test]
+    fn a_new_zombie_each_pass_never_reaches_clean() {
+        let mut clean = 0;
+        let mut previous = HashSet::new();
+        for zombie in [
+            ZOMBIE_A,
+            ZOMBIE_B,
+            ZombieIdentity {
+                pid: 103,
+                started_seconds: 1_002,
+                started_microseconds: 3,
+            },
+        ] {
+            assert_eq!(
+                classify_missing_token(ZombieState::Zombie(zombie), &previous),
+                Membership::Retry
+            );
+            match advance_sweep(clean, 0, true) {
+                SweepStep::Continue { clean: next, pause: true } => clean = next,
+                step => panic!("a new zombie advanced the sweep: {step:?}"),
+            }
+            previous.clear();
+            previous.insert(zombie);
+        }
+        assert_eq!(clean, 0);
+    }
+
+    #[test]
+    fn an_unknown_zombie_state_is_incomplete() {
+        assert_eq!(
+            classify_missing_token(ZombieState::Unknown, &HashSet::new()),
+            Membership::Retry
+        );
+        assert_eq!(
+            classify_missing_token(ZombieState::Unknown, &HashSet::from([ZOMBIE_A])),
+            Membership::Retry
+        );
     }
 }
 
