@@ -11,7 +11,7 @@ import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { clampDanglingMarkdownLink, splitStreamingMarkdown } from "../utils/streaming-markdown.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
 import { MARKDOWN_SAFE_COMPONENTS, markdownUrlTransform } from "../utils/markdown-safe.js";
-import { MarkdownCodeBlock, StreamingCodeSource } from "./MarkdownCodeBlock.js";
+import { MarkdownCodeBlock } from "./MarkdownCodeBlock.js";
 import { replaceToolNamesInText } from "../utils/tool-display.js";
 import { detectFromStream } from "../../../lib/stream-markers.js";
 import { usePaneChatNavigation } from "../context/PaneChatNavigationContext.js";
@@ -34,17 +34,15 @@ function splitLegacyInterruptTail(text: string): { text: string; hadMarker: bool
 /** Safe overrides plus a fenced-code header (language + copy). */
 const ASSISTANT_MARKDOWN_COMPONENTS = { ...MARKDOWN_SAFE_COMPONENTS, pre: MarkdownCodeBlock };
 
-const AssistantMarkdown = memo(function AssistantMarkdown({ text, streaming }: { text: string; streaming: boolean }) {
+const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { text: string }) {
   return (
-    <StreamingCodeSource.Provider value={streaming ? text : null}>
-      <ReactMarkdown
-        remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-        urlTransform={markdownUrlTransform}
-        components={ASSISTANT_MARKDOWN_COMPONENTS}
-      >
-        {text}
-      </ReactMarkdown>
-    </StreamingCodeSource.Provider>
+    <ReactMarkdown
+      remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+      urlTransform={markdownUrlTransform}
+      components={ASSISTANT_MARKDOWN_COMPONENTS}
+    >
+      {text}
+    </ReactMarkdown>
   );
 });
 
@@ -209,10 +207,10 @@ function AssistantCardImpl({
           ? markdownBlocks.map(({ text, offset }, index) => (
             <Fragment key={offset}>
               {index > 0 ? "\n" : null}
-              <AssistantMarkdown text={text} streaming={index === markdownBlocks.length - 1} />
+              <AssistantMarkdown text={text} />
             </Fragment>
           ))
-          : <AssistantMarkdown text={markdownText} streaming={false} />}
+          : <AssistantMarkdown text={markdownText} />}
       </div>
 
       {noticePane ? (
