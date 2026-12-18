@@ -7,7 +7,7 @@ vi.mock("../windows-extension-start-integrity.js", async original => ({
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
@@ -676,9 +676,10 @@ describe("native confined holder admission", () => {
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previous = getConfiguredHostResources();
     configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
+    let releaseFixture: string | undefined;
+    let releaseRoot: string | undefined;
     state.resolveSupervisor.mockImplementation((request, root, paths) => {
-      if (scenario === "unmeasurable release root") state.missing.add(root);
-      assertMxcExtensionSupervisorPreflight(request, root, paths, {
+      assertMxcExtensionSupervisorPreflight(request, releaseRoot ?? root, paths, {
         verifyMxcSdk: () => {
           if (scenario === "invalid static payload") throw new MxcIntegrityError("Native payload hash mismatch");
           return { sdkRoot: "C:\\fixture-ave", nativeDirectories: [], addonPath: "C:\\fixture-ave\\addon.node" };
@@ -712,6 +713,13 @@ describe("native confined holder admission", () => {
     setExtensionStartAsker({ ask, notify: () => {} });
     const egressBefore = liveEgressInvocationCount();
     try {
+      if (scenario === "unmeasurable release root") {
+        releaseFixture = mkdtempSync(join(tmpdir(), "mxc-release-root-"));
+        releaseRoot = join(releaseFixture, "release");
+        // A dangling directory link has an lstat entry but no canonical path.
+        symlinkSync(join(releaseFixture, "missing"), releaseRoot, ORIGINAL_PLATFORM === "win32" ? "junction" : "dir");
+        state.nativeRoot = releaseFixture;
+      }
       vi.stubEnv("SystemRoot", "C:\\Windows");
       const input = {
         ...launch, egressOwner,
@@ -764,6 +772,7 @@ describe("native confined holder admission", () => {
             const result = await runOneHookScript({
               id: "f-preflight-hook", hookType: "pre", command: [input.command], hookPath: input.command,
               configDir: root, source: "config",
+              isPluginActivationCurrent: () => true,
               confinement: { kind: "bundled", pluginId: "sample", generationRoot: root, dataDir: root },
             }, { hookType: "pre", toolName: "fs_write", source: "builtin", category: "write", input: {},
               sessionId: "fixture", trustOrigin: "user-keyboard" }, { cwd: root });
@@ -819,6 +828,9 @@ describe("native confined holder admission", () => {
       const failure = await runWithWindowsExtensionDesktopOwner("fixture", undefined, startFixture).catch((error: unknown) => error);
       expect(failure).not.toBeInstanceOf(MxcProtectedNameLimitationError);
       expect(failure).toMatchObject({ message: expect.stringContaining(message) });
+      if (scenario === "unmeasurable release root") {
+        expect(mxcRefusal).toMatchObject({ code: "ENOENT", syscall: "realpath", path: releaseRoot });
+      }
       if (scenario === "obstructed supervisor state") {
         expect(mxcRefusal).toMatchObject({ constructor: Error, code: "EEXIST" });
         if (egressOwner.role !== "hook" || ORIGINAL_PLATFORM !== "win32") {
@@ -840,6 +852,7 @@ describe("native confined holder admission", () => {
       state.assertHolderAdmissionOpen.mockReset();
       vi.unstubAllEnvs();
       configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      if (releaseFixture !== undefined) await cleanupTmpDir(releaseFixture);
     }
   });
 

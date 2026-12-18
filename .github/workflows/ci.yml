@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    name: Build, typecheck and plan the suite
+    name: Plan the CI suites
     # Every job in every workflow runs on a GitHub-hosted runner
     # (src/__tests__/support/workflow-runner-policy.ts fails on anything
     # else). Hosted runners are ephemeral VMs, so a fork's package.json
@@ -64,21 +64,23 @@ jobs:
       # A selected Windows tier runs even when the platform matrix is skipped.
       windows_tiers: ${{ steps.tiers.outputs.windows_tiers }}
       windows_tier_tests: ${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}
-    env:
+    env: &ci-build-env
       # Parallel runners may share a home; each workspace owns its Bun cache.
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &ci-build-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ave
           fetch-depth: 0
           # No later step pushes or fetches with the job token, so it is not
           # left in .git/config for the test suite's processes to read.
           persist-credentials: false
-      - name: Classify documentation impact
+      - &ci-build-docs-impact
+        name: Classify documentation impact
         id: docs-impact
         working-directory: ave
         env:
@@ -98,6 +100,118 @@ jobs:
         if: steps.docs-impact.outputs.docs_only == 'true'
         working-directory: ave
         run: node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/retired-name.test.mjs && node scripts/check-retired-name.mjs
+      # The pinned bun from .bun-version goes under RUNNER_TEMP, not the runner
+      # user's bun home; on Windows it is a checksum-verified release download
+      # (see the action).
+      - uses: ./ave/.github/actions/setup-bun
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        with:
+          bun-version-file: ave/.bun-version
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        with:
+          path: ave/node_modules
+          key: ${{ runner.os }}-${{ runner.arch }}-ci-nm-${{ hashFiles('ave/bun.lock', 'ave/patches/**') }}
+      - run: bun install --frozen-lockfile --ignore-scripts
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+      # Plan once so every shard splits the same selection. Coverage runs
+      # use one shard and other runs use up to four.
+      - name: Plan the suite
+        id: plan
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        # The same base the documentation classifier diffs from. A push plans
+        # over everything since `before`, so a multi-commit or rebase-merged
+        # push is classified as a whole; scripts/run-ci-suite.mjs plans full
+        # when it is missing, zero or not an ancestor of HEAD. A pull request
+        # plans over its merge commit's first parent.
+        env:
+          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-plan"
+          node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
+      # Nightly, dispatch, tags and main pushes select the native tier. Pull
+      # requests select it when the diff or the plan reaches permissions,
+      # sandbox, native helpers or MXC.
+      - name: Plan the Vitest tiers
+        id: tiers
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        env:
+          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
+      - name: Plan path-filtered CI jobs
+        id: jobs
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        env:
+          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AVE_CI_PLATFORM_CHECKS: ${{ steps.plan.outputs.platform_checks }}
+          AVE_CI_WINDOWS_TIER_TESTS: ${{ steps.tiers.outputs.windows_tiers != '' }}
+        run: node scripts/plan-ci-jobs.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
+      # Traced and test-only pull requests plan the Windows-required suites
+      # (Windows-named, or gated to Windows directly or through test support)
+      # plus the plan's affected and must-run suites, and the plan refuses to
+      # leave out a suite with a Windows-only test. Main, scheduled and every
+      # other run plan every default suite. Test-only shards then run only the
+      # changed suites.
+      - name: Read Windows timings from a successful main run
+        if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
+        working-directory: ave
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Historical weights are optional. Only complete main-push matrices
+          # provide samples. The committed weights cover misses and new suites.
+          timing_dir="$RUNNER_TEMP/windows-timings"
+          mkdir -p "$timing_dir"
+          if ! runs=$(timeout 8s gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status success --limit 2 --json databaseId --jq '.[].databaseId'); then
+            echo "Could not list Windows timing sources"
+            exit 0
+          fi
+          for run in $runs; do
+            if timeout 15s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/logs" > "$timing_dir/logs.zip" &&
+               unzip -oq "$timing_dir/logs.zip" 'Windows tests (*)/*_Run Windows regressions.txt' -d "$timing_dir/$run" &&
+               node scripts/collect-windows-test-times.mjs "$timing_dir/$run" "$RUNNER_TEMP/windows-test-times.json"; then
+              echo "Read Windows timing weights from main run $run"
+              break
+            fi
+          done
+      - name: Plan Windows regressions
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        env:
+          AVE_WINDOWS_TIMES_FILE: ${{ runner.temp }}/windows-test-times.json
+          AVE_WINDOWS_TEST_TIERS: ${{ steps.tiers.outputs.windows_tiers }}
+          AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
+        run: bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
+      - name: Upload the Windows regression plan
+        if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-ci-plan
+          path: ${{ runner.temp }}/windows-ci/windows-plan.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the suite plan
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/ci-plan/ci-plan.json
+          if-no-files-found: error
+          retention-days: 1
+
+  compile:
+    name: Compile and typecheck
+    runs-on: ubuntu-24.04-arm
+    env: *ci-build-env
+    steps:
+      - *ci-build-checkout
+      - *ci-build-docs-impact
       # The pinned bun from .bun-version goes under RUNNER_TEMP, not the runner
       # user's bun home; on Windows it is a checksum-verified release download
       # (see the action).
@@ -174,7 +288,7 @@ jobs:
       # The steps above are preconditions, not gates: without a checkout, an
       # install, the uv toolchain and the smoke's Python there is nothing to
       # verify, so a red job there genuinely means "could not verify". From
-      # here down the job compiles and builds the product and plans the suite.
+      # here down the job compiles and builds the product.
       # Independent gates cannot prevent those checks from running.
       - name: Typecheck
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -202,63 +316,6 @@ jobs:
         working-directory: ave
         env:
           AVE_BUILD_MINIFIER: esbuild
-      # Plan once so every shard splits the same file list. Full runs without
-      # coverage use two shards with selected native checks and four otherwise.
-      # Affected and coverage runs use one shard.
-      - name: Plan the suite
-        id: plan
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        # The same base the documentation classifier diffs from. A push plans
-        # over everything since `before`, so a multi-commit or rebase-merged
-        # push is classified as a whole; scripts/run-ci-suite.mjs plans full
-        # when it is missing, zero or not an ancestor of HEAD. A pull request
-        # plans over its merge commit's first parent.
-        env:
-          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/ci-plan"
-          node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
-      # Nightly, dispatch, tags and main pushes select the native tier. Pull
-      # requests select it when the diff or the plan reaches permissions,
-      # sandbox, native helpers or MXC.
-      - name: Plan the Vitest tiers
-        id: tiers
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        env:
-          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
-      - name: Plan path-filtered CI jobs
-        id: jobs
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        env:
-          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          AVE_CI_PLATFORM_CHECKS: ${{ steps.plan.outputs.platform_checks }}
-          AVE_CI_WINDOWS_TIER_TESTS: ${{ steps.tiers.outputs.windows_tiers != '' }}
-        run: node scripts/plan-ci-jobs.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
-      # Traced and test-only pull requests plan the Windows-required suites
-      # (Windows-named, or gated to Windows directly or through test support)
-      # plus the plan's affected and must-run suites, and the plan refuses to
-      # leave out a suite with a Windows-only test. Main, scheduled and every
-      # other run plan every default suite. Test-only shards then run only the
-      # changed suites.
-      - name: Plan Windows regressions
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        env:
-          AVE_WINDOWS_TEST_TIERS: ${{ steps.tiers.outputs.windows_tiers }}
-          AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
-        run: bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
-      - name: Upload the Windows regression plan
-        if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-ci-plan
-          path: ${{ runner.temp }}/windows-ci/windows-plan.json
-          if-no-files-found: error
-          retention-days: 1
       - name: Upload the build for the Vitest shards
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -267,18 +324,10 @@ jobs:
           path: ave/dist
           if-no-files-found: error
           retention-days: 1
-      - name: Upload the suite plan
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-plan
-          path: ${{ runner.temp }}/ci-plan/ci-plan.json
-          if-no-files-found: error
-          retention-days: 1
 
   background-ui:
     name: Background UI authority
-    needs: build
+    needs: [build, compile]
     if: needs.build.outputs.background_ui == 'true'
     runs-on: ubuntu-24.04-arm
     env:
@@ -365,7 +414,7 @@ jobs:
 
   vitest:
     name: Vitest shard ${{ matrix.shard }}
-    needs: build
+    needs: [build, compile]
     if: needs.build.outputs.docs_only != 'true' && needs.build.outputs.shards != ''
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -463,7 +512,7 @@ jobs:
   # this job whenever the build job selected a tier for it.
   vitest-tiers:
     name: Vitest tiers
-    needs: build
+    needs: [build, compile]
     if: needs.build.outputs.vitest_tier_job == 'true'
     runs-on: ubuntu-24.04-arm
     env:
@@ -604,7 +653,7 @@ jobs:
     # .required_status_checks.contexts). gate-core and mxc-pins report under
     # names that list does not contain, so only this job's explicit result
     # check below lets them block a merge; skipped or cancelled fails too.
-    needs: [build, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins]
+    needs: [build, compile, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins]
     if: always()
     # Every job in every workflow runs on a GitHub-hosted runner
     # (src/__tests__/support/workflow-runner-policy.ts fails on anything
@@ -626,6 +675,7 @@ jobs:
           GATE_CORE_RESULT: ${{ needs.gate-core.result }}
           MXC_PINS_RESULT: ${{ needs.mxc-pins.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          COMPILE_RESULT: ${{ needs.compile.result }}
           BACKGROUND_UI: ${{ needs.build.outputs.background_ui }}
           BACKGROUND_UI_RESULT: ${{ needs.background-ui.result }}
           VITEST_RESULT: ${{ needs.vitest.result }}
@@ -660,8 +710,8 @@ jobs:
             echo "::error::the native pins and packaging ended $MXC_PINS_RESULT"
             exit 1
           fi
-          if [ "$BUILD_RESULT" != "success" ]; then
-            echo "::error::the build job ended $BUILD_RESULT"
+          if [ "$BUILD_RESULT" != "success" ] || [ "$COMPILE_RESULT" != "success" ]; then
+            echo "::error::planning ended $BUILD_RESULT and compilation ended $COMPILE_RESULT"
             exit 1
           fi
           if [ "$DOCS_ONLY" != "true" ] && [ "$DOCS_ONLY" != "false" ]; then
@@ -1662,6 +1712,7 @@ jobs:
         run: bash .github/scripts/install-macos-libreoffice.sh
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
+        timeout-minutes: 15
         if: steps.docs-impact.outputs.docs_only != 'true' && (needs.build.outputs.test_only != 'true' || matrix.shard == 1)
         working-directory: ave
         env:

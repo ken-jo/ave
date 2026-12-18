@@ -1659,7 +1659,7 @@ describe("installer smoke and packaging discipline", () => {
     const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
+      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
       BACKGROUND_UI: docs === "true" ? "false" : "true",
       BACKGROUND_UI_RESULT: background, VITEST_RESULT: vitest, DOCS_ONLY: docs,
       VITEST_SHARD_COUNT: count, VITEST_SHARDS: matrix,
@@ -1688,7 +1688,7 @@ describe("installer smoke and packaging discipline", () => {
     const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
     const command = workflow.jobs["build-and-test"].steps[0].run as string;
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
       BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
       SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
@@ -1712,7 +1712,7 @@ describe("installer smoke and packaging discipline", () => {
     for (const docs of ["true", "false"]) {
       for (const result of ["failure", "cancelled", "skipped", ""]) {
         const run = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-          ...process.env, BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
+          ...process.env, COMPILE_RESULT: "success", BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
           BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
           VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
@@ -1923,7 +1923,7 @@ describe("installer smoke and packaging discipline", () => {
     const verification = jobs.get("build-and-test");
     expect(verification, "ci.yml lost its build-and-test job").toBeDefined();
     const commands = jobRunCommands(verification as string);
-    const build = jobs.get("build");
+    const build = jobs.get("compile");
     const shards = jobs.get("vitest");
     expect(build, "ci.yml lost its build job").toBeDefined();
     expect(shards, "ci.yml lost its vitest shard job").toBeDefined();
@@ -1934,15 +1934,16 @@ describe("installer smoke and packaging discipline", () => {
     // a cancellation cannot skip either, fails unless both succeeded.
     // Independent gates must report success through the required aggregate.
     const body = verification as string;
-    expect(body).toMatch(/^ {4}needs: \[build, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins\]$/mu);
+    expect(body).toMatch(/^ {4}needs: \[build, compile, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins\]$/mu);
     expect(body).toMatch(/^ {4}if: always\(\)$/mu);
     expect(body).not.toContain("cancelled()");
     expect(body).toContain("      - name: Require the build and every Vitest shard\n        if: always()\n");
     const results = commands[0] as string;
-    expect(results).toContain('if [ "$BUILD_RESULT" != "success" ]; then');
+    expect(results).toContain('if [ "$BUILD_RESULT" != "success" ] || [ "$COMPILE_RESULT" != "success" ]; then');
     expect(results).toContain('if [ "$VITEST_RESULT" != "success" ]; then');
     expect(results).toContain('if [ "$VITEST_RESULT" != "skipped" ]; then');
     expect(body).toContain("BUILD_RESULT: ${{ needs.build.result }}");
+    expect(body).toContain(`COMPILE_RESULT: ${githubExpression("needs.compile.result")}`);
     expect(body).toContain("BACKGROUND_UI: ${{ needs.build.outputs.background_ui }}");
     expect(body).toContain("BACKGROUND_UI_RESULT: ${{ needs.background-ui.result }}");
     expect(results).toContain('case "$BACKGROUND_UI:$BACKGROUND_UI_RESULT" in\ntrue:success|false:skipped) ;;');
@@ -1957,6 +1958,7 @@ describe("installer smoke and packaging discipline", () => {
     }
     const windowsPreparation = jobs.get("windows-native-preparation") ?? "";
     expect(windowsPreparation).toContain("needs: build");
+    expect(windowsPreparation).not.toContain("needs.compile");
     expect(windowsPreparation).toContain("if: needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'");
     const windows = jobs.get("windows-permission-tests") ?? "";
     expect(windows).toContain("needs: [build, windows-native-preparation]");
@@ -1964,7 +1966,7 @@ describe("installer smoke and packaging discipline", () => {
     expect(body).toContain("WINDOWS_PREPARATION_RESULT: ${{ needs.windows-native-preparation.result }}");
     expect(body).toContain("WINDOWS_RESULT: ${{ needs.windows-permission-tests.result }}");
     expect(matched(commands, VERIFIES_THE_CODE)).toEqual([]);
-    expect(shards).toMatch(/^ {4}needs: build$/mu);
+    expect(shards).toMatch(/^ {4}needs: \[build, compile\]$/mu);
     // Keep finished shard results available when another shard fails.
     expect(shards).toContain("      fail-fast: false\n");
     expect(shards).toContain(`          AVE_CI_PLAN_FILE: ${githubExpression("runner.temp")}/ci-plan/ci-plan.json`);

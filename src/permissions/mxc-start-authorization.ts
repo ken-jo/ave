@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, normalize } from "node:path";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
@@ -12,6 +13,11 @@ export interface MxcApprovedReadHandleSource extends WindowsDirectoryHandleSourc
 }
 
 const digest = (contents: string): string => createHash("sha256").update(contents).digest("hex");
+
+// Archive mounts expose synthetic inode and timestamp values. The receipt pins the physical file named by the grant.
+const { lstatSync, realpathSync } = isBuiltin("original-fs")
+  ? createRequire(import.meta.url)("original-fs") as typeof fs
+  : fs;
 
 function filesystemIdentity(paths: readonly string[]): string {
   const measured = new Set<string>();

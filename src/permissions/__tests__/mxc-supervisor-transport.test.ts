@@ -4,11 +4,13 @@ import { ok } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
 import { PassThrough, Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-sdk/v1";
 import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
+import { createPackage } from "@electron/asar";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as backendEvidence from "../windows-confinement-evidence.js";
 import { createMxcExtensionRequest, createMxcHolderRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
@@ -742,6 +744,39 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       await child?.dispose();
       expect(f.spawn).toHaveBeenCalledTimes(change === "current authorization" ? 1 : 0);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("authorizes a browser holder with a physical archive in its read grants", async () => {
+    const physicalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+    const root = mkdtempSync(join(tmpdir(), "mxc-archive-release-"));
+    try {
+      const source = join(root, "source");
+      mkdirSync(source);
+      writeFileSync(join(source, "worker.js"), "");
+      const pendingArchive = join(root, "archive.tmp");
+      const archive = join(root, "app.asar");
+      await createPackage(source, pendingArchive);
+      physicalFs.renameSync(pendingArchive, archive);
+
+      // Hosted tests use the policy's Windows spelling and a backing file on the runner's filesystem.
+      const readRoot = process.platform === "win32" ? archive : win32.join("C:\\Ave\\resources", "app.asar");
+      const entry = win32.join(readRoot, "worker.js");
+      const home = "C:\\Ave\\staging\\home";
+      const request = createMxcHolderRequest(undefined, ["--permission", `--allow-fs-read=${readRoot}`, entry], home);
+      request.environment = { ...request.environment, ELECTRON_RUN_AS_NODE: "1" };
+      request.filesystem?.readonlyPaths?.push(readRoot);
+      const release = createMxcStartAuthorization(root, [archive]);
+      try {
+        const f = transportFixture(request);
+        const owned = await f.launch(undefined, event => {
+          if (event.type === "native-created") {
+            f.fixture.stderr.write(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
+          }
+        }, undefined, undefined, { release });
+        await owned.dispose();
+        expect(f.spawn).toHaveBeenCalledOnce();
+      } finally { release.revoke(); }
+    } finally { physicalFs.rmSync(root, { recursive: true, force: true }); }
   });
 
   it.each([false, true])("requires the data handle source before native policy application (available: %s)", async (available) => {

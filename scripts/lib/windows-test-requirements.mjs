@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readPlanFile } from "../verify-ci-shard-count.mjs";
+import { includeUnicodeHeadChunks } from "./ci-test-only-selection.mjs";
 
 // A suite is Windows-required when its path names Windows, or when it or a
 // test-support module it imports gates tests to Windows. Every other suite runs
@@ -127,7 +128,7 @@ export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   const impact = new Set(plan.tests);
   if (impact.size === 0 || impact.size !== plan.tests.length) return defaultSuites;
   const required = new Set(windowsRequiredSuites(root, defaultSuites));
-  const selection = defaultSuites.filter(file => required.has(file) || impact.has(file));
+  const selection = [...includeUnicodeHeadChunks(defaultSuites.filter(file => required.has(file) || impact.has(file)), defaultSuites)];
   assertWindowsExclusionsPortable(root, defaultSuites, selection);
   return selection;
 }
