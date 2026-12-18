@@ -172,7 +172,6 @@ class WindowsBootPathFactsSession {
       transportFault = error;
       throw error;
     };
-    let nativeRefusal: Error | undefined;
     let completeRuntimeReply = false;
     try {
       if (this.ownsHelper) {
@@ -220,7 +219,7 @@ class WindowsBootPathFactsSession {
         if (!this.runtime && decodeInvalidFrameAsOneShot) decode(reply.bytes);
         return failTransport(requestFailure({ kind: "framing" }));
       }
-      if (reply.kind !== "facts" && reply.kind !== "native-refusal") {
+      if (reply.kind !== "facts" && (!this.runtime || reply.kind !== "native-refusal")) {
         const error = requestFailure(reply);
         if (this.runtime) return failTransport(error);
         throw error;
@@ -228,19 +227,16 @@ class WindowsBootPathFactsSession {
       if (Atomics.load(state, 0) !== replied || (!this.runtime && this.ownsHelper && connection.child.exited(0))) {
         return failTransport(requestFailure({ kind: "framing" }));
       }
-      if (reply.kind === "native-refusal") {
-        nativeRefusal = requestFailure(reply);
-        throw nativeRefusal;
-      }
       completeRuntimeReply = this.runtime;
+      if (reply.kind === "native-refusal") throw requestFailure(reply);
       const result = decode(reply.bytes);
       this.assertCurrent?.();
       return result;
     } catch (error) {
-      if (completeRuntimeReply || (error === nativeRefusal && nativeRefusal !== undefined)) throw error;
+      if (completeRuntimeReply) throw error;
       if (this.ownsHelper) this.refused = true;
       const replay = this.runtime && error === transportFault;
-      this.stop(deadline, !replay);
+      this.stop(this.assertCurrent ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline, !replay);
       if (replay) return recover();
       throw error;
     }

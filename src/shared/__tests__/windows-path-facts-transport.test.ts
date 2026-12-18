@@ -14,7 +14,7 @@ import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
-import { admitWindowsLookupPaths } from "../../permissions/admitted-obligation.js";
+import { admitObligations, admitWindowsLookupPaths } from "../../permissions/admitted-obligation.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import * as confinementPaths from "../../permissions/confinement-state-paths.js";
@@ -443,6 +443,34 @@ describe("Windows path facts transport", () => {
       staging.mockRestore();
       statePaths.mockRestore();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("reports helper unavailable when an owner-bound pin batch splits after status 4", async () => {
+    const paths = ["C:/blocked", "C:/readable"];
+    const child = new BootChild();
+    child.respond = frame => {
+      const operands = frame.subarray(8).toString("utf16le").split("\0").slice(1);
+      if (operands.some(path => path.endsWith("blocked"))) frameReply(child, frame, "", 4);
+      else frameReply(child, frame, JSON.stringify([{ ...DIRECTORY, canonical: paths[1] }]));
+    };
+    startChild(child);
+    const scope = createPinScope();
+    try {
+      const result = scope.run(() => admitObligations({
+        purpose: "mxc-launch", principal: "mxc",
+        rows: paths.map(path => ({
+          spelling: { path, literal: true }, polarity: { effect: "allow", access: "lookup" }, source: "command-operand",
+        })),
+      }));
+      expect(result.admitted).toEqual([]);
+      expect(result.unresolved.map(row => [row.origin.row, row.reason]))
+        .toEqual(paths.map(path => [path, "helper-unavailable"]));
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(child.killed).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await scope.close();
     }
   });
 
@@ -953,10 +981,9 @@ describe("Windows path facts transport", () => {
     startup.exitStatus = () => 2;
     execute.mockImplementationOnce(() => { throw Object.assign(new Error("private launch details"), { code: "EACCES", syscall: "spawn" }); });
     const exit = new BootChild();
-    exit.respond = frame => {
-      exit.chunks.push(Buffer.from(`${frame.readUInt32LE(4).toString(16).padStart(8, "0")}4\r\n`));
-      exit.respond = () => { exit.chunks.push(Buffer.from("garbled\r\n")); };
-    };
+    exit.respond = frame => { exit.chunks.push(Buffer.from(`${frame.readUInt32LE(4).toString(16).padStart(8, "0")}4\r\n`)); };
+    const framing = new BootChild();
+    framing.respond = () => { framing.chunks.push(Buffer.from("garbled\r\n")); };
     const overrun = new BootChild();
     overrun.respond = () => { overrun.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
     const crashed = new BootChild();
@@ -964,7 +991,7 @@ describe("Windows path facts transport", () => {
     crashed.exitStatus = () => 0xc0000005;
     crashed.terminate = () => { throw new Error("Job termination failed after helper exit"); };
     crashed.exited = () => true;
-    for (const child of [startup, exit, overrun, crashed]) startChild(child);
+    for (const child of [startup, exit, framing, overrun, crashed]) startChild(child);
     vi.stubEnv("SystemRoot", "C:\\Windows");
     try {
       await runBoot(() => {
