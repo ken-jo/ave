@@ -84,7 +84,8 @@ import { wireModelCatalogRefresh } from "./boot/steps/model-catalog-refresh.js";
 import { wireAnnouncementCheck, wireReleasePrep,
 } from "./boot/steps/post-boot.js";
 import { reconcileWorkspaceRoots } from "./permissions/workspace-root-reconciler.js";
-import { createLogger } from "./lib/logger.js";
+import { createCompactLogger, createLogger } from "./lib/logger.js";
+import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
@@ -178,8 +179,12 @@ export async function bootstrap(
     throw new Error("host-resources-mismatch");
   }
   configureAppShutdownHost(host);
+  markPreBoot("boot-starting");
   log.info("boot: starting...");
   const bootStarted = performance.now();
+  for (const timing of finishPreBootTiming()) {
+    createCompactLogger("ave").info(timing, "boot: pre-boot timing");
+  }
   let phaseStarted = bootStarted;
   const recordBootPhase = (phase: string): void => {
     startupSignal?.throwIfAborted();
