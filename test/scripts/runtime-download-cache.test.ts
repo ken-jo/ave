@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { githubExpression as expr, readRepoFile } from "../../src/__tests__/test-helpers.js";
 const workflow = parse(readRepoFile(".github/workflows/ci.yml"));
-const jobIds = ["build", "vitest", "vitest-tiers", "gate-core", "mxc-pins", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"];
+const jobIds = ["compile", "vitest", "vitest-tiers", "gate-core", "mxc-pins", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"];
 const dependencySetup = "./ave/.github/actions/setup-linux-ci-dependencies";
 const dependencySteps = parse(readRepoFile(".github/actions/setup-linux-ci-dependencies/action.yml")).runs.steps;
 const stepsWithDependencies = (steps: { uses?: string }[]) =>
