@@ -1,9 +1,10 @@
+import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
 import { resolve, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
-import { pinWindowsPaths, readWindowsDacls } from "../windows-path-facts.js";
+import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
@@ -202,6 +203,69 @@ describe("Windows path facts transport", () => {
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
   });
 
+  const reads = {
+    pin: pinWindowsPaths,
+    bootPin: pinWindowsPaths,
+    dacl: readWindowsDacls,
+    bootDacl: (paths: string[]) => readWindowsDacls(paths, { access: true }),
+    parentDacl: (paths: string[]) => readWindowsDacls(paths, { parent: true }),
+    contentDacl: (paths: string[]) => readWindowsDacls(paths, { content: true }),
+    fileDacl: readWindowsFileDacls,
+  };
+  type ReadSite = keyof typeof reads;
+  type Transport = "one-shot" | "boot" | "scoped" | "scoped-in-boot";
+  const sites: ReadonlyArray<{ site: ReadSite; transport: Transport }> = [
+    { site: "pin", transport: "one-shot" },
+    { site: "bootPin", transport: "boot" },
+    { site: "pin", transport: "scoped" },
+    { site: "bootPin", transport: "scoped-in-boot" },
+    { site: "dacl", transport: "one-shot" },
+    { site: "bootDacl", transport: "boot" },
+    { site: "parentDacl", transport: "one-shot" },
+    { site: "contentDacl", transport: "one-shot" },
+    { site: "fileDacl", transport: "one-shot" },
+  ];
+  describe.each(sites)("$site via $transport", ({ site, transport }) => {
+    it.each(replies.corpus)("matches the original reply outcome for $name", async ({ hex, framed, outcomesIndex }) => {
+      const bytes = Buffer.from(hex, "hex");
+      const expected = replies.outcomes[replies.bySite[site][outcomesIndex]];
+      const read = () => reads[site]([resolve("parity path")]);
+      const check = () => {
+        if (expected.length === 0) {
+          expect(read()).toHaveLength(1);
+        } else {
+          const error = thrown(read);
+          expect([error.constructor.name, error.message]).toEqual(expected);
+        }
+      };
+      if (transport === "one-shot") {
+        replyOnce(bytes);
+        check();
+        expect(execute).toHaveBeenCalledOnce();
+        return;
+      }
+      const child = new BootChild();
+      child.respond = frame => {
+        const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+        child.chunks.push(framed ? Buffer.concat([Buffer.from(`${id}0`), bytes]) : bytes);
+      };
+      startChild(child);
+      if (transport === "boot") {
+        await runBoot(check);
+      } else {
+        const scope = createPinScope();
+        try {
+          if (transport === "scoped-in-boot") await runBoot(() => scope.run(check));
+          else scope.run(check);
+        } finally {
+          await scope.close();
+        }
+      }
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+    });
+  });
+
   it("reuses lease pins only within synchronous callbacks and stops them on return", async () => {
     const child = new BootChild();
     startChild(child);
@@ -379,7 +443,9 @@ describe("Windows path facts transport", () => {
     };
     await runBoot(() => {
       expect(pinWindowsPaths([resolve("first")])).toHaveLength(1);
-      expect(() => pinWindowsPaths([resolve("second")])).toThrow(SyntaxError);
+      const error = thrown(() => pinWindowsPaths([resolve("second")]));
+      expect(error.constructor).toBe(Error);
+      expect(error.message).toBe("Invalid Windows path facts response");
       expect(child.killed).toBe(true);
     });
   });
@@ -619,8 +685,8 @@ describe("Windows path facts transport", () => {
         expect(readHome()).toMatchObject({ category: "read-back-failed", error: "Windows path facts helper failed (exit 4)" });
         const read = () => pinWindowsPaths([root]);
         const broken = thrown(read);
-        expect(broken.constructor).toBe(SyntaxError);
-        expect(broken.message).toBe(thrown(() => JSON.parse("garbled\r\n")).message);
+        expect(broken.constructor).toBe(Error);
+        expect(broken.message).toBe("Invalid Windows path facts response");
         const overflow = thrown(read);
         expect(overflow.code).toBe("ENOBUFS");
         expect([broken, overflow].map(isWindowsPathKindHelperUnavailable)).toEqual([false, false]);

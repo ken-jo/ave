@@ -131,7 +131,7 @@ class WindowsBootPathFactsSession {
   }
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
-    oneShot: (deadline: number) => T, identify?: () => string): T {
+    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string): T {
     if (this.cleanupFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
     if (this.refused || this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
     this.assertCurrent?.();
@@ -175,8 +175,7 @@ class WindowsBootPathFactsSession {
       if (reply?.id !== id) throw requestFailure({ kind: "framing" });
       if (reply.kind === "startup" && this.stop(deadline)) return recover();
       if (reply.kind === "invalid-reply") {
-        // Preserve the caller's decode error while refusing data with invalid framing.
-        decode(reply.bytes);
+        if (decodeInvalidFrameAsOneShot) decode(reply.bytes);
         throw requestFailure({ kind: "framing" });
       }
       if (reply.kind !== "facts") throw requestFailure(reply);
@@ -329,13 +328,16 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
   oneShot: (deadline: number) => T, identify?: () => string): T | undefined {
   const [verb, ...operands] = args;
-  const session = (verb === "--pin" ? scopedPins : undefined) ?? bootPathFacts.getStore();
-  if (verb === "--pin" && scopedPins && !scopedPins.active) {
+  const boot = bootPathFacts.getStore();
+  const scope = verb === "--pin" ? scopedPins : undefined;
+  const session = scope ?? boot;
+  if (scope && !scope.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
   if (!session?.active) return undefined;
   if (verb !== "--pin" && !(verb === "--dacl" && operands.every(arg => arg === "--access" || !arg.startsWith("--")))) return undefined;
   // The one-shot spawn converts ill-formed argv to scalar values and owns its NUL refusal.
   if (operands.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
-  return session.read(executable, args, maxBytes, decode, oneShot, identify);
+  // Without an active boot session, a scoped pin replaces a one-shot read.
+  return session.read(executable, args, maxBytes, decode, oneShot, scope !== undefined && !boot?.active, identify);
 }
