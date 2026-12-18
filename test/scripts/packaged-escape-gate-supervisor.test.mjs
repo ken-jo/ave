@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "../../scripts/lib/packaged-escape-gate-supervisor.mjs";
+import { ownPosixControl, reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "../../scripts/lib/packaged-escape-gate-supervisor.mjs";
 
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
 
@@ -62,7 +62,50 @@ function fakeWorker() {
 const [fixture, mode, directory] = process.argv.slice(2);
 if (fixture === "--worker-fixture") await childFixture(mode, directory);
 else if (fixture === "--supervisor-fixture") await supervisorFixture(mode, directory);
+else if (fixture === "--posix-worker") {
+  const wrapper = fileURLToPath(new URL("../../scripts/lib/packaged-escape-gate-control.mjs", import.meta.url));
+  const launcher = spawn(process.execPath, [wrapper, "-e", "console.log(process.pid); setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  launcher.stdout.once("data", (chunk) => {
+    writeFileSync(join(directory, "group.json"), JSON.stringify([launcher.pid, Number(chunk)]));
+    reportGatePhase({ phase: "control running", budget: "control" });
+    if (mode === "root-exits") process.exit(7);
+  });
+}
 else {
+  for (const scenario of ["deadline", "root-exits"]) {
+    test(`POSIX control group is reaped when the ${scenario} scenario fails`, {
+      skip: process.platform === "win32", timeout: 10_000,
+    }, async () => {
+      const directory = mkdtempSync(join(tmpdir(), "ave-escape-posix-"));
+      const control = await ownPosixControl(process.execPath);
+      try {
+        const worker = startGateWorker(fileURLToPath(import.meta.url), ["--posix-worker", scenario, directory], {
+          env: { ...process.env, ...control.env },
+        });
+        await assert.rejects(
+          superviseGate(worker, { stepMs: 3_000, phaseMs: { control: 100 }, control, write: () => {} }),
+          scenario === "deadline" ? /control timed out/ : /exit=7/,
+        );
+        const group = JSON.parse(readFileSync(join(directory, "group.json"), "utf8"));
+        for (const pid of group) {
+          assert(Number.isSafeInteger(pid) && pid > 0);
+          const result = spawn("ps", ["-o", "stat=", "-p", String(pid)], { stdio: ["ignore", "pipe", "ignore"] });
+          let state = "";
+          result.stdout.on("data", (chunk) => { state += chunk; });
+          await new Promise((resolve, reject) => {
+            result.once("error", reject);
+            result.once("close", resolve);
+          });
+          assert.match(state.trim(), /^(?:Z.*)?$/, `original process ${pid} is still running`);
+        }
+      } finally {
+        await control.stop();
+      }
+    });
+  }
   test("the control deadline rejects when the child never reports readiness", { timeout: 1_000 }, async () => {
     const worker = fakeWorker();
     const requests = [];

@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +13,58 @@ const JOB_STOP_MS = 6_000;
 
 export function reportGatePhase(message) {
   process.stderr.write(`${PHASE_PREFIX}${JSON.stringify(message)}\n`);
+}
+
+export async function ownPosixControl(executable) {
+  const token = randomBytes(32).toString("hex");
+  let control;
+  let stopping;
+  const connections = new Set();
+  const server = createServer((socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+    socket.on("error", () => socket.destroy());
+    socket.setTimeout(1_000, () => socket.destroy());
+    let request = "";
+    function authenticate(chunk) {
+      request += chunk.toString();
+      if (request.length < token.length) return;
+      if (request !== token || control || stopping) return socket.destroy();
+      control = socket;
+      socket.removeListener("data", authenticate);
+      socket.setTimeout(0);
+      socket.write("1");
+    }
+    socket.on("data", authenticate);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    env: {
+      AVE_GATE_CONTROL_PORT: String(server.address().port),
+      AVE_GATE_CONTROL_TOKEN: token,
+      AVE_GATE_EXECUTABLE: executable,
+    },
+    stop() {
+      stopping ??= new Promise((resolve, reject) => {
+        const deadline = setTimeout(() => {
+          control?.destroy();
+          reject(new Error("POSIX control cleanup unconfirmed"));
+        }, JOB_STOP_MS);
+        server.close(() => {
+          clearTimeout(deadline);
+          resolve();
+        });
+        for (const socket of connections) {
+          if (socket === control) socket.end();
+          else socket.destroy();
+        }
+      });
+      return stopping;
+    },
+  };
 }
 
 export function startGateWorker(script, args, { env, jobLauncher, receipt }) {
@@ -108,7 +162,7 @@ export async function runWithGateLog(run) {
   return code;
 }
 
-export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child) => stopOwnedProcesses(child, receipt), write }) {
+export function superviseGate(worker, { stepMs, phaseMs, receipt, control, stop = (child) => stopOwnedProcesses(child, receipt), write }) {
   return new Promise((resolve, reject) => {
     let phase = "worker setup";
     let bootLogs = "(none yet)";
@@ -141,7 +195,7 @@ export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child)
         `${limit} timed out after ${ms}ms; phase=${phase}; live or last observed child pids: worker=${workerPid ?? "none"}, control=${browserPid ?? "none"}, probe=${probePid ?? "none"}; boot logs=${bootLogs}; control boot start=${launchedAt ?? "unknown"}\nlast stdout:\n${stdout || "(empty)"}\nlast stderr:\n${stderr || "(empty)"}`,
       );
       try {
-        await stop(worker);
+        await Promise.all([stop(worker), control?.stop()]);
       } catch (stopError) {
         error.message += `\ntermination failed: ${stopError.message}`;
       } finally {
@@ -192,7 +246,17 @@ export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child)
     worker.once("error", (error) => {
       if (!expiring) finish(error);
     });
-    worker.once("close", (code, signal) => {
+    worker.once("exit", () => {
+      control?.stop().catch(() => {});
+    });
+    worker.once("close", async (code, signal) => {
+      if (expiring) return;
+      try {
+        await control?.stop();
+      } catch (error) {
+        finish(error);
+        return;
+      }
       if (expiring) return;
       if (receipt) {
         try {

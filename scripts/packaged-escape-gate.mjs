@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
+import { ownPosixControl, reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
 import { bootReadinessTimestamp, readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
 import {
   prepareElectronLaunchArgs,
@@ -144,13 +144,23 @@ async function measureControl(executable, scratch) {
   // Use the test keychain switch so an interactive credential prompt cannot block API measurement.
   if (process.platform === "darwin") args.push("--use-mock-keychain");
   const { _electron: electron } = await import("playwright");
+  let executablePath = executable;
+  if (process.platform !== "win32") {
+    executablePath = join(scratch, "control-launcher");
+    writeFileSync(executablePath, '#!/bin/sh\nexec "$AVE_GATE_NODE" "$AVE_GATE_WRAPPER" "$@"\n', { mode: 0o700 });
+    env.AVE_GATE_NODE = process.execPath;
+    env.AVE_GATE_WRAPPER = fileURLToPath(new URL("./lib/packaged-escape-gate-control.mjs", import.meta.url));
+    env.AVE_GATE_CONTROL_PORT = process.env.AVE_GATE_CONTROL_PORT;
+    env.AVE_GATE_CONTROL_TOKEN = process.env.AVE_GATE_CONTROL_TOKEN;
+    env.AVE_GATE_EXECUTABLE = executable;
+  }
   const launchedAt = Date.now();
   const bootLogs = join(env.AVE_HOME, "logs");
   reportGatePhase({ phase: "control inspector handshake", budget: "control", bootLogs, launchedAt });
   process.stdout.write(`[packaged-escape-gate] control boot start: ${launchedAt}; boot logs=${bootLogs}\n`);
   let app;
   try {
-    app = await electron.launch({ executablePath: executable, args, env, timeout: CONTROL_TIMEOUT_MS });
+    app = await electron.launch({ executablePath, args, env, timeout: CONTROL_TIMEOUT_MS });
     reportGatePhase({ phase: "control main-process evaluation" });
     const reported = await app.evaluate(({ BrowserWindow, ipcMain, session }) => ({
       BrowserWindow: typeof BrowserWindow,
@@ -215,9 +225,10 @@ async function supervise(write) {
   const jobLauncher = windows ? join(dirname(executable), windowsJobLauncherPath()) : undefined;
   const jobScratch = windows ? mkdtempSync(join(tmpdir(), "ave-escape-job-")) : undefined;
   const receipt = jobScratch && join(jobScratch, "job-receipt");
+  const control = windows ? undefined : await ownPosixControl(executable);
   try {
     const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
-      env: { ...process.env, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
+      env: { ...process.env, ...control?.env, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
       jobLauncher,
       receipt,
     });
@@ -225,9 +236,11 @@ async function supervise(write) {
       stepMs: 210_000,
       phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
       receipt,
+      control,
       write,
     });
   } finally {
+    await control?.stop();
     if (jobScratch) rmSync(jobScratch, { recursive: true, force: true });
   }
   write(`[packaged-escape-gate] passed for ${executable}\n`);
