@@ -48,20 +48,17 @@ export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootP
     chunks.push(chunk);
     const newline = chunk.indexOf(0x0a);
     if (newline < 0) return;
+    const bytes = Buffer.concat(chunks, size);
     if (newline !== chunk.length - 1 || size < REPLY_PREFIX_BYTES + 2) {
-      stop({ kind: "framing" });
+      stop({ kind: "invalid-reply", bytes });
       return;
     }
-    const bytes = Buffer.concat(chunks, size);
     const expectedId = pending.id.toString(16).padStart(REPLY_ID_BYTES, "0");
     const status = bytes.readUInt8(REPLY_ID_BYTES) - 0x30;
     if (status < 0 || status > 5
-      || (status !== 0 && size !== REPLY_PREFIX_BYTES + 2) || bytes[size - 2] !== 0x0d) {
-      stop({ kind: "framing" });
-      return;
-    }
-    if (bytes.toString("latin1", 0, REPLY_ID_BYTES) !== expectedId) {
-      stop({ kind: "crossed", bytes });
+      || (status !== 0 && size !== REPLY_PREFIX_BYTES + 2) || bytes[size - 2] !== 0x0d
+      || bytes.toString("latin1", 0, REPLY_ID_BYTES) !== expectedId) {
+      stop({ kind: "invalid-reply", bytes });
       return;
     }
     finish(status === 0 ? { kind: "facts", bytes: bytes.subarray(REPLY_PREFIX_BYTES) } : { kind: "exit", status });
@@ -110,7 +107,9 @@ export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootP
         if (!pending) return;
       }
       const status = pipe.exitStatus(request.deadline);
-      stop(status === 0 ? { kind: "framing" } : { kind: "exit", status });
+      stop(status === 0
+        ? { kind: "invalid-reply", bytes: Buffer.concat(chunks, size) }
+        : { kind: "exit", status });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       stop({ kind: !ready ? "startup" : code === "ETIMEDOUT" ? "timeout" : "framing" });

@@ -247,7 +247,7 @@ describe("Windows path facts transport", () => {
         const message = {
           owner: "Invocation ended", abort: "Lease aborted", image: "helper identity changed",
           crash: "helper failed (exit 3)",
-          garbled: "Invalid Windows path facts response",
+          garbled: thrown(() => JSON.parse("broken\r\n")).message,
         }[failure];
         expect(() => scope.run(() => pinWindowsPaths([path]))).toThrow(message);
         expect(execute).not.toHaveBeenCalled();
@@ -619,7 +619,8 @@ describe("Windows path facts transport", () => {
         expect(readHome()).toMatchObject({ category: "read-back-failed", error: "Windows path facts helper failed (exit 4)" });
         const read = () => pinWindowsPaths([root]);
         const broken = thrown(read);
-        expect(broken.message).toBe("Invalid Windows path facts response");
+        expect(broken.constructor).toBe(SyntaxError);
+        expect(broken.message).toBe(thrown(() => JSON.parse("garbled\r\n")).message);
         const overflow = thrown(read);
         expect(overflow.code).toBe("ENOBUFS");
         expect([broken, overflow].map(isWindowsPathKindHelperUnavailable)).toEqual([false, false]);

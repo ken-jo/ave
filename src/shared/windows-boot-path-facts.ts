@@ -22,7 +22,7 @@ export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire"
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
   | { readonly kind: "exit"; readonly status: number }
-  | { readonly kind: "crossed"; readonly bytes: Uint8Array };
+  | { readonly kind: "invalid-reply"; readonly bytes: Uint8Array };
 
 export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly bytes: Uint8Array } | WindowsBootPathFactsFailure;
 type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number };
@@ -38,7 +38,7 @@ export interface WindowsBootPathFactsWorkerData {
 
 export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";
 
-function requestFailure(result: Exclude<WindowsBootPathFactsFailure, { kind: "crossed" }>): Error {
+function requestFailure(result: Exclude<WindowsBootPathFactsFailure, { kind: "invalid-reply" }>): Error {
   switch (result.kind) {
     case "startup": return windowsPathKindHelperUnavailable("Windows path facts helper did not complete startup");
     case "exit": return Object.assign(new Error("Windows path facts helper exited"), { status: result.status });
@@ -174,8 +174,8 @@ class WindowsBootPathFactsSession {
       const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
       if (reply?.id !== id) throw requestFailure({ kind: "framing" });
       if (reply.kind === "startup" && this.stop(deadline)) return recover();
-      if (reply.kind === "crossed") {
-        // Decode the intact bytes for the caller's error. A crossed reply can never supply facts.
+      if (reply.kind === "invalid-reply") {
+        // Preserve the caller's decode error while refusing data with invalid framing.
         decode(reply.bytes);
         throw requestFailure({ kind: "framing" });
       }
