@@ -1221,10 +1221,10 @@ export class SessionRepository {
       return;
     }
     try {
-      for (const input of this.searchInputs(sessionFiles, (id) => /^[0-9a-f-]{8,}$/i.test(id))) {
-        this.searchIndex.upsertSession(input);
-      }
+      this.searchIndex.writeRebuiltSessions(this.searchInputs(sessionFiles, isValidSessionId));
       log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
+    } catch (error) {
+      log.warn("search index rebuild failed: %s", (error as Error).message);
     } finally {
       this.searchIndex.close();
     }

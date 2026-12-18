@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import Database from "better-sqlite3";
+import { SessionRepository } from "../session-repository.js";
 
 describe("MemoryManager boot index verification", () => {
   let aveDir: string;
@@ -47,6 +49,44 @@ describe("MemoryManager boot index verification", () => {
 
     expect(listSessionJsonlFiles).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("stops on a failed boot index write and rebuilds all sessions on restart", async () => {
+    const repository = new SessionRepository({ aveDir });
+    const ids = [
+      "aaaaaaaa-1111-2222-3333-444444444444",
+      "bbbbbbbb-1111-2222-3333-444444444444",
+      "cccccccc-1111-2222-3333-444444444444",
+    ];
+    for (const id of ids) {
+      await repository.saveSession(id, [{ role: "user", content: "searchable transcript" }]);
+    }
+    repository.closeSearchIndex();
+    new SessionSearchIndex(aveDir).discard();
+
+    const prepare = Database.prototype.prepare;
+    let writes = 0;
+    const failWrite = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql) {
+      if (sql.startsWith("INSERT INTO sessions_fts") && ++writes === 2) throw new Error("index write failed");
+      return prepare.call(this, sql);
+    });
+    const load = vi.spyOn(repository, "loadSession");
+    try {
+      await repository.verifyOrRebuildSearchIndex();
+      expect(writes).toBe(2);
+      expect.soft(load).toHaveBeenCalledTimes(2);
+    } finally {
+      failWrite.mockRestore();
+      repository.closeSearchIndex();
+    }
+
+    const restarted = new SessionRepository({ aveDir });
+    try {
+      await restarted.verifyOrRebuildSearchIndex();
+      expect(restarted.searchSessions("searchable transcript").map(({ sessionId }) => sessionId).sort()).toEqual(ids);
+    } finally {
+      restarted.closeSearchIndex();
+    }
   });
 });
 
