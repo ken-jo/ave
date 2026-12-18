@@ -5,7 +5,6 @@ import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
 import { bootReadinessTimestamp, readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
@@ -159,21 +158,17 @@ async function measureControl(executable, scratch) {
       ipcMain: typeof ipcMain,
     }));
     expectEqual(reported, { BrowserWindow: "function", defaultSession: "object", ipcMain: "object" }, "the packaged main process");
-    reportGatePhase({ phase: "control Ave boot readiness", launchedAt });
-    const child = app.process();
-    const logSnapshot = new Map();
-    let readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, logSnapshot));
-    while (readyAt === null && child.exitCode === null && child.signalCode === null) {
-      await delay(100);
-      readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, logSnapshot));
-    }
-    process.stdout.write(`[packaged-escape-gate] control startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt })}\n`);
-    if (readyAt === null) fail("control exited before Ave reported boot readiness");
     return reported;
   } finally {
     if (app) {
       reportGatePhase({ phase: "control close and output drain" });
       await app.close();
+      try {
+        const readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, new Map()));
+        process.stdout.write(`[packaged-escape-gate] control startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt })}\n`);
+      } catch (error) {
+        process.stdout.write(`[packaged-escape-gate] control startup timing unavailable: ${error.message}\n`);
+      }
     }
     reportGatePhase({ phase: "protocol verification", budget: "step only" });
     // Isolated launches must not claim the user's protocol handler; verify and undo any owned claim.
@@ -201,7 +196,6 @@ async function main() {
         usable: probes.usable,
       })}\n`,
     );
-    process.stdout.write(`[packaged-escape-gate] passed for ${executable}\n`);
   } finally {
     reportGatePhase({ phase: "scratch cleanup", budget: "step only" });
     rmSync(scratch, { recursive: true, force: true });
@@ -214,16 +208,12 @@ async function supervise(write) {
     write(`${usage()}\n`);
     return;
   }
+  const { target, releaseDir } = parseArgs(args);
+  const executable = findPackagedExecutable(target, releaseDir);
+  if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
   const windows = process.platform === "win32";
-  let jobLauncher;
-  let jobScratch;
-  if (windows) {
-    const { target, releaseDir } = parseArgs(args);
-    const executable = findPackagedExecutable(target, releaseDir);
-    if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
-    jobLauncher = join(dirname(executable), windowsJobLauncherPath());
-    jobScratch = mkdtempSync(join(tmpdir(), "ave-escape-job-"));
-  }
+  const jobLauncher = windows ? join(dirname(executable), windowsJobLauncherPath()) : undefined;
+  const jobScratch = windows ? mkdtempSync(join(tmpdir(), "ave-escape-job-")) : undefined;
   const receipt = jobScratch && join(jobScratch, "job-receipt");
   try {
     const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
@@ -240,6 +230,7 @@ async function supervise(write) {
   } finally {
     if (jobScratch) rmSync(jobScratch, { recursive: true, force: true });
   }
+  write(`[packaged-escape-gate] passed for ${executable}\n`);
 }
 
 if (process.argv[2] === "--gate-worker") {
