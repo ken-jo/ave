@@ -151,9 +151,12 @@ impl Repair {
                 };
                 let mut acl = acl.clone();
                 let count = foreign.len() as i32;
-                for index in foreign.into_iter().rev() {
-                    acl.aces.remove(index);
-                }
+                let mut index = 0;
+                acl.aces.retain(|_| {
+                    let keep = foreign.binary_search(&index).is_err();
+                    index += 1;
+                    keep
+                });
                 if !system {
                     acl.aces.push(private_grant(SYSTEM));
                 }

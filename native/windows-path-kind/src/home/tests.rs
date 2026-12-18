@@ -4,7 +4,11 @@ const USER: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 42, 0, 0, 0];
 const FOREIGN: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
 
 fn grant(sid: &[u8]) -> RawAce {
-    private_acl(sid).aces.remove(0)
+    private_acl(sid)
+        .aces
+        .into_iter()
+        .next()
+        .expect("private ACL begins with the requested grant")
 }
 
 fn snapshot(owner: &[u8], control: u16, aces: Vec<RawAce>) -> Snapshot {
