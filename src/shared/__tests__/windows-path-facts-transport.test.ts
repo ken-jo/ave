@@ -413,6 +413,8 @@ describe("Windows path facts transport", () => {
     ["authorized share and local transport failure", "Container filesystem footprint could not be admitted"],
     ["authorized share enclosing a share write", "confinement-state-write-grant"],
     ["holder workspace on a share", "Container working directory admission changed or could not be held"],
+    ["holder share workspace and local cwd", "Container working directory admission changed or could not be held"],
+    ["holder share workspace and omitted cwd", "Container working directory admission changed or could not be held"],
     ["holder write on a share outside authorized projects", "confinement-state-write-grant"],
   ])("checks holder admission with %s", async (scenario, expected) => {
     const executable = "C:\\host\\runtime\\holder.exe";
@@ -421,6 +423,7 @@ describe("Windows path facts transport", () => {
     const predecessor = "C:\\other\\holder.exe";
     const share = scenario === "authorized share alias enclosing the executable" ? "\\\\localhost\\C$\\host\\runtime" : "\\\\fileserver\\team\\project";
     const ownShareWorkspace = scenario === "holder workspace on a share";
+    const ownShareWorkspaceOnly = scenario.startsWith("holder share workspace and");
     const ownShareWrite = scenario === "holder write on a share outside authorized projects";
     const shareScenario = scenario.startsWith("authorized share") || ownShareWorkspace || ownShareWrite;
     const cwd = ownShareWorkspace ? share : workspace;
@@ -473,11 +476,12 @@ describe("Windows path facts transport", () => {
         expect(staging).not.toHaveBeenCalled();
       }
       const decision = spawnMxcBundledHolder({
-        ...(shareScenario ? { cwd } : {}),
+        ...(shareScenario || scenario === "holder share workspace and local cwd" ? { cwd } : {}),
         label: "holder", command: scenario === "PATH predecessor unavailable" ? "holder" : executable,
         args: [], baseEnv: { PATH: "C:\\other;C:\\host\\runtime" }, holderEnv: {},
-        allowRead: shareScenario ? [cwd] : [], allowWrite: [write], ownedReadRoots: [],
-        workspaceRoots: shareScenario || scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [cwd] : [],
+        allowRead: shareScenario || ownShareWorkspaceOnly ? [cwd] : [], allowWrite: [write], ownedReadRoots: [],
+        workspaceRoots: ownShareWorkspaceOnly ? [share]
+          : shareScenario || scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [cwd] : [],
         egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
       });
       if (expected === "staging reached") await expect(decision).rejects.toBe(guardPassed);

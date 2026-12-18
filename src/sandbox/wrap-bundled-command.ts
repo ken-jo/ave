@@ -743,6 +743,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ? "Container working directory admission changed or could not be held"
       : `${input.label}: the working directory is outside this process's admitted folders`);
   }
+  // A caller-named workspace needs local directory evidence even when the holder runs elsewhere.
+  if (windowsHost() && workspaceRoots.some(root => classifyWindowsSpelling(root).kind === "share")) {
+    throw new MxcProcessContractError("Container working directory admission changed or could not be held");
+  }
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
