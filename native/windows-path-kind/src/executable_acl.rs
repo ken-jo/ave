@@ -154,10 +154,10 @@ pub fn serve_requests(mut dispatch: impl FnMut(&str, &[u16]) -> Option<String>) 
         let mut line = String::new();
         match (&mut input).take(MAX_LINE).read_line(&mut line) {
             Ok(0) => return 0,
-            Ok(_) if line.ends_with('\n') => {}
+            Ok(_) => {}
             _ => return 2,
         }
-        let Some((id, body)) = line.trim_end_matches('\n').split_once(' ') else {
+        let Some((id, body)) = request_body(&line).and_then(|line| line.split_once(' ')) else {
             return 2;
         };
         let Ok(id) = id.parse::<u64>() else { return 2 };
@@ -183,6 +183,12 @@ pub fn serve_requests(mut dispatch: impl FnMut(&str, &[u16]) -> Option<String>) 
     }
 }
 
+fn request_body(line: &str) -> Option<&str> {
+    let line = line.strip_suffix('\n')?;
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    (!line.contains('\r')).then_some(line)
+}
+
 fn operand(encoded: &str) -> Option<Vec<u16>> {
     if encoded.is_empty() || encoded.len() % 4 != 0 {
         return None;
@@ -196,4 +202,41 @@ fn operand(encoded: &str) -> Option<Vec<u16>> {
             Some(u16::from_le_bytes([low, high]))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{operand, request_body};
+    use std::io::BufRead;
+
+    #[test]
+    fn accepts_lf_and_crlf() {
+        for ending in ["\n", "\r\n"] {
+            let line = format!("1 descriptor 4100{ending}");
+            assert_eq!(request_body(&line), Some("1 descriptor 4100"));
+            assert_eq!(
+                request_body(&line)
+                    .and_then(|line| line.rsplit_once(' '))
+                    .and_then(|(_, encoded)| operand(encoded)),
+                Some(vec![65])
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_carriage_returns_outside_the_line_ending_and_missing_lf() {
+        for line in ["1 descriptor 41\r0000\n", "1 descriptor 4100\r\r\n", "1 descriptor 4100"] {
+            assert_eq!(request_body(line), None);
+        }
+    }
+
+    #[test]
+    fn rejects_bom_and_utf16_input() {
+        let line = request_body("\u{feff}1 descriptor 4100\r\n").unwrap();
+        let (id, _) = line.split_once(' ').unwrap();
+        assert!(id.parse::<u64>().is_err());
+
+        let utf16 = [0xff, 0xfe, b'1', 0, b'\n', 0];
+        assert!(utf16.as_slice().read_line(&mut String::new()).is_err());
+    }
 }
