@@ -13,6 +13,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
+import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { admitWindowsLookupPaths } from "../../permissions/admitted-obligation.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
@@ -39,8 +40,8 @@ vi.mock("../windows-boot-path-facts.js", async original => {
   const actual = await original<typeof import("../windows-boot-path-facts.js")>();
   return {
     ...actual,
-    withWindowsRuntimePathFacts: <T>(check: () => T, entry = import.meta.filename, options?: { recoverTransport: boolean }) =>
-      useWarmHolder ? actual.withWindowsRuntimePathFacts(check, entry, options) : check(),
+    withWindowsRuntimePathFacts: <T>(check: () => T, entry = import.meta.filename) =>
+      useWarmHolder ? actual.withWindowsRuntimePathFacts(check, entry) : check(),
   };
 });
 
@@ -358,7 +359,7 @@ describe("Windows path facts transport", () => {
     if (fault === "timeout") wait.mockReturnValueOnce("timed-out");
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     try {
-      expect(outcome(() => withWindowsRuntimePathFacts(read, import.meta.filename, { recoverTransport: true }))).toEqual(cli);
+      expect(outcome(() => withWindowsRuntimePathFacts(read, import.meta.filename))).toEqual(cli);
       if (replay) {
         expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", path],
           expect.objectContaining({ timeout: ["spawn", "handshake"].includes(fault) ? 300 : 200 }));
@@ -374,6 +375,18 @@ describe("Windows path facts transport", () => {
       wait.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+
+  it.runIf(process.platform === "win32")("matches CLI cwd admission when the warm helper cannot start", () => {
+    const cwd = "C:\\work";
+    const admit = () => captureShellWorkingDirectoryIdentity(cwd, admitWindowsLookupPaths([cwd], "mxc-launch"));
+    execute.mockReturnValue(Buffer.from(JSON.stringify([{ ...DIRECTORY, canonical: cwd }])));
+    const cli = admit();
+    expect(cli).toEqual({ realpath: cwd, dev: 1n, ino: 1n });
+    execute.mockClear();
+    startProcess.mockReturnValueOnce(undefined);
+    expect(withWindowsRuntimePathFacts(admit, import.meta.filename)).toEqual(cli);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", cwd], expect.any(Object));
   });
 
   // Admission normalizes drive paths before pinning, which requires the host's Windows path implementation.
@@ -417,7 +430,7 @@ describe("Windows path facts transport", () => {
     } finally {
       if (!lexicalFallback && !child.killed) {
         child.respond = () => { child.chunks.push(Buffer.from("bad framing\r\n")); };
-        withWindowsRuntimePathFacts(() => thrown(() => pinWindowsPaths([alias])));
+        withWindowsRuntimePathFacts(() => pinWindowsPaths([alias]));
       }
       useWarmHolder = true;
       staging.mockRestore();
@@ -448,7 +461,8 @@ describe("Windows path facts transport", () => {
       expect(execute).not.toHaveBeenCalled();
       // Exercise retirement through the same transport before the next case.
       child.respond = frame => { child.chunks.push(Buffer.from(frame.subarray(0, 8))); };
-      expect(() => withWindowsRuntimePathFacts(() => pinWindowsPaths([readable]))).toThrow();
+      execute.mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
+      expect(withWindowsRuntimePathFacts(() => pinWindowsPaths([readable]))[0]?.exists).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -471,13 +485,14 @@ describe("Windows path facts transport", () => {
       ]);
 
       child.respond = () => { child.chunks.push(Buffer.from("[]\r\n")); };
-      expect(() => read(() => pinWindowsPaths([path]))).toThrow("Invalid Windows path facts response");
+      execute.mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
+      expect(read(() => pinWindowsPaths([path]))[0]?.exists).toBe(false);
       expect(child.signalStop).toHaveBeenCalledOnce();
-      expect(execute).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(1);
 
       startProcess.mockReturnValueOnce(undefined);
-      expect(() => read(() => pinWindowsPaths([path]))).toThrow("did not complete startup");
-      expect(execute).not.toHaveBeenCalled();
+      expect(read(() => pinWindowsPaths([path]))[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledTimes(2);
 
       const pending = new BootChild();
       const exited = vi.fn(() => false);

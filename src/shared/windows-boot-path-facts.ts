@@ -145,11 +145,11 @@ class WindowsBootPathFactsSession {
   }
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
-    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string, recoverTransport = false): T {
+    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string): T {
     this.assertCurrent?.();
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
-      if (recoverTransport) return oneShot(deadline);
+      if (this.runtime) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
         ? "Windows path facts helper teardown could not be confirmed"
         : "Windows path facts helper session was refused");
@@ -217,7 +217,7 @@ class WindowsBootPathFactsSession {
       if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
       if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
       if (reply.kind === "invalid-reply") {
-        if (!recoverTransport && decodeInvalidFrameAsOneShot) decode(reply.bytes);
+        if (!this.runtime && decodeInvalidFrameAsOneShot) decode(reply.bytes);
         return failTransport(requestFailure({ kind: "framing" }));
       }
       // An exception exit indicates a crashed child. Ordinary helper exits
@@ -243,7 +243,7 @@ class WindowsBootPathFactsSession {
       if (this.ownsHelper) this.refused = true;
       this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
       // Preserve the original CLI observation when transport failed before producing native facts.
-      if (recoverTransport && error === transportFault) return recover();
+      if (this.runtime && error === transportFault) return recover();
       throw error;
     }
   }
@@ -337,21 +337,21 @@ export function getWindowsPathFactsWorkerEntry(): string | undefined {
 const bootPathFacts = new AsyncLocalStorage<WindowsBootPathFactsSession>();
 let scopedPins: WindowsBootPathFactsSession | undefined;
 let runtimePathFacts: WindowsBootPathFactsSession | undefined;
-let runtimePathFactsScope: { recoverTransport: boolean } | undefined;
+let runtimePathFactsScoped = false;
 let runtimePathFactsClosed = false;
 
 /** Keep the worker and job across synchronous holder observations. The check still owns every read. */
-export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry(), options?: { recoverTransport: boolean }): T {
+export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry()): T {
   if (process.platform !== "win32" || entry === undefined) return check();
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
     runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);
   }
-  const previous = runtimePathFactsScope;
-  runtimePathFactsScope = options ?? { recoverTransport: false };
+  const previous = runtimePathFactsScoped;
+  runtimePathFactsScoped = true;
   try {
     return check();
   } finally {
-    runtimePathFactsScope = previous;
+    runtimePathFactsScoped = previous;
   }
 }
 
@@ -427,7 +427,7 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   const [verb, ...operands] = args;
   const boot = bootPathFacts.getStore();
   const scope = verb === "--pin" ? scopedPins : undefined;
-  const runtime = scope === undefined && !boot?.active && runtimePathFactsScope !== undefined;
+  const runtime = scope === undefined && !boot?.active && runtimePathFactsScoped;
   const session = scope ?? (runtime ? runtimePathFacts : boot);
   if (scope && !scope.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
@@ -440,6 +440,5 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   }
   if (!session?.active) return undefined;
   // Runtime reads use the same decoder as the one-shot request.
-  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify,
-    runtime && runtimePathFactsScope?.recoverTransport);
+  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify);
 }
