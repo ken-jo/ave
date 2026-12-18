@@ -8,7 +8,10 @@ import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
+import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 import { getHostResources } from "./host-resources.js";
+
+export { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 
 // The signing-stable image digest of the helper built with this bundle; packaging requires the shipped helper to match.
 declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
@@ -18,8 +21,6 @@ const EXIT_NO_MAPPING = 1;
 
 // What to do when the helper is broken: it ships with Ave, so the install is incomplete.
 const REPAIR = "Reinstall Ave; in a development checkout, build it with bun run build:windows-path-kind.";
-// What to do when the helper gave no answer (helper-unavailable): the same restart wording as the home privacy notice.
-const RESTART = "Restart Ave; if it persists, reinstall Ave.";
 
 const WINDOWS_SERVICING_KEY = String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`;
 
@@ -95,38 +96,11 @@ export function verifyWindowsPathKindHelper(resourcePath: string): void {
   assertBuiltHelper(bytes);
 }
 
-const HELPER_UNAVAILABLE = Symbol.for("ave.windows-path-kind-helper-unavailable");
-
-export class WindowsPathKindHelperMissingError extends Error {
-  readonly [HELPER_UNAVAILABLE] = true;
-
-  constructor() {
-    super("Windows folder classifier is missing. Ave cannot tell whether a drive is on another computer, "
-      + `so it reads no folder on a drive. ${RESTART}`);
-  }
-}
-
 function helperOpenFailure(error: unknown): Error {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === "ENOENT") return new WindowsPathKindHelperMissingError();
   const detail = error instanceof WindowsExecutableError ? ` ${error.message}.` : typeof code === "string" ? ` (${code}).` : ".";
   return windowsPathKindHelperUnavailable(`Windows folder classifier could not be opened${detail} ${RESTART}`);
-}
-
-/** The helper is missing, could not start, or did not answer in time: no answer, as opposed to a wrong one. No message names the
- * helper's install path: it reaches the privacy failure reason, the boot gate and the audit log. */
-export function windowsPathKindHelperUnavailable(message: string, code?: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(message), { ...(code === undefined ? {} : { code }), [HELPER_UNAVAILABLE]: true });
-}
-
-/** True when `error` or any error in its cause chain carries the marker, so a wrapper never hides a helper failure. */
-export function isWindowsPathKindHelperUnavailable(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  for (let current = error; typeof current === "object" && current !== null && !seen.has(current); current = (current as { cause?: unknown }).cause) {
-    if ((current as Record<symbol, unknown>)[HELPER_UNAVAILABLE] === true) return true;
-    seen.add(current);
-  }
-  return false;
 }
 
 /** A child killed at its deadline: the sync spawns report ETIMEDOUT; `execFile` sets `killed` with no code (an output overrun has one). */

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import type * as Ffi from "koffi";
-import { windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { windowsCommandLine } from "./windows-command-line.js";
 
 type Handle = number | bigint;
