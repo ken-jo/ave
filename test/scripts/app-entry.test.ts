@@ -43,6 +43,7 @@ describe("desktop executable entry", () => {
       "src/main/bare-program-lookup.ts",
       "src/main/cli-entry.ts",
       "src/main/exec-mode-request.ts",
+      "src/main/pre-boot-timing.ts",
     ]);
     expect(dynamic).toEqual(new Set(["src/main.ts", "src/cli/run-cli-entry.ts"]));
   }, 120_000);

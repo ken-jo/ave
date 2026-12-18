@@ -33,6 +33,7 @@ import { defaultAveHome } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
 import { loadMainStartupDependencies } from "./main/startup-dependencies.js";
+import { markPreBoot } from "./main/pre-boot-timing.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
 import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
@@ -688,6 +689,7 @@ if (!gotSingleInstanceLock) {
   // whenReady is scoped to the primary-instance branch — second-instance
   // processes must NOT run main(). See the comment on `app.quit()` above.
   app.whenReady().then(() => {
+    markPreBoot("when-ready-resolved");
     applyRuntimeAppIcon();
     installHtmlPreviewPartitionBlock();
     void main().catch(async (error) => {
@@ -805,3 +807,5 @@ app.on("before-quit", createAppBeforeQuitHandler({
     app.quit();
   },
 }));
+
+markPreBoot("main-module-evaluated");
