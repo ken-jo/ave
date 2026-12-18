@@ -351,10 +351,16 @@ export class SessionSearchIndex {
     }
   }
 
+  hasCompleteProjection(): boolean {
+    return this.db?.pragma("user_version", { simple: true }) === 1;
+  }
+
   writeRebuiltSessions(inputs: Iterable<IndexedSessionInput>): void {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
     try {
+      // Persist incompleteness before starting so a rollback leaves the rebuild pending.
+      db.pragma("user_version = 0");
       db.transaction(() => {
         db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_rows");
         let expectedRows = 0;
@@ -366,6 +372,7 @@ export class SessionSearchIndex {
         if (actualRows !== expectedRows) {
           throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
         }
+        db.pragma("user_version = 1");
       })();
     } catch (error) {
       this.close();

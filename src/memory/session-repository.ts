@@ -1199,30 +1199,19 @@ export class SessionRepository {
 
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
-    const opened = this.searchIndex.open();
-    // Skip transcript enumeration for healthy populated indexes.
-    if (opened && this.searchIndex.rowCount() > 0) {
-      this.searchIndex.close();
-      return;
-    }
-    const sessionFiles = this.listSessionJsonlFiles();
-    const needsRebuild = !opened || sessionFiles.length > 0;
-    if (!needsRebuild) {
-      this.searchIndex.close();
-      return;
-    }
-    log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    if (opened) {
-      this.searchIndex.close();
-    }
-    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
-    if (!this.searchIndex.open()) {
-      log.warn("search index rebuild failed: could not reopen index after reset");
-      return;
-    }
     try {
+      if (!this.searchIndex.open()) {
+        await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+        if (!this.searchIndex.open()) {
+          log.warn("search index rebuild failed: could not reopen index after reset");
+          return;
+        }
+      }
+      if (this.searchIndex.hasCompleteProjection()) return;
+      const sessionFiles = this.listSessionJsonlFiles();
+      log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
       this.searchIndex.writeRebuiltSessions(this.searchInputs(sessionFiles, isValidSessionId));
-      log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
+      log.info("search index rebuilt");
     } catch (error) {
       log.warn("search index rebuild failed: %s", (error as Error).message);
     } finally {

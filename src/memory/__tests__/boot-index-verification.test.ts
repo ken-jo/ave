@@ -8,12 +8,11 @@ import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-search-index.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import Database from "better-sqlite3";
 import { SessionRepository } from "../session-repository.js";
 
-describe("MemoryManager boot index verification", () => {
+describe("SessionRepository boot index verification", () => {
   let aveDir: string;
 
   beforeEach(async () => {
@@ -24,34 +23,20 @@ describe("MemoryManager boot index verification", () => {
     await cleanupTmpDir(aveDir);
   });
 
-  it("does not enumerate session JSONL files when the index is healthy and populated", async () => {
-    const manager = new MemoryManager({ aveDir });
-    const close = vi.fn();
-    const internals = manager.sessions as unknown as {
-      searchIndex: {
-        open(): boolean;
-        rowCount(): number;
-        close(): void;
-      };
-      listSessionJsonlFiles(): string[];
-    };
-    internals.searchIndex = {
-      open: vi.fn(() => true),
-      rowCount: vi.fn(() => 3),
-      close,
-    };
-    const listSessionJsonlFiles = vi.fn(() => {
-      throw new Error("healthy index must not scan the sessions directory");
-    });
-    internals.listSessionJsonlFiles = listSessionJsonlFiles;
+  it.each([0, 1])("skips transcript enumeration on restart after projecting %i sessions", async (count) => {
+    const repository = new SessionRepository({ aveDir });
+    if (count === 1) {
+      await repository.saveSession("aaaaaaaa-1111-2222-3333-444444444444", [{ role: "user", content: "content" }]);
+    }
+    await repository.verifyOrRebuildSearchIndex();
 
-    await expect(manager.sessions.verifyOrRebuildSearchIndex()).resolves.toBeUndefined();
-
+    const restarted = new SessionRepository({ aveDir });
+    const listSessionJsonlFiles = vi.spyOn(restarted as unknown as { listSessionJsonlFiles(): string[] }, "listSessionJsonlFiles");
+    await restarted.verifyOrRebuildSearchIndex();
     expect(listSessionJsonlFiles).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
   });
 
-  it("stops on a failed boot index write and rebuilds all sessions on restart", async () => {
+  it("rebuilds all sessions on restart even after a save follows a failed boot rebuild", async () => {
     const repository = new SessionRepository({ aveDir });
     const ids = [
       "aaaaaaaa-1111-2222-3333-444444444444",
@@ -77,6 +62,13 @@ describe("MemoryManager boot index verification", () => {
       expect.soft(load).toHaveBeenCalledTimes(2);
     } finally {
       failWrite.mockRestore();
+      repository.closeSearchIndex();
+    }
+
+    try {
+      await repository.saveSession(ids[2], [{ role: "user", content: "updated searchable transcript" }]);
+      expect(repository.searchSessions("searchable transcript").map(({ sessionId }) => sessionId)).toEqual([ids[2]]);
+    } finally {
       repository.closeSearchIndex();
     }
 
