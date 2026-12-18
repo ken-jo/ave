@@ -12,6 +12,9 @@ import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
 
+// GitHub expression text as it appears in workflow YAML.
+const ghExpr = (expression) => `\${{ ${expression} }}`;
+
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 const WINDOWS_VALIDATION_JOBS = {
   "windows-payload-packaging": { output: "windows_payload_packaging", selection: "WINDOWS_PACKAGING", result: "WINDOWS_PACKAGING_RESULT" },
@@ -110,8 +113,8 @@ it("runs Linux packaged smoke alongside tests and requires the planned result", 
   assert.ok(on.pull_request && on.push.branches.includes("main") && on.schedule.length > 0);
   assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'pull_request' && steps\.docs-impact\.outputs\.docs_only != 'true' && steps\.jobs\.outputs\.packaged_smoke_linux != 'false'/u);
   assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| github\.event_name == 'schedule'/u);
-  assert.equal(step.env.PACKAGED_SMOKE_LINUX, "${{ needs.build.outputs.packaged_smoke_linux }}");
-  assert.equal(step.env.PACKAGED_SMOKE_LINUX_RESULT, "${{ needs.packaged-smoke-linux.result }}");
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX, ghExpr("needs.build.outputs.packaged_smoke_linux"));
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX_RESULT, ghExpr("needs.packaged-smoke-linux.result"));
   for (const [docs, selected, result, status] of [
     ["false", "true", "success", 0], ["true", "true", "success", 0],
     ["true", "false", "skipped", 0], ["false", "false", "skipped", 0],
@@ -140,11 +143,11 @@ it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
   const releaseStep = release.jobs.installers.steps.find(step => step.uses === actionPath);
   const ciStep = parse(workflow).jobs["packaged-smoke-linux"].steps.find(step => step.uses === actionPath);
   const build = action.runs.steps.find(step => step.name === "Build Linux installers");
-  assert.equal(releaseStep.with["skip-code-sign"], "${{ inputs.skip_code_sign }}");
+  assert.equal(releaseStep.with["skip-code-sign"], ghExpr("inputs.skip_code_sign"));
   assert.equal(release.on.workflow_dispatch.inputs.skip_code_sign.default, "true");
   assert.equal(ciStep.with?.["skip-code-sign"], undefined);
   assert.equal(action.inputs["skip-code-sign"].default, "true");
-  assert.equal(build.env.SKIP_CODE_SIGN, "${{ inputs.skip-code-sign }}");
+  assert.equal(build.env.SKIP_CODE_SIGN, ghExpr("inputs.skip-code-sign"));
 
   for (const [event, input, skipSigning] of [
     ["workflow_dispatch", "false", false],
