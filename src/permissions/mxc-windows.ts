@@ -1685,12 +1685,14 @@ function rankAdmittedMxcFilesystem(
       ...markerReads.filter(entry => entry.kind !== "missing").map(entry => ({ path: entry.target, kind: "readonly" as const })),
       ...readDenies.filter(deny => discoveryReach.some(grant => inside(grant, deny))).map(entry => ({ path: entry.target, kind: "deny" as const })),
     ];
+    // Native admission identifies physical files even when the runtime presents an archive as a virtual directory.
+    const fileGrants = new Set(discoveryReach.filter(entry => entry.kind === "file").map(entry => foldPath(entry.target)));
     const { matches, outcomes } = expandPatternDenies(patterns, rules, path => {
       const route = admitLocalRoute(path, { projectMissing: true });
       // Roots are admitted final paths: one that now follows a link changed during the walk.
       if (route.followedLink) throw new Error("A pattern deny root changed while expanding a read deny");
       return localFs.lstat(route.verdict) !== undefined;
-    }, directory => listMxcPatternDirectory(directory, spend !== undefined), true,
+    }, directory => fileGrants.has(foldPath(directory)) ? [] : listMxcPatternDirectory(directory, spend !== undefined), true,
     path => {
       spend?.();
       return localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;

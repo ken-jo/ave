@@ -19,7 +19,6 @@ import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
 import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
-import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { mainDir, projectRoot } from "../main-paths.js";
 import {
@@ -165,8 +164,7 @@ function resolveWindowsPhysicalReadRoots(command: string, entryPath: string, app
     if (basename(appRoot).toLowerCase() === "app.asar" && withinProject !== ""
       && !isAbsolute(withinProject) && withinProject !== ".." && !withinProject.startsWith(`..${sep}`)
       && physicalFs.lstatSync(appRoot, { throwIfNoEntry: false })?.isFile()) {
-      const archive = physicalFs.realpathSync.native(appRoot);
-      return isWindowsPathAtOrUnder(archive, installDir) ? [installDir] : [installDir, appRoot];
+      return [installDir, appRoot];
     }
     const entryDir = dirname(entryPath);
     if (physicalFs.statSync(entryDir, { throwIfNoEntry: false })?.isDirectory()) return [...new Set([installDir, entryDir])];
@@ -240,6 +238,7 @@ export function buildCodeSandboxNodeArgs(entryPath: string): string[] {
 }
 
 export function buildWindowsCodeSandboxHolderRequest(command: string, entryPath: string, appRoot: string): MxcBundledHolderInput {
+  // The Node read allowlist excludes System32. HostApi workers and plugin children also omit its MXC grant.
   const physicalReadRoots = resolveWindowsPhysicalReadRoots(command, entryPath, appRoot);
   return {
     label: HOLDER_LABEL,

@@ -114,12 +114,16 @@ vi.mock("../sandbox-path-spelling.js", async original => {
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { buildWindowsCodeSandboxHolderRequest } from "../../main/browser/browser-code-sandbox-process.js";
+import { CODE_SANDBOX_CHILD_FILE } from "../../main/browser/browser-code-sandbox-protocol.js";
 import type { FilesystemPathEntry } from "../sandbox-config-types.js";
 import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
+import { localFs } from "../../shared/local-path-io.js";
+import { rankMxcFilesystem } from "../mxc-windows.js";
+import { admitMxcExtensionFilesystem, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { resetWatchedRows } from "../windows-watched-rows.js";
 
 const hostPlatform = process.platform;
@@ -136,7 +140,8 @@ function useNativeCheckout(platform: NodeJS.Platform, resourcesOnDrive = platfor
 }
 
 describe("hosted write policy spellings", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await resetOsSandbox();
     resetWatchedRows();
     driveFixture.enabled = false;
     setProcessPlatform(hostPlatform);
@@ -145,6 +150,91 @@ describe("hosted write policy spellings", () => {
     vi.unstubAllEnvs();
     if (driveFixture.backing) rmSync(driveFixture.backing, { recursive: true, force: true });
     driveFixture.backing = "";
+  });
+
+  it("walks the browser holder install and staging under an unanchored read deny and refuses a System32-sized grant", async () => {
+    // The fixture models native enumeration of the archive as a single physical file.
+    const noAsar = process.noAsar;
+    process.noAsar = true;
+    onTestFinished(() => { process.noAsar = noAsar; });
+    driveFixture.backing = realpathSync(mkdtempSync(join(os.tmpdir(), "browser-holder-walk-")));
+    if (hostPlatform !== "win32") mkdirSync(join(driveFixture.backing, "other-drives", "C"), { recursive: true });
+    const install = join(driveFixture.backing, "Programs", "Ave");
+    const resources = join(install, "resources");
+    const archive = join(resources, "app.asar");
+    const unpacked = join(resources, "app.asar.unpacked");
+    const locales = join(install, "locales");
+    const staging = join(driveFixture.backing, "holder", "staging");
+    const home = join(staging, "home");
+    const temp = join(staging, "temp");
+    const system = join(driveFixture.backing, "Windows", "System32");
+    const bootstrap = join(driveFixture.backing, "holder", "ave-job.exe");
+    const profileDir = join(driveFixture.backing, "profile");
+    for (const directory of [unpacked, locales, home, temp, system, profileDir]) mkdirSync(directory, { recursive: true });
+    const command = join(install, "Ave.exe");
+    const denied = join(unpacked, "fixture.pem");
+    for (const path of [command, archive, bootstrap, denied, join(install, "runtime.dll"), join(system, "kernel.dll")]) writeFileSync(path, "");
+    for (let index = 0; index < 40; index += 1) writeFileSync(join(locales, `locale-${index}.pak`), "");
+    for (let index = 0; index < 384; index += 1) writeFileSync(join(unpacked, `resource-${index}.js`), "");
+
+    const request = buildWindowsCodeSandboxHolderRequest(command, join(archive, "dist", "src", "main", CODE_SANDBOX_CHILD_FILE), archive);
+    driveFixture.enabled = hostPlatform !== "win32";
+    useNativeCheckout("win32");
+    setProcessPlatform("win32");
+    const native = (path: string) => driveFixture.enabled ? driveFixture.toNative(path) : path;
+    const profile = native(profileDir);
+    vi.spyOn(os, "homedir").mockReturnValue(profile);
+    vi.stubEnv("USERPROFILE", profile);
+    vi.stubEnv("HOME", profile);
+    vi.stubEnv("AVE_HOME", win32.join(profile, ".ave"));
+    vi.stubEnv("LOCALAPPDATA", win32.join(profile, "AppData", "Local"));
+    vi.stubEnv("ProgramData", win32.join(profile, "machine"));
+    vi.stubEnv("AVE_TEST_SANDBOX_BASE", win32.join(profile, "sandbox-cache"));
+    const deny = "*.pem";
+    await initializeOsSandbox({ denyRead: [deny], windows: { externalConfinement: true } });
+
+    const lstat = localFs.lstat;
+    vi.spyOn(localFs, "lstat").mockImplementation(verdict => {
+      const stat = lstat(verdict);
+      if (stat !== undefined && verdict.path === native(archive)) {
+        // Archive-aware lookups present the file as a directory; native admission still pins the file.
+        vi.spyOn(stat, "isDirectory").mockReturnValue(true);
+        vi.spyOn(stat, "isFile").mockReturnValue(false);
+      }
+      return stat;
+    });
+    const open = localFs.opendir;
+    let entriesRead = 0;
+    const lister = vi.spyOn(localFs, "opendir").mockImplementation(verdict => {
+      const opened = open(verdict);
+      const read = opened.readSync.bind(opened);
+      const systemEntry = verdict.path === native(system) ? read() : null;
+      let systemIndex = 0;
+      vi.spyOn(opened, "readSync").mockImplementation(() => {
+        const entry = systemEntry === null ? read() : systemIndex < 20_001
+          ? Object.assign(Object.create(systemEntry), { name: `system-${systemIndex++}.dll` }) as typeof systemEntry : null;
+        if (entry !== null) entriesRead += 1;
+        return entry;
+      });
+      return opened;
+    });
+    const rank = (extraReadRoots: readonly string[]) => rankMxcFilesystem(admitMxcExtensionFilesystem({
+      allowRead: [...request.allowRead.map(native), native(bootstrap), ...extraReadRoots],
+      allowWrite: [...request.allowWrite, native(staging)],
+    }, { readRoots: [...request.ownedReadRoots.map(native), native(bootstrap), ...extraReadRoots],
+      writeRoots: [native(staging)], hostStorageRoots: [] }, native(staging)).model);
+
+    const grants = rank([]);
+    expect(grants.readonly).toEqual(expect.arrayContaining([install, archive, bootstrap].map(native)));
+    expect(grants.denied).toContain(native(denied));
+    expect(lister.mock.calls.map(([verdict]) => verdict.path).sort()).toEqual(
+      [install, resources, unpacked, locales, staging, home, temp].map(native).sort(),
+    );
+    expect(entriesRead).toBe(433);
+
+    lister.mockClear();
+    expect(() => rank([native(system)])).toThrow(`Windows sandbox policy cannot hold pattern deny: ${deny} (more than 20000 entries to check under ${native(system)})`);
+    expect(lister.mock.calls.some(([verdict]) => verdict.path === native(system))).toBe(true);
   });
 
   it.each(["darwin", "linux"] as const)("keeps native drive paths absolute while composing %s policy", async platform => {

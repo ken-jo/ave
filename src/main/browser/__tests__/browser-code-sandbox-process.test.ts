@@ -713,9 +713,7 @@ describe("browser-code-sandbox child process confinement", () => {
     const command = layout === "packaged" ? join(layoutDir, "Ave.exe") : originalExecPath;
     if (command !== originalExecPath) originalFs.writeFileSync(command, "");
     const installDir = dirname(originalFs.realpathSync.native(command));
-    const expectedMxcRoots = [installDir, ...(layout === "packaged" ? [] : [
-      layout === "archive outside install" ? archive : runtime.mainDir,
-    ])];
+    const expectedMxcRoots = [installDir, layout === "packaged" || layout === "archive outside install" ? archive : runtime.mainDir];
     const args = buildCodeSandboxNodeArgs(entry);
     runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
     runtime.windowsRuntimeActive = true;

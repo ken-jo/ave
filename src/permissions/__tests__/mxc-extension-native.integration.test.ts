@@ -623,8 +623,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         if (home === undefined) throw new Error("The admitted browser holder has no HOME");
         expect(request.workingDirectory).toBe(home);
         expect(request.filesystem?.readwritePaths).toEqual([dirname(home)]);
-        expect(request.filesystem?.readonlyPaths).toEqual(expect.arrayContaining([install, fixtureBootstrap.path]));
-        expect(request.filesystem?.readonlyPaths).not.toContain(archive);
+        expect(request.filesystem?.readonlyPaths).toEqual(expect.arrayContaining([install, archive, fixtureBootstrap.path]));
         expect(request.filesystem?.readonlyPaths?.some(path => isWindowsPathAtOrUnder(path, systemRoot))).toBe(false);
 
         const environment = mxcSupervisorEnvironment(undefined, join(root, "state"));
