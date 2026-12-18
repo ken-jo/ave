@@ -46,6 +46,12 @@ describe("clampDanglingMarkdownLink", () => {
 });
 
 describe("splitStreamingMarkdown", () => {
+  it("ends a closed fence before the next block after a bare carriage return", () => {
+    const first = "```\r\nfirst\n```\r";
+    const second = "```\rsecond\n```";
+    expect(splitStreamingMarkdown(first + second)).toEqual([first, second]);
+  });
+
   it("keeps a completed paragraph stable while the open fence grows", () => {
     const prefix = "Intro\n\n";
     const tail = "```ts\nconst value = ";

@@ -12,7 +12,7 @@ export function splitStreamingMarkdown(text: string): string[] {
   const blocks: string[] = [];
   let start = 0;
   // A completed simple paragraph or an unindented fence can precede a complex tail.
-  const block = /(?:[\p{L}][^\r\n[<]*\r?\n[ \t]*\r?\n|(\x60{3,}|~{3,})[^\r\n]*\r?\n)/uy;
+  const block = /(?:[\p{L}][^\r\n[<]*(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)|(\x60{3,}|~{3,})[^\r\n]*(?:\r\n|\r|\n))/uy;
   while (start < text.length) {
     block.lastIndex = start;
     const match = block.exec(text);
@@ -20,7 +20,7 @@ export function splitStreamingMarkdown(text: string): string[] {
     const fence = match[1];
     if (fence) {
       if (fence[0] === "`" && match[0].slice(fence.length).includes("`")) break;
-      const close = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \t]*\r?\n`, "gm");
+      const close = new RegExp(`(?<=[\\r\\n]) {0,3}${fence[0]}{${fence.length},}[ \\t]*(?:\\r\\n|\\r|\\n|$)`, "g");
       close.lastIndex = block.lastIndex;
       const end = close.exec(text);
       if (!end) break;
