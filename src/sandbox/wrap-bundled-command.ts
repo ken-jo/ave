@@ -18,7 +18,7 @@ import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunc
 import { createLogger } from "../lib/logger.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
-import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
+import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { atOrUnder } from "../permissions/mxc-posix.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
@@ -285,11 +285,7 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
     }
     const candidates = directories.map(directory => winPath.join(directory, name));
     const entries = admitWindowsLookupPaths(candidates, "mxc-launch");
-    // An unobserved candidate could shadow every later candidate on PATH.
-    const first = candidates.find(path => {
-      const entry = entries.get(path);
-      return entry === undefined || entry.kind === "file";
-    });
+    const first = candidates.find(path => !canSkipWindowsExecutableCandidate(entries.get(path)));
     canonical = first === undefined ? undefined : entries.get(first)?.target;
   }
   if (canonical === undefined) throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
