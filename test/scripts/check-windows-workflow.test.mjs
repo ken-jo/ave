@@ -22,7 +22,7 @@ const WINDOWS_VALIDATION_RESULTS = Object.fromEntries(
   Object.entries(WINDOWS_VALIDATION_JOBS).map(([id, spec]) => [id, spec.result]),
 );
 const BASE_AGGREGATE_JOBS = [
-  "build", "compile", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
+  "build", "compile", "packaged-smoke-linux", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
 ];
 const SHARD_JOB_EVIDENCE = JSON.stringify([{
@@ -38,6 +38,8 @@ function runAggregate(step, env) {
   return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
     COMPILE_RESULT: "success",
+    PACKAGED_SMOKE_LINUX: "false",
+    PACKAGED_SMOKE_LINUX_RESULT: "skipped",
     BACKGROUND_UI: defaultBackground,
     BACKGROUND_UI_RESULT: defaultBackground === "true" ? "success" : "skipped",
     WINDOWS_PACKAGING: defaultPrep,
@@ -94,6 +96,40 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     assert.ifError(result.error);
     assert.equal(result.status, expectedError ? 1 : 0, result.stderr);
     if (expectedError) assert.match(result.stderr, expectedError);
+  }
+});
+
+it("runs Linux packaged smoke alongside tests and requires the planned result", () => {
+  const { jobs, on } = parse(workflow);
+  const job = jobs["packaged-smoke-linux"];
+  const step = jobs["build-and-test"].steps[0];
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.equal(job.needs, "build");
+  assert.equal(job.if, "needs.build.outputs.packaged_smoke_linux == 'true'");
+  assert.ok(!jobs.vitest.needs.includes("packaged-smoke-linux"));
+  assert.ok(on.pull_request && on.push.branches.includes("main") && on.schedule.length > 0);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'pull_request' && steps\.docs-impact\.outputs\.docs_only != 'true' && steps\.jobs\.outputs\.packaged_smoke_linux != 'false'/u);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| github\.event_name == 'schedule'/u);
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX, "${{ needs.build.outputs.packaged_smoke_linux }}");
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX_RESULT, "${{ needs.packaged-smoke-linux.result }}");
+  for (const [docs, selected, result, status] of [
+    ["false", "true", "success", 0], ["true", "true", "success", 0],
+    ["true", "false", "skipped", 0], ["false", "false", "skipped", 0],
+    ["false", "true", "skipped", 1], ["false", "true", "failure", 1], ["false", "true", "cancelled", 1],
+    ["false", "false", "failure", 1], ["false", "", "skipped", 1],
+  ]) {
+    const run = runAggregate(step, {
+      GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      DOCS_ONLY: docs, VITEST_RESULT: docs === "true" ? "skipped" : "success", PLATFORM_CHECKS: "false",
+      WINDOWS_PREPARATION_RESULT: "skipped", WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+      WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(key => [key, "skipped"])),
+      PACKAGED_SMOKE_LINUX: selected, PACKAGED_SMOKE_LINUX_RESULT: result,
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, status, JSON.stringify({ docs, selected, result, output: run.stdout + run.stderr }));
+    if (status) assert.match(run.stdout, /Linux packaged smoke selection=/u);
   }
 });
 

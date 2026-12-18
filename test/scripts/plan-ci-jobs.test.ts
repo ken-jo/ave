@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
 import { planCiJobs } from "../../scripts/plan-ci-jobs.mjs";
 
 const UNRELATED_TEST = "src/engine/__tests__/auto-compact.test.ts";
@@ -38,6 +39,7 @@ describe("CI job path selection", () => {
         windows_dev_boot: true,
         background_ui: true,
         linux_confinement_x64: true,
+        packaged_smoke_linux: true,
       });
     }
   });
@@ -50,6 +52,7 @@ describe("CI job path selection", () => {
       windows_dev_boot: true,
       background_ui: true,
       linux_confinement_x64: true,
+      packaged_smoke_linux: true,
     };
     expect(pr(null)).toMatchObject(allTrue);
     expect(pr([])).toMatchObject(allTrue);
@@ -69,7 +72,21 @@ describe("CI job path selection", () => {
       windows_dev_boot: false,
       background_ui: false,
       linux_confinement_x64: false,
+      packaged_smoke_linux: true,
     });
+  });
+
+  it("skips the package only for a verified test-only PR plan", () => {
+    const plan = {
+      ...affected(),
+      reason: TEST_ONLY_REASON,
+      testOnlyFiles: [UNRELATED_TEST],
+      testOnlyChanges: [{ path: UNRELATED_TEST, status: "M", oldMode: "100644", newMode: "100644" }],
+    };
+    expect(pr([UNRELATED_TEST], { plan }).packaged_smoke_linux).toBe(false);
+    expect(pr([UNRELATED_TEST], { plan: { ...plan, testOnlyChanges: [] } }).packaged_smoke_linux).toBe(true);
+    expect(pr(["src/ui/renderer/components/Composer.tsx"], { platformChecks: false }).packaged_smoke_linux).toBe(true);
+    expect(pr(["scripts/build-installers.mjs"]).packaged_smoke_linux).toBe(true);
   });
 
   it("selects only the affected jobs for targeted PR changes", () => {

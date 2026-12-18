@@ -43,15 +43,17 @@ describe("Windows tag build", () => {
     expect(windows).toMatchObject({ os: "windows-2025", target: "win" });
     expect(installers.env.INSTALLER_TARGET).toBe(expression("matrix.target"));
     expect(namedStep(installers.steps, "Install the pinned path helper toolchain").if).toBe("matrix.target == 'win'");
-    expect(namedStep(installers.steps, "Install dependencies").if).toBeUndefined();
+    expect(namedStep(installers.steps, "Install dependencies").if).toBe("matrix.target != 'linux'");
     const build = namedStep(installers.steps, "Build installer");
-    expect(build.if).toBeUndefined();
+    expect(build.if).toBe("matrix.target != 'linux'");
     expect(build.run).toContain('args=("--$INSTALLER_TARGET")');
     expect(build.run).toMatch(/elif \[ "\$GITHUB_EVENT_NAME" = "push" \]; then[\s\S]*?args\+=\("--skip-code-sign"\)/u);
     expect(parseArgs([`--${windows.target}`, "--skip-code-sign", "--skip-native-rebuild"])).toMatchObject({
       selected: ["win"], skipCodeSign: true, skipNativeRebuild: true, publish: "never",
     });
-    expect(namedStep(installers.steps, "Decide packaged launch gates").if).toBeUndefined();
+    for (const name of ["Smoke launch packaged app", "Packaged escape gate"]) {
+      expect(namedStep(installers.steps, name).if).toBe("matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')");
+    }
     const verify = namedStep(installers.steps, "Verify Windows release assets");
     expect(verify.if).toBe("matrix.target == 'win' && github.event_name == 'push'");
     expect(verify.run).toContain('test -s "release/$asset"');

@@ -53,6 +53,10 @@ jobs:
       windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
       background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
       linux_confinement_x64: ${{ steps.jobs.outputs.linux_confinement_x64 || 'false' }}
+      packaged_smoke_linux: >-
+        ${{ (github.event_name == 'pull_request' && steps.docs-impact.outputs.docs_only != 'true' &&
+        steps.jobs.outputs.packaged_smoke_linux != 'false') ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' }}
       shards: ${{ steps.plan.outputs.shards }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       test_only: ${{ steps.plan.outputs.test_only }}
@@ -204,6 +208,36 @@ jobs:
           path: ${{ runner.temp }}/ci-plan/ci-plan.json
           if-no-files-found: error
           retention-days: 1
+
+  packaged-smoke-linux:
+    name: Linux packaged smoke
+    needs: build
+    if: needs.build.outputs.packaged_smoke_linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      electron_config_cache: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
+      AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: ./.github/actions/setup-bun
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          bun-version-file: .bun-version
+      - uses: ./.github/actions/cache-installer-downloads
+      - uses: ./.github/actions/cache-runtime-tools
+      - uses: ./.github/actions/package-linux
 
   compile:
     name: Compile and typecheck
@@ -653,7 +687,7 @@ jobs:
     # .required_status_checks.contexts). gate-core and mxc-pins report under
     # names that list does not contain, so only this job's explicit result
     # check below lets them block a merge; skipped or cancelled fails too.
-    needs: [build, compile, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins]
+    needs: [build, compile, packaged-smoke-linux, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins]
     if: always()
     # Every job in every workflow runs on a GitHub-hosted runner
     # (src/__tests__/support/workflow-runner-policy.ts fails on anything
@@ -676,6 +710,8 @@ jobs:
           MXC_PINS_RESULT: ${{ needs.mxc-pins.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           COMPILE_RESULT: ${{ needs.compile.result }}
+          PACKAGED_SMOKE_LINUX: ${{ needs.build.outputs.packaged_smoke_linux }}
+          PACKAGED_SMOKE_LINUX_RESULT: ${{ needs.packaged-smoke-linux.result }}
           BACKGROUND_UI: ${{ needs.build.outputs.background_ui }}
           BACKGROUND_UI_RESULT: ${{ needs.background-ui.result }}
           VITEST_RESULT: ${{ needs.vitest.result }}
@@ -718,6 +754,13 @@ jobs:
             echo "::error::documentation impact was not resolved"
             exit 1
           fi
+          case "$PACKAGED_SMOKE_LINUX:$PACKAGED_SMOKE_LINUX_RESULT" in
+            true:success|false:skipped) ;;
+            *)
+              echo "::error::Linux packaged smoke selection=$PACKAGED_SMOKE_LINUX result=$PACKAGED_SMOKE_LINUX_RESULT"
+              exit 1
+              ;;
+          esac
           if [ "$DOCS_ONLY" = "true" ] && [ "$BACKGROUND_UI" != "false" ]; then
             echo "::error::a docs-only change selected background UI ($BACKGROUND_UI)"
             exit 1

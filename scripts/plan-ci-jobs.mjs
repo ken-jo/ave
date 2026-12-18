@@ -110,6 +110,7 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
     windows_dev_boot: preparation,
     background_ui: true,
     linux_confinement_x64: platformChecks,
+    packaged_smoke_linux: true,
     reason,
   });
 
@@ -137,6 +138,8 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
     linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
+    // Only a proven test-only plan rules out changes to packaged inputs.
+    packaged_smoke_linux: !isTestOnly,
     reason: `path-filtered pull request (${changedPaths.length} changed file(s))`,
   };
 }
