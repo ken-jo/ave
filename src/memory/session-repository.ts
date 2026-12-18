@@ -1104,7 +1104,13 @@ export class SessionRepository {
   // Fold only orphaned sidecars into recovered history; live local turns keep their sidecars untouched.
   private withRecoveredInterruptedTurn(sessionId: string, messages: unknown[]): unknown[] {
     if (this.isTurnJournalLive(sessionId)) return messages;
-    const raw = readUtf8FileIfPresent(turnInflightPath(this.sessionsDir, sessionId));
+    let raw: string | null;
+    try {
+      raw = readUtf8FileIfPresent(turnInflightPath(this.sessionsDir, sessionId));
+    } catch {
+      log.warn({ sessionId }, "ignoring unreadable turn in-flight record");
+      return messages;
+    }
     if (raw === null) return messages;
     const record = parseTurnInflightRecord(raw);
     if (!record) {
@@ -1350,8 +1356,15 @@ export class SessionRepository {
     const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (raw === null) return { load: () => null };
     // The digest and parser share one read, even if another writer replaces the file.
-    const hasRecovery = (metadata === undefined ? this.loadSessionMetadata(sessionId) : metadata)?.checkpoints?.length
-      || statPathIfPresent(turnInflightPath(this.sessionsDir, sessionId));
+    let hasRecovery = Boolean((metadata === undefined ? this.loadSessionMetadata(sessionId) : metadata)?.checkpoints?.length);
+    if (!hasRecovery && !this.isTurnJournalLive(sessionId)) {
+      try {
+        hasRecovery = statPathIfPresent(turnInflightPath(this.sessionsDir, sessionId)) !== null;
+      } catch {
+        // An inaccessible journal may become readable without a transcript change.
+        hasRecovery = true;
+      }
+    }
     return {
       stamp: hasRecovery ? undefined : createHash("sha256").update(raw).digest("hex"),
       load: () => this.parseSessionTranscript(sessionId, raw),

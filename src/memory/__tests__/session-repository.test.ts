@@ -28,6 +28,28 @@ vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   return { ...actual, syncExistingFileSync: vi.fn(actual.syncExistingFileSync), writeUtf8FileAtomicSync: vi.fn(actual.writeUtf8FileAtomicSync) };
 });
 
+const journalFault = vi.hoisted(() => ({ path: "", onAccess: vi.fn() }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const guard = (path: unknown) => {
+    if (journalFault.path && path === journalFault.path) {
+      journalFault.onAccess();
+      throw Object.assign(new Error("Cannot read journal"), { code: "EACCES" });
+    }
+  };
+  return {
+    ...actual,
+    openSync: (...args: Parameters<typeof actual.openSync>) => {
+      guard(args[0]);
+      return actual.openSync(...args);
+    },
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      guard(args[0]);
+      return actual.readFileSync(...args);
+    },
+  };
+});
+
 describe("SessionRepository", () => {
   let dir: string;
   let repository: SessionRepository;
@@ -73,6 +95,34 @@ describe("SessionRepository", () => {
     const usage = await getUsageSummary(repository, 1, now);
     expect.soft(listEntry).toMatchObject({ title: "Other title", preview: "Other reply" });
     expect(usage.today.outputTokens).toBe(90);
+  });
+
+  it.each([true, false])("preserves saved usage when the journal is unreadable (live: %s)", async (live) => {
+    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+    const now = new Date(2026, 5, 16, 12);
+    const sessions = join(dir, "sessions");
+    const rows = [
+      { role: "user", content: "Saved title" },
+      { role: "assistant", content: "Saved reply", meta: { createdAt: now.getTime(),
+        turnSummary: { freshInputTokens: 10, tokensOut: 40 } } },
+    ];
+    writeFileSync(join(sessions, `${sessionId}.jsonl`), rows.map((row) => JSON.stringify(row)).join("\n"));
+    await repository.beginTurnJournal(sessionId, now.getTime());
+    if (!live) repository.endTurnJournal(sessionId);
+    journalFault.path = turnInflightPath(sessions, sessionId);
+    journalFault.onAccess.mockClear();
+
+    try {
+      expect(repository.listSessions()).toEqual([
+        expect.objectContaining({ id: sessionId, title: "Saved title", preview: "Saved reply" }),
+      ]);
+      expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(40);
+      if (live) expect(journalFault.onAccess).not.toHaveBeenCalled();
+      else expect(journalFault.onAccess).toHaveBeenCalled();
+    } finally {
+      journalFault.path = "";
+      if (live) repository.endTurnJournal(sessionId);
+    }
   });
 
   it("reuses a transcript summary until the file changes", () => {
