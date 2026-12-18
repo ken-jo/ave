@@ -41,7 +41,7 @@ import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
-import { readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import { reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -62,6 +62,14 @@ const WINDOWS_TOAST_ACTIVATOR_CLSID =
 // Fixture setup, verification and restoration, including timeout margins.
 export const TOAST_PROBE_OVERHEAD_MS = 510_000;
 const TOAST_CLSID_REGISTRY_ROOT = "SOFTWARE\\Classes\\CLSID";
+let hostedDeadline;
+
+function hostedOperationTimeout(timeoutMs) {
+  if (hostedDeadline === undefined) return timeoutMs;
+  const remainingMs = hostedDeadline - performance.now();
+  if (remainingMs <= 0) throw new Error("hosted installer smoke exceeded its time budget");
+  return Math.min(timeoutMs, Math.ceil(remainingMs));
+}
 
 function usage() {
   process.stdout.write(
@@ -71,8 +79,10 @@ function usage() {
       "Options:",
       "  --installer <path>       NSIS setup.exe path",
       "  --release-dir <path>     Release directory to search (default: release)",
+      "  --hosted-silent         Hosted CI only: protected install, ready launch, elevated keep-data uninstall",
       "  --install-timeout-ms <n> Silent install timeout (default: 180000)",
       "  --launch-timeout-ms <n>  App launch health window (default: 12000)",
+      "  --hosted-timeout-ms <n> Hosted pass budget before failure cleanup",
       "  --uninstall-timeout-ms <n> Silent uninstall timeout (default: 120000)",
       "  --help                   Show this help",
     ].join("\n") + "\n",
@@ -83,6 +93,7 @@ function parseArgs(argv) {
   const options = {
     installer: null,
     releaseDir: "release",
+    hostedSilent: false,
     installTimeoutMs: 180_000,
     launchTimeoutMs: 12_000,
     uninstallTimeoutMs: 120_000,
@@ -90,6 +101,14 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--hosted-silent") {
+      options.hostedSilent = true;
+      continue;
+    }
+    if (arg === "--hosted-timeout-ms") {
+      options.hostedTimeoutMs = parsePositiveInt(argv[++i], arg);
+      continue;
+    }
     if (arg === "--help" || arg === "-h") {
       usage();
       process.exit(0);
@@ -1608,6 +1627,7 @@ async function runProcess(
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`invalid process timeout for ${command}: ${timeoutMs}`);
   }
+  timeoutMs = hostedOperationTimeout(timeoutMs);
 
   return await new Promise((resolvePromise, reject) => {
     let stdout = "";
@@ -1737,6 +1757,7 @@ async function runProcess(
 }
 
 async function waitForFile(file, timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (existsSync(file) && statSync(file).isFile()) return;
@@ -1746,6 +1767,7 @@ async function waitForFile(file, timeoutMs) {
 }
 
 async function waitForFileRemoved(file, timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (!existsSync(file)) return;
@@ -1755,6 +1777,7 @@ async function waitForFileRemoved(file, timeoutMs) {
 }
 
 async function waitForPathRemoved(file, timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (!existsSync(file)) return;
@@ -1833,15 +1856,15 @@ function cleanupSmokeUserDataBestEffort() {
   }
 }
 
-function createUserDataSentinels() {
-  for (const target of userDataTargets()) {
+function createUserDataSentinels(targets = userDataTargets()) {
+  for (const target of targets) {
     mkdirSync(target, { recursive: true });
     writeFileSync(userDataSentinel(target), USER_DATA_SENTINEL_CONTENT, "utf8");
   }
 }
 
-function assertUserDataTargetsExist() {
-  const changed = userDataTargets().filter(
+function assertUserDataTargetsExist(targets = userDataTargets()) {
+  const changed = targets.filter(
     (target) => !hasExpectedUserDataSentinel(target),
   );
   if (changed.length > 0) {
@@ -1896,12 +1919,19 @@ async function stopChildProcess(child, label) {
   });
 }
 
-async function startInstalledApp(executable, timeoutMs) {
-  const userDataDir = mkdtempSync(join(tmpdir(), "ave-nsis-smoke-user-data-"));
-  const homeDir = process.env.AVE_HOME || join(process.env.USERPROFILE, ".ave");
+async function startInstalledApp(executable, timeoutMs, hostedProfile) {
+  if (hostedOperationTimeout(timeoutMs) < timeoutMs) {
+    throw new Error("hosted installer smoke has insufficient time for the app readiness window");
+  }
+  const userDataDir = hostedProfile?.userData ?? mkdtempSync(join(tmpdir(), "ave-nsis-smoke-user-data-"));
+  const homeDir = hostedProfile?.home ?? (process.env.AVE_HOME || join(process.env.USERPROFILE, ".ave"));
+  const cleanupUserData = () => {
+    if (!hostedProfile) removeTempDirBestEffort(userDataDir);
+  };
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
     ...process.env,
+    ...(hostedProfile && { AVE_HOME: homeDir }),
     ELECTRON_ENABLE_LOGGING: "1",
     AVE_DEV_CONSOLE: "0",
     AVE_USER_DATA_DIR: userDataDir,
@@ -1921,9 +1951,25 @@ async function startInstalledApp(executable, timeoutMs) {
         windowsHide: true,
       });
 
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         cleanupListeners();
-        process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${readProductionLogsSince(homeDir, logSnapshot).slice(-8_000)}\n`);
+        try {
+          const productionLog = readProductionLogsSince(homeDir, logSnapshot);
+          process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
+          if (hostedProfile && !reachedBootReadiness(productionLog)) {
+            throw new Error(`installed app did not report boot readiness within ${timeoutMs}ms`);
+          }
+          if (hostedProfile) process.stdout.write("[windows-installer-smoke] installed app boot readiness confirmed\n");
+        } catch (error) {
+          try {
+            await stopChildProcess(child, "installed app");
+          } catch (stopError) {
+            reject(new AggregateError([error, stopError], "installed app validation and termination failed"));
+            return;
+          }
+          reject(error);
+          return;
+        }
         process.stdout.write(
           `[windows-installer-smoke] app stayed up for ${timeoutMs}ms; launch smoke passed\n`,
         );
@@ -1933,7 +1979,7 @@ async function startInstalledApp(executable, timeoutMs) {
             try {
               await stopChildProcess(child, "installed app");
             } finally {
-              removeTempDirBestEffort(userDataDir);
+              cleanupUserData();
             }
           },
         });
@@ -1955,12 +2001,12 @@ async function startInstalledApp(executable, timeoutMs) {
       });
       child.on("error", (error) => {
         cleanupListeners();
-        removeTempDirBestEffort(userDataDir);
+        cleanupUserData();
         reject(error);
       });
       child.on("exit", (code, signal) => {
         cleanupListeners();
-        removeTempDirBestEffort(userDataDir);
+        cleanupUserData();
         reject(
           new Error(
             `installed app exited early with code=${code} signal=${signal ?? "none"}\n${output}`,
@@ -1969,7 +2015,7 @@ async function startInstalledApp(executable, timeoutMs) {
       });
     });
   } catch (err) {
-    removeTempDirBestEffort(userDataDir);
+    cleanupUserData();
     throw err;
   }
 }
@@ -1997,6 +2043,7 @@ async function assertCleanInstallSurface() {
 }
 
 async function waitForMachineInstall(timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   let lastCount = 0;
   while (Date.now() - startedAt < timeoutMs) {
@@ -2024,6 +2071,7 @@ export async function waitForExactUninstallRegistrationRemoved(
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("uninstall registration wait timeout must be positive");
   }
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = now();
   let remainingViews = [];
   while (now() - startedAt < timeoutMs) {
@@ -2064,6 +2112,16 @@ async function installAndDiscover(installer, timeoutMs) {
   return machineInstall;
 }
 
+async function assertHostedInstallAcl(machineInstall) {
+  await runProcess(powershellExecutable(), [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+    fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+    "-InstallDirectory", machineInstall.installDir,
+    "-Uninstaller", machineInstall.uninstaller,
+    "-Architecture", process.arch,
+  ], { timeoutMs: 30_000, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
+}
+
 async function uninstallAndVerify(
   machineInstall,
   keepAppData,
@@ -2071,12 +2129,12 @@ async function uninstallAndVerify(
   foreignProtocolFixture,
   gui,
   deleteAppData,
-  launchToastControl,
+  launchUninstaller,
 ) {
   const args = ["/S", "/allusers", ...(keepAppData ? ["/KEEP_APP_DATA"] : [])];
   if (deleteAppData) args.push("--delete-app-data");
-  if (launchToastControl) {
-    await launchToastControl(0);
+  if (launchUninstaller) {
+    await launchUninstaller(0);
   } else if (gui) {
     await runLimitedUninstaller(machineInstall, args.filter((arg) => arg !== "/S"), timeoutMs, true);
   } else {
@@ -2339,7 +2397,7 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
 async function runInstallerPass(
   installer,
   options,
-  { keepAppData, launchInstalledApp, gui, deleteAppData, toastRefusalRoute },
+  { keepAppData, launchInstalledApp, gui, deleteAppData, toastRefusalRoute, hostedProfile },
 ) {
   const state = {
     keepAppData,
@@ -2355,6 +2413,7 @@ async function runInstallerPass(
       installer,
       options.installTimeoutMs,
     );
+    if (hostedProfile) await assertHostedInstallAcl(state.machineInstall);
 
     let launchError = null;
     if (launchInstalledApp) {
@@ -2362,6 +2421,7 @@ async function runInstallerPass(
         state.runningApp = await startInstalledApp(
           state.machineInstall.installedExe,
           options.launchTimeoutMs,
+          hostedProfile,
         );
       } catch (error) {
         launchError = error;
@@ -2381,7 +2441,9 @@ async function runInstallerPass(
 
     // Let first launch create its protected home. A plain pre-launch mkdir
     // creates an inherited boundary that startup is required to refuse.
-    createUserDataSentinels();
+    const dataTargets = userDataTargets();
+    if (hostedProfile && !launchError) dataTargets.push(hostedProfile.home, hostedProfile.userData);
+    createUserDataSentinels(dataTargets);
     await seedOwnedCurrentUserProtocol(state.machineInstall);
     // The compatibility-flag pass checks clean owned protocol keys with no
     // fixture deletion that could mask an empty root. Other passes check that
@@ -2408,16 +2470,22 @@ async function runInstallerPass(
       state.foreignProtocolFixture,
       gui,
       deleteAppData,
-      launchToastControl,
+      hostedProfile
+        ? () => runCopiedUninstaller(state.machineInstall, ["/S", "/allusers", "/KEEP_APP_DATA"], options.uninstallTimeoutMs, { lifecycle: state.workerLifecycle })
+        : launchToastControl,
     );
     if (launchToastControl) {
       process.stdout.write(`[windows-installer-smoke] ${toastRefusalRoute} owner: exit 1 preserved the install, exit 0 removed it after toast restoration\n`);
     }
     state.foreignProtocolFixture = null;
     state.machineInstall = null;
-    assertUserDataTargetsExist();
+    assertUserDataTargetsExist(dataTargets);
     if (launchError) throw launchError;
+    hostedOperationTimeout(Infinity);
+    if (hostedProfile) process.stdout.write("[windows-installer-smoke] default and isolated user-data sentinels preserved\n");
   } catch (error) {
+    // The smoke budget has expired. Cleanup uses its own operation limits.
+    hostedDeadline = undefined;
     if (state.discardRunner) throw error;
     if (state.workerLifecycle.mayBeRunning) {
       throw new Error("Discard the disposable runner: uninstall worker termination could not be verified", { cause: error });
@@ -2445,12 +2513,34 @@ async function main() {
   }
 
   assertDisposableSmokeGate();
+  const hosted = process.env.GITHUB_ACTIONS === "true" &&
+    process.env.RUNNER_ENVIRONMENT === "github-hosted";
+  if (options.hostedSilent && (!hosted || !isAbsolute(process.env.RUNNER_TEMP ?? ""))) {
+    throw new Error("--hosted-silent requires a hosted Actions runner with an absolute RUNNER_TEMP");
+  }
+  if (options.hostedTimeoutMs !== undefined && !options.hostedSilent) {
+    throw new Error("--hosted-timeout-ms requires --hosted-silent");
+  }
+  if (options.hostedTimeoutMs !== undefined) hostedDeadline = performance.now() + options.hostedTimeoutMs;
   const installer = findInstaller(options);
   await assertCleanInstallSurface();
   assertNoExistingUserDataTargets();
 
-  const hosted = process.env.GITHUB_ACTIONS === "true" &&
-    process.env.RUNNER_ENVIRONMENT === "github-hosted";
+  if (options.hostedSilent) {
+    const profileRoot = mkdtempSync(join(process.env.RUNNER_TEMP, "ave-nsis-profile-"));
+    try {
+      await runInstallerPass(installer, options, {
+        keepAppData: true,
+        launchInstalledApp: true,
+        hostedProfile: { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
+      });
+    } finally {
+      hostedDeadline = undefined;
+    }
+    cleanupSmokeUserDataBestEffort();
+    assertNoExistingUserDataTargets();
+    return;
+  }
   for (const toastRefusalRoute of hosted ? ["elevated", "filtered"] : [undefined]) {
     await runInstallerPass(installer, options, {
       keepAppData: true,

@@ -1,3 +1,4 @@
+import { useTranscriptDerivationEntries } from "../hooks/use-transcript-derivation-entries.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
@@ -43,6 +44,17 @@ import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js"
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
 import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
+
+const copyTextByEntry = new WeakMap<Extract<ChatEntry, { kind: "assistant" }>, string>();
+
+function assistantCopyText(entry: Extract<ChatEntry, { kind: "assistant" }>): string | undefined {
+  let text = copyTextByEntry.get(entry);
+  if (text === undefined) {
+    text = detectFromStream(entry.text || "").cleanedText;
+    copyTextByEntry.set(entry, text);
+  }
+  return text || undefined;
+}
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -197,6 +209,21 @@ export function TranscriptRenderer({
   const handleEnterView = actions?.handleEnterView;
   const handleBranchFrom = actions?.handleBranchFrom;
 
+  const toolEntries = useTranscriptDerivationEntries(entries, ["permission_review", "tool_group"]);
+  const { permissionReviewsByToolUseId, toolUseIdsWithRow } = useMemo(() => {
+    const permissionReviewsByToolUseId = new Map<string, PermissionReviewEntry>();
+    const toolUseIdsWithRow = new Set<string>();
+    for (const candidate of toolEntries) {
+      if (candidate.kind === "permission_review") {
+        permissionReviewsByToolUseId.set(candidate.toolUseId, candidate);
+      } else if (candidate.kind === "tool_group") {
+        for (const tool of candidate.tools) toolUseIdsWithRow.add(tool.toolUseId);
+      }
+    }
+    return { permissionReviewsByToolUseId, toolUseIdsWithRow };
+  }, [toolEntries]);
+  const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
+
   const rendered = useMemo(() => {
   // Committed answers can be copied while the host continues working.
   const activeEntries = entries;
@@ -206,16 +233,6 @@ export function TranscriptRenderer({
   // panel both come through here, so both surfaces show the same thing. A
   // standalone card is left only for verdicts with no row: a review still in
   // flight before tool_start, a pending approval, or a tool that never ran.
-  const permissionReviewsByToolUseId = new Map<string, PermissionReviewEntry>();
-  const toolUseIdsWithRow = new Set<string>();
-  for (const candidate of activeEntries) {
-    if (candidate.kind === "permission_review") {
-      permissionReviewsByToolUseId.set(candidate.toolUseId, candidate);
-    } else if (candidate.kind === "tool_group") {
-      for (const tool of candidate.tools) toolUseIdsWithRow.add(tool.toolUseId);
-    }
-  }
-  const sandboxModesByToolUseId = toolSandboxModes(terminalObservation.commands);
   const rendersOnToolRow = (candidate: PermissionReviewEntry): boolean =>
     toolUseIdsWithRow.has(candidate.toolUseId);
 
@@ -842,7 +859,7 @@ export function TranscriptRenderer({
             turnSummary={showTokenCostBadge || hasSubscriptionUsage ? summary : undefined}
             vendor={hasSubscriptionUsage ? undefined : summaryVendor ?? activeVendor}
             isStarred={!!isEntryStarred(idx)}
-            copyText={detectFromStream(entry.text || "").cleanedText || undefined}
+            copyText={assistantCopyText(entry)}
             actions={barActions}
             onFeedback={canMutate && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
           />
@@ -904,6 +921,9 @@ export function TranscriptRenderer({
     processingDisplayLevel,
     entries,
     terminalObservation,
+    permissionReviewsByToolUseId,
+    toolUseIdsWithRow,
+    sandboxModesByToolUseId,
   ]);
 
   const enterIds = useMemo(() => transcriptEnterIds(entries), [entries]);

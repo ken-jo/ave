@@ -16,7 +16,8 @@ import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
-import { openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
+import { createWindowsPinScope } from "../shared/windows-boot-path-facts.js";
+import { egressInvocationAbortSignal, egressInvocationOwner, openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
   getExtensionBackendPlan,
   getMacHolderCapability,
@@ -75,6 +76,11 @@ import { errorMessage } from "../shared/error-message.js";
 import { mainDir } from "../main/main-paths.js";
 
 const log = createLogger("confined-child");
+
+declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
+const WINDOWS_PATH_FACTS_WORKER_ENTRY = typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string"
+  ? join(mainDir, "windows-boot-path-facts-worker.js")
+  : undefined;
 
 // Where the confined child runtime's entry lives: the reference runtime a plugin child runs, and the stdio relay a Windows sandboxed process runs through. Resolved from `mainDir`, NOT from this module's own `import.meta.url`: the main process is an esbuild bundle with code splitting, so this file executes from `main.js` or from a hashed `chunks/*.js` and has no fixed relationship to any emitted sibling. `main-paths.ts` is the one place that answers "where are the runtime assets", and `plugin-child-main` is registered as its own esbuild entry point so an actual file exists there to run.
 export function resolvePluginChildEntryPath(): string {
@@ -322,6 +328,15 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
   }
 }
 
+async function closePinsAfterRefusal(pins: ReturnType<typeof createWindowsPinScope>, refusal: unknown): Promise<never> {
+  try {
+    await pins.close();
+  } catch (teardown) {
+    if (teardown !== refusal) log.warn(`Windows path facts teardown failed after holder refusal: ${errorMessage(teardown)}`);
+  }
+  throw refusal;
+}
+
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
   const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
@@ -465,10 +480,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   spec.assertStillValid?.();
   if (!linux) assertManagedChildProcessAdmissionOpen(spec.label);
   // The floor and the admission share one Ave home boundary snapshot.
-  const boundary = createAveHomeBoundarySnapshot();
+  const homeBoundary = createAveHomeBoundarySnapshot();
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
-    ? await boundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal))
+    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal))
     : undefined;
   const seatbeltInput = (network: SeatbeltHolderLaunchInput["network"], labels: SeatbeltHolderLaunchInput["labels"]): SeatbeltHolderLaunchInput => ({
     command: spec.command, args: spec.args, cwd: spec.cwd,
@@ -478,7 +493,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   });
   // Linux: the holder's rows from its grants alone, captured once; the launch ranks them again under the placeholder lock.
   const linuxRows: LinuxHolderRows | undefined = linuxAdmission !== undefined && linuxReadiness !== undefined
-    ? await boundary.run(() => linuxAdmission.captureLinuxHolderRows({
+    ? await homeBoundary.run(() => linuxAdmission.captureLinuxHolderRows({
       readRoots: [...(spec.allowRead ?? [])], writeRoots: [...(spec.allowWrite ?? [])], floorPierces: [...(spec.floorPierces ?? [])],
       // A hook runs once; a plugin child, worker or server lives with its plugin (design 7.1).
       longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
@@ -548,7 +563,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
     // The plugin runtime emits this notice once its child has started.
     if (logNotices && spec.egressOwner.role !== "plugin-child") {
-      boundary.run(() => {
+      homeBoundary.run(() => {
         for (const notice of userDenyInsidePierceNotices(spec.floorPierces ?? [])) log.warn(notice);
       });
     }
@@ -586,470 +601,505 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   });
   const dataDirectory = spec.dataOnlyDirectory;
   const dataIdentity = dataDirectory === undefined ? undefined : admitWindowsDataDirectory(dataDirectory);
-  const prepared = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => composeFilesystem(true)));
-  const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
-  const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
-  // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
-  const measureIdentity = interpreted.length === 0 ? measurePosixExecutableIdentity
-      : (command: string): string => createHash("sha256")
-        .update([command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
-  const assertNesting = (): void => assertNoCoHolderNesting(ownRoots);
-  assertNesting();
-  const assertHolderIdentity = (): void => {
-    if (!spec.holder || typeof spec.holder !== "object" || admittedNativeHolderIdentities.has(spec.holder)) {
-      throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
-    }
-  };
-  assertHolderIdentity();
-  const windowsFootprint = ({ footprintPaths } = prepared) => [...footprintPaths.keys(), ...[...footprintPaths.values()].filter((target): target is string => target !== undefined)];
-  const prepareWindowsLaunch = () => {
-    if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
-    const cwd = windowsCwd().realpath;
-    assertNoCoHolderNesting(prepared.ownRoots);
-    const lookup = admitWindowsLookupPaths([spec.home, spec.temp], "mxc-launch");
-    const home = lookup.get(spec.home), temp = lookup.get(spec.temp);
-    if (home?.kind !== "dir" || temp?.kind !== "dir"
-      || (spec.stagingRoot !== undefined && (
-        winPath.relative(spec.stagingRoot, spec.home) !== "home" || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
-        || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
-      throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
-    }
-    const measured = measureWindowsImages();
-    const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path,
-      imageIdentity: measured.images[1].identity, cwd,
-      grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
-    if (managedPython === undefined) return { request, cwd, ...measured, managedPythonPin: undefined };
-    try {
-      // Capture the admitted bytes for comparison through the supervisor's image handle.
-      const managedPythonImageSha256 = createHash("sha256").update(readFileSync(measured.images[1].path)).digest("hex");
-      return { request, cwd, ...measured, managedPythonPin: { managedPythonImage: managedPython.image, managedPythonImageSha256 } };
-    } catch {
-      throw new ManagedPythonUnverifiedError();
-    }
-  };
-  // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
-  // See the PR description's F-admission refusal enumeration.
-  const admitWindowsRequest = (launch: ReturnType<typeof prepareWindowsLaunch> | undefined, proxyUrl: string,
-    signal: AbortSignal | undefined, checkProtectedName = false) => withLocalityDecision(() => {
-    const bootPlan = isMacExtensionPlan(plan) ? undefined : plan;
-    if (bootPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
-    signal?.throwIfAborted();
-    spec.assertStillValid?.();
-    assertParent();
-    if (checkProtectedName) prepared.assertWindowsPolicy?.();
-    else admitted.assertStillValid();
-    if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
-
-    assertNoCoHolderNesting(prepared.ownRoots);
-    if (launch === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
-    const { cwd, executableIdentity, images } = launch;
-    const network = launch.request.network;
-    if (network === undefined) throw new MxcProcessContractError("Missing extension network policy");
-    const request = { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
-    const admissionInput = { request, holder: spec.holder, executableIdentity, bootPlan };
-    spec.assertRequest?.(structuredClone(request), cwd);
-    const admission = createMxcExtensionAdmission(admissionInput);
-    if (checkProtectedName) {
-      // Recheck all independent refusals before exposing a host-eligible result.
-      if (requireExtensionRuntimeRoot() !== runtimeRoot) {
-        throw new MxcProcessContractError("Extension backend changed before admission");
-      }
-      assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint());
-      assertManagedChildProcessAdmissionOpen(spec.label);
-      assertMxcHolderLifetimeAdmissionOpen();
-      assertHomeOutsideState();
-      assertCwd();
-      if (grants.watched !== undefined) assertMxcWatchedRowsCurrent(grants.watched);
-    }
-    return { request, admissionInput, admission, cwd, images };
-  });
-  const isExternalImage = () => {
-    if (!spec.allowExternalImageLimitation || spec.parent !== undefined
-      || process.platform !== "win32" || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1") return false;
-    const resources = getConfiguredHostResources();
-    return resources?.isPackaged === true && /^[a-z]:\\.*\.(?:exe|com)$/iu.test(spec.command)
-      && !isWindowsPathAtOrUnder(spec.command, winPath.dirname(resources.resourcePath));
-  };
-  const externalImage = isExternalImage();
-  const windowsLaunch = posixHolder ? undefined : withLocalityDecision(prepareWindowsLaunch);
-  if (protectedNameLimitation !== undefined || externalImage) {
-    // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
-    admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal, true);
-    if (externalImage && protectedNameLimitation !== undefined) {
-      throw new MxcWritableDenyAncestorError(protectedNameLimitation.denied, protectedNameLimitation.grant);
-    }
-    throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command);
-  }
-  if (dataDirectory !== undefined) admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal);
-  assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);
-  const controller = new AbortController();
-  const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
-  const egress = openEgressInvocation(spec.egressOwner, { abortSignal: signal });
-  let lease: { close(): Promise<void> } | undefined;
-  let linuxStaging: LinuxHolderStaging | undefined;
-  let native: MxcHolderProcess | undefined;
-  let windowsProcess: OwnedMxcExtensionProcess | undefined;
-  const disposeNative = (retry: boolean) => retry && windowsProcess ? windowsProcess.retryDisposal() : native?.dispose();
-  let cwdHold: HeldWindowsDirectory | undefined;
-  let dataHold: HeldWindowsDirectory | undefined;
-  const approvedReadHolds: HeldPluginDirectoryReadRoot[] = [];
-  let directoryReadSupervisor: DirectoryReadSupervisorIdentity | undefined;
-  const watchedClaim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: egress.token });
-  let binding: NativeHolderBinding | undefined;
-  let starting: Promise<unknown> | undefined;
-  let settleStartup!: () => void;
-  const startupSettled = new Promise<void>((resolve) => { settleStartup = resolve; });
-  let lifetime: ReturnType<typeof registerMxcHolderLifetime>;
-  // A macOS start that was refused with an unverified stop: the holder is quarantined with its footprint and port.
-  let startCleanupFailure: unknown;
-  // The caller's abort after admission releases the holder, which disposes the native process.
-  const releaseOnAbort = (): void => {
-    void lifetime.release().catch((error: unknown) => { log.warn(`Extension cleanup failed: ${String(error)}`); });
-  };
-  try {
-    lifetime = registerMxcHolderLifetime(spec.label, async (retryDisposal) => {
-      spec.signal?.removeEventListener("abort", releaseOnAbort);
-      // Start cancellation immediately, then retain ownership until startup adopts
-      // any late native handle and settles. Parent teardown owns this pending slot.
-      const earlyDispose = disposeNative(retryDisposal);
-      void earlyDispose?.catch(() => {});
-      await startupSettled;
-      const results = await Promise.allSettled([
-        ...[...(binding?.children ?? [])].map(child => retryDisposal ? child.retryRelease() : child.release()),
-        earlyDispose ?? disposeNative(retryDisposal),
-      ]);
-      const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-      if (startCleanupFailure !== undefined) failures.push(startCleanupFailure);
-      if (failures.length) throw new MxcProcessCleanupError("Extension tree cleanup is unverified", { cause: new AggregateError(failures) });
-      await cwdHold?.release();
-      await dataHold?.release();
-      for (const hold of approvedReadHolds.splice(0).reverse()) hold.release();
-      if (directoryReadSupervisor) {
-        // A failed write leaves the durable fence in place even though this host verified cleanup.
-        try {
-          const { recordPluginDirectoryReadSupervisorRelease } = await import("./plugin-directory-read-grant-store.js");
-          await recordPluginDirectoryReadSupervisorRelease(directoryReadSupervisor);
-        } catch (error) {
-          log.warn(`Extension directory read release could not be recorded: ${errorMessage(error)}`);
-        }
-      }
-      const staging = linuxStaging;
-      if (staging) {
-        await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), async () => {
-          try {
-            await staging.remove();
-          } catch (error) {
-            // The user hook's native stop was verified above. A leftover endpoint directory must not retain its HOME.
-            if (!userHookOwner || native === undefined) throw error;
-            log.warn(`Linux user hook staging removal failed: ${errorMessage(error)}`);
-          }
-        }]);
-      } else await lease?.close();
-      egress.release();
-      // Holder release is a detection point. A holder has no command result: the next sandboxed command's result carries the receipt.
+  // Open the pin scope only once preflight reaches filesystem composition. The
+  // same scope is handed to the supervisor checks and retired before publication.
+  const boundary = {
+    run<T extends object>(compose: () => T) {
+      const pins = createWindowsPinScope(spec.signal, undefined, WINDOWS_PATH_FACTS_WORKER_ENTRY);
       try {
-        const notice = await watchedClaim?.release();
-        if (notice !== undefined) deferWatchedReceipt(notice);
-      } catch (error) {
-        log.warn(errorMessage(error));
-        if (error instanceof WatchedQuarantineError) deferWatchedReceipt(error.message);
-        if (spec.replacementScope !== undefined) throw error;
+        return { ...homeBoundary.run(() => pins.run(compose)), pins };
+      } catch (refusal) {
+        return closePinsAfterRefusal(pins, refusal);
       }
-      await spec.releaseStaging?.();
-      admittedNativeHolderIdentities.delete(spec.holder);
-      liveHolderFootprints.delete(ownRoots);
-      if (spec.parent) nativeHolderBindings.get(spec.parent)?.children.delete(lifetime);
-    }, {
-      ...(spec.replacementScope === undefined ? {} : { replacementScope: spec.replacementScope }),
-      ...(spec.deferUnverifiedTermination ? { deferUnverified: spec.deferUnverifiedTermination } : {}),
-      revoke: () => {
-        if (binding) binding.active = false;
-        controller.abort();
-      },
-    });
-    admittedNativeHolderIdentities.add(spec.holder);
-    // Owned from registration until verified termination, so a concurrent admission sees these roots.
-    liveHolderFootprints.add(ownRoots);
-    if (spec.parent) nativeHolderBindings.get(spec.parent)!.children.add(lifetime);
-  } catch (error) { egress.release(); throw error; }
+    },
+  };
+  const prepared = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => composeFilesystem(true)));
+  const { pins } = prepared;
   try {
-    spec.onLifetimeRegistered?.(lifetime.released);
-    const assertHolder = (phase?: "create") => {
-      signal.throwIfAborted();
-      spec.assertStillValid?.(phase);
-      spec.assertDirectoryReadAuthorityCurrent?.();
-      assertParent();
-      admitted.assertStillValid();
-      if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
-    };
-    const assertDataHold = (): void => {
-      if (dataDirectory !== undefined && (!dataHold?.isHeld() || dataHold.source === undefined
-        || windowsDataDirectoryIdentity(dataDirectory, dataHold.facts) !== dataIdentity)) {
-        throw new MxcProcessContractError("Marketplace data directory hold is unavailable");
+    const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
+    const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
+    // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
+    const measureIdentity = interpreted.length === 0 ? measurePosixExecutableIdentity
+        : (command: string): string => createHash("sha256")
+          .update([command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
+    const assertNesting = (): void => assertNoCoHolderNesting(ownRoots);
+    assertNesting();
+    const assertHolderIdentity = (): void => {
+      if (!spec.holder || typeof spec.holder !== "object" || admittedNativeHolderIdentities.has(spec.holder)) {
+        throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
       }
     };
-    if (dataDirectory !== undefined) {
-      dataHold = await holdWindowsDirectory(dataDirectory, true);
-      assertDataHold();
-    }
-    // A macOS or Linux holder whose stop is unverified keeps its port or socket bound and refusing until quit.
-    let proxyUrl = "";
-    if (linuxAdmission !== undefined) {
-      // The holder owns its staging folder and a separate short path for its proxy socket.
-      linuxStaging = await linuxAdmission.createLinuxHolderStaging();
-      lease = await openMxcEgressSocketLease(egress.token, () => withLocalityDecision(assertHolder),
-        { holdPortAfterRelease: true, socketPath: linuxStaging.socketPath });
-    } else {
-      const portLease = await openMxcEgressLease(egress.token, () => withLocalityDecision(assertHolder), darwin ? { holdPortAfterRelease: true } : {});
-      lease = portLease;
-      proxyUrl = portLease.url;
-    }
-    const recheck = (when: string): void => {
-      assertParent();
-      if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
-      spec.assertStillValid?.();
-      admitted.assertStillValid();
-      assertManagedChildProcessAdmissionOpen(spec.label);
-      if (currentBackend() !== backend) throw new MxcProcessContractError(`Extension backend changed ${when}`);
-      assertNesting();
-      assertHomeOutsideState();
+    assertHolderIdentity();
+    const windowsFootprint = ({ footprintPaths } = prepared) => [...footprintPaths.keys(), ...[...footprintPaths.values()].filter((target): target is string => target !== undefined)];
+    const prepareWindowsLaunch = () => {
+      if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
+      const cwd = windowsCwd().realpath;
+      assertNoCoHolderNesting(prepared.ownRoots);
+      const lookup = admitWindowsLookupPaths([spec.home, spec.temp], "mxc-launch");
+      const home = lookup.get(spec.home), temp = lookup.get(spec.temp);
+      if (home?.kind !== "dir" || temp?.kind !== "dir"
+        || (spec.stagingRoot !== undefined && (
+          winPath.relative(spec.stagingRoot, spec.home) !== "home" || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
+          || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
+        throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
+      }
+      const measured = measureWindowsImages();
+      const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path,
+        imageIdentity: measured.images[1].identity, cwd,
+        grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
+      if (managedPython === undefined) return { request, cwd, ...measured, managedPythonPin: undefined };
+      try {
+        // Capture the admitted bytes for comparison through the supervisor's image handle.
+        const managedPythonImageSha256 = createHash("sha256").update(readFileSync(measured.images[1].path)).digest("hex");
+        return { request, cwd, ...measured, managedPythonPin: { managedPythonImage: managedPython.image, managedPythonImageSha256 } };
+      } catch {
+        throw new ManagedPythonUnverifiedError();
+      }
     };
-    let child!: MxcHolderProcess;
-    if (linuxAdmission !== undefined && linuxRows !== undefined && linuxRoute !== undefined && linuxStaging !== undefined) {
-      const identity = withLocalityDecision(() => {
-        assertHolder();
-        assertNesting();
-        return measureIdentity(spec.command);
+    // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
+    // See the PR description's F-admission refusal enumeration.
+    const admitWindowsRequest = (launch: ReturnType<typeof prepareWindowsLaunch> | undefined, proxyUrl: string,
+      signal: AbortSignal | undefined, checkProtectedName = false) => withLocalityDecision(() => {
+      const bootPlan = isMacExtensionPlan(plan) ? undefined : plan;
+      if (bootPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
+      signal?.throwIfAborted();
+      spec.assertStillValid?.();
+      assertParent();
+      if (checkProtectedName) prepared.assertWindowsPolicy?.();
+      else admitted.assertStillValid();
+      if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
+
+      assertNoCoHolderNesting(prepared.ownRoots);
+      if (launch === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
+      const { cwd, executableIdentity, images } = launch;
+      const network = launch.request.network;
+      if (network === undefined) throw new MxcProcessContractError("Missing extension network policy");
+      const request = { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
+      const admissionInput = { request, holder: spec.holder, executableIdentity, bootPlan };
+      spec.assertRequest?.(structuredClone(request), cwd);
+      const admission = createMxcExtensionAdmission(admissionInput);
+      if (checkProtectedName) {
+        // Recheck all independent refusals before exposing a host-eligible result.
+        if (requireExtensionRuntimeRoot() !== runtimeRoot) {
+          throw new MxcProcessContractError("Extension backend changed before admission");
+        }
+        assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint());
+        assertManagedChildProcessAdmissionOpen(spec.label);
+        assertMxcHolderLifetimeAdmissionOpen();
+        assertHomeOutsideState();
+        assertCwd();
+        if (grants.watched !== undefined) assertMxcWatchedRowsCurrent(grants.watched);
+      }
+      return { request, admissionInput, admission, cwd, images };
+    });
+    const isExternalImage = () => {
+      if (!spec.allowExternalImageLimitation || spec.parent !== undefined
+        || process.platform !== "win32" || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1") return false;
+      const resources = getConfiguredHostResources();
+      return resources?.isPackaged === true && /^[a-z]:\\.*\.(?:exe|com)$/iu.test(spec.command)
+        && !isWindowsPathAtOrUnder(spec.command, winPath.dirname(resources.resourcePath));
+    };
+    const externalImage = isExternalImage();
+    const windowsLaunch = posixHolder ? undefined : withLocalityDecision(prepareWindowsLaunch);
+    if (protectedNameLimitation !== undefined || externalImage) {
+      // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
+      admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal, true);
+      if (externalImage && protectedNameLimitation !== undefined) {
+        throw new MxcWritableDenyAncestorError(protectedNameLimitation.denied, protectedNameLimitation.grant);
+      }
+      throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command);
+    }
+    if (dataDirectory !== undefined) admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal);
+    assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);
+    const controller = new AbortController();
+    const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
+    const egress = openEgressInvocation(spec.egressOwner, { abortSignal: signal });
+    let lease: { close(): Promise<void> } | undefined;
+    let linuxStaging: LinuxHolderStaging | undefined;
+    let native: MxcHolderProcess | undefined;
+    let windowsProcess: OwnedMxcExtensionProcess | undefined;
+    const disposeNative = (retry: boolean) => retry && windowsProcess ? windowsProcess.retryDisposal() : native?.dispose();
+    let cwdHold: HeldWindowsDirectory | undefined;
+    let dataHold: HeldWindowsDirectory | undefined;
+    const approvedReadHolds: HeldPluginDirectoryReadRoot[] = [];
+    let directoryReadSupervisor: DirectoryReadSupervisorIdentity | undefined;
+    const watchedClaim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: egress.token });
+    let binding: NativeHolderBinding | undefined;
+    let starting: Promise<unknown> | undefined;
+    let settleStartup!: () => void;
+    const startupSettled = new Promise<void>((resolve) => { settleStartup = resolve; });
+    let lifetime: ReturnType<typeof registerMxcHolderLifetime>;
+    // A macOS start that was refused with an unverified stop: the holder is quarantined with its footprint and port.
+    let startCleanupFailure: unknown;
+    // The caller's abort after admission releases the holder, which disposes the native process.
+    const releaseOnAbort = (): void => {
+      void lifetime.release().catch((error: unknown) => { log.warn(`Extension cleanup failed: ${String(error)}`); });
+    };
+    try {
+      lifetime = registerMxcHolderLifetime(spec.label, async (retryDisposal) => {
+        spec.signal?.removeEventListener("abort", releaseOnAbort);
+        // Start cancellation immediately, then retain ownership until startup adopts
+        // any late native handle and settles. Parent teardown owns this pending slot.
+        const earlyDispose = disposeNative(retryDisposal);
+        void earlyDispose?.catch(() => {});
+        await startupSettled;
+        const results = await Promise.allSettled([
+          ...[...(binding?.children ?? [])].map(child => retryDisposal ? child.retryRelease() : child.release()),
+          earlyDispose ?? disposeNative(retryDisposal),
+        ]);
+        const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+        if (startCleanupFailure !== undefined) failures.push(startCleanupFailure);
+        if (failures.length) throw new MxcProcessCleanupError("Extension tree cleanup is unverified", { cause: new AggregateError(failures) });
+        await cwdHold?.release();
+        await dataHold?.release();
+        for (const hold of approvedReadHolds.splice(0).reverse()) hold.release();
+        if (directoryReadSupervisor) {
+          // A failed write leaves the durable fence in place even though this host verified cleanup.
+          try {
+            const { recordPluginDirectoryReadSupervisorRelease } = await import("./plugin-directory-read-grant-store.js");
+            await recordPluginDirectoryReadSupervisorRelease(directoryReadSupervisor);
+          } catch (error) {
+            log.warn(`Extension directory read release could not be recorded: ${errorMessage(error)}`);
+          }
+        }
+        const staging = linuxStaging;
+        if (staging) {
+          await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), async () => {
+            try {
+              await staging.remove();
+            } catch (error) {
+              // The user hook's native stop was verified above. A leftover endpoint directory must not retain its HOME.
+              if (!userHookOwner || native === undefined) throw error;
+              log.warn(`Linux user hook staging removal failed: ${errorMessage(error)}`);
+            }
+          }]);
+        } else await lease?.close();
+        egress.release();
+        // Holder release is a detection point. A holder has no command result: the next sandboxed command's result carries the receipt.
+        try {
+          const notice = await watchedClaim?.release();
+          if (notice !== undefined) deferWatchedReceipt(notice);
+        } catch (error) {
+          log.warn(errorMessage(error));
+          if (error instanceof WatchedQuarantineError) deferWatchedReceipt(error.message);
+          if (spec.replacementScope !== undefined) throw error;
+        }
+        await spec.releaseStaging?.();
+        admittedNativeHolderIdentities.delete(spec.holder);
+        liveHolderFootprints.delete(ownRoots);
+        if (spec.parent) nativeHolderBindings.get(spec.parent)?.children.delete(lifetime);
+      }, {
+        ...(spec.replacementScope === undefined ? {} : { replacementScope: spec.replacementScope }),
+        ...(spec.deferUnverifiedTermination ? { deferUnverified: spec.deferUnverifiedTermination } : {}),
+        revoke: () => {
+          if (binding) binding.active = false;
+          controller.abort();
+        },
       });
-      const staging = linuxStaging;
-      starting = linuxAdmission.startLinuxContainerHolder({
-        label: spec.label, route: linuxRoute, rows: linuxRows, staging,
-        argv: [spec.command, ...spec.args], cwd: spec.cwd,
-        env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
-        proxySocket: "staging", commandId: egress.token,
-        assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
-        recheck: () => withLocalityDecision(() => {
-          recheck("before native creation");
-          if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
-        }),
-        signal: parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]),
-      }).then((holder) => { child = linuxAdmission.linuxHolderProcess(holder); native = child; }, (error: unknown) => {
-        if (error instanceof MxcProcessCleanupError) startCleanupFailure = error;
-        throw error;
-      });
-      await starting;
-    } else if (darwin && seatbeltFloors !== undefined && labels !== undefined && route !== undefined) {
-      // One synchronous pass: revalidation, nesting and the executable measured on the same observations.
-      const { launch, identity } = withLocalityDecision(() => {
-        spec.assertStillValid?.();
+      admittedNativeHolderIdentities.add(spec.holder);
+      // Owned from registration until verified termination, so a concurrent admission sees these roots.
+      liveHolderFootprints.add(ownRoots);
+      if (spec.parent) nativeHolderBindings.get(spec.parent)!.children.add(lifetime);
+    } catch (error) { egress.release(); throw error; }
+    try {
+      spec.onLifetimeRegistered?.(lifetime.released);
+      const assertHolder = (phase?: "create") => {
+        signal.throwIfAborted();
+        spec.assertStillValid?.(phase);
+        spec.assertDirectoryReadAuthorityCurrent?.();
+        assertParent();
         admitted.assertStillValid();
         if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
-        const launch = composeSeatbeltHolderLaunch(seatbeltInput({ proxyUrl }, labels), seatbeltFloors);
-        assertNesting();
-        return { launch, identity: measureIdentity(spec.command) };
-      });
-      // Between the gate and the ready byte, a revocation stops the holder at once instead of at the post-start recheck.
-      const revokeStart = new AbortController();
-      const revoke = (): void => revokeStart.abort();
-      const checkStart = (): void => {
-        try {
-          withLocalityDecision(() => {
-            recheck("during native start");
-            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
-          });
-        } catch { revoke(); }
       };
-      const unsubscribe = [onSandboxStatusChanged(checkStart), onMxcHolderLifetimeAdmissionSealed(revoke)];
-      for (const admission of [signal, parentAdmission]) admission?.addEventListener("abort", revoke, { once: true });
-      // The launch gate holds the holder until this recheck passed; the gate then compares the launch record with this digest.
-      starting = startSeatbeltHolder(launch, {
-        label: spec.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
-        assertStillValid: () => withLocalityDecision(() => {
-          recheck("before native creation");
-          if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
-        }),
-        egress: { release: egress.release, lease },
-        revoked: revokeStart.signal,
-      }).then((holder) => { child = seatbeltHolderProcess(holder); native = child; }, (error: unknown) => {
-        if (error instanceof MxcProcessCleanupError) startCleanupFailure = error;
-        throw error;
-      });
-      try {
-        await starting;
-      } finally {
-        for (const stop of unsubscribe) stop();
-        for (const admission of [signal, parentAdmission]) admission?.removeEventListener("abort", revoke);
+      const assertDataHold = (): void => {
+        if (dataDirectory !== undefined && (!dataHold?.isHeld() || dataHold.source === undefined
+          || windowsDataDirectoryIdentity(dataDirectory, dataHold.facts) !== dataIdentity)) {
+          throw new MxcProcessContractError("Marketplace data directory hold is unavailable");
+        }
+      };
+      if (dataDirectory !== undefined) {
+        dataHold = await holdWindowsDirectory(dataDirectory, true);
+        assertDataHold();
       }
-    } else {
-      const { request, admissionInput, admission, images } = admitWindowsRequest(windowsLaunch, proxyUrl, signal);
-      const currentIdentity = () => {
-        const measured = measureWindowsImages();
-        if (managedPython && measured.innerDigest !== windowsLaunch?.innerDigest) throw new ManagedPythonUnverifiedError();
-        return { ...admissionInput, executableIdentity: measured.executableIdentity };
-      };
-      const assertPreparation = (phase?: "create") => {
-        assertHolder(phase);
-        assertManagedChildProcessAdmissionOpen(spec.label);
-        if (!cwdHold?.isHeld()) throw cwdRefusal();
-        assertDataHold();
-        for (const hold of approvedReadHolds) hold.assertCurrent();
-        assertCwd();
-      };
-      let spent = false;
-      let owned!: OwnedMxcExtensionProcess;
-      // Readiness is this holder's own start: admitted only once its ready frame carries the start evidence for this request.
-      // A refusal here can follow native creation; the catch below disposes it through the lifetime owner.
-      await admitMxcExtensionStart(admission, { ...admissionInput, signal, start: (startSignal) => starting = (async () => {
-        const hold = await pinShellWorkingDirectory(windowsCwd(), true);
-        if (hold === undefined) throw cwdRefusal();
-        cwdHold = hold;
-        if (holdVerifiedPluginDirectoryReadRoot) {
-          for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
-        }
-        if (spec.beforeCreate) {
-          withLocalityDecision(() => {
-            recheck("before native creation");
-            assertPreparation();
-            assertMxcExtensionAdmission(admission, currentIdentity());
-          });
-          startSignal.throwIfAborted();
-          await spec.beforeCreate();
-        }
-        startSignal.throwIfAborted();
-        owned = await spawnMxcExtensionProcess(request, {
-          cwdHold: hold,
-          ...windowsLaunch?.managedPythonPin,
-          ...(dataHold === undefined ? {} : { dataHold }),
-          ...(approvedReadHolds.length === 0 ? {} : {
-            approvedReadHolds,
-            recordDirectoryReadSupervisor: async (pid: number) => {
-              const { liveDirectoryReadSupervisor } = await import("./windows-directory-read-supervisor.js");
-              const supervisor = liveDirectoryReadSupervisor(pid);
-              if (!supervisor) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
-              const { recordPluginDirectoryReadSupervisor } = await import("./plugin-directory-read-grant-store.js");
-              await recordPluginDirectoryReadSupervisor(approvedDirectoryReads.map(grant => grant.grantId), supervisor);
-              directoryReadSupervisor = supervisor;
-            },
-          }),
-          signal: startSignal,
-          onOwned: (process) => {
-            windowsProcess = native = process;
-            spec.onWindowsProcessOwned?.(process);
-          },
-          onLifecycle: (event) => {
-            if (event.type !== "creating") return;
-            const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
-            for (const [index, expected] of images.entries()) {
-              const actual = leaves[index];
-              if (!actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity) {
-                if (index === 1 && managedPython) throw new ManagedPythonUnverifiedError();
-                throw new MxcImagePathUnverifiedError();
-              }
-            }
-          },
-          paths: windowsFootprint(),
-          beforeSupervisor: () => withLocalityDecision(() => {
-            assertPreparation();
-            assertNesting();
-            assertMxcExtensionAdmission(admission, currentIdentity());
-          }),
-          beforeSpawn: () => {
-            const assertBeforeSpawn = () => {
-              const create = () => consumeMxcExtensionAdmission(admission, currentIdentity(), () => {
-                assertPreparation("create");
-                assertNesting();
-                assertHomeOutsideState();
-              });
-              const attempt = spec.windowsAttempt;
-              if (attempt) {
-                attempt.commitCreate({
-                  route: "mxc", create,
-                  authorize: () => spec.assertDefinitionCurrent?.({
-                    command: spec.command, args: spec.args, cwd: spec.cwd,
-                    environment: Object.fromEntries(Object.entries(spec.baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-                  }),
-                  bindExit: () => lifetime.termination.then(verified => verified ? "verified" : "unconfirmed"),
-                });
-              } else create();
-            };
-            if (watchedClaim === undefined) withLocalityDecision(assertBeforeSpawn);
-            else watchedClaim.start(assertBeforeSpawn);
-            spent = true;
-          },
-          watchRelease: revoke => {
-            const check = () => {
-              try {
-                withLocalityDecision(() => {
-                  assertPreparation();
-                  assertNesting();
-                  assertMxcExtensionAdmission(admission, currentIdentity(), spent);
-                });
-              } catch { revoke(); }
-            };
-            const unsubscribe = [onWindowsContainerEvidenceChanged(check), onSandboxStatusChanged(check),
-              onMxcHolderLifetimeAdmissionSealed(revoke)];
-            if (spec.assertDirectoryReadAuthorityCurrent) unsubscribe.push(onPluginDirectoryReadGrantsChanged(check));
-            parentAdmission?.addEventListener("abort", revoke, { once: true });
-            if (parentAdmission?.aborted) revoke();
-            return () => {
-              parentAdmission?.removeEventListener("abort", revoke);
-              for (const stop of unsubscribe) stop();
-            };
-          },
-        });
-        if (!hold.isHeld()) throw cwdRefusal();
-        assertDataHold();
-        await hold.release();
-        cwdHold = undefined;
-        return owned.startEvidence;
-      })() });
-      child = owned;
-      windowsProcess = owned;
-    }
-    native = child;
-    withLocalityDecision(() => {
-      spec.assertStillValid?.();
-      spec.assertDirectoryReadAuthorityCurrent?.();
-      if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
-      assertParent();
-      admitted.assertStillValid();
-      assertManagedChildProcessAdmissionOpen(spec.label);
-      if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed during native start");
-    });
-    const descendantAdmission = parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]);
-    binding = { plan: backend as object, active: true, descendantAdmission, children: new Set(), footprint: ownRoots };
-    const incarnation: MxcHolderIncarnation = windowsProcess !== undefined ? { process: windowsProcess, confinement: "windows-mxc" }
-      : linux ? { process: child, confinement: "linux-container" } : { process: child, confinement: "macos-seatbelt" };
-    const result: MxcConfinedChildSpawn = Object.freeze({
-      ...incarnation, release: lifetime.release, released: lifetime.released, quarantineRelease: lifetime.quarantine,
-      ...(windowsProcess === undefined ? {} : { retryRelease: lifetime.retryRelease }),
-    });
-    nativeHolderBindings.set(result, binding);
-    spec.signal?.addEventListener("abort", releaseOnAbort, { once: true });
-    // Revocation closes descendant admission even when termination cannot be established.
-    void child.completion.then(() => result.release(), () => result.release()).catch((error: unknown) => {
-      log.warn(`Extension cleanup failed: ${String(error)}`);
-    });
-    settleStartup();
-    return result;
-  } catch (error) {
-    // The registry waits for late startup to adopt any native owner before it can finish release.
-    if (starting === undefined) settleStartup();
-    else void starting.then(settleStartup, settleStartup);
-    try {
-      if (spec.replacementScope === undefined) {
-        await startupSettled;
-        await lifetime.release();
+      // A macOS or Linux holder whose stop is unverified keeps its port or socket bound and refusing until quit.
+      let proxyUrl = "";
+      if (linuxAdmission !== undefined) {
+        // The holder owns its staging folder and a separate short path for its proxy socket.
+        linuxStaging = await linuxAdmission.createLinuxHolderStaging();
+        lease = await openMxcEgressSocketLease(egress.token, () => withLocalityDecision(assertHolder),
+          { holdPortAfterRelease: true, socketPath: linuxStaging.socketPath });
       } else {
-        // A hook observes teardown for one policy budget. Pending cleanup retains its staging
-        // and replacement scope through the same registry release.
-        await raceWithTimeout(lifetime.release(), containerHolderStopMs(),
-          () => new Error("Extension startup cleanup deadline exceeded"));
+        const leasePins = createWindowsPinScope(egressInvocationAbortSignal(egress.token), () => {
+          if (egressInvocationOwner(egress.token) !== egress.owner) {
+            throw new Error("Container egress invocation ended during preparation");
+          }
+        }, WINDOWS_PATH_FACTS_WORKER_ENTRY);
+        let pinsRetired = false;
+        const checkHolder = () => withLocalityDecision(assertHolder);
+        try {
+          const portLease = await openMxcEgressLease(egress.token, () => pinsRetired ? checkHolder() : leasePins.run(checkHolder),
+            darwin ? { holdPortAfterRelease: true } : { beforePublish: async () => {
+              await leasePins.close();
+              pinsRetired = true;
+            } });
+          lease = portLease;
+          proxyUrl = portLease.url;
+          await leasePins.close();
+        } catch (refusal) {
+          await closePinsAfterRefusal(leasePins, refusal);
+        }
       }
-    } catch (cause) {
-      throw new MxcProcessCleanupError("Extension holder cleanup remains owned by shutdown", { cause: new AggregateError([error, cause]) });
+      const recheck = (when: string): void => {
+        assertParent();
+        if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
+        spec.assertStillValid?.();
+        admitted.assertStillValid();
+        assertManagedChildProcessAdmissionOpen(spec.label);
+        if (currentBackend() !== backend) throw new MxcProcessContractError(`Extension backend changed ${when}`);
+        assertNesting();
+        assertHomeOutsideState();
+      };
+      let child!: MxcHolderProcess;
+      if (linuxAdmission !== undefined && linuxRows !== undefined && linuxRoute !== undefined && linuxStaging !== undefined) {
+        const identity = withLocalityDecision(() => {
+          assertHolder();
+          assertNesting();
+          return measureIdentity(spec.command);
+        });
+        const staging = linuxStaging;
+        starting = linuxAdmission.startLinuxContainerHolder({
+          label: spec.label, route: linuxRoute, rows: linuxRows, staging,
+          argv: [spec.command, ...spec.args], cwd: spec.cwd,
+          env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
+          proxySocket: "staging", commandId: egress.token,
+          assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
+          recheck: () => withLocalityDecision(() => {
+            recheck("before native creation");
+            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+          }),
+          signal: parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]),
+        }).then((holder) => { child = linuxAdmission.linuxHolderProcess(holder); native = child; }, (error: unknown) => {
+          if (error instanceof MxcProcessCleanupError) startCleanupFailure = error;
+          throw error;
+        });
+        await starting;
+      } else if (darwin && seatbeltFloors !== undefined && labels !== undefined && route !== undefined) {
+        // One synchronous pass: revalidation, nesting and the executable measured on the same observations.
+        const { launch, identity } = withLocalityDecision(() => {
+          spec.assertStillValid?.();
+          admitted.assertStillValid();
+          if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
+          const launch = composeSeatbeltHolderLaunch(seatbeltInput({ proxyUrl }, labels), seatbeltFloors);
+          assertNesting();
+          return { launch, identity: measureIdentity(spec.command) };
+        });
+        // Between the gate and the ready byte, a revocation stops the holder at once instead of at the post-start recheck.
+        const revokeStart = new AbortController();
+        const revoke = (): void => revokeStart.abort();
+        const checkStart = (): void => {
+          try {
+            withLocalityDecision(() => {
+              recheck("during native start");
+              if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+            });
+          } catch { revoke(); }
+        };
+        const unsubscribe = [onSandboxStatusChanged(checkStart), onMxcHolderLifetimeAdmissionSealed(revoke)];
+        for (const admission of [signal, parentAdmission]) admission?.addEventListener("abort", revoke, { once: true });
+        // The launch gate holds the holder until this recheck passed; the gate then compares the launch record with this digest.
+        starting = startSeatbeltHolder(launch, {
+          label: spec.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
+          assertStillValid: () => withLocalityDecision(() => {
+            recheck("before native creation");
+            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+          }),
+          egress: { release: egress.release, lease },
+          revoked: revokeStart.signal,
+        }).then((holder) => { child = seatbeltHolderProcess(holder); native = child; }, (error: unknown) => {
+          if (error instanceof MxcProcessCleanupError) startCleanupFailure = error;
+          throw error;
+        });
+        try {
+          await starting;
+        } finally {
+          for (const stop of unsubscribe) stop();
+          for (const admission of [signal, parentAdmission]) admission?.removeEventListener("abort", revoke);
+        }
+      } else {
+        const { request, admissionInput, admission, images } = admitWindowsRequest(windowsLaunch, proxyUrl, signal);
+        const currentIdentity = () => {
+          const measured = measureWindowsImages();
+          if (managedPython && measured.innerDigest !== windowsLaunch?.innerDigest) throw new ManagedPythonUnverifiedError();
+          return { ...admissionInput, executableIdentity: measured.executableIdentity };
+        };
+        const assertPreparation = (phase?: "create") => {
+          assertHolder(phase);
+          assertManagedChildProcessAdmissionOpen(spec.label);
+          if (!cwdHold?.isHeld()) throw cwdRefusal();
+          assertDataHold();
+          for (const hold of approvedReadHolds) hold.assertCurrent();
+          assertCwd();
+        };
+        let spent = false;
+        let owned!: OwnedMxcExtensionProcess;
+        // Readiness is this holder's own start: admitted only once its ready frame carries the start evidence for this request.
+        // A refusal here can follow native creation; the catch below disposes it through the lifetime owner.
+        await admitMxcExtensionStart(admission, { ...admissionInput, signal, start: (startSignal) => starting = (async () => {
+          const hold = await pinShellWorkingDirectory(windowsCwd(), true);
+          if (hold === undefined) throw cwdRefusal();
+          cwdHold = hold;
+          if (holdVerifiedPluginDirectoryReadRoot) {
+            for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
+          }
+          if (spec.beforeCreate) {
+            withLocalityDecision(() => {
+              recheck("before native creation");
+              assertPreparation();
+              assertMxcExtensionAdmission(admission, currentIdentity());
+            });
+            startSignal.throwIfAborted();
+            await spec.beforeCreate();
+          }
+          startSignal.throwIfAborted();
+          owned = await spawnMxcExtensionProcess(request, {
+            cwdHold: hold,
+            ...windowsLaunch?.managedPythonPin,
+            ...(dataHold === undefined ? {} : { dataHold }),
+            ...(approvedReadHolds.length === 0 ? {} : {
+              approvedReadHolds,
+              recordDirectoryReadSupervisor: async (pid: number) => {
+                const { liveDirectoryReadSupervisor } = await import("./windows-directory-read-supervisor.js");
+                const supervisor = liveDirectoryReadSupervisor(pid);
+                if (!supervisor) throw new PluginDirectoryReadGrantError("plugin-read-root-unverified");
+                const { recordPluginDirectoryReadSupervisor } = await import("./plugin-directory-read-grant-store.js");
+                await recordPluginDirectoryReadSupervisor(approvedDirectoryReads.map(grant => grant.grantId), supervisor);
+                directoryReadSupervisor = supervisor;
+              },
+            }),
+            signal: startSignal,
+            onOwned: (process) => {
+              windowsProcess = native = process;
+              spec.onWindowsProcessOwned?.(process);
+            },
+            onLifecycle: (event) => {
+              if (event.type !== "creating") return;
+              const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
+              for (const [index, expected] of images.entries()) {
+                const actual = leaves[index];
+                if (!actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity) {
+                  if (index === 1 && managedPython) throw new ManagedPythonUnverifiedError();
+                  throw new MxcImagePathUnverifiedError();
+                }
+              }
+            },
+            paths: windowsFootprint(),
+            supervisorPins: pins,
+            beforeSupervisor: () => withLocalityDecision(() => {
+              assertPreparation();
+              assertNesting();
+              assertMxcExtensionAdmission(admission, currentIdentity());
+            }),
+            beforeSpawn: () => {
+              const assertBeforeSpawn = () => {
+                const create = () => consumeMxcExtensionAdmission(admission, currentIdentity(), () => {
+                  assertPreparation("create");
+                  assertNesting();
+                  assertHomeOutsideState();
+                });
+                const attempt = spec.windowsAttempt;
+                if (attempt) {
+                  attempt.commitCreate({
+                    route: "mxc", create,
+                    authorize: () => spec.assertDefinitionCurrent?.({
+                      command: spec.command, args: spec.args, cwd: spec.cwd,
+                      environment: Object.fromEntries(Object.entries(spec.baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+                    }),
+                    bindExit: () => lifetime.termination.then(verified => verified ? "verified" : "unconfirmed"),
+                  });
+                } else create();
+              };
+              if (watchedClaim === undefined) withLocalityDecision(assertBeforeSpawn);
+              else watchedClaim.start(assertBeforeSpawn);
+              spent = true;
+            },
+            watchRelease: revoke => {
+              const check = () => {
+                try {
+                  withLocalityDecision(() => {
+                    assertPreparation();
+                    assertNesting();
+                    assertMxcExtensionAdmission(admission, currentIdentity(), spent);
+                  });
+                } catch { revoke(); }
+              };
+              const unsubscribe = [onWindowsContainerEvidenceChanged(check), onSandboxStatusChanged(check),
+                onMxcHolderLifetimeAdmissionSealed(revoke)];
+              if (spec.assertDirectoryReadAuthorityCurrent) unsubscribe.push(onPluginDirectoryReadGrantsChanged(check));
+              parentAdmission?.addEventListener("abort", revoke, { once: true });
+              if (parentAdmission?.aborted) revoke();
+              return () => {
+                parentAdmission?.removeEventListener("abort", revoke);
+                for (const stop of unsubscribe) stop();
+              };
+            },
+          });
+          if (!hold.isHeld()) throw cwdRefusal();
+          assertDataHold();
+          await hold.release();
+          cwdHold = undefined;
+          return owned.startEvidence;
+        })() });
+        child = owned;
+        windowsProcess = owned;
+      }
+      native = child;
+      await pins.close();
+      withLocalityDecision(() => {
+        spec.assertStillValid?.();
+        spec.assertDirectoryReadAuthorityCurrent?.();
+        if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
+        assertParent();
+        admitted.assertStillValid();
+        assertManagedChildProcessAdmissionOpen(spec.label);
+        if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed during native start");
+      });
+      const descendantAdmission = parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]);
+      binding = { plan: backend as object, active: true, descendantAdmission, children: new Set(), footprint: ownRoots };
+      const incarnation: MxcHolderIncarnation = windowsProcess !== undefined ? { process: windowsProcess, confinement: "windows-mxc" }
+        : linux ? { process: child, confinement: "linux-container" } : { process: child, confinement: "macos-seatbelt" };
+      const result: MxcConfinedChildSpawn = Object.freeze({
+        ...incarnation, release: lifetime.release, released: lifetime.released, quarantineRelease: lifetime.quarantine,
+        ...(windowsProcess === undefined ? {} : { retryRelease: lifetime.retryRelease }),
+      });
+      nativeHolderBindings.set(result, binding);
+      spec.signal?.addEventListener("abort", releaseOnAbort, { once: true });
+      // Revocation closes descendant admission even when termination cannot be established.
+      void child.completion.then(() => result.release(), () => result.release()).catch((error: unknown) => {
+        log.warn(`Extension cleanup failed: ${String(error)}`);
+      });
+      settleStartup();
+      return result;
+    } catch (error) {
+      // The registry waits for late startup to adopt any native owner before it can finish release.
+      if (starting === undefined) settleStartup();
+      else void starting.then(settleStartup, settleStartup);
+      try {
+        if (spec.replacementScope === undefined) {
+          await startupSettled;
+          await lifetime.release();
+        } else {
+          // A hook observes teardown for one policy budget. Pending cleanup retains its staging
+          // and replacement scope through the same registry release.
+          await raceWithTimeout(lifetime.release(), containerHolderStopMs(),
+            () => new Error("Extension startup cleanup deadline exceeded"));
+        }
+      } catch (cause) {
+        throw new MxcProcessCleanupError("Extension holder cleanup remains owned by shutdown", { cause: new AggregateError([error, cause]) });
+      }
+      throw error;
     }
-    throw error;
+  } catch (refusal) {
+    return closePinsAfterRefusal(pins, refusal);
   }
 }
 

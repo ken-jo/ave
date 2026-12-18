@@ -89,6 +89,7 @@ const buildOptions = {
     __AVE_MACOS_DIR_OPS_SHA256__: dirOpsSha256 === null ? "null" : MACOS_DIR_OPS_BUNDLE_PIN,
     __AVE_MACOS_HOLDER_SWEEP_SHA256__: holderSweepSha256 === null ? "null" : MACOS_HOLDER_SWEEP_BUNDLE_PIN,
   },
+  charset: "utf8",
   legalComments: "none",
   // Keep function/class names stable for runtime diagnostics while allowing
   // esbuild to shorten private local bindings as well as fold equivalent

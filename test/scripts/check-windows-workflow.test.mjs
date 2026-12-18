@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
+import { redactNsisLog } from "../../.github/scripts/stage-windows-nsis-evidence.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
+
+// GitHub expression text as it appears in workflow YAML.
+const ghExpr = (expression) => `\${{ ${expression} }}`;
 
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 const WINDOWS_VALIDATION_JOBS = {
@@ -22,8 +26,9 @@ const WINDOWS_VALIDATION_RESULTS = Object.fromEntries(
   Object.entries(WINDOWS_VALIDATION_JOBS).map(([id, spec]) => [id, spec.result]),
 );
 const BASE_AGGREGATE_JOBS = [
-  "build", "compile", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
+  "build", "compile", "packaged-smoke-linux", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
+  "windows-nsis-smoke",
 ];
 const SHARD_JOB_EVIDENCE = JSON.stringify([{
   total_count: 1,
@@ -38,15 +43,141 @@ function runAggregate(step, env) {
   return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
     COMPILE_RESULT: "success",
+    PACKAGED_SMOKE_LINUX: "false",
+    PACKAGED_SMOKE_LINUX_RESULT: "skipped",
     BACKGROUND_UI: defaultBackground,
     BACKGROUND_UI_RESULT: defaultBackground === "true" ? "success" : "skipped",
     WINDOWS_PACKAGING: defaultPrep,
     WINDOWS_SCRIPTS: defaultPrep,
     WINDOWS_DEV_BOOT: defaultPrep,
+    WINDOWS_NSIS_SMOKE: "false:skipped",
     LINUX_X64: defaultPlatform,
     VITEST_SHARDS: "[1]", VITEST_SHARD_COUNT: "1", SHARD_JOB_EVIDENCE, ...env,
   } });
 }
+
+it("requires the hosted NSIS result exactly when selected", () => {
+  const { jobs } = parse(workflow);
+  assert.equal(jobs.build.outputs.windows_nsis_smoke.trim(),
+    "${{ github.event_name != 'pull_request' || " +
+    "(steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}");
+  const job = jobs["windows-nsis-smoke"];
+  const step = jobs["build-and-test"].steps[0];
+  assert.equal(job.if, "needs.build.outputs.windows_nsis_smoke == 'true'");
+  assert.equal(job["runs-on"], "windows-2025");
+  const smokeStep = job.steps.find(entry => entry.uses === "./.github/actions/windows-nsis-smoke");
+  assert.equal(smokeStep?.name, "Smoke-test the installer");
+  const action = parse(readFileSync(new URL("../../.github/actions/windows-nsis-smoke/action.yml", import.meta.url), "utf8"));
+  const smokeBudget = action.runs.steps[0].run.match(/--hosted-timeout-ms (\d+)/u);
+  assert.ok(smokeBudget);
+  assert.ok(smokeStep["timeout-minutes"] * 60_000 - Number(smokeBudget[1]) >= 120_000);
+  const stepBudgets = job.steps.map(entry => entry["timeout-minutes"]);
+  assert.ok(stepBudgets.every(minutes => Number.isInteger(minutes) && minutes > 0));
+  assert.ok(stepBudgets.reduce((total, minutes) => total + minutes, 0) < job["timeout-minutes"]);
+  assert.equal(job.steps.find(entry => entry.name === "Clean isolated NSIS app data")?.if, "always()");
+  assert.equal(job.steps.find(entry => entry.name === "Stage redacted NSIS smoke evidence")?.if, "always()");
+  assert.equal(job.steps.find(entry => entry.name === "Upload NSIS smoke evidence")?.if, "always()");
+  for (const [smoke, status] of [
+    ["true:success", 0], ["true:skipped", 1], ["true:failure", 1], ["true:cancelled", 1],
+    ["false:skipped", 0], ["false:success", 1], [":skipped", 1], ["unknown:skipped", 1],
+  ]) {
+    const result = runAggregate(step, {
+      GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      VITEST_RESULT: "skipped", DOCS_ONLY: "true", PLATFORM_CHECKS: "false",
+      WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped",
+      WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(variable => [variable, "skipped"])),
+      WINDOWS_PREPARATION_RESULT: "skipped", WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped",
+      LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+      WINDOWS_NSIS_SMOKE: smoke,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+  }
+});
+
+it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-nsis-acl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = [
+    "Ave.exe", "Uninstall.exe", ".ave-nsis-per-machine-v1", "resources/app.asar",
+    "resources/mxc/x64/wxc-exec.exe", "resources/native.dll", "resources/native.node",
+  ];
+  mkdirSync(join(root, "resources/mxc/x64"), { recursive: true });
+  for (const file of files) writeFileSync(join(root, file), "");
+
+  // Supply a known descriptor in memory so the fixture needs no ACL changes
+  // and works under an ordinary account. File enumeration uses the real tree.
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+      throw 'Expected Windows PowerShell 5.1'
+    }
+    function Get-Acl([string]$LiteralPath) {
+      $acl = [System.Security.AccessControl.FileSecurity]::new()
+      $acl.SetSecurityDescriptorSddlForm('O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)')
+      return $acl
+    }
+    $params = @{
+      InstallDirectory = $env:AVE_ACL_FIXTURE_ROOT
+      Uninstaller = Join-Path $env:AVE_ACL_FIXTURE_ROOT 'Uninstall.exe'
+      Architecture = 'x64'
+    }
+    try {
+      & $env:AVE_ACL_FIXTURE_SCRIPT @params
+    } catch {
+      [Console]::Error.WriteLine($_.ScriptStackTrace)
+      throw
+    }
+  `;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(command, "utf16le").toString("base64")], {
+    encoding: "utf8", windowsHide: true, env: {
+      ...process.env,
+      AVE_ACL_FIXTURE_ROOT: root,
+      AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const lines = result.stdout.trim().split(/\r?\n/u);
+  assert.equal(lines.pop(), "[windows-installer-smoke] protected install ACLs verified");
+  const visited = new Set(lines.map(line => JSON.parse(line).relativePath.replaceAll("\\", "/")));
+  for (const path of [".", "resources", "resources/mxc", "resources/mxc/x64", ...files]) {
+    assert.ok(visited.has(path), `Missing ACL check for ${path}`);
+  }
+});
+
+it("redacts Windows runner paths and account names before staging logs", () => {
+  const log = [
+    String.raw`install: D:\a\_temp\ave-nsis-profile-secret\ave-home`,
+    String.raw`{"path":"C:\\Users\\TestUser\\profile"}`,
+    "workspace: /d/a/private/project",
+    String.raw`share: \\host\profiles\testuser`,
+    "forward share: //host/profiles/private",
+    String.raw`mixed share: \/host/profiles\private`,
+    String.raw`quoted drive: "C:/runner\private folder\app.exe"`,
+    'quoted share: "//host/profiles/private folder/app.exe"',
+    "runner: E:/agent/private\rnext: ready",
+    "account: TESTUSER",
+    "boot: ready (3 tools, 2 plugins, 1 mcp)",
+  ].join("\n");
+  assert.equal(redactNsisLog(log, ["TestUser"]), [
+    "install: [path]",
+    '{"path":"[path]',
+    "workspace: [path]",
+    "share: [path]",
+    "forward share: [path]",
+    "mixed share: [path]",
+    'quoted drive: "[path]',
+    'quoted share: "[path]',
+    "runner: [path]",
+    "next: ready",
+    "account: [account]",
+    "boot: ready (3 tools, 2 plugins, 1 mcp)",
+  ].join("\n"));
+});
 
 it("verifies the aggregate shard count with only built-in and local modules", (t) => {
   const step = parse(workflow).jobs["build-and-test"].steps.find((entry) => entry.name === "Verify the planned shard count");
@@ -94,6 +225,72 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     assert.ifError(result.error);
     assert.equal(result.status, expectedError ? 1 : 0, result.stderr);
     if (expectedError) assert.match(result.stderr, expectedError);
+  }
+});
+
+it("runs Linux packaged smoke alongside tests and requires the planned result", () => {
+  const { jobs, on } = parse(workflow);
+  const job = jobs["packaged-smoke-linux"];
+  const step = jobs["build-and-test"].steps[0];
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.equal(job.needs, "build");
+  assert.equal(job.if, "needs.build.outputs.packaged_smoke_linux == 'true'");
+  assert.ok(!jobs.vitest.needs.includes("packaged-smoke-linux"));
+  assert.ok(on.pull_request && on.push.branches.includes("main") && on.schedule.length > 0);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'pull_request' && steps\.docs-impact\.outputs\.docs_only != 'true' && steps\.jobs\.outputs\.packaged_smoke_linux != 'false'/u);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| github\.event_name == 'schedule'/u);
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX, ghExpr("needs.build.outputs.packaged_smoke_linux"));
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX_RESULT, ghExpr("needs.packaged-smoke-linux.result"));
+  for (const [docs, selected, result, status] of [
+    ["false", "true", "success", 0], ["true", "true", "success", 0],
+    ["true", "false", "skipped", 0], ["false", "false", "skipped", 0],
+    ["false", "true", "skipped", 1], ["false", "true", "failure", 1], ["false", "true", "cancelled", 1],
+    ["false", "false", "failure", 1], ["false", "false", "cancelled", 1], ["false", "", "skipped", 1],
+  ]) {
+    const run = runAggregate(step, {
+      GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      DOCS_ONLY: docs, VITEST_RESULT: docs === "true" ? "skipped" : "success", PLATFORM_CHECKS: "false",
+      WINDOWS_PREPARATION_RESULT: "skipped", WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+      WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(key => [key, "skipped"])),
+      PACKAGED_SMOKE_LINUX: selected, PACKAGED_SMOKE_LINUX_RESULT: result,
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, status, JSON.stringify({ docs, selected, result, output: run.stdout + run.stderr }));
+    if (status) assert.match(run.stdout, /Linux packaged smoke selection=/u);
+  }
+});
+
+it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
+  const actionPath = "./.github/actions/package-linux";
+  const release = parse(readFileSync(new URL("../../.github/workflows/build-installers.yml", import.meta.url), "utf8"));
+  const action = parse(readFileSync(new URL("../../.github/actions/package-linux/action.yml", import.meta.url), "utf8"));
+  const releaseStep = release.jobs.installers.steps.find(step => step.uses === actionPath);
+  const ciStep = parse(workflow).jobs["packaged-smoke-linux"].steps.find(step => step.uses === actionPath);
+  const build = action.runs.steps.find(step => step.name === "Build Linux installers");
+  assert.equal(releaseStep.with["skip-code-sign"], ghExpr("inputs.skip_code_sign"));
+  assert.equal(release.on.workflow_dispatch.inputs.skip_code_sign.default, "true");
+  assert.equal(ciStep.with?.["skip-code-sign"], undefined);
+  assert.equal(action.inputs["skip-code-sign"].default, "true");
+  assert.equal(build.env.SKIP_CODE_SIGN, ghExpr("inputs.skip-code-sign"));
+
+  for (const [event, input, skipSigning] of [
+    ["workflow_dispatch", "false", false],
+    ["workflow_dispatch", "true", true],
+    ["push", "", true],
+    ["pull_request", action.inputs["skip-code-sign"].default, true],
+  ]) {
+    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+      "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
+      ...(skipSigning ? ["--skip-code-sign"] : []),
+    ], `${event} with skip-code-sign=${input}`);
   }
 });
 

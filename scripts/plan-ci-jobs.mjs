@@ -3,7 +3,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
 import { changedPathsFor } from "./plan-vitest-tiers.mjs";
 import { readPlanFile } from "./run-ci-suite.mjs";
 
@@ -33,6 +32,34 @@ const PAYLOAD_PACKAGING_TRIGGERS = [
   "scripts/update-mxc",
 ];
 const PAYLOAD_PACKAGING_NAME = /mxc-launcher-pins|check-mxc|fetch-mxc/iu;
+
+const NSIS_SMOKE_TRIGGERS = [
+  ...ARM64_PATH_KIND_TRIGGERS,
+  ...PAYLOAD_PACKAGING_TRIGGERS,
+  "build/",
+  "resources/",
+  "src/app-entry.ts",
+  "src/main.ts",
+  "src/main/",
+  "src/desktop-boot.ts",
+  "src/boot.ts",
+  "src/boot/",
+  "src/lib/logger",
+  "src/shared/ave-home",
+  "src/shared/windows-boot-path-facts",
+  "scripts/build-",
+  "scripts/check-package-",
+  "scripts/electron-",
+  "scripts/lib/packaged-",
+  "scripts/lib/windows-job-package.mjs",
+  "scripts/lib/electron-launch-options.mjs",
+  "scripts/lib/assert-windows-nsis-install-acl.ps1",
+  "scripts/smoke-windows-nsis-installer.mjs",
+  "scripts/fetch-uv.mjs",
+  "scripts/uv-targets.mjs",
+  "webpack.config.cjs",
+  "tsconfig",
+];
 
 const SCRIPT_TEST_TRIGGERS = [
   "scripts/",
@@ -106,10 +133,12 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   const allEnabled = (reason) => ({
     windows_arm64_path_kind: platformChecks,
     windows_payload_packaging: preparation,
+    windows_nsis_smoke: true,
     windows_script_tests: preparation,
     windows_dev_boot: preparation,
     background_ui: true,
     linux_confinement_x64: platformChecks,
+    packaged_smoke_linux: true,
     reason,
   });
 
@@ -121,22 +150,27 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   if (decoded === null) return allEnabled("the suite plan is unreadable");
   if (decoded.mode === "full") return allEnabled("the full plan runs all enabled jobs");
 
-  const isTestOnly = testOnlyFilesFromPlan(plan) !== null;
-  if (!isTestOnly && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
+  const testOnlyChanges = decoded.testOnlyChanges;
+  if (testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
 
   const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
   if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
 
   const anyMatch = (prefixes, regex) => changedPaths.some(path =>
     startsWithAny(path, prefixes) || regex?.test(path) === true);
+  const changedPathSet = new Set(changedPaths);
+  const diffIsTestOnly = testOnlyChanges?.length === changedPathSet.size
+    && testOnlyChanges.every(({ path }) => changedPathSet.has(path));
 
   return {
     windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
     windows_payload_packaging: preparation && anyMatch(PAYLOAD_PACKAGING_TRIGGERS, PAYLOAD_PACKAGING_NAME),
+    windows_nsis_smoke: anyMatch(NSIS_SMOKE_TRIGGERS),
     windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS),
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
     linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
+    packaged_smoke_linux: !diffIsTestOnly,
     reason: `path-filtered pull request (${changedPaths.length} changed file(s))`,
   };
 }

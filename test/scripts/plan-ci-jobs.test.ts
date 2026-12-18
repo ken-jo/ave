@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
 import { planCiJobs } from "../../scripts/plan-ci-jobs.mjs";
 
 const UNRELATED_TEST = "src/engine/__tests__/auto-compact.test.ts";
@@ -34,10 +35,12 @@ describe("CI job path selection", () => {
       })).toMatchObject({
         windows_arm64_path_kind: true,
         windows_payload_packaging: true,
+        windows_nsis_smoke: true,
         windows_script_tests: true,
         windows_dev_boot: true,
         background_ui: true,
         linux_confinement_x64: true,
+        packaged_smoke_linux: true,
       });
     }
   });
@@ -46,10 +49,12 @@ describe("CI job path selection", () => {
     const allTrue = {
       windows_arm64_path_kind: true,
       windows_payload_packaging: true,
+      windows_nsis_smoke: true,
       windows_script_tests: true,
       windows_dev_boot: true,
       background_ui: true,
       linux_confinement_x64: true,
+      packaged_smoke_linux: true,
     };
     expect(pr(null)).toMatchObject(allTrue);
     expect(pr([])).toMatchObject(allTrue);
@@ -65,11 +70,35 @@ describe("CI job path selection", () => {
     expect(pr(["src/engine/auto-compact.ts"])).toMatchObject({
       windows_arm64_path_kind: false,
       windows_payload_packaging: false,
+      windows_nsis_smoke: false,
       windows_script_tests: false,
       windows_dev_boot: false,
       background_ui: false,
       linux_confinement_x64: false,
+      packaged_smoke_linux: true,
     });
+  });
+
+  it("skips the package only for a verified test-only PR plan", () => {
+    const plan = {
+      ...affected(),
+      reason: TEST_ONLY_REASON,
+      testOnlyFiles: [UNRELATED_TEST],
+      testOnlyChanges: [{ path: UNRELATED_TEST, status: "M", oldMode: "100644", newMode: "100644" }],
+    };
+    expect(pr([UNRELATED_TEST], { plan }).packaged_smoke_linux).toBe(false);
+    expect(pr([UNRELATED_TEST, "scripts/build-installers.mjs"], { plan }).packaged_smoke_linux).toBe(true);
+    expect(pr(["scripts/build-installers.mjs"], { plan }).packaged_smoke_linux).toBe(true);
+    expect(pr([UNRELATED_TEST], {
+      plan: {
+        ...plan,
+        testOnlyFiles: [],
+        testOnlyChanges: [{ path: UNRELATED_TEST, status: "D", oldMode: "100644", newMode: "000000" }],
+      },
+    }).packaged_smoke_linux).toBe(false);
+    expect(pr([UNRELATED_TEST], { plan: { ...plan, testOnlyChanges: [] } }).packaged_smoke_linux).toBe(true);
+    expect(pr(["src/ui/renderer/components/Composer.tsx"], { platformChecks: false }).packaged_smoke_linux).toBe(true);
+    expect(pr(["scripts/build-installers.mjs"]).packaged_smoke_linux).toBe(true);
   });
 
   it("selects only the affected jobs for targeted PR changes", () => {
@@ -121,6 +150,38 @@ describe("CI job path selection", () => {
       background_ui: false,
       linux_confinement_x64: false,
     });
+  });
+
+  it("selects the hosted installer smoke for packaging and native changes without Windows preparation", () => {
+    for (const path of [
+      "build/installer.nsh",
+      "scripts/build-installers.mjs",
+      "scripts/electron-after-pack.cjs",
+      "scripts/smoke-windows-nsis-installer.mjs",
+      "native/windows-path-kind/src/main.rs",
+      "resources/licenses/mxc/LICENSE",
+    ]) {
+      expect(pr([path], { platformChecks: false }), path).toMatchObject({
+        windows_nsis_smoke: true,
+        windows_payload_packaging: false,
+      });
+    }
+  });
+
+  it("selects the hosted installer smoke for the packaged desktop startup path", () => {
+    for (const path of [
+      "src/app-entry.ts",
+      "src/main.ts",
+      "src/main/startup-dependencies.ts",
+      "src/desktop-boot.ts",
+      "src/boot.ts",
+      "src/boot/desktop-host-runtime.ts",
+      "src/lib/logger.ts",
+      "src/shared/ave-home.ts",
+      "src/shared/windows-boot-path-facts.ts",
+    ]) {
+      expect(pr([path], { platformChecks: false }).windows_nsis_smoke, path).toBe(true);
+    }
   });
 
   it("never enables preparation-dependent jobs when preparation is disabled", () => {

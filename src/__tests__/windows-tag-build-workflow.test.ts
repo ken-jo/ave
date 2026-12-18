@@ -38,20 +38,22 @@ describe("Windows tag build", () => {
     const workflow = parse(SOURCE);
     expect(workflow.on.push.tags).toContain("v*.*.*");
     const installers = workflow.jobs.installers;
-    expect(installers.needs).toBe("release-profile");
+    expect(installers.needs).toEqual(["release-profile", "dev-plan"]);
     const windows = installers.strategy.matrix.include.find((entry: { target: string }) => entry.target === "win");
     expect(windows).toMatchObject({ os: "windows-2025", target: "win" });
     expect(installers.env.INSTALLER_TARGET).toBe(expression("matrix.target"));
     expect(namedStep(installers.steps, "Install the pinned path helper toolchain").if).toBe("matrix.target == 'win'");
-    expect(namedStep(installers.steps, "Install dependencies").if).toBeUndefined();
+    expect(namedStep(installers.steps, "Install dependencies").if).toBe("matrix.target != 'linux'");
     const build = namedStep(installers.steps, "Build installer");
-    expect(build.if).toBeUndefined();
+    expect(build.if).toBe("matrix.target != 'linux'");
     expect(build.run).toContain('args=("--$INSTALLER_TARGET")');
     expect(build.run).toMatch(/elif \[ "\$GITHUB_EVENT_NAME" = "push" \]; then[\s\S]*?args\+=\("--skip-code-sign"\)/u);
     expect(parseArgs([`--${windows.target}`, "--skip-code-sign", "--skip-native-rebuild"])).toMatchObject({
       selected: ["win"], skipCodeSign: true, skipNativeRebuild: true, publish: "never",
     });
-    expect(namedStep(installers.steps, "Decide packaged launch gates").if).toBeUndefined();
+    for (const name of ["Smoke launch packaged app", "Packaged escape gate"]) {
+      expect(namedStep(installers.steps, name).if).toBe("matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')");
+    }
     const verify = namedStep(installers.steps, "Verify Windows release assets");
     expect(verify.if).toBe("matrix.target == 'win' && github.event_name == 'push'");
     expect(verify.run).toContain('test -s "release/$asset"');
@@ -75,8 +77,10 @@ describe("Windows tag build", () => {
     expect(tag.run).toContain('"$target_sha" != "$EXPECTED_SOURCE_SHA"');
     expect(profile.outputs.tag_object_id).toBe(expression("steps.release-tag.outputs.tag_object_id"));
     const job = jobs[publisher];
-    expect(job.needs).toEqual(["release-profile", "installers"]);
-    expect(job.if).toBe("github.event_name == 'push'");
+    expect(job.needs).toEqual(publisher === "publish-r2"
+      ? ["release-profile", "dev-plan", "installers", "dev-installers"]
+      : ["release-profile", "installers"]);
+    expect(job.if).toContain("github.event_name == 'push'");
     const download = namedStep(job.steps, "Download Windows installers");
     expect(download.with).toEqual({ name: "ave-win-installers", path: "release-staging" });
     const recheck = namedStep(job.steps, "Recheck the annotated tag object");

@@ -13,7 +13,7 @@ import { openEgressRelay } from "./egress-relay/relay.js";
  * so the number must not go to another listener while Ave runs.
  */
 export function openMxcEgressLease(token: string, assertStillValid?: () => void,
-  options: { readonly holdPortAfterRelease?: boolean } = {}): Promise<InvocationProxyListener> {
+  options: { readonly holdPortAfterRelease?: boolean; readonly beforePublish?: () => void | Promise<void> } = {}): Promise<InvocationProxyListener> {
   return openLease(token, assertStillValid, options) as Promise<InvocationProxyListener>;
 }
 
@@ -27,7 +27,7 @@ export function openMxcEgressSocketLease(token: string, assertStillValid: (() =>
 }
 
 async function openLease(token: string, assertStillValid: (() => void) | undefined,
-  options: { readonly holdPortAfterRelease?: boolean; readonly socketPath?: string }): Promise<InvocationProxyListener | InvocationProxySocketListener> {
+  options: { readonly holdPortAfterRelease?: boolean; readonly socketPath?: string; readonly beforePublish?: () => void | Promise<void> }): Promise<InvocationProxyListener | InvocationProxySocketListener> {
   const owner = egressInvocationOwner(token);
   const signal = egressInvocationAbortSignal(token);
   if (!owner || !signal) throw new Error("Container egress requires a live invocation");
@@ -81,6 +81,11 @@ async function openLease(token: string, assertStillValid: (() => void) | undefin
       });
     }
     const listener = await openInvocationProxyListener(listenerOptions);
+    if (options.beforePublish) {
+      assertCanBind();
+      const retirement = options.beforePublish();
+      if (retirement) await retirement;
+    }
     return commitUnderAdmission(assertCanBind, () => {
       relay.registerPort(listener.port);
       subscribe();

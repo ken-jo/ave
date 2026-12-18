@@ -19,6 +19,7 @@ import {
 } from "../../plugins/install-lifecycle.js";
 import { foreignFrameEvent, useTempDirs } from "../../__tests__/test-helpers.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 
 function fakeWindow() {
   const sent: Array<{ channel: string; payload: unknown }> = [];
@@ -90,7 +91,7 @@ function downloadedQuitHandler(updater: UpdaterLike) {
   let quit!: (exitCode: number) => void;
   const install = vi.fn();
   Object.assign(updater, { app: { onQuit: (handler: typeof quit) => { quit = handler; } },
-    _logger: { info: vi.fn() }, install, quitHandlerAdded: false, quitAndInstallCalled: false });
+    _logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, install, quitHandlerAdded: false, quitAndInstallCalled: false });
   BaseUpdater.prototype.addQuitHandler.call(updater);
   return { install, quit: () => quit(0) };
 }
@@ -560,6 +561,100 @@ describe("auto-updater", () => {
     u.emit("update-available", { version: "0.9.0" });
 
     expect(svc._testOnly.getState()).toEqual({ kind: "idle" });
+  });
+
+  it("pins the stable channel and refuses a dev version with a newer core", async () => {
+    const fw = fakeWindow();
+    const u = fakeUpdater();
+    const svc = createTestAutoUpdater(fw.win, u, { getRunningVersion: () => "0.15.0" });
+    await svc.triggerCheck();
+    expect(u.channel).toBe("latest");
+    expect(u.allowPrerelease).toBe(false);
+
+    const version = "0.16.0-dev.20261218.g0123456789";
+    u.emit("update-available", { version });
+    expect(svc._testOnly.getState()).toEqual({ kind: "idle" });
+    u.emit("update-downloaded", { version });
+    expect(svc._testOnly.getState()).toEqual({ kind: "idle" });
+
+    u.emit("update-available", { version: "0.16.0" });
+    expect(svc._testOnly.getState()).toEqual({ kind: "available", version: "0.16.0" });
+  });
+
+  it.each([
+    ["2.0.0+build.7", { kind: "available", version: "2.0.0+build.7" }],
+    ["2.0.0+build-7", { kind: "available", version: "2.0.0+build-7" }],
+    ["1.0.0+build.7", { kind: "idle" }],
+    ["9.0.0-dev.x", { kind: "idle" }],
+  ])("checks stable eligibility and precedence for %s", async (version, state) => {
+    const updater = fakeUpdater();
+    const service = createTestAutoUpdater(fakeWindow().win, updater, { getRunningVersion: () => "1.0.0" });
+    onTestFinished(service.stop);
+    await service.triggerCheck();
+    updater.emit("update-available", { version });
+    expect(service._testOnly.getState()).toEqual(state);
+  });
+
+  it("retries only the stable candidate when its download fails after a concurrent prerelease offer", async () => {
+    const { NsisUpdater } = createRequire(import.meta.url)("electron-updater/out/NsisUpdater.js") as {
+      NsisUpdater: new (options: null, app: { version: string }) => UpdaterLike & {
+        doCheckForUpdates: () => Promise<{ isUpdateAvailable: boolean }>;
+        dispatchUpdateDownloaded: (info: { version: string }) => void;
+      };
+    };
+    const updater = new NsisUpdater(null, { version: "1.0.0" });
+    const stable = { version: "2.0.0", files: [{ url: "stable.exe" }] };
+    const prerelease = { version: "9.0.0-dev.20261218.g0123456789", files: [{ url: "dev.exe" }] };
+    const offers = vi.fn().mockResolvedValueOnce(stable).mockResolvedValueOnce(prerelease);
+    const downloadedVersions: string[] = [];
+    const failedDownload = deferred<Error>();
+    Object.assign(updater, {
+      checkForUpdates: () => updater.doCheckForUpdates(),
+      getUpdateInfoAndProvider: async () => ({ info: await offers(), provider: {} }),
+      computeRequestHeaders: () => ({}),
+      isUserWithinRollout: () => true,
+      doDownloadUpdate: async ({ updateInfoAndProvider }: { updateInfoAndProvider: { info: typeof stable } }) => {
+        const { info } = updateInfoAndProvider;
+        downloadedVersions.push(info.version);
+        if (info === stable) throw await failedDownload.promise;
+        updater.dispatchUpdateDownloaded(info);
+        return { updateFile: "dev.exe" };
+      },
+    });
+    const service = createTestAutoUpdater(fakeWindow().win, updater, {
+      client: { platform: "win32", arch: "x64" }, getRunningVersion: () => "1.0.0",
+    });
+    onTestFinished(service.stop);
+    const quitHandler = downloadedQuitHandler(updater);
+    const acceptedOffer = vi.fn();
+    updater.on("update-available", acceptedOffer);
+    await service.triggerCheck();
+    const download = service._testOnly.downloadNow();
+    expect(downloadedVersions).toEqual([stable.version]);
+    await service.triggerCheck();
+    failedDownload.resolve(new Error("stable download failed"));
+    await expect(download).resolves.toMatchObject({ ok: false });
+    await expect(service._testOnly.downloadNow()).resolves.toMatchObject({ ok: false });
+    expect(acceptedOffer).toHaveBeenCalledExactlyOnceWith(stable);
+    expect(service._testOnly.getState()).toEqual({ kind: "available", version: stable.version });
+    expect(downloadedVersions).toEqual([stable.version, stable.version]);
+    quitHandler.quit();
+    expect(quitHandler.install).not.toHaveBeenCalled();
+  });
+
+  it("keeps a replacement offer when the previous download fails", async () => {
+    const updater = fakeUpdater();
+    const service = createTestAutoUpdater(fakeWindow().win, updater, { getRunningVersion: () => "1.0.0" });
+    onTestFinished(service.stop);
+    const failedDownload = deferred<Error>();
+    updater.downloadUpdate = async () => { throw await failedDownload.promise; };
+    await service.triggerCheck();
+    updater.emit("update-available", { version: "2.0.0" });
+    const download = service._testOnly.downloadNow();
+    updater.emit("update-available", { version: "3.0.0" });
+    failedDownload.resolve(new Error("stable download failed"));
+    await expect(download).resolves.toMatchObject({ ok: false });
+    expect(service._testOnly.getState()).toEqual({ kind: "available", version: "3.0.0" });
   });
 
   it("refuses an older version that arrives already downloaded", async () => {

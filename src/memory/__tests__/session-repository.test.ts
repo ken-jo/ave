@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getUsageSummary } from "../../engine/usage-stats.js";
 import { SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFileSync, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -27,6 +28,21 @@ vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   return { ...actual, syncExistingFileSync: vi.fn(actual.syncExistingFileSync), writeUtf8FileAtomicSync: vi.fn(actual.writeUtf8FileAtomicSync) };
 });
 
+const journalFault = vi.hoisted(() => ({
+  path: "",
+  error: Object.assign(new Error("Cannot read journal"), { code: "EACCES" }),
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      if (journalFault.path && args[0] === journalFault.path) throw journalFault.error;
+      return actual.readFileSync(...args);
+    },
+  };
+});
+
 describe("SessionRepository", () => {
   let dir: string;
   let repository: SessionRepository;
@@ -45,6 +61,56 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomicSync).mockImplementation(actual.writeUtf8FileAtomicSync);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it("refreshes titles, previews and usage on an equal-size rewrite at the same mtime", async () => {
+    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${sessionId}.jsonl`);
+    const now = new Date(2026, 5, 16, 12);
+    const stamp = new Date("2026-06-01T12:00:00Z");
+    const write = (title: string, reply: string, tokensOut: number) => {
+      const rows = [
+        { role: "user", content: title },
+        { role: "assistant", content: reply, meta: { createdAt: now.getTime(),
+          turnSummary: { freshInputTokens: 10, tokensOut } } },
+      ];
+      writeFileSync(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+      utimesSync(path, stamp, stamp);
+    };
+    write("First title", "First reply", 40);
+    const before = statSync(path);
+    expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "First title", preview: "First reply" });
+    expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(40);
+
+    write("Other title", "Other reply", 90);
+    expect(statSync(path)).toMatchObject({ mtimeMs: before.mtimeMs, size: before.size });
+    const listEntry = repository.getSessionListEntry(sessionId);
+    const usage = await getUsageSummary(repository, 1, now);
+    expect.soft(listEntry).toMatchObject({ title: "Other title", preview: "Other reply" });
+    expect(usage.today.outputTokens).toBe(90);
+  });
+
+  it("propagates an unreadable orphaned journal error and leaves the journal intact", async () => {
+    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+    const sessions = join(dir, "sessions");
+    writeFileSync(join(sessions, `${sessionId}.jsonl`), JSON.stringify({ role: "user", content: "Saved title" }));
+    await repository.beginTurnJournal(sessionId, Date.now());
+    repository.endTurnJournal(sessionId);
+    const path = turnInflightPath(sessions, sessionId);
+    const savedJournal = readFileSync(path, "utf8");
+    journalFault.path = path;
+    try {
+      let thrown: unknown;
+      try {
+        repository.loadSession(sessionId);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBe(journalFault.error);
+    } finally {
+      journalFault.path = "";
+    }
+    expect(readFileSync(path, "utf8")).toBe(savedJournal);
   });
 
   it.each([

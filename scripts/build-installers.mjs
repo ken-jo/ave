@@ -10,6 +10,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { hostRuntimeAssetSummary } from "./packaged-runtime-assets.mjs";
 import { installerUvTargetFor } from "./uv-targets.mjs";
 import { assertMxcVerificationPublish } from "./lib/mxc-verification-build.mjs";
+import { devVersionCore } from "./lib/dev-release.mjs";
 import { assertPackagedDocumentInputs } from "./lib/document-consumer-guard.mjs";
 import { assertWindowsJobPackageBuild, WINDOWS_CONTAINED_JOB_LAUNCHER } from "./lib/windows-job-package.mjs";
 import { archSpec, crossNodeGypRebuildArgs, describeMachine, nodeGypHeadersDir, parseElfHeader } from "./lib/linux-package-arch.mjs";
@@ -56,6 +57,7 @@ function usage() {
     "",
     "Options:",
     "  --publish <mode> Publish mode for electron-builder (default: never)",
+    "  --dev-version <version> Package a dev prerelease with signing and publishing disabled",
     "  --skip-build     Package existing dist/ output (Windows requires a producer receipt)",
     "  --skip-code-sign Produce an unsigned build",
     "  --skip-native-rebuild",
@@ -75,6 +77,7 @@ function usage() {
 export function parseArgs(argv) {
   const selected = new Set();
   let publish = "never";
+  let devVersion;
   let skipBuild = false;
   let skipCodeSign = false;
   let skipNativeRebuild = false;
@@ -109,6 +112,11 @@ export function parseArgs(argv) {
     }
     if (arg.startsWith("--publish=")) {
       publish = arg.slice("--publish=".length);
+      continue;
+    }
+    if (arg === "--dev-version") {
+      devVersion = argv[++i];
+      devVersionCore(devVersion);
       continue;
     }
     if (arg === "--skip-build") {
@@ -156,11 +164,15 @@ export function parseArgs(argv) {
   if (arch !== null && (selected.size !== 1 || !selected.has("linux"))) {
     throw new Error("--arch applies only to a --linux build on its own");
   }
+  if (devVersion && (!skipCodeSign || publish !== "never")) {
+    throw new Error("--dev-version requires --skip-code-sign and --publish never");
+  }
 
   return {
     selected: [...selected],
     arch: arch ?? process.arch,
     publish,
+    devVersion,
     skipBuild,
     skipCodeSign,
     skipNativeRebuild,
@@ -326,7 +338,7 @@ function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-function builderArgsFor(target, { arch, publish, dirOnly, skipNativeRebuild, fast }) {
+function builderArgsFor(target, { arch, publish, devVersion, dirOnly, skipNativeRebuild, fast }) {
   const config = INSTALLER_TARGETS[target];
   const uvTarget = installerUvTargetFor(target, process.platform, arch);
   const args = ["electron-builder", config.flag];
@@ -337,6 +349,18 @@ function builderArgsFor(target, { arch, publish, dirOnly, skipNativeRebuild, fas
   }
   args.push(uvTarget.archFlag);
   args.push(`--publish=${publish}`);
+  if (devVersion) {
+    args.push(`-c.extraMetadata.version=${devVersion}`);
+    if (target === "mac") {
+      const core = devVersionCore(devVersion);
+      // Use a local ad-hoc identity for arm64 launch and preserve the
+      // package's signing exclusions for byte-pinned native libraries.
+      args.push(
+        `-c.mac.bundleShortVersion=${core}`, `-c.mac.bundleVersion=${core}`,
+        "-c.mac.identity=-", "-c.mac.hardenedRuntime=false", "-c.mac.notarize=false",
+      );
+    }
+  }
   if (skipNativeRebuild) {
     args.push("-c.npmRebuild=false");
   }
@@ -390,7 +414,7 @@ function checkPackageFootprint(target, fast) {
 }
 
 async function main() {
-  const { selected, arch, publish, skipBuild, skipCodeSign, skipNativeRebuild, fast, dirOnly } = parseArgs(
+  const { selected, arch, publish, devVersion, skipBuild, skipCodeSign, skipNativeRebuild, fast, dirOnly } = parseArgs(
     process.argv.slice(2),
   );
   assertMxcVerificationPublish(publish);
@@ -417,6 +441,7 @@ async function main() {
   if (skipCodeSign) {
     delete env.CSC_LINK;
     delete env.CSC_KEY_PASSWORD;
+    if (devVersion) delete env.CSC_NAME;
     delete env.WIN_CSC_LINK;
     delete env.WIN_CSC_KEY_PASSWORD;
     delete env.APPLE_ID;
@@ -461,7 +486,7 @@ async function main() {
       for (const target of selected) {
         process.stdout.write(`[installer] required runtime assets for ${target}: ${hostRuntimeAssetSummary(target, arch)}\n`);
         prepareUvRuntime(target, arch);
-        run("bunx", builderArgsFor(target, { arch, publish, dirOnly, skipNativeRebuild, fast }), { env });
+        run("bunx", builderArgsFor(target, { arch, publish, devVersion, dirOnly, skipNativeRebuild, fast }), { env });
         checkPackageFootprint(target, fast);
       }
     } finally {

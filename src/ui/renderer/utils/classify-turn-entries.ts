@@ -14,7 +14,9 @@ export function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
  * ("Continue") is not the user's words, so the walk passes it to the interrupted turn's own message. Undefined means the
  * caller names the conversation instead. */
 export function approvalTriggerMessage(entries: readonly ChatEntry[], requestCreatedAt: number): string | undefined {
-  for (const entry of [...entries].reverse()) {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index];
+    if (!entry) continue;
     if (!isTurnStartEntry(entry)) continue;
     // A guidance card from an MCP App is inserted when the guide is accepted, which can be after the request.
     if (entry.kind === "imported_trigger" && Date.parse(entry.importedAt) > requestCreatedAt) continue;
@@ -61,59 +63,53 @@ export function classifyTurnEntries(
   const entryTurnStartMap = new Map<number, number>(); // classified idx → turn-start idx
 
   let turnStart = -1;
-  for (let i = 0; i < activeEntries.length; i++) {
-    const e = activeEntries[i];
-    if (!e) continue;
-    if (isTurnStartEntry(e)) { turnStart = i; continue; }
-    if (e.kind !== "assistant" && e.kind !== "reasoning" && e.kind !== "tool_group" && e.kind !== "permission_review") continue;
+  let assistants = 0;
+  let work = 0;
+  let summaries = 0;
+  const isWork = (entry: ChatEntry | undefined) =>
+    entry?.kind === "tool_group" || entry?.kind === "reasoning" || entry?.kind === "permission_review";
 
-    let nextTurnStartIdx = activeEntries.length;
-    for (let j = i + 1; j < activeEntries.length; j++) {
-      if (isTurnStartEntry(activeEntries[j])) { nextTurnStartIdx = j; break; }
-    }
-
-    const subsequentTurnEntries = activeEntries.slice(i + 1, nextTurnStartIdx);
-    const hasSubsequent = subsequentTurnEntries.some(
-      (ne) => ne.kind === "assistant" || ne.kind === "tool_group" || ne.kind === "reasoning" || ne.kind === "permission_review",
-    );
-    const hasSubsequentWork = subsequentTurnEntries.some(
-      (ne) => ne.kind === "tool_group" || ne.kind === "reasoning" || ne.kind === "permission_review",
-    );
-    // A turn summary proves that the work settled and has durable usage data.
-    // It does not prove a natural end_turn: input waits and output caps also
-    // carry summaries. Completion labeling is decided separately by the
-    // summary's endedByEndTurn marker.
-    const hasTurnSummary = subsequentTurnEntries.some(
-      (ne) => ne.kind === "turn_summary",
-    );
-
-    const myTurnStart = turnStart >= 0 ? turnStart : 0;
-    entryTurnStartMap.set(i, myTurnStart);
+  const classifyTurn = (end: number) => {
+    const myTurnStart = Math.max(0, turnStart);
     const isActiveTurnEntry = myTurnStart === lastTurnStartIdx && streaming;
-    const hasPriorWork = activeEntries.slice(myTurnStart + 1, i).some(
-      (pe) => pe.kind === "tool_group" || pe.kind === "reasoning" || pe.kind === "permission_review",
-    );
-
-    if (e.kind === "assistant") {
-      if (e.phase === "work") {
-        entryClassMap.set(i, "intermediate");
-      } else if (e.phase === "final" && !e.streaming) {
-        entryClassMap.set(i, "final");
-        finalTurnStartMap.set(i, myTurnStart);
-      } else if (!hasSubsequent && !isActiveTurnEntry) {
-        entryClassMap.set(i, "final");
-        finalTurnStartMap.set(i, myTurnStart);
-      } else if (isActiveTurnEntry || hasSubsequentWork || hasPriorWork) {
-        entryClassMap.set(i, "intermediate");
-      } else {
-        entryClassMap.set(i, "live");
+    let hasPriorWork = false;
+    for (let i = turnStart + 1; i < end; i++) {
+      const entry = activeEntries[i];
+      if (entry?.kind === "turn_summary") summaries--;
+      if (entry?.kind === "assistant") {
+        assistants--;
+        const hasSubsequent = assistants + work > 0;
+        if (entry.phase === "work") {
+          entryClassMap.set(i, "intermediate");
+        } else if ((entry.phase === "final" && !entry.streaming) || (!hasSubsequent && !isActiveTurnEntry)) {
+          entryClassMap.set(i, "final");
+          finalTurnStartMap.set(i, myTurnStart);
+        } else {
+          entryClassMap.set(i, isActiveTurnEntry || work > 0 || hasPriorWork ? "intermediate" : "live");
+        }
+        entryTurnStartMap.set(i, myTurnStart);
+      } else if (isWork(entry)) {
+        work--;
+        entryClassMap.set(i, assistants + work + summaries > 0 || isActiveTurnEntry ? "intermediate" : "live");
+        entryTurnStartMap.set(i, myTurnStart);
+        if (i > myTurnStart) hasPriorWork = true;
       }
-    } else if (hasSubsequent || isActiveTurnEntry || hasTurnSummary) {
-      entryClassMap.set(i, "intermediate");
-    } else {
-      entryClassMap.set(i, "live");
+    }
+  };
+
+  for (let i = 0; i < activeEntries.length; i++) {
+    const entry = activeEntries[i];
+    if (isTurnStartEntry(entry)) {
+      classifyTurn(i);
+      turnStart = i;
+    } else if (entry?.kind === "assistant") {
+      assistants++;
+    } else if (entry?.kind === "turn_summary") {
+      summaries++;
+    } else if (isWork(entry)) {
+      work++;
     }
   }
-
+  classifyTurn(activeEntries.length);
   return { lastTurnStartIdx, entryClassMap, finalTurnStartMap, entryTurnStartMap };
 }

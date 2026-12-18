@@ -6,7 +6,7 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { readWindowsBootPathFacts } from "./windows-boot-path-facts.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts } from "./windows-boot-path-facts.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
@@ -192,22 +192,22 @@ function windowsPinBatches(helper: string, paths: readonly string[]): string[][]
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
-  const parse = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
+  const decodeReply = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
   const oneShot = (deadline?: number): T => {
     const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
-    return parse(execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input }));
+    return decodeReply(execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input }));
   };
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, parse, oneShot) : undefined;
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify) : undefined;
   return boot ?? oneShot();
 }
 
-function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string) => T): T {
+function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {
   try {
     return runWindowsNative(() => withWindowsPathKindHelper(launch));
   } catch (error) {
@@ -232,16 +232,16 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const input = framed ? encodeParentDaclFrame(paths) : undefined;
-  return withPathFactsHelper(flags, helper => {
+  return withPathFactsHelper(flags, (helper, identify) => {
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
     return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
-      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input));
+      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify));
   });
 }
 
 export function decodeWindowsPathFacts(output: string, expectedRows: number, mode: "--pin" | "--dacl", flags: readonly string[] = [], expectedPaths?: readonly string[]): WindowsPathFacts[] {
   const response: unknown = JSON.parse(output);
-  if (!Array.isArray(response) || response.length !== expectedRows) throw new Error("Invalid Windows path facts response");
+  if (!Array.isArray(response) || response.length !== expectedRows) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
   // The wire descriptor is flat; the typed view distinguishes an absent DACL
   // snapshot from a present descriptor whose ACL is unrestricted.
   const rows = response.map((row: unknown, index) => {

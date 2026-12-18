@@ -233,7 +233,7 @@ describe("installer smoke and packaging discipline", () => {
     };
     expect(parsed.on.workflow_dispatch.inputs.installer_scope).toMatchObject({
       default: "all",
-      options: ["all", "windows-disposable"],
+      options: ["all", "windows-disposable", "dev"],
     });
     // Every installer entry already runs on a disposable hosted image
     // (workflow-runner-policy.ts needs a statically readable matrix), so the
@@ -259,9 +259,10 @@ describe("installer smoke and packaging discipline", () => {
     expect(build.split("elif")[0]).toContain('if [ "$INSTALLER_SCOPE" = "windows-disposable" ]; then');
     expect(build.split("elif")[0]).toContain('args+=("--skip-code-sign" "--publish" "never")');
     expect(build.split("elif")[0]).toContain('echo "skip_sign=true" >> "$GITHUB_OUTPUT"');
-    for (const id of ["publish-release", "publish-r2"]) {
-      expect(jobs.get(id)).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
-    }
+    expect(jobs.get("publish-release")).toContain("&& github.event_name == 'push'");
+    expect(jobs.get("publish-r2")).toContain("github.event_name == 'push' && needs.installers.result == 'success'");
+    expect(jobs.get("publish-r2")).toContain("github.ref == 'refs/heads/main' && needs.dev-installers.result == 'success'");
+    expect(jobs.get("dev-plan")).toContain("github.event_name == 'schedule' || inputs.installer_scope == 'dev'");
     const disposableWindows = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
     const smokeGrant = githubExpression(`${disposableWindows} && '1' || ''`);
     expect(installers).toContain(`AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${smokeGrant}`);
@@ -272,20 +273,22 @@ describe("installer smoke and packaging discipline", () => {
 
   it("smoke-launches the packaged app before uploading installer artifacts", () => {
     const workflow = readRepoFile(".github/workflows/build-installers.yml");
+    const linux = readRepoFile(".github/actions/package-linux/action.yml");
+    const cache = readRepoFile(".github/actions/cache-installer-downloads/action.yml");
     const smokeScript = readRepoFile("scripts/smoke-packaged-app.mjs");
 
     expect(workflow).toContain("Smoke launch packaged app");
     expect(workflow).toContain("scripts/smoke-packaged-app.mjs --target");
-    expect(workflow).toContain("xvfb-run -a");
-    expect(workflow).toContain("x86_64) tools+=(xvfb-run:xvfb dbus-run-session:dbus dbus-launch:dbus-x11 gnome-keyring-daemon:gnome-keyring) ;;");
-    expect(workflow).toContain('sudo apt-get install -y --no-install-recommends --no-upgrade "${missing[@]}"');
-    expect(workflow).toContain("dbus-run-session -- bash -euo pipefail -c");
-    expect(workflow).toContain("gnome-keyring-daemon --unlock --components=secrets");
-    expectPinnedAction(workflow, "actions/cache");
+    expect(linux).toContain('xvfb-run -a node "scripts/$1.mjs" --target linux');
+    expect(linux).toContain("x86_64) tools+=(xvfb-run:xvfb dbus-run-session:dbus dbus-launch:dbus-x11 gnome-keyring-daemon:gnome-keyring) ;;");
+    expect(linux).toContain(`sudo apt-get install -y --no-install-recommends --no-upgrade "\${missing[@]}"`);
+    expect(linux).toContain("dbus-run-session -- bash -euo pipefail -c");
+    expect(linux).toContain("gnome-keyring-daemon --unlock --components=secrets");
+    expectPinnedAction(cache, "actions/cache");
     // Bun's package cache lives in the workspace, never the runner user's
     // ~/.bun (on a self-hosted runner, the owner's own cache).
-    expect(workflow).toContain("BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun");
-    expect(workflow).toContain("            .cache/bun\n");
+    expect(workflow).toContain(`BUN_INSTALL_CACHE_DIR: ${githubExpression("github.workspace")}/.cache/bun`);
+    expect(cache).toContain("          .cache/bun\n");
     expect(workflow).not.toContain("~/.bun");
     expect(workflow).toContain("ELECTRON_BUILDER_CACHE");
     expect(workflow).toContain("--skip-native-rebuild");
@@ -326,7 +329,6 @@ describe("installer smoke and packaging discipline", () => {
     const gate = readRepoFile("scripts/packaged-escape-gate.mjs");
 
     expect(workflow).toContain("Packaged escape gate");
-    expect(workflow).toContain("xvfb-run -a node scripts/packaged-escape-gate.mjs --target linux");
     expect(workflow).toContain(`INSTALLER_TARGET: ${githubExpression("matrix.target")}`);
     expect(workflow).toContain('node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"');
     expect(workflow.indexOf("Smoke launch packaged app")).toBeLessThan(workflow.indexOf("Packaged escape gate"));
@@ -403,7 +405,7 @@ describe("installer smoke and packaging discipline", () => {
     // Before the installer matrix: tag builds only, like the tag checks beside it.
     const profile = gateStep("release-profile");
     expect(profile.match(/^\s+if:.*$/gmu)).toEqual(["        if: github.event_name == 'push'"]);
-    expect(jobs.get("installers")).toMatch(/^ {4}needs: release-profile$/mu);
+    expect(jobs.get("installers")).toMatch(/^ {4}needs: \[release-profile, dev-plan\]$/mu);
 
     // Before anything is downloaded or attached: unconditional.
     const publishStep = gateStep("publish-release");
@@ -424,10 +426,8 @@ describe("installer smoke and packaging discipline", () => {
     const r2 = jobs.get("publish-r2");
     if (r2 === undefined) throw new Error("build-installers.yml has no publish-r2 job");
 
-    // Tag builds only, after the profile and every installer, like
-    // publish-release, and never behind the GitHub Release draft.
-    expect(r2).toMatch(/^ {4}needs: \[release-profile, installers\]$/mu);
-    expect(r2).toMatch(/^ {4}if: github\.event_name == 'push'$/mu);
+    expect(r2).toMatch(/^ {4}needs: \[release-profile, dev-plan, installers, dev-installers\]$/mu);
+    expect(r2).toContain("needs.installers.result == 'success'");
     expect(r2).toMatch(/^ {6}contents: read$/mu);
     expect(r2).not.toContain("continue-on-error");
     expectPinnedAction(r2, "actions/download-artifact");
@@ -438,19 +438,20 @@ describe("installer smoke and packaging discipline", () => {
     // The plan is printed with no secret in scope, then the upload runs with
     // all four; the script refuses a missing one rather than skipping.
     const commands = jobRunCommands(r2)
-      .filter((command) => command.includes("scripts/upload-release-r2.mjs"))
+      .filter((command) => command.includes("scripts/upload-release-r2.mjs --dir"))
       .map((command) => command.trimEnd());
-    expect(commands).toEqual([
-      'set -euo pipefail\nnode scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG" --dry-run',
-      'set -euo pipefail\naws --version\nnode scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG"',
-    ]);
+    expect(commands).toHaveLength(2);
+    for (const command of commands) {
+      expect(command).toContain('if [ "$GITHUB_EVENT_NAME" = "push" ]; then\nargs=(--tag "$RELEASE_TAG")\nelse\nargs=(--dev-date "${DEV_BUILD_DATE:?missing dev date}")\nfi');
+    }
+    expect(commands[0]).toContain('node scripts/upload-release-r2.mjs --dir release-staging "${args[@]}" --dry-run');
+    expect(commands[1]).toContain('node scripts/upload-release-r2.mjs --dir release-staging "${args[@]}"');
     const planAt = r2.indexOf("- name: Plan the R2 upload");
     const uploadAt = r2.indexOf("- name: Upload to R2");
     expect(planAt).toBeGreaterThanOrEqual(0);
     expect(uploadAt).toBeGreaterThan(planAt);
     const tagBinding = `RELEASE_TAG: ${githubExpression("github.ref_name")}`;
-    expect(r2.slice(planAt, r2.indexOf("\n      - ", planAt + 1))).toContain(tagBinding);
-    expect(r2.slice(uploadAt)).toContain(tagBinding);
+    expect(r2.slice(0, planAt)).toContain(tagBinding);
     for (const name of ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]) {
       expect(r2.slice(uploadAt)).toContain(`${name}: \${{ secrets.${name} }}`);
     }
@@ -1094,17 +1095,16 @@ describe("installer smoke and packaging discipline", () => {
     }
   });
 
-  it("runs every release Linux job on the pinned hosted ARM64 image", () => {
+  it("pins release coordination and tag Linux builds to hosted ARM64", () => {
     const linuxRunner = "runs-on: ubuntu-24.04-arm";
     const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml"));
-    for (const id of ["release-profile", "publish-release", "publish-r2"]) {
+    for (const id of ["release-profile", "dev-plan", "publish-release", "publish-r2", "installer-gate"]) {
       const body = installers.get(id);
       if (body === undefined) throw new Error(`build-installers.yml has no ${id} job`);
       expect(body.match(/^ {4}runs-on: .*$/gmu), id).toEqual([`    ${linuxRunner}`]);
     }
-    for (const id of ["installers", "publish-release", "publish-r2"]) {
-      expect(installers.get(id), id).toMatch(/^ {4}needs: (?:release-profile|\[release-profile, installers\])$/mu);
-    }
+    expect(installers.get("installers")).toMatch(/^ {12}os: ubuntu-24\.04-arm\n {12}target: linux$/mu);
+    expect(installers.get("dev-installers")).toMatch(/^ {12}os: ubuntu-24\.04\n {12}target: linux$/mu);
     const probe = workflowJobs(readRepoFile(".github/workflows/r2-probe.yml")).get("probe");
     if (probe === undefined) throw new Error("r2-probe.yml has no probe job");
     expect(probe.match(/^ {4}runs-on: .*$/gmu)).toEqual([`    ${linuxRunner}`]);
@@ -1117,35 +1117,37 @@ describe("installer smoke and packaging discipline", () => {
   });
 
   it("ships x64 Linux installers from any runner arch and refuses a foreign-arch binary", () => {
-    const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml")).get("installers");
-    if (installers === undefined) throw new Error("build-installers.yml has no installers job");
+    const release = parseYaml(readRepoFile(".github/workflows/build-installers.yml")).jobs.installers;
+    const ci = parseYaml(readRepoFile(".github/workflows/ci.yml")).jobs["packaged-smoke-linux"];
+    const actionPath = "./.github/actions/package-linux";
+    const action = parseYaml(readRepoFile(".github/actions/package-linux/action.yml"));
     const buildInstallers = readRepoFile("scripts/build-installers.mjs");
     const afterPack = readRepoFile("scripts/electron-after-pack.cjs");
 
-    // The target arch is pinned, never inferred from the runner.
-    const build = jobRunCommands(installers).find((command) => command.includes("node scripts/build-installers.mjs"));
-    expect(installers).toContain(`INSTALLER_TARGET: ${githubExpression("matrix.target")}`);
-    expect(build).toContain('if [ "$INSTALLER_TARGET" = "linux" ]; then\n# Linux installers ship x64 whatever the runner\'s arch.\nargs+=("--arch" "x64")\nfi\n');
+    const releaseSteps = release.steps as Array<{ uses?: string; name?: string }>;
+    const releaseBuild = releaseSteps.findIndex(step => step.uses === actionPath);
+    expect(releaseBuild).toBeGreaterThan(-1);
+    expect(release.steps[releaseBuild]).toMatchObject({
+      if: "matrix.target == 'linux'",
+      with: { "allow-cross-build": "true" },
+    });
+    expect(releaseBuild).toBeLessThan(releaseSteps.findIndex(step => step.name === "Upload installers"));
+    expect(ci.steps).toContainEqual({ uses: actionPath });
+    expect(ci["continue-on-error"]).toBeUndefined();
+    expect(action.inputs["allow-cross-build"].default).toBe("false");
 
-    // The arch audit is a plain, unconditional-on-success Linux step between
-    // the build and anything that launches or uploads the package.
-    const audit = "node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers";
-    expect(jobRunCommands(installers).filter((command) => command.includes(audit))).toEqual([`set -euo pipefail\n${audit}`]);
-    const auditAt = installers.indexOf(audit);
-    expect(auditAt).toBeGreaterThan(installers.indexOf("node scripts/build-installers.mjs"));
-    expect(auditAt).toBeLessThan(installers.indexOf("Smoke launch packaged app"));
-    expect(auditAt).toBeLessThan(installers.indexOf("Upload installers"));
-    expect(installers).not.toContain("continue-on-error");
-
-    // An ARM64 host cannot launch the x64 app without host-wide binfmt; the
-    // launch gates skip only there, by the host's own arch.
-    expect(installers).toContain('if [ "$INSTALLER_TARGET" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then');
-    for (const step of ["Smoke launch packaged app", "Packaged escape gate"]) {
-      const at = installers.indexOf(`- name: ${step}`);
-      expect(installers.slice(at, installers.indexOf("\n      - ", at + 1)), step).toContain(
-        "if: >-\n          steps.launch.outputs.run == 'true'\n          && (matrix.target != 'mac' || steps.build.outputs.skip_sign != 'true')\n",
-      );
-    }
+    const steps = action.runs.steps as Array<{ id?: string; run?: string; if?: string; "continue-on-error"?: boolean }>;
+    const build = steps.findIndex(step => step.run?.includes("node scripts/build-installers.mjs"));
+    const audit = steps.findIndex(step => step.run?.startsWith("node scripts/verify-linux-package-arch.mjs"));
+    const smoke = steps.findIndex(step => step.run?.includes("xvfb-run -a node"));
+    expect(build).toBeGreaterThan(-1);
+    expect(audit).toBeGreaterThan(build);
+    expect(smoke).toBeGreaterThan(audit);
+    expect(steps[audit].run).toBe("node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers");
+    expect(steps[audit].if).toBeUndefined();
+    expect(steps[smoke].if).toBe("steps.host.outputs.arch == 'x86_64'");
+    expect(steps[smoke].run).toContain("for check in smoke-packaged-app packaged-escape-gate; do");
+    expect(steps.every(step => step["continue-on-error"] === undefined)).toBe(true);
 
     // Cross mode: target-arch node_modules from the frozen lockfile with no
     // install script, node-pty compiled by the cross toolchain, and no
@@ -1163,8 +1165,7 @@ describe("installer smoke and packaging discipline", () => {
     const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml")).get("installers");
     if (installers === undefined) throw new Error("build-installers.yml has no installers job");
 
-    // Each matrix entry names a pinned hosted image; the Linux entry
-    // cross-builds x64 on the ARM64 image.
+    // Each matrix entry names a pinned hosted image.
     expect(installers.match(/^ {12}os: .*$/gmu)).toEqual([
       "            os: macos-15",
       "            os: ubuntu-24.04-arm",
@@ -1173,7 +1174,7 @@ describe("installer smoke and packaging discipline", () => {
     expect(installers.match(/^ {4}runs-on: .*$/gmu)).toEqual(["    runs-on: ${{ matrix.os }}"]);
 
     // Every step runs in one shell that exists on all three hosts.
-    expect(installers).toMatch(/^ {4}defaults:\n {6}run:\n {8}shell: bash$/mu);
+    expect(installers).toMatch(/^ {4}defaults: &installer-defaults\n {6}run:\n {8}shell: bash$/mu);
 
     // The checkout keeps no token, and Node is the pinned 24 rather than the
     // image's own. Nothing is left over from a self-hosted runner: no clean
@@ -1195,7 +1196,7 @@ describe("installer smoke and packaging discipline", () => {
     // The action installs under RUNNER_TEMP, so it never replaces the owner's
     // bun, and its last step proves the job-local pinned bun is on PATH.
     expect(installers).toContain(
-      "      - uses: ./.github/actions/setup-bun\n"
+      "        uses: ./.github/actions/setup-bun\n"
         + "        env:\n"
         + `          GITHUB_TOKEN: ${githubExpression("github.token")}\n`
         + "        with:\n"
@@ -1361,8 +1362,7 @@ describe("installer smoke and packaging discipline", () => {
     expect(setupBun).toContain("    - name: Verify bun is the job-local pinned build\n");
     expect(setupBun).toContain("for tool in bun bunx; do");
 
-    // Installer caches stay per OS.
-    expect(installers).toContain("key: ${{ runner.os }}-installers-");
+    expect(installers).toContain("uses: ./.github/actions/cache-installer-downloads");
     expect(installers).toContain("uses: ./.github/actions/cache-runtime-tools");
   });
 
@@ -1662,6 +1662,8 @@ describe("installer smoke and packaging discipline", () => {
       ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
       BACKGROUND_UI: docs === "true" ? "false" : "true",
       BACKGROUND_UI_RESULT: background, VITEST_RESULT: vitest, DOCS_ONLY: docs,
+      PACKAGED_SMOKE_LINUX: docs === "true" ? "false" : "true",
+      PACKAGED_SMOKE_LINUX_RESULT: docs === "true" ? "skipped" : "success",
       VITEST_SHARD_COUNT: count, VITEST_SHARDS: matrix,
       SHARD_JOB_EVIDENCE: jobEvidence(jobs ?? Array.from({ length: Number(count) }, (_, index) => completedShard(index + 1))),
       SHARD_JOB_EXIT: jobExit,
@@ -1673,6 +1675,7 @@ describe("installer smoke and packaging discipline", () => {
       LINUX_X64: selected, LINUX_X64_RESULT: native,
       WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      WINDOWS_NSIS_SMOKE: "false:skipped",
     } });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
@@ -1690,6 +1693,7 @@ describe("installer smoke and packaging discipline", () => {
     const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
       ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
       BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
+      PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
       SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
       DOCS_ONLY: "false", PLATFORM_CHECKS: "true", WINDOWS_PREPARATION_RESULT: preparation,
@@ -1700,6 +1704,37 @@ describe("installer smoke and packaging discipline", () => {
       LINUX_X64: "true", LINUX_X64_RESULT: "success",
       WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      WINDOWS_NSIS_SMOKE: "false:skipped",
+    } });
+    expect(result.status, result.stderr + result.stdout).toBe(status);
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    { smoke: "true:success", status: 0 },
+    { smoke: "false:skipped", status: 0 },
+    { smoke: "true:failure", status: 1 },
+    { smoke: "true:cancelled", status: 1 },
+    { smoke: "true:skipped", status: 1 },
+    { smoke: "false:success", status: 1 },
+    { smoke: ":skipped", status: 1 },
+  ])("gates the Windows NSIS smoke selection and result ($smoke)", ({ smoke, status }) => {
+    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
+    const command = workflow.jobs["build-and-test"].steps[0].run as string;
+    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
+      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
+      VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
+      SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
+      DOCS_ONLY: "false", PLATFORM_CHECKS: "true", WINDOWS_PREPARATION_RESULT: "success",
+      WINDOWS_PACKAGING: "true", WINDOWS_PACKAGING_RESULT: "success",
+      WINDOWS_SCRIPTS: "true", WINDOWS_SCRIPTS_RESULT: "success",
+      WINDOWS_DEV_BOOT: "true", WINDOWS_DEV_BOOT_RESULT: "success",
+      WINDOWS_RESULT: "success", MACOS_RESULT: "success", LINUX_RESULT: "success",
+      LINUX_X64: "true", LINUX_X64_RESULT: "success",
+      WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
+      WINDOWS_NSIS_SMOKE: smoke,
     } });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
@@ -1715,6 +1750,8 @@ describe("installer smoke and packaging discipline", () => {
           ...process.env, COMPILE_RESULT: "success", BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
           BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
+          PACKAGED_SMOKE_LINUX: "false", PACKAGED_SMOKE_LINUX_RESULT: "skipped",
+          WINDOWS_NSIS_SMOKE: "false:skipped",
           VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
           SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
           DOCS_ONLY: docs, PLATFORM_CHECKS: "false", WINDOWS_PREPARATION_RESULT: "skipped",
@@ -1934,7 +1971,7 @@ describe("installer smoke and packaging discipline", () => {
     // a cancellation cannot skip either, fails unless both succeeded.
     // Independent gates must report success through the required aggregate.
     const body = verification as string;
-    expect(body).toMatch(/^ {4}needs: \[build, compile, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins\]$/mu);
+    expect(body).toMatch(/^ {4}needs: \[build, compile, packaged-smoke-linux, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins, windows-nsis-smoke\]$/mu);
     expect(body).toMatch(/^ {4}if: always\(\)$/mu);
     expect(body).not.toContain("cancelled()");
     expect(body).toContain("      - name: Require the build and every Vitest shard\n        if: always()\n");
