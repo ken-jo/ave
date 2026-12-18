@@ -55,19 +55,24 @@ fn fixture_output(args: &[Vec<u16>]) -> admission::Result<String> {
     if matches!(args, [mode] if eq(mode, "identity")) {
         return Ok(format!("{{{token}}}"));
     }
-    let [mode, target] = args else {
+    let [mode, target, options @ ..] = args else {
         return Err("Expected identity, inspect PATH or repair PATH".into());
     };
     let repair = eq(mode, "repair");
     if !repair && !eq(mode, "inspect") {
         return Err("Unknown home fixture mode".into());
     }
+    let suppress_write = match options {
+        [] => false,
+        [option] if repair && eq(option, "simulate-unlanded-write") => true,
+        _ => return Err("Unknown home fixture option".into()),
+    };
     let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").ok_or("AVE_TEST_TMP_ROOT is required")?;
     let scratch = admission::full_path(&scratch.encode_wide().collect::<Vec<_>>())
         .map_err(|error| format!("Fixture containment: {error}"))?;
     let path = admission::full_path(target)?;
     let containment = admission::FixtureContainment::check(&scratch, &path)?;
-    let (home, removed) = admission::open(&path, &user, repair, &containment)?;
+    let (home, removed) = admission::open(&path, &user, repair, &containment, suppress_write)?;
     let (raw, snapshot) = admission::read(&home)?;
     let class = match Root::classify(&snapshot, &user.sid) {
         Root::Refused => "refused",

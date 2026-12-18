@@ -213,7 +213,7 @@ pub(super) fn read(home: &Handle) -> Result<(Descriptor, Snapshot)> {
     Ok((raw, parsed))
 }
 
-fn repair_root(home: &Handle, user: &[u8]) -> Result<i32> {
+fn repair_root(home: &Handle, user: &[u8], suppress_write: bool) -> Result<i32> {
     let (_, previous) = read(home)?;
     let repair = match Repair::plan(&previous, user) {
         Ok(repair) => repair,
@@ -222,9 +222,11 @@ fn repair_root(home: &Handle, user: &[u8]) -> Result<i32> {
     let bytes = HomeSecurityDescriptor::new(None, Some(&repair.acl), repair.flags)
         .ok_or("Home root replacement could not be serialized")?;
     // Only write the DACL of this handle. This API does not propagate to descendants.
-    let status = unsafe { NtSetSecurityObject(home.raw(), 4, bytes.as_ptr()) };
-    if status < 0 {
-        return Err(nt("Home root repair failed")(status));
+    if !suppress_write {
+        let status = unsafe { NtSetSecurityObject(home.raw(), 4, bytes.as_ptr()) };
+        if status < 0 {
+            return Err(nt("Home root repair failed")(status));
+        }
     }
     let (_, current) = read(home)?;
     if !repair.verified(&previous, &current, user) {
@@ -248,6 +250,7 @@ pub(super) fn open(
     user: &Identity,
     repair: bool,
     fixture: &FixtureContainment,
+    suppress_write: bool,
 ) -> Result<(Handle, Option<i32>)> {
     let [65..=90 | 97..=122, 58, 92, names @ ..] = path else {
         return Err("Home must be a local directory below a drive root".into());
@@ -342,7 +345,7 @@ pub(super) fn open(
                     return Err("Home repair identity changed".into());
                 }
                 boot.verify()?;
-                (Some(repair_root(&writable, &user.sid)?), true)
+                (Some(repair_root(&writable, &user.sid, suppress_write)?), true)
             }
         }
     } else {
