@@ -88,8 +88,18 @@ adding secrets to this unsigned workflow.
 
 The Windows matrix job prepares the native helpers, builds NSIS and ZIP
 installers, and runs the ordinary packaged checks. Both publishers consume
-the Windows artifact from that tag run. Disposable Windows validation
-remains available through manual dispatch.
+the Windows artifact from that tag run. The required CI aggregate checks the
+Windows NSIS smoke on main pushes, nightly runs, and pull requests selected
+by the CI planner for packaging, installer, or native changes. Its
+`windows-nsis-smoke` artifact contains build and smoke logs, ACL observations,
+and available app logs.
+
+The harness's `--hosted-silent` mode needs a disposable hosted Windows
+runner. It installs silently, checks protected install ACLs, requires the
+isolated app to report boot readiness, and verifies elevated silent uninstall
+with user data retained. Keep manual disposable validation available for
+fallback and for interactive or filtered-token coverage. Packaged MXC
+positive checks require a suitable interactive host.
 
 Extension holders use current host checks on a protected installation,
 followed by exact-request checks on each start. The

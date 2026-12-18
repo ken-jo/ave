@@ -1675,6 +1675,7 @@ describe("installer smoke and packaging discipline", () => {
       LINUX_X64: selected, LINUX_X64_RESULT: native,
       WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      WINDOWS_NSIS_SMOKE: "false:skipped",
     } });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
@@ -1703,6 +1704,37 @@ describe("installer smoke and packaging discipline", () => {
       LINUX_X64: "true", LINUX_X64_RESULT: "success",
       WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      WINDOWS_NSIS_SMOKE: "false:skipped",
+    } });
+    expect(result.status, result.stderr + result.stdout).toBe(status);
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    { smoke: "true:success", status: 0 },
+    { smoke: "false:skipped", status: 0 },
+    { smoke: "true:failure", status: 1 },
+    { smoke: "true:cancelled", status: 1 },
+    { smoke: "true:skipped", status: 1 },
+    { smoke: "false:success", status: 1 },
+    { smoke: ":skipped", status: 1 },
+  ])("gates the Windows NSIS smoke selection and result ($smoke)", ({ smoke, status }) => {
+    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
+    const command = workflow.jobs["build-and-test"].steps[0].run as string;
+    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
+      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
+      VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
+      SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
+      DOCS_ONLY: "false", PLATFORM_CHECKS: "true", WINDOWS_PREPARATION_RESULT: "success",
+      WINDOWS_PACKAGING: "true", WINDOWS_PACKAGING_RESULT: "success",
+      WINDOWS_SCRIPTS: "true", WINDOWS_SCRIPTS_RESULT: "success",
+      WINDOWS_DEV_BOOT: "true", WINDOWS_DEV_BOOT_RESULT: "success",
+      WINDOWS_RESULT: "success", MACOS_RESULT: "success", LINUX_RESULT: "success",
+      LINUX_X64: "true", LINUX_X64_RESULT: "success",
+      WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
+      WINDOWS_NSIS_SMOKE: smoke,
     } });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
@@ -1719,6 +1751,7 @@ describe("installer smoke and packaging discipline", () => {
           BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
           PACKAGED_SMOKE_LINUX: "false", PACKAGED_SMOKE_LINUX_RESULT: "skipped",
+          WINDOWS_NSIS_SMOKE: "false:skipped",
           VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
           SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
           DOCS_ONLY: docs, PLATFORM_CHECKS: "false", WINDOWS_PREPARATION_RESULT: "skipped",
@@ -1938,7 +1971,7 @@ describe("installer smoke and packaging discipline", () => {
     // a cancellation cannot skip either, fails unless both succeeded.
     // Independent gates must report success through the required aggregate.
     const body = verification as string;
-    expect(body).toMatch(/^ {4}needs: \[build, compile, packaged-smoke-linux, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins\]$/mu);
+    expect(body).toMatch(/^ {4}needs: \[build, compile, packaged-smoke-linux, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins, windows-nsis-smoke\]$/mu);
     expect(body).toMatch(/^ {4}if: always\(\)$/mu);
     expect(body).not.toContain("cancelled()");
     expect(body).toContain("      - name: Require the build and every Vitest shard\n        if: always()\n");

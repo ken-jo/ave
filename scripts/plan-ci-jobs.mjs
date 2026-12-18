@@ -33,6 +33,34 @@ const PAYLOAD_PACKAGING_TRIGGERS = [
 ];
 const PAYLOAD_PACKAGING_NAME = /mxc-launcher-pins|check-mxc|fetch-mxc/iu;
 
+const NSIS_SMOKE_TRIGGERS = [
+  ...ARM64_PATH_KIND_TRIGGERS,
+  ...PAYLOAD_PACKAGING_TRIGGERS,
+  "build/",
+  "resources/",
+  "src/app-entry.ts",
+  "src/main.ts",
+  "src/main/",
+  "src/desktop-boot.ts",
+  "src/boot.ts",
+  "src/boot/",
+  "src/lib/logger",
+  "src/shared/ave-home",
+  "src/shared/windows-boot-path-facts",
+  "scripts/build-",
+  "scripts/check-package-",
+  "scripts/electron-",
+  "scripts/lib/packaged-",
+  "scripts/lib/windows-job-package.mjs",
+  "scripts/lib/electron-launch-options.mjs",
+  "scripts/lib/assert-windows-nsis-install-acl.ps1",
+  "scripts/smoke-windows-nsis-installer.mjs",
+  "scripts/fetch-uv.mjs",
+  "scripts/uv-targets.mjs",
+  "webpack.config.cjs",
+  "tsconfig",
+];
+
 const SCRIPT_TEST_TRIGGERS = [
   "scripts/",
   "test/scripts/",
@@ -105,6 +133,7 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   const allEnabled = (reason) => ({
     windows_arm64_path_kind: platformChecks,
     windows_payload_packaging: preparation,
+    windows_nsis_smoke: true,
     windows_script_tests: preparation,
     windows_dev_boot: preparation,
     background_ui: true,
@@ -136,6 +165,7 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   return {
     windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
     windows_payload_packaging: preparation && anyMatch(PAYLOAD_PACKAGING_TRIGGERS, PAYLOAD_PACKAGING_NAME),
+    windows_nsis_smoke: anyMatch(NSIS_SMOKE_TRIGGERS),
     windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS),
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),

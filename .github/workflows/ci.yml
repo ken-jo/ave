@@ -49,6 +49,10 @@ jobs:
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       windows_payload_packaging: ${{ steps.jobs.outputs.windows_payload_packaging || 'false' }}
+      # Missing or unexpected planner output requires the smoke on a code PR.
+      windows_nsis_smoke: >-
+        ${{ github.event_name != 'pull_request' ||
+        (steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}
       windows_script_tests: ${{ steps.jobs.outputs.windows_script_tests || 'false' }}
       windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
       background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
@@ -687,7 +691,7 @@ jobs:
     # .required_status_checks.contexts). gate-core and mxc-pins report under
     # names that list does not contain, so only this job's explicit result
     # check below lets them block a merge; skipped or cancelled fails too.
-    needs: [build, compile, packaged-smoke-linux, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins]
+    needs: [build, compile, packaged-smoke-linux, background-ui, vitest, vitest-tiers, windows-native-preparation, windows-payload-packaging, windows-script-tests, windows-dev-boot, windows-permission-tests, windows-tier-tests, windows-arm64-path-kind, macos-permission-tests, linux-confinement-tests, linux-confinement-x64, gate-core, mxc-pins, windows-nsis-smoke]
     if: always()
     # Every job in every workflow runs on a GitHub-hosted runner
     # (src/__tests__/support/workflow-runner-policy.ts fails on anything
@@ -726,6 +730,7 @@ jobs:
           WINDOWS_PREPARATION_RESULT: ${{ needs.windows-native-preparation.result }}
           WINDOWS_PACKAGING: ${{ needs.build.outputs.windows_payload_packaging }}
           WINDOWS_PACKAGING_RESULT: ${{ needs.windows-payload-packaging.result }}
+          WINDOWS_NSIS_SMOKE: ${{ format('{0}:{1}', needs.build.outputs.windows_nsis_smoke, needs.windows-nsis-smoke.result) }}
           WINDOWS_SCRIPTS: ${{ needs.build.outputs.windows_script_tests }}
           WINDOWS_SCRIPTS_RESULT: ${{ needs.windows-script-tests.result }}
           WINDOWS_DEV_BOOT: ${{ needs.build.outputs.windows_dev_boot }}
@@ -761,6 +766,7 @@ jobs:
               exit 1
               ;;
           esac
+          case "$WINDOWS_NSIS_SMOKE" in true:success|false:skipped) ;; *) echo "::error::Windows NSIS smoke selection/result=$WINDOWS_NSIS_SMOKE"; exit 1 ;; esac
           if [ "$DOCS_ONLY" = "true" ] && [ "$BACKGROUND_UI" != "false" ]; then
             echo "::error::a docs-only change selected background UI ($BACKGROUND_UI)"
             exit 1
@@ -1416,6 +1422,113 @@ jobs:
         working-directory: ave
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
       - *windows-cleanup
+
+  windows-nsis-smoke:
+    name: Windows NSIS installer smoke
+    needs: build
+    if: needs.build.outputs.windows_nsis_smoke == 'true'
+    runs-on: windows-2025
+    # Reserve 16 minutes for preparation, 25 for build, 12 for smoke,
+    # two each for cleanup, staging and upload, and one for runner overhead.
+    timeout-minutes: 60
+    env:
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      electron_config_cache: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
+      AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
+    steps:
+      - name: Initialize NSIS evidence
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ave-nsis-evidence"
+          printf 'source=%s event=%s\n' "$GITHUB_SHA" "$GITHUB_EVENT_NAME" > "$RUNNER_TEMP/ave-nsis-evidence/run.txt"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 1
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: ./.github/actions/setup-bun
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          bun-version-file: .bun-version
+      - name: Restore package manager and installer caches
+        timeout-minutes: 1
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/bun
+            .cache/electron
+            .cache/electron-builder
+          key: ${{ runner.os }}-installers-${{ hashFiles('bun.lock') }}-${{ hashFiles('package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-installers-${{ hashFiles('bun.lock') }}-
+            ${{ runner.os }}-installers-
+      - uses: ./.github/actions/cache-runtime-tools
+        timeout-minutes: 1
+      - name: Scope the builder cache as CommonJS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          mkdir -p "$ELECTRON_BUILDER_CACHE"
+          printf '{ "type": "commonjs" }\n' > "$ELECTRON_BUILDER_CACHE/package.json"
+      - name: Install the pinned path helper toolchain
+        timeout-minutes: 3
+        run: node .github/scripts/install-windows-path-kind-rust.mjs x64
+      - name: Install dependencies
+        timeout-minutes: 6
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+      - name: Build installer
+        id: build-installer
+        timeout-minutes: 25
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/build-installers.mjs --win --skip-code-sign --skip-native-rebuild --publish never 2>&1 |
+            tee "$RUNNER_TEMP/ave-nsis-evidence/build.log"
+      - name: Smoke-test the installer
+        id: smoke
+        # The command budgets six minutes for the pass and handles failure
+        # cleanup before this outer deadline.
+        timeout-minutes: 12
+        uses: ./.github/actions/windows-nsis-smoke
+      - name: Clean isolated NSIS app data
+        id: cleanup
+        if: always()
+        timeout-minutes: 2
+        run: node .github/scripts/stage-windows-nsis-evidence.mjs --cleanup
+      - name: Stage redacted NSIS smoke evidence
+        if: always()
+        timeout-minutes: 2
+        env:
+          BUILD_OUTCOME: ${{ steps.build-installer.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          SMOKE_EXIT: ${{ steps.smoke.outputs.exit-code }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
+        run: node .github/scripts/stage-windows-nsis-evidence.mjs
+      - name: Upload NSIS smoke evidence
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nsis-smoke
+          path: |
+            ${{ runner.temp }}/ave-nsis-evidence/run.txt
+            ${{ runner.temp }}/ave-nsis-upload/steps.json
+            ${{ runner.temp }}/ave-nsis-upload/acl.json
+            ${{ runner.temp }}/ave-nsis-upload/*.redacted.log
+          if-no-files-found: error
 
   windows-payload-packaging:
     name: Windows native payload packaging
