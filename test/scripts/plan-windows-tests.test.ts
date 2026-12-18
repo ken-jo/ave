@@ -103,7 +103,14 @@ describe("Windows timing refresh", () => {
     });
   });
 
-  it.each(["999999999", "0", "NaN", "Infinity"])("rejects an invalid duration of %s ms", duration => {
+  it.each([0, 120000])("accepts a result of %s ms within the shard wall time", duration => {
+    collectTimings(fullLog().replace("25ms", `${duration}ms`), (result, output) => {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(duration);
+    });
+  });
+
+  it.each(["120001", "-1", "NaN", "Infinity"])("rejects an invalid duration of %s ms", duration => {
     collectTimings(fullLog().replace("25ms", `${duration}ms`), (result, output) => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Invalid Windows duration for test/scripts/timing-1.test.ts");

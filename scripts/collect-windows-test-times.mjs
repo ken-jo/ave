@@ -47,7 +47,7 @@ for (const [shard, lines] of shardLogs) {
     if (!missing.delete(file)) throw new Error(`Unexpected Windows result for ${file} in shard ${shard}`);
     seen.add(file);
     if (ms === null) continue; // Fully skipped suites count toward coverage.
-    if (!Number.isFinite(ms) || ms <= 0 || ms > wallMs) {
+    if (!Number.isFinite(ms) || ms < 0 || ms > wallMs) {
       throw new Error(`Invalid Windows duration for ${file} in shard ${shard}: ${ms} ms (shard wall time ${wallMs} ms)`);
     }
     files.set(file, ms);
