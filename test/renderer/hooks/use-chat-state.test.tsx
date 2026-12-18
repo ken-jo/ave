@@ -16,7 +16,7 @@ import type { ChatEntry } from "../../../src/lib/chat-stream-state.js";
 
 
 describe("useChatState", () => {
-  it.each(["addImportedTriggerEntry", "insertImportedTriggerEntry"] as const)("keeps one assistant round across %s", (insert) => {
+  it.each(["addImportedTriggerEntry", "insertImportedTriggerEntry"] as const)("flushes text before %s", (insert) => {
     vi.useFakeTimers();
     try {
       const { api, emitChatStream } = makeMockAveApi();
@@ -31,19 +31,6 @@ describe("useChatState", () => {
         vi.advanceTimersByTime(32);
       });
       expect(result.current.entries.map(({ kind }) => kind)).toEqual(["user", "assistant", "imported_trigger"]);
-      act(() => {
-        emitChatStream({ type: "text_delta", streamId: 1, text: " continued" });
-        vi.advanceTimersByTime(32);
-      });
-      expect.soft(result.current.entries.filter(({ kind }) => kind === "assistant")).toEqual([
-        expect.objectContaining({ text: "answer continued", streaming: true }),
-      ]);
-      act(() => {
-        emitChatStream({ type: "assistant_round", streamId: 1, text: "answer continued", stopReason: "end_turn" });
-      });
-      expect(result.current.entries.filter(({ kind }) => kind === "assistant")).toEqual([
-        expect.objectContaining({ text: "answer continued", streaming: false, phase: "final" }),
-      ]);
     } finally {
       vi.useRealTimers();
     }

@@ -12,7 +12,6 @@ import { TEST_IDS } from "../../../shared/test-ids.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
 import { historyToEntries } from "../utils/history.js";
-import { indexTurnSummaries } from "../utils/index-turn-summaries.js";
 
 // Radix Tooltip (used by WorkGroup / TurnActionBar primitives) requires a provider in the tree — the real app mounts it in
 // App.tsx. Wrap the isolated core the same way so these unit renders mirror production context.
@@ -459,43 +458,6 @@ describe("TranscriptRenderer — minimal (required-only) contract", () => {
       />,
     );
     expect(getByTestId(TEST_IDS.tokenCostBadge).getAttribute("data-usage-kind")).toBe("subscription");
-  });
-
-  it("keeps the usage badge on the final assistant bubble after mid-round guidance", () => {
-    const entries: ChatEntry[] = [
-      userEntry("question"),
-      assistant("completed answer", { phase: "final" }),
-      {
-        kind: "imported_trigger",
-        sessionId: "guidance",
-        source: "plugin",
-        prompt: "Keep going",
-        summary: "",
-        toolCallCount: 0,
-        importedAt: "2026-01-01",
-        inlineGuidance: true,
-      },
-      {
-        kind: "turn_summary",
-        endedByEndTurn: true,
-        turnDurationMs: 250,
-        toolCount: 0,
-        cumulativeToolMs: 0,
-        tokensIn: 120,
-        freshInputTokens: 100,
-        tokensOut: 20,
-      },
-    ];
-    const { getByTestId } = renderCore(
-      <TranscriptRenderer
-        entries={entries}
-        streaming={false}
-        currentSessionId="s1"
-        turnSummaryByTurnStart={indexTurnSummaries(entries)}
-      />,
-    );
-    expect(getByTestId(TEST_IDS.tokenCostBadge).closest("[data-chat-entry-index]")?.getAttribute("data-chat-entry-index"))
-      .toBe("1");
   });
 
   it("continues to show token and cost estimates by default for runtimes with a usage contract", () => {

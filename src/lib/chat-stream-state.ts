@@ -303,7 +303,6 @@ export type ChatEntry =
       toolCallCount: number;
       importedAt: string;
       queueDelivery?: QueueDelivery;
-      inlineGuidance?: true;
     }
   // Persist aggregate footers so turn totals survive reload.
   | {
@@ -346,9 +345,8 @@ export function normalizeSubscriptionUsageList(
   return normalized.length > 0 ? normalized : undefined;
 }
 
-/** Inline guidance stays within the turn that received it. */
-export function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
-  return entry?.kind === "user" || (entry?.kind === "imported_trigger" && !entry.inlineGuidance);
+function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
+  return entry?.kind === "user" || entry?.kind === "imported_trigger";
 }
 
 /** A Continue (a branch's auto-resume included) replays the row the transcript ends on, under a new row id. When that row's card
@@ -484,7 +482,6 @@ export function appendImportedTriggerEntry(
     toolCallCount: number;
     importedAt: string;
     queueDelivery?: QueueDelivery;
-    inlineGuidance?: true;
   },
 ): ChatEntry[] {
   const exists = entries.some(

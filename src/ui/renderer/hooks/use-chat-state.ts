@@ -397,11 +397,7 @@ export function useChatState(
       importedAt: string;
     }) => {
       flushStreamingText();
-      const inlineGuidance = assistantRoundRef.current?.openRound != null;
-      setEntries((p) => appendImportedTriggerEntry(p, {
-        ...payload,
-        ...(inlineGuidance ? { inlineGuidance: true } : {}),
-      }));
+      setEntries((p) => appendImportedTriggerEntry(p, payload));
     },
     [flushStreamingText],
   );
@@ -416,7 +412,6 @@ export function useChatState(
       summary: string;
     }) => {
       flushStreamingText();
-      const inlineGuidance = assistantRoundRef.current?.openRound != null;
       setEntries((p) =>
         appendImportedTriggerEntry(p, {
           sessionId: input.sessionId,
@@ -425,7 +420,6 @@ export function useChatState(
           summary: input.summary,
           toolCallCount: 0,
           importedAt: new Date().toISOString(),
-          ...(inlineGuidance ? { inlineGuidance: true } : {}),
         }),
       );
     },

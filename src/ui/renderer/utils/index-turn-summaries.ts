@@ -1,5 +1,6 @@
-import { type ChatEntry, isTurnStartEntry } from "../../../lib/chat-stream-state.js";
+import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { TurnSummary } from "../components/TranscriptRenderer.js";
+import { isTurnStartEntry } from "./classify-turn-entries.js";
 
 export function indexTurnSummaries(
   entries: readonly ChatEntry[],
