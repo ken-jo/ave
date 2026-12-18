@@ -403,7 +403,16 @@ export interface UsageRangeOptions {
   dateTo: string;
 }
 
-export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">;
+export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">
+  & Partial<Pick<SessionRepository, "getSessionFileStamp">>;
+
+interface SessionUsageRow {
+  createdAt: number;
+  messageId: unknown;
+  entry: UsageTurnEntry;
+}
+
+const sessionUsageCache = new WeakMap<UsageSessionSource, Map<string, { stamp: string; rows: SessionUsageRow[] }>>();
 
 function validTokens(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
@@ -438,6 +447,23 @@ function toUsageTurn(sessionId: string, timestamp: string, summary: Record<strin
   };
 }
 
+function readSessionUsage(sessions: UsageSessionSource, id: string, stamp: string | undefined, cache: Map<string, { stamp: string; rows: SessionUsageRow[] }>): SessionUsageRow[] {
+  const cached = cache.get(id);
+  if (stamp !== undefined && cached?.stamp === stamp) return cached.rows;
+  const messages = sessions.loadSession(id);
+  const rows: SessionUsageRow[] = [];
+  for (const message of messages ?? []) {
+    if (!isRecord(message) || message.role !== "assistant" || !isRecord(message.meta)) continue;
+    const { createdAt, messageId, turnSummary } = message.meta;
+    if (!validTokens(createdAt) || !isRecord(turnSummary)) continue;
+    const ts = new Date(createdAt);
+    if (!Number.isFinite(ts.getTime())) continue;
+    rows.push({ createdAt, messageId, entry: toUsageTurn(id, ts.toISOString(), turnSummary) });
+  }
+  if (stamp !== undefined && messages !== null) cache.set(id, { stamp, rows });
+  return rows;
+}
+
 export async function getUsageRange(
   sessions: UsageSessionSource,
   opts: UsageRangeOptions,
@@ -449,31 +475,30 @@ export async function getUsageRange(
   const incomplete = { auditIncomplete: true as const };
   let listed: ReturnType<UsageSessionSource["listSessions"]>;
   try {
-    listed = sessions.listSessions({ kind: "all" });
+    listed = sessions.listSessions({ kind: "all", includeSummary: false });
   } catch {
     return { ...computeUsageSummary(entries, now), ...incomplete };
   }
+  const cache = sessionUsageCache.get(sessions) ?? new Map();
+  sessionUsageCache.set(sessions, cache);
+  const listedIds = new Set(listed.map(({ id }) => id));
+  for (const id of cache.keys()) if (!listedIds.has(id)) cache.delete(id);
   for (const { id } of listed) {
     await new Promise<void>((resolve) => setImmediate(resolve));
-    let messages: unknown[] | null;
+    let rows: SessionUsageRow[];
     try {
-      messages = sessions.loadSession(id);
+      rows = readSessionUsage(sessions, id, sessions.getSessionFileStamp?.(id), cache);
     } catch {
       continue;
     }
-    for (const message of messages ?? []) {
-      if (!isRecord(message) || message.role !== "assistant" || !isRecord(message.meta)) continue;
-      const { createdAt, messageId, turnSummary } = message.meta;
-      if (!validTokens(createdAt) || !isRecord(turnSummary)) continue;
-      const ts = new Date(createdAt);
-      if (!Number.isFinite(ts.getTime())) continue;
-      const date = localDateKey(ts);
+    for (const { createdAt, messageId, entry } of rows) {
+      const date = localDateKey(new Date(createdAt));
       if (date < opts.dateFrom || date > opts.dateTo) continue;
       if (typeof messageId === "string" && messageId.length > 0) {
         if (counted.has(messageId)) continue;
         counted.add(messageId);
       }
-      entries.push(toUsageTurn(id, ts.toISOString(), turnSummary));
+      entries.push(entry);
     }
   }
   return { ...computeUsageSummary(entries, now), ...incomplete };

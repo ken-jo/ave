@@ -814,6 +814,13 @@ export class SessionRepository {
   // Keep one search index per manager namespace, never a global singleton.
   protected readonly searchIndex: SessionSearchIndex;
   private readonly sessionSummaries = new Map<string, { stamp: string; title: string; preview: string }>();
+
+  getSessionFileStamp(sessionId: string): string | undefined {
+    if (!isValidSessionId(sessionId)) return undefined;
+    const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
+    return stat ? `${stat.mtimeMs}:${stat.size}` : undefined;
+  }
+
   // Root guards block stale writers until re-add; only newly created sessions may bind again.
   protected readonly detachedProjectRoots = new Set<string>();
   // Session tombstones survive root re-add so old conversations remain detached.
