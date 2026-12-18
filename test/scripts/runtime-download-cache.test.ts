@@ -12,8 +12,14 @@ const workflow = parse(readRepoFile(".github/workflows/ci.yml"));
 const jobIds = ["compile", "vitest", "vitest-tiers", "gate-core", "mxc-pins", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"];
 const dependencySetup = "./ave/.github/actions/setup-linux-ci-dependencies";
 const dependencySteps = parse(readRepoFile(".github/actions/setup-linux-ci-dependencies/action.yml")).runs.steps;
+const installerCache = "./.github/actions/cache-installer-downloads";
+const installerCacheSteps = parse(readRepoFile(".github/actions/cache-installer-downloads/action.yml")).runs.steps;
 const stepsWithDependencies = (steps: { uses?: string }[]) =>
-  steps.flatMap(step => step.uses === dependencySetup ? dependencySteps : [step]);
+  steps.flatMap(step => {
+    if (step.uses === dependencySetup) return dependencySteps;
+    if (step.uses === installerCache) return installerCacheSteps;
+    return [step];
+  });
 const cacheAction = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
 const workspace = expr("github.workspace");
 const uvArchives = `${workspace}/.cache/uv-archives`;
@@ -52,6 +58,7 @@ const installerWorkflow = parse(readRepoFile(".github/workflows/build-installers
 const installerJobs = [
   ...jobIds.map((id) => ({ id, job: workflow.jobs[id] })),
   { id: "installers", job: installerWorkflow.jobs.installers },
+  { id: "packaged-smoke-linux", job: workflow.jobs["packaged-smoke-linux"] },
 ];
 
 describe("dependency installer archive cache behavior", () => {
@@ -142,15 +149,22 @@ describe("runtime download cache wiring", () => {
     expect(cache["restore-keys"]).toBeUndefined();
   });
   it("restores installer tools before the install and retains installer download caches", () => {
-    const job = parse(readRepoFile(".github/workflows/build-installers.yml")).jobs.installers;
-    expect(job.env.AVE_UV_DOWNLOAD_CACHE_DIR).toBe(uvArchives);
-    const steps = job.steps;
-    const tools = steps.findIndex((step: { uses?: string }) => step.uses === "./.github/actions/cache-runtime-tools");
-    const install = steps.findIndex((step: { run?: string }) => step.run?.includes("bun install --frozen-lockfile"));
-    expect(tools).toBeGreaterThan(-1);
-    expect(tools).toBeLessThan(install);
-    const archives = steps.find((step: { name?: string }) => step.name === "Restore package manager and installer caches");
-    expect(archives.with.path).toContain(".cache/electron\n");
-    expect(archives.with.path).toContain(".cache/electron-builder");
+    for (const job of [installerWorkflow.jobs.installers, workflow.jobs["packaged-smoke-linux"]]) {
+      expect(job.env.AVE_UV_DOWNLOAD_CACHE_DIR).toBe(uvArchives);
+      const steps = job.steps as Array<{ uses?: string; run?: string }>;
+      const archives = steps.findIndex(step => step.uses === installerCache);
+      const tools = steps.findIndex(step => step.uses === "./.github/actions/cache-runtime-tools");
+      const install = steps.findIndex(step => step.uses === "./.github/actions/package-linux");
+      expect(archives).toBeGreaterThan(-1);
+      expect(archives).toBeLessThan(tools);
+      expect(tools).toBeLessThan(install);
+      const otherInstall = steps.findIndex(step => step.run === "bun install --frozen-lockfile");
+      if (otherInstall !== -1) expect(tools).toBeLessThan(otherInstall);
+    }
+    const [cache] = installerCacheSteps;
+    expect(cache.uses).toBe(cacheAction);
+    expect(cache.with.path.trim().split("\n")).toEqual([".cache/bun", ".cache/electron", ".cache/electron-builder"]);
+    expect(cache.with.key).toContain(expr("runner.arch"));
+    expect(cache.with["restore-keys"].trim().split("\n").every((key: string) => key.includes(expr("runner.arch")))).toBe(true);
   });
 });

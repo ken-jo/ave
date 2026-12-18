@@ -3,7 +3,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
 import { changedPathsFor } from "./plan-vitest-tiers.mjs";
 import { readPlanFile } from "./run-ci-suite.mjs";
 
@@ -110,6 +109,7 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
     windows_dev_boot: preparation,
     background_ui: true,
     linux_confinement_x64: platformChecks,
+    packaged_smoke_linux: true,
     reason,
   });
 
@@ -121,14 +121,17 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   if (decoded === null) return allEnabled("the suite plan is unreadable");
   if (decoded.mode === "full") return allEnabled("the full plan runs all enabled jobs");
 
-  const isTestOnly = testOnlyFilesFromPlan(plan) !== null;
-  if (!isTestOnly && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
+  const testOnlyChanges = decoded.testOnlyChanges;
+  if (testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
 
   const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
   if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
 
   const anyMatch = (prefixes, regex) => changedPaths.some(path =>
     startsWithAny(path, prefixes) || regex?.test(path) === true);
+  const changedPathSet = new Set(changedPaths);
+  const diffIsTestOnly = testOnlyChanges?.length === changedPathSet.size
+    && testOnlyChanges.every(({ path }) => changedPathSet.has(path));
 
   return {
     windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
@@ -137,6 +140,7 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
     linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
+    packaged_smoke_linux: !diffIsTestOnly,
     reason: `path-filtered pull request (${changedPaths.length} changed file(s))`,
   };
 }
