@@ -13,7 +13,7 @@ runs:
       env:
         AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: '1'
       run: |
-        node scripts/smoke-windows-nsis-installer.mjs --hosted-silent 2>&1 |
+        node scripts/smoke-windows-nsis-installer.mjs --hosted-silent --hosted-timeout-ms 360000 2>&1 |
           Tee-Object -FilePath "$env:RUNNER_TEMP/ave-nsis-evidence/smoke.log"
         $smokeExit = $LASTEXITCODE
         "exit-code=$smokeExit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append

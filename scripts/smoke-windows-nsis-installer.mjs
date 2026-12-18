@@ -62,6 +62,14 @@ const WINDOWS_TOAST_ACTIVATOR_CLSID =
 // Fixture setup, verification and restoration, including timeout margins.
 export const TOAST_PROBE_OVERHEAD_MS = 510_000;
 const TOAST_CLSID_REGISTRY_ROOT = "SOFTWARE\\Classes\\CLSID";
+let hostedDeadline;
+
+function hostedOperationTimeout(timeoutMs) {
+  if (hostedDeadline === undefined) return timeoutMs;
+  const remainingMs = hostedDeadline - performance.now();
+  if (remainingMs <= 0) throw new Error("hosted installer smoke exceeded its time budget");
+  return Math.min(timeoutMs, Math.ceil(remainingMs));
+}
 
 function usage() {
   process.stdout.write(
@@ -74,6 +82,7 @@ function usage() {
       "  --hosted-silent         Hosted CI only: protected install, ready launch, elevated keep-data uninstall",
       "  --install-timeout-ms <n> Silent install timeout (default: 180000)",
       "  --launch-timeout-ms <n>  App launch health window (default: 12000)",
+      "  --hosted-timeout-ms <n> Hosted pass budget before failure cleanup",
       "  --uninstall-timeout-ms <n> Silent uninstall timeout (default: 120000)",
       "  --help                   Show this help",
     ].join("\n") + "\n",
@@ -94,6 +103,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--hosted-silent") {
       options.hostedSilent = true;
+      continue;
+    }
+    if (arg === "--hosted-timeout-ms") {
+      options.hostedTimeoutMs = parsePositiveInt(argv[++i], arg);
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -1614,6 +1627,7 @@ async function runProcess(
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`invalid process timeout for ${command}: ${timeoutMs}`);
   }
+  timeoutMs = hostedOperationTimeout(timeoutMs);
 
   return await new Promise((resolvePromise, reject) => {
     let stdout = "";
@@ -1743,6 +1757,7 @@ async function runProcess(
 }
 
 async function waitForFile(file, timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (existsSync(file) && statSync(file).isFile()) return;
@@ -1752,6 +1767,7 @@ async function waitForFile(file, timeoutMs) {
 }
 
 async function waitForFileRemoved(file, timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (!existsSync(file)) return;
@@ -1761,6 +1777,7 @@ async function waitForFileRemoved(file, timeoutMs) {
 }
 
 async function waitForPathRemoved(file, timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (!existsSync(file)) return;
@@ -1903,6 +1920,9 @@ async function stopChildProcess(child, label) {
 }
 
 async function startInstalledApp(executable, timeoutMs, hostedProfile) {
+  if (hostedOperationTimeout(timeoutMs) < timeoutMs) {
+    throw new Error("hosted installer smoke has insufficient time for the app readiness window");
+  }
   const userDataDir = hostedProfile?.userData ?? mkdtempSync(join(tmpdir(), "ave-nsis-smoke-user-data-"));
   const homeDir = hostedProfile?.home ?? (process.env.AVE_HOME || join(process.env.USERPROFILE, ".ave"));
   const cleanupUserData = () => {
@@ -2023,6 +2043,7 @@ async function assertCleanInstallSurface() {
 }
 
 async function waitForMachineInstall(timeoutMs) {
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = Date.now();
   let lastCount = 0;
   while (Date.now() - startedAt < timeoutMs) {
@@ -2050,6 +2071,7 @@ export async function waitForExactUninstallRegistrationRemoved(
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("uninstall registration wait timeout must be positive");
   }
+  timeoutMs = hostedOperationTimeout(timeoutMs);
   const startedAt = now();
   let remainingViews = [];
   while (now() - startedAt < timeoutMs) {
@@ -2459,8 +2481,11 @@ async function runInstallerPass(
     state.machineInstall = null;
     assertUserDataTargetsExist(dataTargets);
     if (launchError) throw launchError;
+    hostedOperationTimeout(Infinity);
     if (hostedProfile) process.stdout.write("[windows-installer-smoke] default and isolated user-data sentinels preserved\n");
   } catch (error) {
+    // The smoke budget has expired. Cleanup uses its own operation limits.
+    hostedDeadline = undefined;
     if (state.discardRunner) throw error;
     if (state.workerLifecycle.mayBeRunning) {
       throw new Error("Discard the disposable runner: uninstall worker termination could not be verified", { cause: error });
@@ -2493,17 +2518,25 @@ async function main() {
   if (options.hostedSilent && (!hosted || !isAbsolute(process.env.RUNNER_TEMP ?? ""))) {
     throw new Error("--hosted-silent requires a hosted Actions runner with an absolute RUNNER_TEMP");
   }
+  if (options.hostedTimeoutMs !== undefined && !options.hostedSilent) {
+    throw new Error("--hosted-timeout-ms requires --hosted-silent");
+  }
+  if (options.hostedTimeoutMs !== undefined) hostedDeadline = performance.now() + options.hostedTimeoutMs;
   const installer = findInstaller(options);
   await assertCleanInstallSurface();
   assertNoExistingUserDataTargets();
 
   if (options.hostedSilent) {
     const profileRoot = mkdtempSync(join(process.env.RUNNER_TEMP, "ave-nsis-profile-"));
-    await runInstallerPass(installer, options, {
-      keepAppData: true,
-      launchInstalledApp: true,
-      hostedProfile: { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
-    });
+    try {
+      await runInstallerPass(installer, options, {
+        keepAppData: true,
+        launchInstalledApp: true,
+        hostedProfile: { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
+      });
+    } finally {
+      hostedDeadline = undefined;
+    }
     cleanupSmokeUserDataBestEffort();
     assertNoExistingUserDataTargets();
     return;

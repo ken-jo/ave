@@ -1,6 +1,6 @@
-import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export function redactNsisLog(log, accounts) {
@@ -45,6 +45,12 @@ function aclFacts(smokeLog, accounts) {
   });
 }
 
+async function isolatedProfiles(temp) {
+  const entries = await readdir(temp, { withFileTypes: true });
+  return entries.filter(entry => entry.isDirectory() && entry.name.startsWith("ave-nsis-profile-"))
+    .map(entry => join(temp, entry.name));
+}
+
 async function stageEvidence() {
   const temp = process.env.RUNNER_TEMP;
   const raw = join(temp, "ave-nsis-evidence");
@@ -55,6 +61,7 @@ async function stageEvidence() {
     build: process.env.BUILD_OUTCOME,
     smoke: process.env.SMOKE_OUTCOME,
     smokeExit: process.env.SMOKE_EXIT || null,
+    cleanup: process.env.CLEANUP_OUTCOME,
   }, null, 2));
 
   const smokeLog = await readLog(join(raw, "smoke.log"));
@@ -64,9 +71,8 @@ async function stageEvidence() {
   await writeFile(join(staged, "build.redacted.log"), redactNsisLog(buildLog, accounts));
 
   let logNumber = 0;
-  for (const profile of await readdir(temp, { withFileTypes: true })) {
-    if (!profile.isDirectory() || !profile.name.startsWith("ave-nsis-profile-")) continue;
-    const logs = join(temp, profile.name, "ave-home", "logs");
+  for (const profile of await isolatedProfiles(temp)) {
+    const logs = join(profile, "ave-home", "logs");
     let entries;
     try {
       if (!(await lstat(join(logs, ".."))).isDirectory() || !(await lstat(logs)).isDirectory()) continue;
@@ -84,5 +90,21 @@ async function stageEvidence() {
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  await stageEvidence();
+  if (process.argv.includes("--cleanup")) {
+    // The app home still holds the original readiness logs for evidence staging.
+    const runnerTemp = process.env.RUNNER_TEMP ?? "";
+    if (process.env.RUNNER_ENVIRONMENT !== "github-hosted" || !isAbsolute(runnerTemp)) {
+      throw new Error("NSIS profile cleanup requires an absolute hosted runner temp directory");
+    }
+    const temp = resolve(runnerTemp);
+    for (const profile of await isolatedProfiles(temp)) {
+      const target = resolve(profile, "user-data");
+      if (dirname(target) !== profile || dirname(profile) !== temp) {
+        throw new Error("NSIS cleanup target is outside the hosted profile");
+      }
+      await rm(target, { recursive: true, force: true });
+    }
+  } else {
+    await stageEvidence();
+  }
 }

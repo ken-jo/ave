@@ -60,7 +60,14 @@ it("requires the hosted NSIS result exactly when selected", () => {
   const step = jobs["build-and-test"].steps[0];
   assert.equal(job.if, "needs.build.outputs.windows_nsis_smoke == 'true'");
   assert.equal(job["runs-on"], "windows-2025");
-  assert.equal(job.steps.find(entry => entry.uses === "./.github/actions/windows-nsis-smoke")?.name, "Smoke-test the installer");
+  const smokeStep = job.steps.find(entry => entry.uses === "./.github/actions/windows-nsis-smoke");
+  assert.equal(smokeStep?.name, "Smoke-test the installer");
+  const action = parse(readFileSync(new URL("../../.github/actions/windows-nsis-smoke/action.yml", import.meta.url), "utf8"));
+  const smokeBudget = action.runs.steps[0].run.match(/--hosted-timeout-ms (\d+)/u);
+  assert.ok(smokeBudget);
+  assert.ok(smokeStep["timeout-minutes"] * 60_000 - Number(smokeBudget[1]) >= 120_000);
+  assert.equal(job.steps.find(entry => entry.name === "Clean isolated NSIS app data")?.if, "always()");
+  assert.equal(job.steps.find(entry => entry.name === "Stage redacted NSIS smoke evidence")?.if, "always()");
   assert.equal(job.steps.find(entry => entry.name === "Upload NSIS smoke evidence")?.if, "always()");
   for (const [smoke, status] of [
     ["true:success", 0], ["true:skipped", 1], ["true:failure", 1], ["true:cancelled", 1],
@@ -85,13 +92,13 @@ it("requires the hosted NSIS result exactly when selected", () => {
 it("redacts Windows runner paths and account names before staging logs", () => {
   const log = [
     String.raw`install: D:\a\_temp\ave-nsis-profile-secret\ave-home`,
-    String.raw`{"path":"C:\\Users\\TestOperator\\profile"}`,
+    String.raw`{"path":"C:\\Users\\TestUser\\profile"}`,
     "workspace: /d/a/private/project",
-    String.raw`share: \\host\profiles\testoperator`,
-    "account: TESTOPERATOR",
+    String.raw`share: \\host\profiles\testuser`,
+    "account: TESTUSER",
     "boot: ready (3 tools, 2 plugins, 1 mcp)",
   ].join("\n");
-  assert.equal(redactNsisLog(log, ["TestOperator"]), [
+  assert.equal(redactNsisLog(log, ["TestUser"]), [
     "install: [path]",
     '{"path":"[path]',
     "workspace: [path]",

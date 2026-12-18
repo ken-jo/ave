@@ -1385,7 +1385,7 @@ jobs:
     needs: build
     if: needs.build.outputs.windows_nsis_smoke == 'true'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
@@ -1442,14 +1442,23 @@ jobs:
             tee "$RUNNER_TEMP/ave-nsis-evidence/build.log"
       - name: Smoke-test the installer
         id: smoke
-        timeout-minutes: 10
+        # The command budgets six minutes for the pass and handles failure
+        # cleanup before this outer deadline.
+        timeout-minutes: 12
         uses: ./.github/actions/windows-nsis-smoke
+      - name: Clean isolated NSIS app data
+        id: cleanup
+        if: always()
+        timeout-minutes: 2
+        run: node .github/scripts/stage-windows-nsis-evidence.mjs --cleanup
       - name: Stage redacted NSIS smoke evidence
         if: always()
+        timeout-minutes: 2
         env:
           BUILD_OUTCOME: ${{ steps.build-installer.outcome }}
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
           SMOKE_EXIT: ${{ steps.smoke.outputs.exit-code }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
         run: node .github/scripts/stage-windows-nsis-evidence.mjs
       - name: Upload NSIS smoke evidence
         if: always()
