@@ -529,6 +529,7 @@ export function useChatState(
 
   const handleRetryEffort = useCallback(async () => {
     const userIntent = api.captureUserKeyboardIntent();
+    flushStreamingText();
     const prevEntries = entries;
     const requestId = beginStreamingRequest();
     setEntries((p) => {
@@ -552,6 +553,7 @@ export function useChatState(
         enableThinking: true,
       }, userIntent);
       if (res?.ok && res.notice === RETRY_STEERING_NOT_RESENT) {
+        flushStreamingText();
         setEntries((p) => [...p, { kind: "system", text: t("useChatState.retrySteeringNotResent") }]);
       }
       if (!res?.ok) {
@@ -576,7 +578,7 @@ export function useChatState(
     } finally {
       finishStreamingRequest(requestId);
     }
-  }, [api, entries, beginStreamingRequest, finishStreamingRequest, releaseActiveStream]);
+  }, [api, entries, beginStreamingRequest, finishStreamingRequest, flushStreamingText, releaseActiveStream]);
 
   // Used by handleAsk in App.tsx to reset stream accumulators before chatSend.
   const resetStreamAccumulators = useCallback(() => {
@@ -590,6 +592,7 @@ export function useChatState(
 
   // Used by handleAsk error path to show an error bubble with the current thought.
   const setErrorWithThought = useCallback((message: string) => {
+    flushStreamingText();
     const thought = thoughtRef.current;
     const text = streamRef.current;
     setEntries((p) => settleAssistantRound(p, text, thought, { type: "error", message }));
@@ -597,7 +600,7 @@ export function useChatState(
     thoughtRef.current = "";
     releaseActiveStream();
     assistantRoundRef.current = null;
-  }, [releaseActiveStream]);
+  }, [flushStreamingText, releaseActiveStream]);
 
   const seedRoutineEntries = useCallback((seeded: ChatEntry[]) => {
     assistantRoundRef.current = null;
@@ -640,8 +643,9 @@ export function useChatState(
   }, []);
 
   const appendAssistantStatus = useCallback((content: string): void => {
+    flushStreamingText();
     setEntries((p) => upsertStreamingAssistant(p, content));
-  }, []);
+  }, [flushStreamingText]);
 
   // A Continue whose turn the host refused never got a user row; its bubble (still awaiting the host's id) must not stay on
   // screen as if it had.
@@ -661,6 +665,7 @@ export function useChatState(
   // only when the host admitted and ran the continue.
   const handleContinueFromLastUser = useCallback(async (sessionId: string, opts?: { userBubble?: string; authority?: ContinueAuthority }): Promise<boolean> => {
     const authority = opts?.authority ?? api.captureUserKeyboardIntent();
+    flushStreamingText();
     const requestId = beginStreamingRequest();
     streamRef.current = "";
     thoughtRef.current = "";
@@ -686,7 +691,7 @@ export function useChatState(
     } finally {
       finishStreamingRequest(requestId);
     }
-  }, [api, beginStreamingRequest, finishStreamingRequest, appendAssistantStatus, dropUnannouncedUserBubble, setErrorWithThought, releaseActiveStream]);
+  }, [api, beginStreamingRequest, finishStreamingRequest, appendAssistantStatus, dropUnannouncedUserBubble, flushStreamingText, setErrorWithThought, releaseActiveStream]);
 
   const appendSystemEntry = useCallback((text: string): void => {
     if (text.length === 0) return;
@@ -741,15 +746,19 @@ export function useChatState(
       try {
         const res = await api.chatCompact(focus.length > 0 ? focus : undefined);
         // Successful compaction already arrives as a checkpoint and summary through compact_notice.
-        if (!res.compacted) setEntries((p) => [...p, { kind: "system", text: res.summary }]);
+        if (!res.compacted) {
+          flushStreamingText();
+          setEntries((p) => [...p, { kind: "system", text: res.summary }]);
+        }
       } catch (err) {
+        flushStreamingText();
         setEntries((p) => [...p, { kind: "system", text: t("useChatState.compactError", { error: errorMessage(err) }) }]);
       } finally {
         setIsCompacting(false);
       }
       return true;
     },
-    [api],
+    [api, flushStreamingText],
   );
 
   /** The stream this chat's running turn adopted, null when it runs none: a frame of another stream is another chat's. */

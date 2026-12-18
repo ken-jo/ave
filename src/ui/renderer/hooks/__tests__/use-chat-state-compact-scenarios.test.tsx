@@ -41,6 +41,52 @@ function dispatchEvent(streamHandler: { current: StreamHandler | null }, ev: Cha
 }
 
 describe("useChatState — compact lifecycle scenarios", () => {
+  it.each([
+    { row: "busy command", before: false, kinds: ["assistant", "system"] },
+    { row: "failed command", before: false, kinds: ["assistant", "system"] },
+    { row: "system", before: false, kinds: ["assistant", "system"] },
+    { row: "tool", before: false, kinds: ["assistant", "tool_group"] },
+    { row: "stream status", before: false, kinds: ["assistant"] },
+    { row: "status", before: false, kinds: ["assistant"] },
+    { row: "busy command", before: true, kinds: ["system", "assistant"] },
+    { row: "failed command", before: true, kinds: ["system", "assistant"] },
+    { row: "system", before: true, kinds: ["system", "assistant"] },
+    { row: "tool", before: true, kinds: ["tool_group", "assistant"] },
+    { row: "stream status", before: true, kinds: ["assistant"] },
+    { row: "status", before: true, kinds: ["assistant"] },
+  ])("keeps $row and streamed text in order (row first: $before)", async ({ row, before, kinds }) => {
+    vi.useFakeTimers();
+    try {
+      const { api, streamHandler } = makeCapturedApi();
+      const { result } = renderHook(() => useChatState(api, () => {}));
+      const delta = (text: string) => dispatchEvent(streamHandler, { type: "text_delta", streamId: 1, text });
+      if (!before) delta("First ");
+      if (row === "busy command" || row === "failed command") {
+        api.chatCompact = vi.fn(async () => {
+          if (row === "failed command") throw new Error("Compaction failed");
+          return { compacted: false, removedMessageCount: 0, compactedAt: "x", summary: "" };
+        });
+        await act(async () => { await result.current.handleCompactCommand("/compact"); });
+      } else if (row === "system") {
+        act(() => { result.current.appendSystemEntry("System notice"); });
+      } else if (row === "tool") {
+        dispatchEvent(streamHandler, { type: "tool_start", streamId: 1, name: "tool", groupId: "g1", toolUseId: "t1" });
+      } else if (row === "stream status") {
+        dispatchEvent(streamHandler, { type: "llm_status", streamId: 1, phase: "retry", attempt: 2, maxAttempts: 5 });
+      } else {
+        act(() => { result.current.appendAssistantStatus("Waiting"); });
+      }
+      if (before) delta("First ");
+      else expect(result.current.entries.map((entry) => entry.kind)).toEqual(kinds);
+      delta("second");
+      act(() => { vi.advanceTimersByTime(32); });
+      expect(result.current.entries.map((entry) => entry.kind)).toEqual(kinds);
+      expect(result.current.entries.find((entry) => entry.kind === "assistant")).toMatchObject({ text: "First second" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the checkpoint event as the only successful manual compaction history marker", async () => {
     const { api, streamHandler } = makeCapturedApi();
     const { result } = renderHook(() => useChatState(api, () => {}));
