@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { appendFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
@@ -280,11 +280,12 @@ it('streams verified bytes through the container holder and releases it', async 
   route.mockReturnValue('unconfined');
   expect(admitFrame).toThrow(expect.objectContaining({ code: 'local-runtime-unavailable' }));
   expect(spawnMxc).toHaveBeenCalledWith(expect.objectContaining({
-    workerTransport: 'stdio-control-v1', signal, cwd: win32.join(FIXTURE_SYSTEM_ROOT, 'System32'), allowWrite: [],
+    workerTransport: 'stdio-control-v1', signal, allowWrite: [],
+    allowRead: [dirname(process.execPath)], ownedReadRoots: [dirname(process.execPath)],
     egressOwner: expect.objectContaining({ network: 'offline' }),
     holderEnv: expect.objectContaining({ ORT_DISABLE_TELEMETRY: '1' }),
   }));
-  expect(spawnMxc.mock.calls[0]?.[0].allowRead).not.toContain(folder);
+  expect(spawnMxc.mock.calls[0]?.[0]).not.toHaveProperty('cwd');
   expect(completed).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
   expect(spawn).not.toHaveBeenCalled();

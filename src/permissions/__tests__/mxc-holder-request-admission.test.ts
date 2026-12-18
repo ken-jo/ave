@@ -202,9 +202,12 @@ const IMAGE = win32.join(INSTALL, "Ave.exe");
 const BOOTSTRAP = win32.join(RESOURCES, "windows-job", "x64", "ave-job.exe");
 const PROFILE = win32.join(VOLUME, "Users", "fixture");
 const AVE_HOME = win32.join(PROFILE, ".ave");
+const PROGRAM_FILES = win32.dirname(INSTALL);
 const WINDOWS = win32.join(VOLUME, "Windows");
 const SYSTEM32 = win32.join(WINDOWS, "System32");
+const SYSWOW64 = win32.join(WINDOWS, "SysWOW64");
 const WORKSPACE = win32.join(VOLUME, "work", "project");
+const WORKSPACE_MATCH = win32.join(WORKSPACE, "fixture.pem");
 const PLUGIN = win32.join(AVE_HOME, "plugins", "sample", "generation");
 const PLUGIN_DATA = win32.join(VOLUME, "plugin-data", "sample", "data");
 const PLUGIN_MATCH = win32.join(PLUGIN, "fixture.pem");
@@ -241,7 +244,7 @@ function writeFixture(path: string) {
 }
 
 function expectSafeRoots(roots: readonly string[]) {
-  const broad = [PROFILE, WINDOWS, SYSTEM32, win32.dirname(INSTALL)];
+  const broad = [PROFILE, WINDOWS, SYSTEM32, SYSWOW64, PROGRAM_FILES];
   for (const path of roots) {
     expect(broad.some(root => isWindowsPathAtOrUnder(root, path)), path).toBe(false);
     expect(win32.relative(path, win32.parse(path).root), path).not.toBe("");
@@ -293,7 +296,7 @@ beforeEach(async () => {
   vi.stubEnv("AVE_HOME", AVE_HOME);
   vi.stubEnv("LOCALAPPDATA", win32.join(PROFILE, "AppData", "Local"));
   vi.stubEnv("ProgramData", win32.join(VOLUME, "ProgramData"));
-  vi.stubEnv("ProgramFiles", win32.dirname(INSTALL));
+  vi.stubEnv("ProgramFiles", PROGRAM_FILES);
   vi.stubEnv("SystemRoot", WINDOWS);
   vi.stubEnv("PATH", INSTALL);
   vi.stubEnv("AVE_TEST_SANDBOX_BASE", win32.join(PROFILE, "sandbox-cache"));
@@ -357,6 +360,32 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted();
   });
 
+  it.each([WINDOWS, SYSTEM32, SYSWOW64, PROGRAM_FILES])("admits only the executable directly under %s", async root => {
+    oversizedRoot = root;
+    const command = win32.join(root, "fixture.exe");
+    writeFixture(command);
+    await expect(spawnMxcBundledHolder({
+      label: "fixture", command, args: [], baseEnv: BASE_ENV, holderEnv: {},
+      allowRead: [RESOURCES], allowWrite: [], ownedReadRoots: [RESOURCES],
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fixture" },
+    })).rejects.toBe(STOP_AT_REQUEST);
+    expectAdmitted();
+    expect(outcome).toMatchObject({ filesystem: { readonlyPaths: expect.arrayContaining([command]) } });
+  });
+
+  it("keeps the grant grammar refusal for a volume-root executable without walking the volume", async () => {
+    const command = win32.join(VOLUME, "fixture.exe");
+    writeFixture(command);
+    await expect(spawnMxcBundledHolder({
+      label: "fixture", command, args: [], baseEnv: BASE_ENV, holderEnv: {},
+      allowRead: [RESOURCES], allowWrite: [], ownedReadRoots: [RESOURCES],
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fixture" },
+    })).rejects.toThrow(/refuses a root or one-component path/);
+    expect(captured[0]?.allowRead).toContain(command);
+    expectSafeRoots(captured[0]?.allowRead ?? []);
+    expect(entriesRead).toBe(0);
+  });
+
   it("admits the plugin entry child with production staging and ownership", async () => {
     mkdirSync(resolvePluginSocketDir(PLUGIN_DATA), { recursive: true });
     const intent = {
@@ -390,14 +419,8 @@ describe("Windows extension holder request admission", () => {
     const parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
     driveFixture.parent = parent;
     const launched = runWithWindowsMxcWorkerParent(parent, () => spawnWorker(spec), managed ? binding : undefined);
-    if (oversizedRoot !== undefined) {
-      await expect(launched).rejects.toThrow(budgetMessage(oversizedRoot));
-      expect(captured[0]?.allowRead).toContain(SYSTEM32);
-      expectBudgetRefusal(oversizedRoot);
-      return;
-    }
     await expect(launched).rejects.toBe(STOP_AT_REQUEST);
-    expectAdmitted(managed ? PLUGIN_MATCH : MATCH);
+    expectAdmitted(variant === "bundled" ? MATCH : PLUGIN_MATCH);
     if (managed) expect(outcome).toMatchObject({
       filesystem: { readonlyPaths: expect.arrayContaining([win32.dirname(binding.image), win32.dirname(win32.dirname(binding.launcher))]) },
     });
@@ -407,13 +430,14 @@ describe("Windows extension holder request admission", () => {
     oversizedRoot = root;
     const id = "fixture";
     const command = root === SYSTEM32 ? SYSTEM_IMAGE : IMAGE;
+    if (root === SYSTEM32) writeFixture(WORKSPACE_MATCH);
     const client = new McpClient({
       id, transport: "stdio", command, sandboxRoot: WORKSPACE, ...(root === SYSTEM32 ? {} : { bundledPayloadRoot: RESOURCES }),
     }, governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), new ToolRegistry(), unusedNetworkFetch);
     try {
-      await expect(client.connect()).rejects.toThrow(root === undefined ? STOP_AT_REQUEST.message : budgetMessage(root));
-      if (root === undefined) expectAdmitted();
-      else expectBudgetRefusal(root);
+      await expect(client.connect()).rejects.toThrow(root === WORKSPACE ? budgetMessage(root) : STOP_AT_REQUEST.message);
+      if (root === WORKSPACE) expectBudgetRefusal(root);
+      else expectAdmitted(root === SYSTEM32 ? WORKSPACE_MATCH : MATCH);
     } finally {
       await client.disconnect();
     }
@@ -434,6 +458,7 @@ describe("Windows extension holder request admission", () => {
   it.each([undefined, WORKSPACE, SYSTEM32])("ranks a user script hook with oversized root %s", async root => {
     oversizedRoot = root;
     const command = root === SYSTEM32 ? SYSTEM_IMAGE : IMAGE;
+    if (root === SYSTEM32) writeFixture(WORKSPACE_MATCH);
     const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc",
       activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
@@ -444,17 +469,17 @@ describe("Windows extension holder request admission", () => {
       id: "user:pre", hookType: "pre", command: [command], hookPath: command, configDir: WORKSPACE, source: "config",
     }, HOOK_PAYLOAD, { cwd: WORKSPACE, authorizeCommand: async () => ({ decision: "allow", reason: "fixture", plan }) });
     expect(captured, result.reason).toHaveLength(1);
-    if (root === undefined) expectAdmitted();
-    else expectBudgetRefusal(root);
+    if (root === WORKSPACE) expectBudgetRefusal(root);
+    else expectAdmitted(root === SYSTEM32 ? WORKSPACE_MATCH : MATCH);
   });
 
-  it("exposes the current System32 walk refusal for local inference", async () => {
+  it("admits local inference with its private staging HOME as cwd", async () => {
     oversizedRoot = SYSTEM32;
     await expect(runInferenceChild(WORKSPACE, { kind: "embed", text: "fixture" }, new AbortController().signal))
-      .rejects.toThrow(budgetMessage(SYSTEM32));
-    expectBudgetRefusal(SYSTEM32);
-    expect(captured[0]?.allowRead).toContain(SYSTEM32);
-    expect(captured[0]?.filesystemOwnership.readRoots).toContain(SYSTEM32);
+      .rejects.toBe(STOP_AT_REQUEST);
+    expectAdmitted();
+    expect(captured[0]?.filesystemOwnership.readRoots).toEqual([INSTALL]);
+    expect(outcome).toMatchObject({ workingDirectory: captured[0]?.home });
   });
 });
 
