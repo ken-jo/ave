@@ -722,7 +722,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   input.managedPython?.assertCurrent();
   const executable = input.managedPython?.image ?? posixLaunch?.command
-    ?? withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv));
+    ?? withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv), undefined, { recoverTransport: true });
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
   withWindowsRuntimePathFacts(() => {
