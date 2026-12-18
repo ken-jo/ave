@@ -68,14 +68,16 @@ describe("container egress lease", () => {
   });
   it("disposes the bound endpoint if final preparation refuses publication", async () => {
     const { invocation, relay } = await fixture();
-    const assertStillValid = vi.fn();
+    const listen = vi.spyOn(net.Server.prototype, "listen");
+    const hasBoundListener = () => listen.mock.contexts.some((server) => server instanceof net.Server && server.listening);
     const refusal = new Error("Path facts teardown was not confirmed");
     const beforePublish = vi.fn(() => {
-      expect(assertStillValid).toHaveBeenCalledTimes(5);
+      expect(hasBoundListener()).toBe(true);
       throw refusal;
     });
-    await expect(openMxcEgressLease(invocation.token, assertStillValid, { beforePublish })).rejects.toBe(refusal);
+    await expect(openMxcEgressLease(invocation.token, undefined, { beforePublish })).rejects.toBe(refusal);
     expect(beforePublish).toHaveBeenCalledOnce();
+    expect(hasBoundListener()).toBe(false);
     expect(relay.registerPort).not.toHaveBeenCalled();
     expect(relay.close).toHaveBeenCalledOnce();
   });
