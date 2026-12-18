@@ -11,7 +11,7 @@ import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry-bundle.js";
-import { MxcProcessContractError } from "../../../permissions/mxc-extension-errors.js";
+import { MxcBootstrapRefusedError, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
@@ -368,10 +368,7 @@ describe("browser-code-sandbox child process confinement", () => {
       void pending.catch(() => {});
 
       if (scenario === "bootstrap refusal" || scenario === "bootstrap refusal after abort") {
-        const error = Object.assign(new MxcProcessContractError(String.raw`Extension bootstrap refused startup (Win32 5) at C:\private\app.asar`), {
-          code: "bootstrap-refused",
-          win32Status: 5,
-        });
+        const error = new MxcBootstrapRefusedError(5);
         await vi.advanceTimersByTimeAsync(25);
         if (scenario === "bootstrap refusal after abort") controller.abort();
         launch.resolve(Promise.reject(error));
@@ -396,6 +393,8 @@ describe("browser-code-sandbox child process confinement", () => {
           workerReadyWaitMs: null,
           holderState: "unknown",
           win32Status: 5,
+          errorName: "MxcBootstrapRefusedError",
+          typedCode: "bootstrap-refused",
           stdoutBytes: 0,
           completeFrames: 0,
           stderrTail: "",
@@ -683,14 +682,14 @@ describe("browser-code-sandbox child process confinement", () => {
   });
 
   it.each([
-    "packaged", "unpacked", "unpacked under an archive-like ancestor", "unpacked app.asar project",
+    "packaged", "archive outside install", "unpacked", "unpacked under an archive-like ancestor", "unpacked app.asar project",
     "unpacked APP.ASAR project", "unrelated project archive", "virtual entry without a valid archive root",
   ])("admits only physical Windows MXC read roots (%s)", async layout => {
     const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
     const layoutDir = originalFs.mkdtempSync(join(cacheDir, "layout-"));
     onTestFinished(() => originalFs.rmSync(layoutDir, { recursive: true, force: true, maxRetries: 5 }));
     const archive = join(layoutDir, layout === "virtual entry without a valid archive root" ? "worker.asar" : "app.asar");
-    if (["packaged", "unrelated project archive", "virtual entry without a valid archive root"].includes(layout)) {
+    if (["packaged", "archive outside install", "unrelated project archive", "virtual entry without a valid archive root"].includes(layout)) {
       originalFs.writeFileSync(archive, "");
       runtime.projectRoot = archive;
       if (layout !== "unrelated project archive") {
@@ -710,7 +709,13 @@ describe("browser-code-sandbox child process confinement", () => {
       originalFs.writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
     }
     const entry = join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE);
-    const expectedMxcRoots = [dirname(process.execPath), layout === "packaged" ? archive : runtime.mainDir, "C:\\Windows\\System32"];
+    const originalExecPath = process.execPath;
+    const command = layout === "packaged" ? join(layoutDir, "Ave.exe") : originalExecPath;
+    if (command !== originalExecPath) originalFs.writeFileSync(command, "");
+    const installDir = dirname(originalFs.realpathSync.native(command));
+    const expectedMxcRoots = [installDir, ...(layout === "packaged" ? [] : [
+      layout === "archive outside install" ? archive : runtime.mainDir,
+    ])];
     const args = buildCodeSandboxNodeArgs(entry);
     runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
     runtime.windowsRuntimeActive = true;
@@ -736,6 +741,7 @@ describe("browser-code-sandbox child process confinement", () => {
 
     const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
     const originalSystemRoot = process.env.SystemRoot;
+    process.execPath = command;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     process.env.SystemRoot = "C:\\Windows";
     try {
@@ -762,7 +768,6 @@ describe("browser-code-sandbox child process confinement", () => {
       expect(mxcInput).toMatchObject({
         label: "browser-code-sandbox",
         replacementScope: "browser-code-sandbox",
-        cwd: "C:\\Windows\\System32",
         allowWrite: [],
         egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
         workerTransport: "stdio-control-v1",
@@ -773,7 +778,8 @@ describe("browser-code-sandbox child process confinement", () => {
       expect(args).toContain("--max-old-space-size=64");
       expect(args).toContain("--permission");
       expect(args).toContain(`--allow-fs-read=${runtime.mainDir}`);
-      if (layout === "packaged") expect(args).toContain(`--allow-fs-read=${archive}`);
+      if (layout === "packaged" || layout === "archive outside install") expect(args).toContain(`--allow-fs-read=${archive}`);
+      expect(mxcInput?.cwd).toBeUndefined(); // The adapter uses its private staging HOME.
       expect(mxcInput?.allowRead).toEqual(expectedMxcRoots);
       expect(mxcInput?.ownedReadRoots).toEqual(expectedMxcRoots);
       expect(args.filter((arg) => arg.startsWith("--allow-fs-write"))).toEqual([]);
@@ -781,6 +787,7 @@ describe("browser-code-sandbox child process confinement", () => {
       expect(args.filter((arg) => arg.startsWith("--allow-worker"))).toEqual([]);
     } finally {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
+      process.execPath = originalExecPath;
       if (originalSystemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = originalSystemRoot;
     }
@@ -817,6 +824,34 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(emitted).not.toMatch(/private-env|private-source|private-body|PRIVATE_CODE|PrivateName/u);
     expect(warn).toHaveBeenLastCalledWith(record);
     if (late) expect(JSON.parse(emittedWarnings[0] ?? "{}")).toMatchObject({ stage: "ready-timeout", code: "sandbox-startup-timeout" });
+  });
+
+  it.each([
+    { wrapped: false, sdkCode: "backend_error", expectedSdkCode: "backend_error" },
+    { wrapped: true, sdkCode: "policy_validation", expectedSdkCode: "policy_validation" },
+    { wrapped: false, sdkCode: "private-sdk-code", expectedSdkCode: undefined },
+  ])("logs only allow-listed native startup tokens ($wrapped, $sdkCode)", async ({ wrapped, sdkCode, expectedSdkCode }) => {
+    stubPlatform("win32");
+    runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
+    runtime.windowsRuntimeActive = true;
+    runtime.homePrivacyVerified = true;
+    const refusal = new MxcLaunchRejectedError("private-message", {
+      code: sdkCode, operation: "private-operation", nativeCode: "private-status", ffiStatus: 7,
+    });
+    const cleanup = () => new Error("private-cleanup");
+    const wrap = (error: Error) => new MxcProcessCleanupError("private-wrapper", { cause: new AggregateError([error, cleanup()]) });
+    holders.mockMxc = async () => { throw wrapped ? wrap(wrap(refusal)) : refusal; };
+
+    await expect(runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() })).rejects.toMatchObject({ code: "sandbox-unavailable" });
+    expect(warn).toHaveBeenCalledOnce();
+    const record = JSON.parse(emittedWarnings[0] ?? "{}");
+    expect(record).toMatchObject({
+      errorName: wrapped ? "MxcProcessCleanupError" : "MxcLaunchRejectedError",
+      typedCode: wrapped ? "cleanup-unverified" : "launch-rejected",
+    });
+    if (expectedSdkCode === undefined) expect(record).not.toHaveProperty("sdkCode");
+    else expect(record.sdkCode).toBe(expectedSdkCode);
+    expect(emittedWarnings[0]).not.toContain("private-");
   });
 
   it.each(["deadline", "cancellation"])("logs a startup %s once when launch rejects with the same signal reason", async scenario => {
