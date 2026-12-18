@@ -1,8 +1,10 @@
 import { configureHostResources } from "../../main/host-resources.js";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { buildSync } from "esbuild";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
@@ -60,6 +62,32 @@ function migrateOtherProcess(home: string): string[] {
 }
 
 describe("independent configuration owners", () => {
+
+  it("resolves the isolated home from a bundled CommonJS eval worker", async () => {
+    const home = paths();
+    const { outputFiles } = buildSync({
+      stdin: {
+        contents: `
+          import { parentPort, workerData } from "node:worker_threads";
+          import { aveHome } from "../ave-home.ts";
+          process.env.AVE_HOME = workerData;
+          parentPort.postMessage(aveHome());
+        `,
+        resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+      },
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      write: false,
+      external: ["electron"],
+    });
+    const worker = new Worker(outputFiles[0].text, { eval: true, execArgv: [], workerData: home });
+    try {
+      await expect(once(worker, "message")).resolves.toEqual([resolve(home)]);
+    } finally {
+      await worker.terminate();
+    }
+  });
 
   it("reads supported reviewer settings without migration while an in process writer holds the home", async () => {
     const home = fixture();

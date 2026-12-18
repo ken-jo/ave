@@ -21,6 +21,7 @@ import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as aveHome from "../../shared/ave-home.js";
+import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
@@ -32,6 +33,7 @@ import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
+import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
@@ -1077,6 +1079,27 @@ describe("native confined holder admission", () => {
     expect(changed).toMatchObject({ name: "MxcProtectedNameLimitationError" });
     expect(changed.scope).not.toEqual(first.scope);
     expect(state.lease).not.toHaveBeenCalled();
+  });
+
+  it("preserves a revoked directory read grant refusal when pin teardown also fails", async () => {
+    const refusal = new PluginDirectoryReadGrantError("plugin-read-root-changed");
+    const teardown = new Error("Windows path facts helper teardown could not be confirmed");
+    const closePins = vi.spyOn(Object.getPrototypeOf(createWindowsPinScope()) as ReturnType<typeof createWindowsPinScope>, "close")
+      .mockRejectedValueOnce(teardown);
+    state.lease.mockImplementationOnce(async (_token: string, check: () => void) => {
+      state.validate.mockImplementationOnce(() => { throw refusal; });
+      check();
+      throw new Error("Lease admission unexpectedly succeeded");
+    });
+    try {
+      const rejected = spawnMxcConfinedChild(spec());
+      await expect(rejected).rejects.toBeInstanceOf(PluginDirectoryReadGrantError);
+      await expect(rejected).rejects.toMatchObject({ code: "plugin-read-root-changed" });
+      await expect(rejected).rejects.toBe(refusal);
+      expect(state.spawn).not.toHaveBeenCalled();
+    } finally {
+      closePins.mockRestore();
+    }
   });
 
   it("keeps a direct child denied if it becomes occupied before native start", async () => {

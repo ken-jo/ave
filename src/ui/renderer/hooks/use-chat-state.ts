@@ -107,7 +107,10 @@ export function useChatState(
   // Stream IDs climb across transcript replacements. A closed stream can only send late tool results for its old cards.
   const retiredStreamIdRef = useRef<number | null>(null);
   const failedStreamIdRef = useRef<number | null>(null);
+  const textPublishTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const releaseActiveStream = useCallback(() => {
+    clearTimeout(textPublishTimer.current);
+    textPublishTimer.current = undefined;
     failedStreamIdRef.current = null;
     if (activeStreamIdRef.current !== null) {
       retiredStreamIdRef.current = Math.max(
@@ -125,13 +128,24 @@ export function useChatState(
   const [editingEntryIdx, setEditingEntryIdx] = useState<number | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
+
   // Guard against setState after unmount.
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      clearTimeout(textPublishTimer.current);
+      textPublishTimer.current = undefined;
     };
+  }, []);
+
+  const flushStreamingText = useCallback(() => {
+    if (textPublishTimer.current === undefined) return;
+    clearTimeout(textPublishTimer.current);
+    textPublishTimer.current = undefined;
+    const text = streamRef.current;
+    if (text) setEntries((entries) => upsertStreamingAssistant(entries, text));
   }, []);
 
   // Stream subscription absorbed from App.tsx.
@@ -166,6 +180,7 @@ export function useChatState(
       if (ev.type === "guidance_dropped") {
         // Engine cleanup can settle guidance after the stream reported an error.
         if (streamId === null || streamId === (activeStreamIdRef.current ?? failedStreamIdRef.current)) {
+          flushStreamingText();
           setEntries((p) => applyTranscriptFrame(p, ev));
         }
         return;
@@ -199,6 +214,7 @@ export function useChatState(
             // own `done` would have. Ids climb, so only a higher one is the
             // successor — a straggler from an older stream must not take the
             // active slot while the interrupted turn is still armed.
+            flushStreamingText();
             const text = streamRef.current;
             const thought = thoughtRef.current;
             setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", interrupted: true }));
@@ -225,6 +241,7 @@ export function useChatState(
           }
         }
       }
+      if (ev.type !== "text_delta") flushStreamingText();
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "user_message") {
         suggestions.reset();
@@ -248,15 +265,8 @@ export function useChatState(
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if (ev.type === "text_delta" && ev.text) {
-        // The accumulator advances HERE, not inside the updater. React runs an
-        // updater at flush time, so a ref mutated in one only catches up when
-        // React decides to re-render — and any frame that arrives in the same
-        // tick reads it empty. `assistant_round` reading an empty accumulator
-        // is exactly how a finished turn ends up with a blank body.
-        // `reasoning_delta` below has always done it this way.
         streamRef.current += ev.text;
-        const streamedBody = streamRef.current;
-        setEntries((p) => upsertStreamingAssistant(p, streamedBody));
+        textPublishTimer.current ??= setTimeout(flushStreamingText, 32);
       } else if (ev.type === "reasoning_delta" && ev.text) {
         thoughtRef.current += ev.text;
         const thought = thoughtRef.current;
@@ -371,7 +381,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [api, releaseActiveStream, setStreaming, suggestions]);
+  }, [flushStreamingText, api, releaseActiveStream, setStreaming, suggestions]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat
@@ -386,9 +396,10 @@ export function useChatState(
       toolCallCount: number;
       importedAt: string;
     }) => {
+      flushStreamingText();
       setEntries((p) => appendImportedTriggerEntry(p, payload));
     },
-    [],
+    [flushStreamingText],
   );
 
   /** Insert staged overlays as imported_trigger with provenance; insertion alone never starts a turn. */
@@ -400,6 +411,7 @@ export function useChatState(
       prompt: string;
       summary: string;
     }) => {
+      flushStreamingText();
       setEntries((p) =>
         appendImportedTriggerEntry(p, {
           sessionId: input.sessionId,
@@ -411,7 +423,7 @@ export function useChatState(
         }),
       );
     },
-    [],
+    [flushStreamingText],
   );
 
   // Provider fallback — announced when the LLM provider auto-switches.
@@ -457,9 +469,10 @@ export function useChatState(
   /** Only mark the current tail turn interrupted; the abort initiator supplies the live badge and persisted metadata restores
    * it after reload. */
   const markLastAssistantInterrupted = useCallback(() => {
+    flushStreamingText();
     supersededStreamIdRef.current = activeStreamIdRef.current;
     setEntries(markTurnAssistantInterrupted);
-  }, []);
+  }, [flushStreamingText]);
   // The host refused the interrupting send at admission, so the turn it would have cut short is still running untouched.
   const unmarkLastAssistantInterrupted = useCallback(() => {
     supersededStreamIdRef.current = null;
@@ -516,6 +529,7 @@ export function useChatState(
 
   const handleRetryEffort = useCallback(async () => {
     const userIntent = api.captureUserKeyboardIntent();
+    flushStreamingText();
     const prevEntries = entries;
     const requestId = beginStreamingRequest();
     setEntries((p) => {
@@ -539,6 +553,7 @@ export function useChatState(
         enableThinking: true,
       }, userIntent);
       if (res?.ok && res.notice === RETRY_STEERING_NOT_RESENT) {
+        flushStreamingText();
         setEntries((p) => [...p, { kind: "system", text: t("useChatState.retrySteeringNotResent") }]);
       }
       if (!res?.ok) {
@@ -563,7 +578,7 @@ export function useChatState(
     } finally {
       finishStreamingRequest(requestId);
     }
-  }, [api, entries, beginStreamingRequest, finishStreamingRequest, releaseActiveStream]);
+  }, [api, entries, beginStreamingRequest, finishStreamingRequest, flushStreamingText, releaseActiveStream]);
 
   // Used by handleAsk in App.tsx to reset stream accumulators before chatSend.
   const resetStreamAccumulators = useCallback(() => {
@@ -577,6 +592,7 @@ export function useChatState(
 
   // Used by handleAsk error path to show an error bubble with the current thought.
   const setErrorWithThought = useCallback((message: string) => {
+    flushStreamingText();
     const thought = thoughtRef.current;
     const text = streamRef.current;
     setEntries((p) => settleAssistantRound(p, text, thought, { type: "error", message }));
@@ -584,7 +600,7 @@ export function useChatState(
     thoughtRef.current = "";
     releaseActiveStream();
     assistantRoundRef.current = null;
-  }, [releaseActiveStream]);
+  }, [flushStreamingText, releaseActiveStream]);
 
   const seedRoutineEntries = useCallback((seeded: ChatEntry[]) => {
     assistantRoundRef.current = null;
@@ -617,17 +633,19 @@ export function useChatState(
   }, [releaseActiveStream, suggestions]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
+    flushStreamingText();
     suggestions.reset();
     setEntries((p) => appendUserEntry(p, content, injectHint));
-  }, [suggestions]);
+  }, [flushStreamingText, suggestions]);
 
   const dropUserMessage = useCallback((content: string): void => {
     setEntries((p) => dropOptimisticUserEntry(p, content));
   }, []);
 
   const appendAssistantStatus = useCallback((content: string): void => {
+    flushStreamingText();
     setEntries((p) => upsertStreamingAssistant(p, content));
-  }, []);
+  }, [flushStreamingText]);
 
   // A Continue whose turn the host refused never got a user row; its bubble (still awaiting the host's id) must not stay on
   // screen as if it had.
@@ -647,6 +665,7 @@ export function useChatState(
   // only when the host admitted and ran the continue.
   const handleContinueFromLastUser = useCallback(async (sessionId: string, opts?: { userBubble?: string; authority?: ContinueAuthority }): Promise<boolean> => {
     const authority = opts?.authority ?? api.captureUserKeyboardIntent();
+    flushStreamingText();
     const requestId = beginStreamingRequest();
     streamRef.current = "";
     thoughtRef.current = "";
@@ -672,12 +691,13 @@ export function useChatState(
     } finally {
       finishStreamingRequest(requestId);
     }
-  }, [api, beginStreamingRequest, finishStreamingRequest, appendAssistantStatus, dropUnannouncedUserBubble, setErrorWithThought, releaseActiveStream]);
+  }, [api, beginStreamingRequest, finishStreamingRequest, appendAssistantStatus, dropUnannouncedUserBubble, flushStreamingText, setErrorWithThought, releaseActiveStream]);
 
   const appendSystemEntry = useCallback((text: string): void => {
     if (text.length === 0) return;
+    flushStreamingText();
     setEntries((p) => [...p, { kind: "system", text }]);
-  }, []);
+  }, [flushStreamingText]);
 
   const applyLoadedSession = useCallback((loaded: ChatEntry[]) => {
     // Session switch: clear any in-flight compact indicator. If a compact was running in the previous session, its
@@ -726,15 +746,19 @@ export function useChatState(
       try {
         const res = await api.chatCompact(focus.length > 0 ? focus : undefined);
         // Successful compaction already arrives as a checkpoint and summary through compact_notice.
-        if (!res.compacted) setEntries((p) => [...p, { kind: "system", text: res.summary }]);
+        if (!res.compacted) {
+          flushStreamingText();
+          setEntries((p) => [...p, { kind: "system", text: res.summary }]);
+        }
       } catch (err) {
+        flushStreamingText();
         setEntries((p) => [...p, { kind: "system", text: t("useChatState.compactError", { error: errorMessage(err) }) }]);
       } finally {
         setIsCompacting(false);
       }
       return true;
     },
-    [api],
+    [api, flushStreamingText],
   );
 
   /** The stream this chat's running turn adopted, null when it runs none: a frame of another stream is another chat's. */
@@ -752,6 +776,7 @@ export function useChatState(
     beginStreamingRequest,
     finishStreamingRequest,
     captureHostStreamOwnership,
+    flushStreamingText,
     markLastAssistantInterrupted,
     unmarkLastAssistantInterrupted,
     editingEntryIdx,

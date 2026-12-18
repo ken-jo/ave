@@ -1,6 +1,8 @@
 // Derive update-feed, versioned installer and stable-alias paths from the single publish URL.
 // Keep feeds and referenced files under the same prefix.
 
+import { DEV_PREFIX, devBuild } from "./dev-release.mjs";
+
 export const MAC_FEED_FILE = "latest-mac.yml";
 export const FEED_FILES = Object.freeze(["latest.yml", MAC_FEED_FILE, "latest-linux.yml"]);
 const LATEST_PREFIX = "latest/";
@@ -54,11 +56,11 @@ export function releaseChannel(packageJson) {
   const prefix = url.pathname.replace(/^\//u, "");
   if (
     url.protocol !== "https:" || url.search !== "" || url.hash !== "" || url.username !== "" ||
-    url.href !== entry.url || !/^[a-z0-9-]+$/u.test(prefix) || `${prefix}/` === LATEST_PREFIX
+    url.href !== entry.url || !/^[a-z0-9-]+$/u.test(prefix) || [LATEST_PREFIX, DEV_PREFIX].includes(`${prefix}/`)
   ) {
     fail(
       "package.json build.publish[0].url must be https://<host>/<prefix> with one lowercase path segment, " +
-        `no trailing slash, and not "latest" (got ${JSON.stringify(entry.url)})`,
+        `no trailing slash, outside the alias and dev prefixes (got ${JSON.stringify(entry.url)})`,
     );
   }
   return Object.freeze({
@@ -104,26 +106,28 @@ function macFeedWithSystemFloor(text, version) {
  *
  * @param {object} input
  * @param {object} input.packageJson  the repository's package.json
- * @param {string} input.tag          the pushed tag, `v<version>`
+ * @param {string} [input.tag]        the pushed tag, `v<version>`
+ * @param {{ date: string, sha: string, run: number }} [input.dev]  scheduled build identity
  * @param {string[]} input.files      file names in the staging directory
  * @param {(name: string) => string} input.readFeed  reads a staged feed file
- * @returns {{ channel: object, version: string, operations: object[], macFeed: string }}
+ * @returns {{ channel: object, version: string, operations: object[], macFeed: string, dev?: ReturnType<typeof devBuild> }}
  *
  * Order: versioned installers and blockmaps, then the `latest/` alias copies,
  * then the three feed files. A client that reads a new feed therefore only
  * ever finds files that were uploaded before it.
  */
-export function planR2Upload({ packageJson, tag, files, readFeed }) {
+export function planR2Upload({ packageJson, tag, files, readFeed, dev }) {
   const channel = releaseChannel(packageJson);
-  const version = packageJson?.version;
+  const development = dev && devBuild({ ...dev, version: packageJson?.version });
+  const version = development?.version ?? packageJson?.version;
   const productName = packageJson?.build?.productName;
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/u.test(version)) {
+  if (!development && (typeof version !== "string" || !/^\d+\.\d+\.\d+$/u.test(version))) {
     fail(`package.json version must be X.Y.Z (got ${JSON.stringify(version)})`);
   }
   if (typeof productName !== "string" || productName.length === 0) {
     fail("package.json build.productName is missing");
   }
-  if (tag !== `v${version}`) {
+  if (development ? tag !== undefined : tag !== `v${version}`) {
     fail(`tag ${JSON.stringify(tag)} does not equal v${version} from package.json`);
   }
 
@@ -147,6 +151,15 @@ export function planR2Upload({ packageJson, tag, files, readFeed }) {
   }
 
   const installerNames = new Set(installers.map(({ name }) => name));
+  if (development) {
+    const required = [
+      "mac-arm64.dmg", "mac-arm64.dmg.blockmap", "mac-arm64.zip", "mac-arm64.zip.blockmap",
+      "windows-x64-setup.exe", "windows-x64-setup.exe.blockmap", "win-x64.zip",
+      "linux-x86_64.AppImage", "linux-amd64.deb", "linux-x86_64.rpm",
+    ].map((suffix) => `${productName}-${version}-${suffix}`);
+    const missing = required.filter((name) => !installerNames.has(name) && !blockmaps.includes(name));
+    if (missing.length > 0) fail(`staging is missing ${missing.join(", ")}`);
+  }
   for (const name of blockmaps) {
     if (!installerNames.has(name.slice(0, -".blockmap".length))) fail(`${name} has no installer beside it`);
   }
@@ -162,12 +175,17 @@ export function planR2Upload({ packageJson, tag, files, readFeed }) {
   }
 
   const operations = [];
+  const prefix = development?.prefix ?? channel.feedPrefix;
+  // Unpublished dev attempts may be rebuilt. The pointer only exposes complete uploads.
+  const immutable = development === undefined;
+  const cacheControl = immutable ? IMMUTABLE_CACHE : "no-store";
   for (const { name, contentType } of installers) {
-    operations.push({ action: "put", source: name, key: `${channel.feedPrefix}${name}`, contentType, cacheControl: IMMUTABLE_CACHE, immutable: true });
+    operations.push({ action: "put", source: name, key: `${prefix}${name}`, contentType, cacheControl, immutable });
   }
   for (const name of blockmaps) {
-    operations.push({ action: "put", source: name, key: `${channel.feedPrefix}${name}`, contentType: BLOCKMAP_TYPE, cacheControl: IMMUTABLE_CACHE, immutable: true });
+    operations.push({ action: "put", source: name, key: `${prefix}${name}`, contentType: BLOCKMAP_TYPE, cacheControl, immutable });
   }
+  if (development) return { channel, version, operations, macFeed, dev: development };
   for (const { name, rest, contentType } of installers) {
     operations.push({
       action: "copy",

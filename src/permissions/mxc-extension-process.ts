@@ -25,6 +25,7 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { ManagedPythonUnverifiedError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
+import type { createWindowsPinScope } from "../shared/windows-boot-path-facts.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
@@ -505,6 +506,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   dataHold?: HeldWindowsDirectory;
   approvedReadHolds?: readonly import("./windows-plugin-directory-read-hold.js").HeldPluginDirectoryReadRoot[];
   recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"];
+  supervisorPins?: ReturnType<typeof createWindowsPinScope>;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 } & MxcManagedPythonImagePin): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
@@ -534,11 +536,16 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     }
     for (const hold of holder.approvedReadHolds ?? []) hold.assertCurrent();
   };
-  const beforeSupervisor = () => {
+  const checkSupervisor = () => {
     options.signal?.throwIfAborted();
     if (readRoot() !== root) throw new MxcProcessContractError("Container runtime root changed before supervisor start");
     assertDirectoryHold();
     holder?.beforeSupervisor();
+  };
+  const beforeSupervisor = () => {
+    const pins = holder?.supervisorPins;
+    if (pins) pins.run(checkSupervisor);
+    else checkSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
   const release = commitUnderAdmission(beforeSupervisor, () =>
@@ -546,10 +553,14 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
       holder?.approvedReadHolds?.map(hold => ({ ...hold.source, canonicalPath: hold.directory.canonicalPath }))));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
+    if (holder?.supervisorPins) {
+      beforeSupervisor();
+      await holder.supervisorPins.close();
+    }
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
       env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
     }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
-    { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease,
+    { beforeSupervisor: checkSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease,
       ...(holder?.recordDirectoryReadSupervisor === undefined ? {} : {
         recordDirectoryReadSupervisor: holder.recordDirectoryReadSupervisor,
       }),

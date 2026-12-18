@@ -56,6 +56,11 @@ export function isSemver(value: string): boolean {
   return value.length <= 128 && SEMVER_RE.test(value);
 }
 
+export function isStableSemver(value: string): boolean {
+  const match = value.length <= 128 ? SEMVER_RE.exec(value) : null;
+  return match !== null && match[4] === undefined;
+}
+
 const STABLE_CORE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/;
 
 /** Fail closed when either version is missing or unparseable; compatibility must be proven. */

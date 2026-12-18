@@ -1,6 +1,6 @@
 import { StudioCaptureError } from "../shared/plugin-studio.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { accessSync, readFileSync } from "node:fs";
+import { accessSync, readFileSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../scripts/lib/windows-locked-executable.mjs";
@@ -8,7 +8,10 @@ import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
+import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 import { getHostResources } from "./host-resources.js";
+
+export { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 
 // The signing-stable image digest of the helper built with this bundle; packaging requires the shipped helper to match.
 declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
@@ -19,8 +22,6 @@ const EXIT_NO_MAPPING = 1;
 
 // What to do when the helper is broken: it ships with Ave, so the install is incomplete.
 const REPAIR = "Reinstall Ave; in a development checkout, build it with bun run build:windows-path-kind.";
-// What to do when the helper gave no answer (helper-unavailable): the same restart wording as the home privacy notice.
-const RESTART = "Restart Ave; if it persists, reinstall Ave.";
 
 const WINDOWS_SERVICING_KEY = String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`;
 
@@ -47,8 +48,14 @@ export function resolveWindowsPathKindHelper(resourcePath = getHostResources().r
 }
 
 /** Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns. */
-export function withWindowsPathKindHelper<T>(launch: (helper: string) => T, resourcePath = getHostResources().resourcePath): T {
-  if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
+export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?: () => string) => T, resourcePath = getHostResources().resourcePath): T {
+  if (!pinned()) {
+    const helper = resolveWindowsPathKindHelper(resourcePath);
+    return launch(helper, () => {
+      const { dev, ino, ctimeNs } = statSync(helper, { bigint: true });
+      return `${dev}:${ino}:${ctimeNs}`;
+    });
+  }
   return withPinnedWindowsHelper(windowsPathKindHelperIn(resourcePath), __AVE_WINDOWS_PATH_KIND_SHA256__, launch);
 }
 
@@ -58,7 +65,7 @@ export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T
   return withPinnedWindowsHelper(binary, __AVE_WINDOWS_OWNER_CLAIM_SHA256__, launch);
 }
 
-function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string) => T): T {
+function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T): T {
   let executable: ReturnType<typeof lockWindowsExecutable>;
   try {
     executable = lockWindowsExecutable(binary);
@@ -67,7 +74,7 @@ function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launc
   }
   try {
     assertBuiltHelper(executable.bytes, digest);
-    return launch(executable.path);
+    return launch(executable.path, () => executable.identity());
   } finally {
     executable.close();
   }
@@ -100,38 +107,11 @@ export function verifyWindowsPathKindHelper(resourcePath: string): void {
   assertBuiltHelper(bytes);
 }
 
-const HELPER_UNAVAILABLE = Symbol.for("ave.windows-path-kind-helper-unavailable");
-
-export class WindowsPathKindHelperMissingError extends Error {
-  readonly [HELPER_UNAVAILABLE] = true;
-
-  constructor() {
-    super("Windows folder classifier is missing. Ave cannot tell whether a drive is on another computer, "
-      + `so it reads no folder on a drive. ${RESTART}`);
-  }
-}
-
 function helperOpenFailure(error: unknown): Error {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === "ENOENT") return new WindowsPathKindHelperMissingError();
   const detail = error instanceof WindowsExecutableError ? ` ${error.message}.` : typeof code === "string" ? ` (${code}).` : ".";
   return windowsPathKindHelperUnavailable(`Windows folder classifier could not be opened${detail} ${RESTART}`);
-}
-
-/** The helper is missing, could not start, or did not answer in time: no answer, as opposed to a wrong one. No message names the
- * helper's install path: it reaches the privacy failure reason, the boot gate and the audit log. */
-export function windowsPathKindHelperUnavailable(message: string, code?: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(message), { ...(code === undefined ? {} : { code }), [HELPER_UNAVAILABLE]: true });
-}
-
-/** True when `error` or any error in its cause chain carries the marker, so a wrapper never hides a helper failure. */
-export function isWindowsPathKindHelperUnavailable(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  for (let current = error; typeof current === "object" && current !== null && !seen.has(current); current = (current as { cause?: unknown }).cause) {
-    if ((current as Record<symbol, unknown>)[HELPER_UNAVAILABLE] === true) return true;
-    seen.add(current);
-  }
-  return false;
 }
 
 /** A child killed at its deadline: the sync spawns report ETIMEDOUT; `execFile` sets `killed` with no code (an output overrun has one). */
@@ -164,7 +144,7 @@ export async function queryWindowsDocumentsDirectory(signal?: AbortSignal): Prom
 }
 
 // QueryDosDeviceW opens nothing on the drive; no-mapping is a classification, while helper failure is a broken-install error.
-// See multi-source-git-marketplace.md §18.4.1 for the path contract.
+// See multi-source-git-marketplace.md 짠18.4.1 for the path contract.
 export async function queryDosDevice(drive: string): Promise<string | null> {
   if (process.platform !== "win32") throw new Error("the folder classifier requires Windows");
   if (!/^[A-Za-z]:$/u.test(drive)) throw new Error(`not a drive letter: ${drive}`);

@@ -47,8 +47,10 @@ is `unsigned`.
   requires `github.ref_protected` to be true. The release profile verifies
   that the annotated tag directly targets `github.sha`. Both publishers recheck
   the tag object ID and target before publication.
-- `workflow_dispatch` remains an unsigned candidate and never creates a
-  GitHub Release.
+- The default `workflow_dispatch` builds an unsigned candidate. The explicit
+  `dev` scope dispatches the internal build from `main`. Both dispatches
+  leave GitHub Releases to the tag workflow. See the
+  [dev channel guide](../guides/release-r2.md#internal-dev-builds).
 - The draft uses the tracked unsigned disclosure template. Publishing stays a
   manual step: the operator checks the draft's assets and body, then takes it
   out of draft.

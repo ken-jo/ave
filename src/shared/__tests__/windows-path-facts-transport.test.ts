@@ -1,24 +1,26 @@
+import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
 import { resolve, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
-import { pinWindowsPaths, readWindowsDacls } from "../windows-path-facts.js";
+import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
-import type { WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
+import { createWindowsPinScope, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper, startHost, verifyHelper, startProcess } = vi.hoisted(() => ({
+const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity } = vi.hoisted(() => ({
   execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding; timeout: number }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
   startHost: vi.fn<() => Promise<void>>(),
   verifyHelper: vi.fn(),
+  imageIdentity: vi.fn(() => "verified-image"),
   startProcess: vi.fn(),
 }));
 vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
@@ -47,9 +49,9 @@ vi.mock("../windows-boot-path-facts-job.js", () => ({
 }));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
-  withWindowsPathKindHelper: <T>(launch: (path: string) => T) => {
+  withWindowsPathKindHelper: <T>(launch: (path: string, identify?: () => string) => T) => {
     verifyHelper();
-    return launch(helper);
+    return launch(helper, imageIdentity);
   },
 }));
 vi.mock("../tool-timeout-policy.js", async original => {
@@ -84,6 +86,7 @@ class BootPort extends EventEmitter {
 class BootWorker extends EventEmitter {
   readonly start: () => void;
   retired = false;
+  deferExit = false;
 
   constructor(_entry: string, { workerData }: { workerData: WindowsBootPathFactsWorkerData }) {
     super();
@@ -91,7 +94,7 @@ class BootWorker extends EventEmitter {
     const port = workerData.port as unknown as BootPort;
     port.on("close", () => {
       this.retired = true;
-      this.emit("exit", 0);
+      if (!this.deferExit) this.emit("exit", 0);
     });
     this.start = () => {
       serveWindowsBootPathFacts(workerData);
@@ -100,6 +103,7 @@ class BootWorker extends EventEmitter {
     if (!delayWorkerStart) this.start();
   }
 
+  ref() {}
   unref() {}
 }
 
@@ -169,6 +173,15 @@ async function runBoot(check: () => void): Promise<void> {
   }
 }
 
+function createPinScope(signal?: AbortSignal, assertOwner?: () => void) {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  try {
+    return createWindowsPinScope(signal, assertOwner, import.meta.filename);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
 function stdoutWithEncoding(bytes: Buffer, encoding: OutputEncoding): string | Buffer {
   return encoding && encoding !== "buffer" ? bytes.toString(encoding) : bytes;
 }
@@ -181,12 +194,221 @@ describe("Windows path facts transport", () => {
   beforeEach(() => {
     execute.mockReset();
     verifyHelper.mockReset();
+    imageIdentity.mockReset();
     startProcess.mockReset();
     startHost.mockReset();
     children.clear();
     workers.length = 0;
     delayWorkerStart = false;
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+  });
+
+  const reads = {
+    pin: pinWindowsPaths,
+    bootPin: pinWindowsPaths,
+    dacl: readWindowsDacls,
+    bootDacl: (paths: string[]) => readWindowsDacls(paths, { access: true }),
+    parentDacl: (paths: string[]) => readWindowsDacls(paths, { parent: true }),
+    contentDacl: (paths: string[]) => readWindowsDacls(paths, { content: true }),
+    fileDacl: readWindowsFileDacls,
+  };
+  type ReadSite = keyof typeof reads;
+  type Transport = "one-shot" | "boot" | "scoped" | "scoped-in-boot";
+  const sites: ReadonlyArray<{ site: ReadSite; transport: Transport }> = [
+    { site: "pin", transport: "one-shot" },
+    { site: "bootPin", transport: "boot" },
+    { site: "pin", transport: "scoped" },
+    { site: "bootPin", transport: "scoped-in-boot" },
+    { site: "dacl", transport: "one-shot" },
+    { site: "bootDacl", transport: "boot" },
+    { site: "parentDacl", transport: "one-shot" },
+    { site: "contentDacl", transport: "one-shot" },
+    { site: "fileDacl", transport: "one-shot" },
+  ];
+  describe.each(sites)("$site via $transport", ({ site, transport }) => {
+    it.each(replies.corpus)("matches the original reply outcome for $name", async ({ hex, framed, outcomesIndex }) => {
+      const bytes = Buffer.from(hex, "hex");
+      const expected = replies.outcomes[replies.bySite[site][outcomesIndex]];
+      const read = () => reads[site]([resolve("parity path")]);
+      const check = () => {
+        if (expected.length === 0) {
+          expect(read()).toHaveLength(1);
+        } else {
+          const error = thrown(read);
+          expect([error.constructor.name, error.message]).toEqual(expected);
+        }
+      };
+      if (transport === "one-shot") {
+        replyOnce(bytes);
+        check();
+        expect(execute).toHaveBeenCalledOnce();
+        return;
+      }
+      const child = new BootChild();
+      child.respond = frame => {
+        const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+        child.chunks.push(framed ? Buffer.concat([Buffer.from(`${id}0`), bytes]) : bytes);
+      };
+      startChild(child);
+      if (transport === "boot") {
+        await runBoot(check);
+      } else {
+        const scope = createPinScope();
+        try {
+          if (transport === "scoped-in-boot") await runBoot(() => scope.run(check));
+          else scope.run(check);
+        } finally {
+          await scope.close();
+        }
+      }
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+    });
+  });
+
+  it("reuses lease pins only within synchronous callbacks and stops them on return", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const lease = createPinScope();
+    const path = resolve("lease path");
+    try {
+      for (let index = 0; index < 7; index++) {
+        await Promise.resolve();
+        lease.run(() => pinWindowsPaths([path]));
+      }
+      replyOnce(Buffer.from(JSON.stringify([MISSING])));
+      expect(pinWindowsPaths([path])).toHaveLength(1);
+      expect(child.killed).toBe(false);
+    } finally {
+      await lease.close();
+    }
+    expect(child.write).toHaveBeenCalledTimes(7);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(child.closed).toBe(true);
+    expect(() => lease.run(() => pinWindowsPaths([path]))).toThrow("session is closed");
+  });
+
+  it.each(["owner", "abort", "image", "crash", "garbled"] as const)(
+    "refuses a scoped pin after %s and never retries the dispatched batch", async failure => {
+      const child = new BootChild();
+      startChild(child);
+      const controller = new AbortController();
+      let ownsLease = true;
+      const scope = createPinScope(controller.signal, () => {
+        if (!ownsLease) throw new Error("Invocation ended");
+      });
+      const path = resolve("lease path");
+      try {
+        scope.run(() => pinWindowsPaths([path]));
+        ownsLease = failure !== "owner";
+        if (failure === "image") imageIdentity.mockReturnValueOnce("changed-image");
+        child.respond = frame => {
+          if (failure === "abort") controller.abort(new Error("Lease aborted"));
+          else if (failure === "garbled") child.chunks.push(Buffer.from("broken\r\n"));
+          else if (failure === "crash") child.exitStatus = () => 3;
+          else child.send(frame);
+        };
+        const message = {
+          owner: "Invocation ended", abort: "Lease aborted", image: "helper identity changed",
+          crash: "helper failed (exit 3)",
+          garbled: thrown(() => JSON.parse("broken\r\n")).message,
+        }[failure];
+        expect(() => scope.run(() => pinWindowsPaths([path]))).toThrow(message);
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        await scope.close();
+      }
+      expect(child.closed).toBe(true);
+    },
+  );
+
+  it("rejects stale reply bytes with the same syntax error through both pin transports", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const scope = createPinScope();
+    const path = resolve("lease path");
+    const staleReply = Buffer.from("000000010[]\r\n");
+    const expected = thrown(() => JSON.parse(staleReply.toString()));
+    const read = () => pinWindowsPaths([path]);
+    try {
+      scope.run(read);
+      child.respond = () => { child.chunks.push(staleReply); };
+      const resident = thrown(() => scope.run(read));
+      expect(execute).not.toHaveBeenCalled();
+      replyOnce(staleReply);
+      const oneShot = thrown(read);
+      for (const error of [resident, oneShot]) {
+        expect(error.constructor).toBe(SyntaxError);
+        expect(error.message).toBe(expected.message);
+      }
+    } finally {
+      await scope.close();
+    }
+    expect(child.closed).toBe(true);
+  });
+
+  it("refuses lease return when the helper job teardown cannot be verified", async () => {
+    const child = new BootChild();
+    child.terminate = () => { throw new Error("Job termination failed"); };
+    let exited = false;
+    child.exited = () => exited;
+    startChild(child);
+    const scope = createPinScope();
+    scope.run(() => pinWindowsPaths([resolve("lease path")]));
+    exited = true;
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(scope.close()).rejects.toThrow("helper teardown could not be confirmed");
+      expect(() => scope.run(() => pinWindowsPaths([resolve("lease path")]))).toThrow("session is closed");
+      expect(child.signalStop).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("blocks the next effect when termination succeeds without confirming exit", async () => {
+    const child = new BootChild();
+    let exited = false;
+    child.exited = () => exited;
+    startChild(child);
+    const scope = createPinScope();
+    const publish = vi.fn();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      scope.run(() => pinWindowsPaths([resolve("lease path")]));
+      await expect(async () => {
+        await scope.close();
+        publish();
+      }).rejects.toThrow("helper teardown could not be confirmed");
+      expect(child.killed).toBe(true);
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      exited = true;
+      warning.mockRestore();
+    }
+  });
+
+  it("blocks the next effect when the worker fails after the final reply", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const scope = createPinScope();
+    const launch = vi.fn();
+    scope.run(() => pinWindowsPaths([resolve("holder path")]));
+    const [worker] = workers;
+    if (!worker) throw new Error("Expected a worker to serve the final reply");
+    worker.deferExit = true;
+    const closing = (async () => {
+      await scope.close();
+      launch();
+    })();
+    const outcome = closing.catch(error => error);
+    await Promise.resolve();
+    worker.emit("error", new Error("worker failed after reply"));
+    worker.emit("exit", 1);
+    expect(await outcome).toMatchObject({ message: expect.stringContaining("helper session was refused") });
+    expect(child.closed).toBe(true);
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it("serves all 24 desktop boot observations through one child and stops it when boot closes", async () => {
@@ -221,7 +443,9 @@ describe("Windows path facts transport", () => {
     };
     await runBoot(() => {
       expect(pinWindowsPaths([resolve("first")])).toHaveLength(1);
-      expect(() => pinWindowsPaths([resolve("second")])).toThrow("Invalid Windows path facts response");
+      const error = thrown(() => pinWindowsPaths([resolve("second")]));
+      expect(error.constructor).toBe(Error);
+      expect(error.message).toBe("Invalid Windows path facts response");
       expect(child.killed).toBe(true);
     });
   });
@@ -461,6 +685,7 @@ describe("Windows path facts transport", () => {
         expect(readHome()).toMatchObject({ category: "read-back-failed", error: "Windows path facts helper failed (exit 4)" });
         const read = () => pinWindowsPaths([root]);
         const broken = thrown(read);
+        expect(broken.constructor).toBe(Error);
         expect(broken.message).toBe("Invalid Windows path facts response");
         const overflow = thrown(read);
         expect(overflow.code).toBe("ENOBUFS");

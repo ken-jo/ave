@@ -1,16 +1,19 @@
 name: Build Installers
 
 on:
+  schedule:
+    - cron: "23 18 * * *"
   workflow_dispatch:
     inputs:
       installer_scope:
-        description: Build all platforms for release, or as unsigned never-published validation (windows-disposable)
+        description: Build candidates, validate the disposable Windows installer, or publish the dev channel from main
         required: false
         default: all
         type: choice
         options:
           - all
           - windows-disposable
+          - dev
       skip_code_sign:
         description: Build unsigned internal installers
         required: false
@@ -35,10 +38,9 @@ jobs:
   # Public tag semantics are verified from the immutable event SHA. The profile
   # never controls secret injection; public tag secrets are fixed in workflow.
   release-profile:
-    name: Verify immutable unsigned release profile
+    name: Verify the installer source and release profile
     # Every job runs on a pinned GitHub-hosted image, as every workflow job
-    # does (workflow-runner-policy.ts). Only a tag push or a dispatch by a
-    # user with write access starts this workflow; no fork event reaches it.
+    # does (workflow-runner-policy.ts). This workflow has no fork trigger.
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -124,6 +126,7 @@ jobs:
           fi
           echo "tag_object_id=$tag_object_sha" >> "$GITHUB_OUTPUT"
       - name: Verify immutable unsigned release profile
+        if: github.event_name != 'schedule'
         shell: bash
         env:
           RELEASE_EVENT: ${{ github.event_name }}
@@ -136,12 +139,47 @@ jobs:
             --ref-name "$RELEASE_REF" \
             --source-sha "$RELEASE_SHA"
 
+  dev-plan:
+    name: Check the last published dev source
+    needs: release-profile
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.installer_scope == 'dev')
+    runs-on: ubuntu-24.04-arm
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      version: ${{ steps.check.outputs.version }}
+      date: ${{ steps.check.outputs.date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Provide the AWS CLI
+        run: bash .github/scripts/install-aws-cli.sh
+      - name: Compare main with dev/latest
+        id: check
+        shell: bash
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/upload-release-r2.mjs --dev-date "$(date -u +%Y%m%d)" --check-dev >> "$GITHUB_OUTPUT"
+
   installers:
     name: ${{ matrix.name }}
-    needs: release-profile
+    needs: [release-profile, dev-plan]
+    if: >-
+      !cancelled() && needs.release-profile.result == 'success'
+      && needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'
     # Matrix builds only produce workflow artifacts. The atomic publisher owns
     # the sole contents:write permission in its separate job.
-    permissions:
+    permissions: &installer-permissions
       contents: read
     strategy:
       fail-fast: false
@@ -165,10 +203,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     # One shell on every OS. On Windows `bash` is the image's Git for Windows
     # shell; an unset shell there would depend on which PowerShell is installed.
-    defaults:
+    defaults: &installer-defaults
       run:
         shell: bash
-    env:
+    env: &installer-env
       INSTALLER_TARGET: ${{ matrix.target }}
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
@@ -181,17 +219,20 @@ jobs:
       # disposable hosted Windows job. Other matrix entries receive no grant.
       AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable' && '1' || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &installer-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       # Pin Node 24 rather than whichever Node the runner image ships.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &installer-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
-      - name: Verify exact source head
+      - &installer-source
+        name: Verify exact source head
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: ${{ github.sha }}
@@ -205,24 +246,29 @@ jobs:
       # The pinned bun from .bun-version goes under RUNNER_TEMP, not the runner
       # user's bun home; on Windows it is a checksum-verified release download
       # (see the action).
-      - uses: ./.github/actions/setup-bun
+      - &installer-bun
+        uses: ./.github/actions/setup-bun
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           bun-version-file: .bun-version
-      - uses: ./.github/actions/cache-installer-downloads
-      - uses: ./.github/actions/cache-runtime-tools
+      - &installer-download-cache
+        uses: ./.github/actions/cache-installer-downloads
+      - &installer-runtime-cache
+        uses: ./.github/actions/cache-runtime-tools
       - name: Build and verify Linux installers
         if: matrix.target == 'linux'
         uses: ./.github/actions/package-linux
         with:
           allow-cross-build: 'true'
           skip-code-sign: ${{ inputs.skip_code_sign }}
-      - name: Install the pinned path helper toolchain
+      - &installer-path-toolchain
+        name: Install the pinned path helper toolchain
         if: matrix.target == 'win'
         run: node .github/scripts/install-windows-path-kind-rust.mjs x64
       # The main bundle pins the macOS holder label sweep helper, so building it needs the pinned toolchain.
-      - name: Install the pinned holder helper toolchain
+      - &installer-holder-toolchain
+        name: Install the pinned holder helper toolchain
         if: matrix.target == 'mac'
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update --target aarch64-apple-darwin
       - name: Verify native owner token flow
@@ -231,7 +277,8 @@ jobs:
       - name: Verify native uninstall dialog automation
         if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
         run: node test/scripts/probes/windows-uninstall-dialogs.mjs
-      - name: Install dependencies
+      - &installer-dependencies
+        name: Install dependencies
         if: matrix.target != 'linux'
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -270,7 +317,8 @@ jobs:
           # explicitly uses publish=never; other builds use that script default.
           # The separate publisher assembles all platforms for tag releases.
           node scripts/build-installers.mjs "${args[@]}"
-      - name: Verify macOS app and helpers are arm64
+      - &installer-macos-arch
+        name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
         run: node scripts/verify-macos-package-arch.mjs
       # Unsigned macOS bundles are ineligible for the packaged launch checks.
@@ -288,7 +336,8 @@ jobs:
           for asset in "Ave-$version-windows-x64-setup.exe" "Ave-$version-windows-x64-setup.exe.blockmap" "Ave-$version-win-x64.zip" latest.yml; do
             test -s "release/$asset"
           done
-      - name: Upload installers
+      - &installer-upload
+        name: Upload installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ave-${{ matrix.target }}-installers
@@ -312,6 +361,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  dev-installers:
+    name: Dev ${{ matrix.name }}
+    needs: [release-profile, dev-plan]
+    if: needs.dev-plan.outputs.build == 'true'
+    permissions: *installer-permissions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS installer
+            os: macos-15
+            target: mac
+          - name: Linux installer
+            os: ubuntu-24.04
+            target: linux
+          - name: Windows installer
+            os: windows-2025
+            target: win
+    runs-on: ${{ matrix.os }}
+    defaults: *installer-defaults
+    env: *installer-env
+    steps:
+      - *installer-checkout
+      - *installer-node
+      - *installer-source
+      - *installer-bun
+      - *installer-download-cache
+      - *installer-runtime-cache
+      - name: Build and verify Linux installers
+        if: matrix.target == 'linux'
+        uses: ./.github/actions/package-linux
+        with:
+          dev-version: ${{ needs.dev-plan.outputs.version }}
+      - *installer-path-toolchain
+      - *installer-holder-toolchain
+      - *installer-dependencies
+      - name: Build installer
+        if: matrix.target != 'linux'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEV_VERSION: ${{ needs.dev-plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/build-installers.mjs "--$INSTALLER_TARGET" --skip-code-sign --publish never \
+            --dev-version "${DEV_VERSION:?missing dev version}" --skip-native-rebuild
+      - *installer-macos-arch
+      # Dev macOS builds refresh the ad-hoc signature after writing the fuses.
+      - name: Smoke launch packaged app
+        if: matrix.target != 'linux'
+        run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
+      - name: Packaged escape gate
+        if: matrix.target != 'linux'
+        run: node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
+      - *installer-upload
+
   # ─────────────────────────────────────────────────────────────────────
   # publish-release — atomic single-job publisher.
   #
@@ -329,7 +433,9 @@ jobs:
   publish-release:
     name: Publish GitHub Release assets (atomic)
     needs: [release-profile, installers]
-    if: github.event_name == 'push'
+    if: >-
+      !cancelled() && github.event_name == 'push'
+      && needs.release-profile.result == 'success' && needs.installers.result == 'success'
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
@@ -442,15 +548,22 @@ jobs:
   # a client never reads a feed that names a file not yet uploaded.
   #
   # It does not depend on publish-release: the GitHub Release is a draft
-  # record and must not hold back the update channel. Same tag-only gating.
+  # record and must not hold back the update channel. Scheduled builds
+  # and explicit dev dispatches reach only the dev branch of this publisher.
   publish-r2:
-    name: Publish to the R2 release channel
-    needs: [release-profile, installers]
-    if: github.event_name == 'push'
+    name: Publish installers to R2
+    needs: [release-profile, dev-plan, installers, dev-installers]
+    if: >-
+      !cancelled()
+      && ((github.event_name == 'push' && needs.installers.result == 'success')
+      || (github.ref == 'refs/heads/main' && needs.dev-installers.result == 'success'))
     runs-on: ubuntu-24.04-arm
     environment: release
     permissions:
       contents: read
+    env:
+      DEV_BUILD_DATE: ${{ needs.dev-plan.outputs.date }}
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -488,6 +601,7 @@ jobs:
           name: ave-win-installers
           path: release-staging
       - name: Recheck the annotated tag object
+        if: github.event_name == 'push'
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: ${{ github.sha }}
@@ -526,11 +640,14 @@ jobs:
           fi
       - name: Plan the R2 upload
         shell: bash
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          node scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG" --dry-run
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            args=(--tag "$RELEASE_TAG")
+          else
+            args=(--dev-date "${DEV_BUILD_DATE:?missing dev date}")
+          fi
+          node scripts/upload-release-r2.mjs --dir release-staging "${args[@]}" --dry-run
       # The script installs the official AWS CLI build after checking its
       # signature, with no secret in scope, rather than trusting the image's.
       - name: Provide the AWS CLI
@@ -539,7 +656,6 @@ jobs:
       - name: Upload to R2
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -547,4 +663,52 @@ jobs:
         run: |
           set -euo pipefail
           aws --version
-          node scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            args=(--tag "$RELEASE_TAG")
+          else
+            args=(--dev-date "${DEV_BUILD_DATE:?missing dev date}")
+          fi
+          node scripts/upload-release-r2.mjs --dir release-staging "${args[@]}"
+      - name: Prune older dev builds
+        if: github.event_name != 'push'
+        shell: bash
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: node scripts/upload-release-r2.mjs --prune-dev
+
+  installer-gate:
+    name: Verify installer workflow results
+    needs: [release-profile, dev-plan, installers, dev-installers, publish-release, publish-r2]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    permissions: {}
+    steps:
+      - name: Require the jobs for this build
+        shell: bash
+        env:
+          PROFILE: ${{ needs.release-profile.result }}
+          DEV_PLAN: ${{ needs.dev-plan.result }}
+          DEV_BUILD: ${{ needs.dev-plan.outputs.build }}
+          INSTALLERS: ${{ needs.installers.result }}
+          DEV_INSTALLERS: ${{ needs.dev-installers.result }}
+          RELEASE: ${{ needs.publish-release.result }}
+          R2: ${{ needs.publish-r2.result }}
+          INSTALLER_SCOPE: ${{ inputs.installer_scope }}
+        run: |
+          set -euo pipefail
+          test "$PROFILE" = success
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$INSTALLERS/$DEV_INSTALLERS/$RELEASE/$R2" = success/skipped/success/success
+          elif [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$INSTALLER_SCOPE" = dev ]; then
+            test "$DEV_PLAN/$INSTALLERS/$RELEASE" = success/skipped/skipped
+            case "$DEV_BUILD" in
+              true) test "$DEV_INSTALLERS/$R2" = success/success ;;
+              false) test "$DEV_INSTALLERS/$R2" = skipped/skipped ;;
+              *) exit 1 ;;
+            esac
+          else
+            test "$INSTALLERS/$DEV_INSTALLERS/$RELEASE/$R2" = success/skipped/skipped/skipped
+          fi
