@@ -310,6 +310,7 @@ export function superviseGate(worker, {
       try {
         await Promise.all([stop(worker), control?.stop()]);
       } catch (stopError) {
+        error.cause = stopError;
         error.message += `\ntermination failed: ${stopError.message}`;
       } finally {
         worker.stdout.destroy();

@@ -228,6 +228,7 @@ async function supervise(write) {
   const receipt = jobScratch && join(jobScratch, "job-receipt");
   const control = windows ? undefined : await ownPosixControl(executable);
   let launchedAt;
+  let primaryError;
   try {
     const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
       env: { ...process.env, ...control?.env, AVE_GATE_SCRATCH: scratch, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
@@ -242,9 +243,16 @@ async function supervise(write) {
       write,
       onControlLaunch: (timestamp) => { launchedAt = timestamp; },
     });
+  } catch (error) {
+    primaryError = error;
   } finally {
     try {
       await control?.stop();
+    } catch (error) {
+      if (!primaryError) primaryError = error;
+      else if (primaryError.cause !== error) {
+        primaryError.message += `\ntermination failed: ${error.message}`;
+      }
     } finally {
       await reportBootTiming(write, scratch, launchedAt);
       await Promise.all([scratch, jobScratch].filter(Boolean).map(async (directory) => {
@@ -256,6 +264,7 @@ async function supervise(write) {
       }));
     }
   }
+  if (primaryError) throw primaryError;
   write(`[packaged-escape-gate] passed for ${executable}\n`);
 }
 
