@@ -16,6 +16,13 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLongPathNameW(path: *const u16, output: *mut u16, capacity: u32) -> u32;
+    fn CompareStringOrdinal(
+        left: *const u16,
+        left_len: i32,
+        right: *const u16,
+        right_len: i32,
+        ignore_case: i32,
+    ) -> i32;
 }
 
 pub(super) type Result<T> = std::result::Result<T, String>;
@@ -100,13 +107,21 @@ pub(super) struct FixtureContainment {
 impl FixtureContainment {
     pub fn check(scratch: &[u16], path: &[u16]) -> Result<Self> {
         let error = || "Fixture containment: expected a home-primitives fixture under AVE_TEST_TMP_ROOT".to_string();
-        let prefix = [scratch, &[92], &ascii("home-primitives-")].concat();
-        if !path.get(..prefix.len()).is_some_and(|head| {
-            head.iter().zip(&prefix).all(|(&left, &right)| {
-                left == right || (left <= 127 && right <= 127
-                    && (left as u8).eq_ignore_ascii_case(&(right as u8)))
+        let (head, tail) = path.split_at_checked(scratch.len()).ok_or_else(error)?;
+        let fixture_prefix = ascii(r"\home-primitives-");
+        if !tail.get(..fixture_prefix.len()).is_some_and(|name| {
+            name.iter().zip(&fixture_prefix).all(|(&left, &right)| {
+                left <= 127 && (left as u8).eq_ignore_ascii_case(&(right as u8))
             })
         }) {
+            return Err(error());
+        }
+        let length = i32::try_from(scratch.len()).map_err(|_| error())?;
+        // The ordinal comparison filters spelling. The handle walk verifies containment by identity.
+        const CSTR_EQUAL: i32 = 2;
+        if unsafe { CompareStringOrdinal(head.as_ptr(), length, scratch.as_ptr(), length, 1) }
+            != CSTR_EQUAL
+        {
             return Err(error());
         }
         let handle = open_extended(scratch, READ_ATTRIBUTES, PINNED_SHARE, BACKUP_SEMANTICS | OPEN_REPARSE)
