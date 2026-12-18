@@ -219,7 +219,10 @@ vi.mock("../steps/plugin-runtime.js", () => ({
         retireGeneration: vi.fn(async () => {}),
       },
       setBundleLifecycleHandler: vi.fn(() => h.rec("lifecycleBound")),
-      startPlugins: vi.fn(async () => h.rec("startPlugins")),
+      startPlugins: vi.fn(async () => {
+        h.rec("startPlugins");
+        await (h.captured["pluginStartBarrier"] as Promise<void> | undefined);
+      }),
       admitPreStartOperation: vi.fn(async (operation) => operation()),
     };
   }),
@@ -1182,3 +1185,24 @@ describe("bootstrap() headless launch opens no discretionary service connection"
     expect(emittedWarningNames()).not.toContain("MaxListenersExceededWarning");
   });
 });
+
+it("returns interactive services while plugin startup is still pending", async () => {
+    const pluginStart = deferred<void>();
+    h.captured["pluginStartBarrier"] = pluginStart.promise;
+    const window = fakeWindow();
+    try {
+      const services = await bootstrap(`${h.root}/project`, window, () => window, "interactive", createIntegrationHost(), undefined, true);
+      const started = vi.fn();
+      expect(services.pluginsStarted).toBeDefined();
+      void services.pluginsStarted?.then(started);
+      await Promise.resolve();
+      expect(started).not.toHaveBeenCalled();
+      expect(services.pluginRuntime.listPluginIds()).toEqual([]);
+      pluginStart.resolve();
+      await services.pluginsStarted;
+      expect(started).toHaveBeenCalledOnce();
+    } finally {
+      pluginStart.resolve();
+      delete h.captured["pluginStartBarrier"];
+    }
+  });

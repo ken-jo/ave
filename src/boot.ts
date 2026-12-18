@@ -169,6 +169,7 @@ export async function bootstrap(
   launch: BootLaunch,
   host: BootHost,
   startupSignal?: AbortSignal,
+  deferPluginStartup = false,
 ): Promise<AppServices> {
   startupSignal?.throwIfAborted();
   const resources = getConfiguredHostResources();
@@ -859,8 +860,18 @@ export async function bootstrap(
   await pluginBundleLifecycle.recoverRetirements();
 
   startupSignal?.throwIfAborted();
-  await startPlugins();
-  recordBootPhase("plugin-start");
+  const pluginStartTime = performance.now();
+  const pluginsStarted = startPlugins();
+  if (deferPluginStartup && !headless) {
+    void pluginsStarted.then(() => {
+      const now = performance.now();
+      log.info({ phase: "plugin-start", durationMs: Math.round(now - pluginStartTime), elapsedMs: Math.round(now - bootStarted) },
+        "boot: phase completed");
+    }).catch((error: unknown) => log.error({ error }, "boot: plugin startup failed"));
+  } else {
+    await pluginsStarted;
+    recordBootPhase("plugin-start");
+  }
 
   log.info(
     "boot: ready (%d tools, %d plugins, %d mcp)",
@@ -940,5 +951,6 @@ export async function bootstrap(
 
   assertBootContextReady(ctx);
   startupSignal?.throwIfAborted();
-  return assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));
+  const services = assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));
+  return deferPluginStartup && !headless ? { ...services, pluginsStarted } : services;
 }

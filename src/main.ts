@@ -221,7 +221,8 @@ async function main() {
       : await startDesktop();
     if (!desktopBoot || isAppQuitRequested()) return;
     // Keep the resource barrier through service publication, independently of later host work.
-    const initialized = await desktopBoot.bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal);
+    const deferPluginStartup = process.platform === "win32" && pluginSmokeIds === null && execRequest === null;
+    const initialized = await desktopBoot.bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, deferPluginStartup);
     if (!initialized) return;
     resourceStartupController.signal.throwIfAborted();
     initializedServices = initialized;
@@ -542,7 +543,16 @@ async function main() {
   // routine past-due at boot fires into a renderer that already has a
   // `ave:routines:fired` listener attached. The scheduler is otherwise
   // safe to start at any time — `start()` is idempotent.
-  services.startRoutinesScheduler?.();
+  const afterPluginStartup = (run: () => void | Promise<void>): void => {
+    if (services.pluginsStarted === undefined) {
+      void run();
+    } else {
+      void services.pluginsStarted.then(async () => {
+        if (!isAppQuitRequested()) await run();
+      }, () => {}).catch((error: unknown) => log.error({ error }, "post-plugin startup failed"));
+    }
+  };
+  afterPluginStartup(() => services.startRoutinesScheduler?.());
 
   // Start deadline alerts after IPC is wired so the renderer can receive cards.
   services.startWorkBoardDueSoon?.();
@@ -582,7 +592,7 @@ async function main() {
 
   // The marketplace's boot sync and installs, then the periodic sync (design
   // §7.3, §10.2). After the load so the renderer hears what they publish.
-  void ipcRegistration.gitMarketplace.startBackground();
+  afterPluginStartup(() => ipcRegistration.gitMarketplace.startBackground());
 }
 
 // ave:// custom URI scheme.

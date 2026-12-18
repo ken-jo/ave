@@ -14,6 +14,7 @@ export async function bootstrap(
   getMainWindow: () => MainWindow | null,
   launch: BootLaunch,
   startupSignal?: AbortSignal,
+  deferPluginStartup = false,
 ) {
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
@@ -21,7 +22,9 @@ export async function bootstrap(
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
   const host = createDesktopBootHost(projectRoot);
-  const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal);
+  const start = () => deferPluginStartup
+    ? bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, true)
+    : bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal);
   if (process.platform !== "win32") return start();
   return withWindowsBootPathFacts(join(mainDir, "windows-boot-path-facts-worker.js"), start);
 }
