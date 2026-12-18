@@ -1,3 +1,7 @@
+import type { ChildProcess } from "node:child_process";
+import * as nativeImageEvidence from "../../permissions/rules/windows-shell-executable.js";
+import * as pathKindLauncher from "../../main/windows-path-kind-launcher.js";
+import { prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
 // Faked win32 on a POSIX host: no backend state to check here; a Windows host keeps its own.
 const { hostPlatform } = vi.hoisted(() => ({ hostPlatform: process.platform }));
 vi.mock("../../permissions/confinement-state-paths.js", async (original) => {
@@ -1631,6 +1635,47 @@ describe("builtin shell — Windows MXC containers", () => {
       toolUseId: identity.toolUseId, status: "not-run", exitCode: null,
       route: { kind: "not-run", reason: "container-refused", selectedRoute },
     }]));
+  });
+
+  it.each(["target", "interpreter"] as const)("refuses a changed native %s at request delivery", async (changedImage) => {
+    bootMxcShells();
+    const system = "C:/Windows/System32";
+    vi.spyOn(pathKindLauncher, "queryWindowsSystemDirectorySync").mockReturnValue(system);
+    let spawned = false;
+    vi.spyOn(nativeImageEvidence, "proveLocalShellExecutable").mockImplementation(path => {
+      const kind = path.toLowerCase().endsWith("whoami.exe") ? "target" : "interpreter";
+      return { path, identity: kind, sha256: spawned && kind === changedImage ? "changed" : "original" };
+    });
+    const command = `${system}/whoami.exe /groups`;
+    const ctx = context("native-image-delivery");
+    const proof = prepareWindowsNativeInvocation(command, ctx.cwd, "powershell", [ctx.cwd]);
+    expect(proof).toBeDefined();
+    const prepare = mxcLaunchMock.prepare.getMockImplementation();
+    if (prepare === undefined) throw new Error("Missing shell launch fixture");
+    const deliver = vi.fn();
+    mxcLaunchMock.prepare.mockImplementation(async (input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle) => {
+      const launch = await prepare(input, lifecycle);
+      if (isParserLaunch(input)) return launch;
+      return { ...launch, bindChild: (child: ChildProcess) => {
+        expect(spawned).toBe(true);
+        try {
+          input.assertDelivery?.();
+          deliver();
+        } catch {
+          child.kill();
+        }
+      } };
+    });
+    childProcessMock.spawn.mockImplementation((_file, args: readonly string[]) => {
+      if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
+      spawned = true;
+      return hangingChild();
+    });
+
+    const result = await executePowerShell({ ...ctx, windowsNativeInvocation: proof }, command);
+    expect(spawned).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true, output: "PowerShell spawn failed: The selected Windows native invocation changed before launch" });
   });
 
   it.each(["parser", "command"] as const)("uses the held policy mode for the %s and binds the reported reader PID", async (phase) => {

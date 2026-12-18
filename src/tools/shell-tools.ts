@@ -1,3 +1,4 @@
+import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/rules/windows-shell-executable.js";
 import { assertWindowsNativeInvocationCurrent, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
@@ -2800,6 +2801,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
   let shellId: string | undefined;
   let spawned: ChildProcess | undefined;
   let control: HostShellControl | undefined;
+  const assertNativeRelease = preparedShellFacts(prepared).windowsNativeInvocation === undefined ? undefined : () => assertPreparedShellAvailable(prepared);
   try {
     const launch = (hold?: HostShellSpawnDirectoryHold) => {
       signal?.throwIfAborted();
@@ -2823,6 +2825,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       else void held.verdict.then(cleanup);
       control = prelude === undefined || authorization === undefined ? undefined : attachHostShellControlChannel(
         child, authorization, plan, AbortSignal.any([AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellCeilingGraceMs), ...(signal ? [signal] : [])]),
+        undefined, assertNativeRelease,
       );
       return backgroundShellManager.register({
         sessionId,
@@ -2855,7 +2858,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       observation?.finish({ kind: "not-run", reason: "denied" });
       signal?.throwIfAborted();
       if (start === "route-changed") throw new ConversationShellRouteChangedError();
-      throw control.ruleRefusal ?? new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
+      throw control.ruleRefusal ?? control.releaseRefusal ?? new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
     }
   }
   observation?.markBackground?.(shellId);
@@ -3593,6 +3596,7 @@ async function spawnWithTimeout(
   try {
   signal?.throwIfAborted();
   const { shell, environment } = preparedShellCommand(prepared);
+  const assertNativeRelease = preparedShellFacts(prepared).windowsNativeInvocation === undefined ? undefined : () => assertPreparedShellAvailable(prepared);
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
   const executable = spawnAuthorization?.gitBashExecutable;
   const guard = executable === undefined ? undefined : (() => {
@@ -3626,7 +3630,7 @@ async function spawnWithTimeout(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal, validateInputs);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal, validateInputs, assertNativeRelease);
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
     // Detached from the result, so a failure is logged.
     const releaseAfterClose = async (): Promise<void> => {
@@ -3717,8 +3721,9 @@ async function spawnWithTimeout(
         reject(new ConversationShellRouteChangedError());
         return;
       }
-      if (control?.ruleRefusal !== undefined) {
-        reject(control.ruleRefusal);
+      const refusal = control?.ruleRefusal ?? control?.releaseRefusal;
+      if (refusal !== undefined) {
+        reject(refusal);
         return;
       }
       const formatted = lifetime.output(outputCollector.format(
@@ -5886,6 +5891,23 @@ async function spawnPowerShellInMxc(
     return mxcSpawnFailure("trusted system installation is unavailable");
   }
   const assertInterpreter = installation.assertStillValid;
+  const interpreterWriteRoots = [requestedCwd, ...writePaths];
+  let interpreterImage: ReturnType<typeof proveLocalShellExecutable>;
+  const nativeImageRefusal = "The selected Windows native invocation changed before launch";
+  let nativeImagesChanged = false;
+  const assertNativeImages = (): void => {
+    if (windowsNativeInvocation === undefined) return;
+    try {
+      assertInterpreter();
+      if (interpreterImage === undefined || !sameShellExecutable(
+        proveLocalShellExecutable(systemExecutable, interpreterWriteRoots, { require64Bit: true }), interpreterImage,
+      )) throw new Error(nativeImageRefusal);
+      assertWindowsNativeInvocationCurrent(windowsNativeInvocation, command, requestedCwd, "powershell");
+    } catch {
+      nativeImagesChanged = true;
+      throw new Error(nativeImageRefusal);
+    }
+  };
   const markParserTiming = parserResponse === undefined || markTiming === undefined ? undefined
     : (stage: MxcPowerShellParserStage) => markTiming(`parser-${stage}`);
   markParserTiming?.("installation-ready");
@@ -5992,6 +6014,7 @@ async function spawnPowerShellInMxc(
         assertController();
         assertManagedChildProcessAdmissionOpen(MXC_SHELL_LABEL);
         cwdHold.assertHeld();
+        assertNativeImages();
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
@@ -6026,9 +6049,10 @@ async function spawnPowerShellInMxc(
       else markParserTiming?.("launch");
       if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       if (windowsNativeInvocation !== undefined) {
-        assertInterpreter();
-        assertWindowsNativeInvocationCurrent(windowsNativeInvocation, command, requestedCwd, "powershell");
+        try { interpreterImage = proveLocalShellExecutable(systemExecutable, interpreterWriteRoots, { require64Bit: true }); }
+        catch { /* Unavailable image evidence is refused by the release check. */ }
       }
+      assertNativeImages();
       child = spawn(target.executable, target.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
@@ -6068,6 +6092,7 @@ async function spawnPowerShellInMxc(
     if (protectedRead !== undefined && error instanceof MxcProtectedReadCoverageError) {
       return withContainedReleaseFailures({ output: protectedRead.refusal, isError: true }, released);
     }
+    if (nativeImagesChanged) return withContainedReleaseFailures(mxcSpawnFailure(nativeImageRefusal), released);
     if (error instanceof HostShellDirectoryHoldError) return withContainedReleaseFailures(mxcSpawnFailure(`${failurePrefix}${error.message}`), released);
     // Pre-spawn steps run host helpers (path facts, the policy pipe) whose system errors name their install paths.
     shellTaskLog.error({ label: MXC_SHELL_LABEL, err: shellFailureText([error]) }, "contained shell failed before its job started");
@@ -6240,6 +6265,7 @@ async function spawnPowerShellInMxc(
           },
           () => endObservation(shellProcessOutcome(spawned, "container-refused", observedShellExit(code, exitSignal, watch, failedPin(pin)))),
         ]);
+        if (nativeImagesChanged) return release(() => mxcSpawnFailure(nativeImageRefusal), failures);
         const pinned = withCwdPinOutcome(completed, pin, watch.aborted || watch.timedOut);
         return release(() => pinned, failures);
       });
