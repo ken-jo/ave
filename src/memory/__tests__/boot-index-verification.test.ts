@@ -36,6 +36,42 @@ describe("SessionRepository boot index verification", () => {
     expect(listSessionJsonlFiles).not.toHaveBeenCalled();
   });
 
+  it.each(["save", "delete"] as const)("repairs a failed %s projection on restart", async (mutation) => {
+    const repository = new SessionRepository({ aveDir });
+    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+    const messages = [{ role: "user", content: "searchable transcript" }];
+    if (mutation === "delete") await repository.saveSession(sessionId, messages);
+    await repository.verifyOrRebuildSearchIndex();
+
+    const prepare = Database.prototype.prepare;
+    const statement = mutation === "save" ? "INSERT INTO sessions_fts" : "DELETE FROM sessions_fts";
+    const failedWrite = vi.fn();
+    const spy = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql) {
+      if (sql.startsWith(statement)) {
+        failedWrite();
+        throw new Error("transient index write failure");
+      }
+      return prepare.call(this, sql);
+    });
+    try {
+      if (mutation === "save") await repository.saveSession(sessionId, messages);
+      else await repository.deleteSession(sessionId);
+      expect(failedWrite).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+      repository.closeSearchIndex();
+    }
+
+    const restarted = new SessionRepository({ aveDir });
+    try {
+      await restarted.verifyOrRebuildSearchIndex();
+      expect(restarted.searchSessions("searchable transcript").map(({ sessionId }) => sessionId))
+        .toEqual(mutation === "save" ? [sessionId] : []);
+    } finally {
+      restarted.closeSearchIndex();
+    }
+  });
+
   it("rebuilds all sessions on restart even after a save follows a failed boot rebuild", async () => {
     const repository = new SessionRepository({ aveDir });
     const ids = [

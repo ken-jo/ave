@@ -1152,7 +1152,10 @@ export class SessionRepository {
   }
 
   protected indexSessionForSearch(sessionId: string, messages: unknown[]): void {
-    if (!this.searchIndex.open()) return;
+    if (!this.searchIndex.open()) {
+      this.searchIndex.invalidateProjection();
+      return;
+    }
     try {
       const input = this.buildIndexInput(sessionId, messages);
       if (input) this.searchIndex.upsertSession(input);
@@ -1162,7 +1165,10 @@ export class SessionRepository {
     }
   }
   private deleteSessionFromSearchIndex(sessionId: string): void {
-    if (!this.searchIndex.open()) return;
+    if (!this.searchIndex.open()) {
+      this.searchIndex.invalidateProjection();
+      return;
+    }
     try {
       this.searchIndex.deleteSession(sessionId);
     } finally {

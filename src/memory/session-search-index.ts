@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
-import { promises as fsPromises, mkdirSync, chmodSync, unlinkSync } from "node:fs";
+import { promises as fsPromises, mkdirSync, chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { createLogger } from "../lib/logger.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type BetterSqlite3 from "better-sqlite3";
 import { isMissingPathError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 
 const log = createLogger("session-search-index");
+const REPAIR_MARKER = ".projection-repair.json";
 
 // Load the native database synchronously on first open so imports alone require no native addon.
 let _sqliteCtor: typeof BetterSqlite3 | null = null;
@@ -147,7 +149,7 @@ export class SessionSearchIndex {
   private readonly dir: string;
   private db: BetterSqlite3.Database | null = null;
 
-  constructor(aveDir: string) {
+  constructor(private readonly aveDir: string) {
     this.dir = join(aveDir, "search");
     this.dbPath = join(this.dir, "index.db");
   }
@@ -352,7 +354,30 @@ export class SessionSearchIndex {
   }
 
   hasCompleteProjection(): boolean {
+    try {
+      lstatSync(join(this.dir, REPAIR_MARKER));
+      return false;
+    } catch (error) {
+      if (!isMissingPathError(error)) throw error;
+    }
     return this.db?.pragma("user_version", { simple: true }) === 1;
+  }
+
+  invalidateProjection(): void {
+    try {
+      if (this.db) {
+        this.db.pragma("user_version = 0");
+        return;
+      }
+    } catch (error) {
+      log.warn("could not mark search database incomplete: %s", (error as Error).message);
+    }
+    try {
+      // A busy database or failed open can also prevent updating its header.
+      openFeatureNamespace("search", this.aveDir, { role: "ordinary" }).writeExistingJsonSync(REPAIR_MARKER, true);
+    } catch (error) {
+      log.warn("could not persist search repair marker: %s", (error as Error).message);
+    }
   }
 
   writeRebuiltSessions(inputs: Iterable<IndexedSessionInput>): void {
@@ -374,7 +399,13 @@ export class SessionSearchIndex {
         }
         db.pragma("user_version = 1");
       })();
+      try {
+        unlinkSync(join(this.dir, REPAIR_MARKER));
+      } catch (error) {
+        if (!isMissingPathError(error)) throw error;
+      }
     } catch (error) {
+      this.invalidateProjection();
       this.close();
       throw error;
     }
@@ -399,6 +430,7 @@ export class SessionSearchIndex {
       }).immediate();
       return true;
     } catch (err) {
+      this.invalidateProjection();
       this.close();
       log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
       return false;
@@ -412,6 +444,7 @@ export class SessionSearchIndex {
       db.transaction(() => deleteSessionRows(db, sessionId)).immediate();
       return true;
     } catch (err) {
+      this.invalidateProjection();
       this.close();
       log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
       return false;
