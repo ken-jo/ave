@@ -98,6 +98,19 @@ function Read-PackageEvidence($source) {
       Where-Object { $_.PackageFamilyName -ieq $desktopPackageIdentity.familyName }).Count -ne 0) {
     throw 'The absent-package fixture requires the package to be absent'
   }
+  # Supply one mapping in memory so both resolvers must reach the package lookup.
+  $mappingRoot = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
+  $mappingPath = Join-Path -Path 'Fixture' -ChildPath 'Mapping'
+  function Get-ChildItem($LiteralPath, $ErrorAction) {
+    if ($LiteralPath -cne $mappingRoot -or $ErrorAction -cne 'Stop') { throw 'Unexpected mapping query' }
+    [pscustomobject]@{ PSPath = $mappingPath }
+  }
+  function Get-ItemProperty($LiteralPath, $Name, $ErrorAction) {
+    if ($LiteralPath -cne $mappingPath -or $Name -cne 'Moniker' -or $ErrorAction -cne 'Stop') {
+      throw 'Unexpected moniker query'
+    }
+    [pscustomobject]@{ Moniker = $desktopPackageIdentity.familyName }
+  }
   $appxReady = $true
   $request = @{ skipPackage = $false }
   $resolver = Read-AdapterSection $source '  "if ($request.skipPackage' '  "$result = '
@@ -109,10 +122,10 @@ function Compare-DiscoveryEvidence {
   Import-Module -Name (Join-Path $PSHOME 'Modules\Appx\Appx.psd1')
   $oldPackage = Read-PackageEvidence $oldSource
   $newPackage = Read-PackageEvidence $newSource
-  if ($oldPackage.status -cne 'unavailable' -or $newPackage.status -cne $oldPackage.status -or
-      $oldPackage.reason -cnotin @('mapping-not-found', 'package-not-installed', 'resolution-failed') -or
-      $newPackage.reason -cne $oldPackage.reason) {
-    throw 'Package evidence differs for the absent package'
+  foreach ($package in @($oldPackage, $newPackage)) {
+    if ($package.status -cne 'unavailable' -or $package.reason -cne 'package-not-installed') {
+      throw "Expected package-not-installed for the absent package. Got $($package.status) / $($package.reason)"
+    }
   }
   Write-Output "Executable evidence differential passed for absent package ($($newPackage.reason))"
 }
