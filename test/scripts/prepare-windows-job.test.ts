@@ -432,6 +432,16 @@ describe("Windows path helper packaging", () => {
     "}",
     "if (step === 'pack') packaging.assertPackagedWindowsPathKind(appOutDir, 'x64');",
     "else if (step === 'sign') packaging.assertSignedWindowsPathKind(appOutDir, 'x64');",
+    "else if (step === 'smoke') {",
+    "  const dir = join(root, 'resources/windows-path-kind/x64');",
+    "  mkdirSync(dir, { recursive: true });",
+    "  writeFileSync(join(dir, 'ave-path-kind.exe'), bytes);",
+    "  writeFileSync(join(dir, 'ave-owner-claim.exe'), claim);",
+    "  writeFileSync(join(dir, 'ave-path-kind.exe.build.json'), JSON.stringify({",
+    "    binarySha256: build.binarySha256, ownerClaim: { binarySha256: build.ownerClaimBinarySha256 }",
+    "  }));",
+    "  packaging.assertWindowsPathKindForSmoke(appOutDir, 'x64', root);",
+    "}",
     "else await createRequire(hooks)('./electron-' + step + '.cjs')(context);",
   ].join("\n");
 
@@ -494,6 +504,17 @@ describe("Windows path helper packaging", () => {
     const result = packaging(step, { packaged: pathKindPe(), change: "alter-claim" });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Windows owner claim helper is not the before-pack build");
+  });
+
+  it("checks both helper images before packaged smoke launches", () => {
+    const accepted = packaging("smoke", { packaged: signed(pathKindPe()) });
+    expect(accepted.status, accepted.stderr).toBe(0);
+    const stalePathKind = packaging("smoke", { packaged: substituted() });
+    expect(stalePathKind.status).not.toBe(0);
+    expect(stalePathKind.stderr).toContain("Windows path helper is not the before-pack build");
+    const staleClaim = packaging("smoke", { packaged: pathKindPe(), change: "alter-claim" });
+    expect(staleClaim.status).not.toBe(0);
+    expect(staleClaim.stderr).toContain("Windows owner claim helper is not the before-pack build");
   });
 
   it("refuses a fresh build the main bundle does not pin, and a package without a recorded build", () => {

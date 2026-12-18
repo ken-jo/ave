@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extractFile, listPackage, statFile } from "@electron/asar";
+import { windowsOwnerClaimPath, windowsPathKindPath, windowsPathKindReceiptPath } from "./windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
 import { recordWindowsJobPackageBuild, windowsJobBundlePinDeclaration } from "./windows-job-package.mjs";
 
@@ -112,11 +113,34 @@ export function assertPackagedWindowsPathKind(appOutDir, arch) {
 
 /** after-sign: signing may change only the fields the image digest leaves out. */
 export function assertSignedWindowsPathKind(appOutDir, arch) {
-  const { imageSha256, ownerClaimImageSha256 } = recordedBuild(appOutDir, arch);
+  assertWindowsPathKindImages(appOutDir, arch, recordedBuild(appOutDir, arch));
+}
+
+function assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256 }) {
   if (windowsPeImageDigest(readFileSync(packagedHelper(appOutDir, arch))) !== imageSha256) {
     throw new Error("The signed Windows path helper is not the before-pack build");
   }
   if (windowsPeImageDigest(readFileSync(packagedHelper(appOutDir, arch, "ave-owner-claim.exe"))) !== ownerClaimImageSha256) {
     throw new Error("The signed Windows owner claim helper is not the before-pack build");
   }
+}
+
+/** Prelaunch: bind the packaged images and archived pins to the producing helper receipt. */
+export function assertWindowsPathKindForSmoke(appOutDir, arch, buildRoot) {
+  const receipt = JSON.parse(readFileSync(join(buildRoot, windowsPathKindReceiptPath(arch)), "utf8"));
+  const binary = readFileSync(join(buildRoot, windowsPathKindPath(arch)));
+  const claim = readFileSync(join(buildRoot, windowsOwnerClaimPath(arch)));
+  if (sha256(binary) !== receipt.binarySha256 || sha256(claim) !== receipt.ownerClaim?.binarySha256) {
+    throw new Error("Windows path helpers do not match the producing receipt");
+  }
+  const imageSha256 = windowsPeImageDigest(binary);
+  const ownerClaimImageSha256 = windowsPeImageDigest(claim);
+  const archive = join(appOutDir, "resources", "app.asar");
+  const bundle = extractFile(archive, join("dist", "src", "main", "main.js"), false);
+  const headerStart = bundle.subarray(0, 2).equals(Buffer.from("#!")) ? bundle.indexOf(10) + 1 : 0;
+  const pins = `${windowsPathKindBundlePinDeclaration(imageSha256)}\n${windowsOwnerClaimBundlePinDeclaration(ownerClaimImageSha256)}\n`;
+  if (bundle.toString("utf8", headerStart, headerStart + pins.length) !== pins) {
+    throw new Error("Archived Windows helper pins do not match the producing receipt");
+  }
+  assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256 });
 }

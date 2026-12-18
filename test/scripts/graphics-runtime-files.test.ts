@@ -17,7 +17,9 @@ const MEMORY_RUNTIME_NOTICES = require("../../scripts/lib/memory-runtime-notices
 const BUNDLED_RENDERER_NOTICES = require("../../scripts/lib/bundled-renderer-notices.json") as readonly { packageName: string; noticeFile: string }[];
 const PATH_KIND_HELPER = "fixture helper";
 const PATH_KIND_SHA256 = createHash("sha256").update(PATH_KIND_HELPER).digest("hex");
-const PATH_KIND_BUNDLE = `const __aveWindowsPathKindPin = "${PATH_KIND_SHA256}";\n`;
+const OWNER_CLAIM_HELPER = "fixture owner claim helper";
+const OWNER_CLAIM_SHA256 = createHash("sha256").update(OWNER_CLAIM_HELPER).digest("hex");
+const PATH_KIND_BUNDLE = `const __aveWindowsPathKindPin = "${PATH_KIND_SHA256}";\nconst __aveWindowsOwnerClaimPin = "${OWNER_CLAIM_SHA256}";\n`;
 // The macOS holder helper's before-pack record, as the packager process holds it for after-pack (byte check only here).
 const HOLDER_SWEEP_HELPER = "fixture holder helper";
 const HOLDER_SWEEP_SHA256 = createHash("sha256").update(HOLDER_SWEEP_HELPER).digest("hex");
@@ -96,17 +98,24 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
       }
       const helper = process.argv[5];
       const helperSha256 = createHash('sha256').update(helper).digest('hex');
-      const build = { binarySha256: helperSha256, imageSha256: helperSha256 };
-      const bundleDir = join(context.appOutDir, 'staging', 'dist', 'main');
-      const bundle = process.argv[7];
-      mkdirSync(bundleDir, { recursive: true });
-      writeFileSync(join(bundleDir, 'main.js'), bundle);
-      const bundleSha256 = { 'main.js': createHash('sha256').update(bundle).digest('hex') };
-      const receiptPath = join(context.appOutDir, 'bundle-receipt.json');
-      writeFileSync(receiptPath, JSON.stringify({ arch, imageSha256: build.imageSha256, bundleSha256 }));
-      (await import(process.argv[4])).recordWindowsPathKindPackageBuild({
-        appOutDir: context.appOutDir, arch, bundleDir, build, receiptPath,
-      });
+      if (context.electronPlatformName === 'win32') {
+        const claim = process.argv[11];
+        const ownerClaimImageSha256 = createHash('sha256').update(claim).digest('hex');
+        const build = { binarySha256: helperSha256, imageSha256: helperSha256, ownerClaimImageSha256, ownerClaimBinarySha256: ownerClaimImageSha256 };
+        const bundleDir = join(context.appOutDir, 'staging', 'dist', 'main');
+        const bundle = process.argv[7];
+        mkdirSync(bundleDir, { recursive: true });
+        writeFileSync(join(bundleDir, 'main.js'), bundle);
+        const bundleSha256 = { 'main.js': createHash('sha256').update(bundle).digest('hex') };
+        const receiptPath = join(context.appOutDir, 'bundle-receipt.json');
+        writeFileSync(receiptPath, JSON.stringify({ arch, imageSha256: build.imageSha256, ownerClaimImageSha256, bundleSha256 }));
+        (await import(process.argv[4])).recordWindowsPathKindPackageBuild({
+          appOutDir: context.appOutDir, arch, bundleDir, build, receiptPath,
+        });
+        const claimPath = join(context.appOutDir, 'resources', 'windows-path-kind', arch, 'ave-owner-claim.exe');
+        mkdirSync(dirname(claimPath), { recursive: true });
+        writeFileSync(claimPath, claim);
+      }
       if (context.electronPlatformName === 'darwin') {
         const holder = await import(process.argv[8]);
         const holderSha256 = createHash('sha256').update(process.argv[9]).digest('hex');
@@ -150,7 +159,7 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(context),
     macPins ?? join(context.appOutDir, "resources", "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
     pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER,
-    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href], {
+    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href, OWNER_CLAIM_HELPER], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;
