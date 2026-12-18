@@ -136,6 +136,23 @@ describe("subscription executable admission", () => {
     }
   });
 
+  it("continues hashing after a short read before EOF", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ave-executable-hash-"));
+    roots.push(root);
+    const source = join(root, "payload.bin");
+    const bytes = Buffer.concat([Buffer.alloc(1024 * 1024, 0x25), Buffer.from("remaining bytes")]);
+    writeFileSync(source, bytes);
+    const file = await openExecutableFile(source);
+    try {
+      const read = file.read.bind(file);
+      vi.spyOn(file, "read").mockImplementationOnce(((buffer: Buffer, offset: number, length: number, position: number) =>
+        read(buffer, offset, length - 5, position)) as typeof file.read);
+      expect(await hashExecutableFile(file)).toBe(createHash("sha256").update(bytes).digest("hex"));
+    } finally {
+      await file.close();
+    }
+  });
+
   it("authenticates the sealed bytes before returning any executable proof", async () => {
     const f = await fixture();
     const authenticate = vi.mocked(authenticity.authenticateClaudeCodeExecutable);
