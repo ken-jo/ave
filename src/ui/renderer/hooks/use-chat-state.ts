@@ -107,7 +107,10 @@ export function useChatState(
   // Stream IDs climb across transcript replacements. A closed stream can only send late tool results for its old cards.
   const retiredStreamIdRef = useRef<number | null>(null);
   const failedStreamIdRef = useRef<number | null>(null);
+  const textPublishTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const releaseActiveStream = useCallback(() => {
+    clearTimeout(textPublishTimer.current);
+    textPublishTimer.current = undefined;
     failedStreamIdRef.current = null;
     if (activeStreamIdRef.current !== null) {
       retiredStreamIdRef.current = Math.max(
@@ -125,7 +128,6 @@ export function useChatState(
   const [editingEntryIdx, setEditingEntryIdx] = useState<number | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
-  const textPublishTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // Guard against setState after unmount.
   const aliveRef = useRef(true);
@@ -150,7 +152,6 @@ export function useChatState(
   useEffect(() => {
     const handleStreamEvent = (ev: Parameters<Parameters<typeof api.onChatStream>[0]>[0]) => {
       if (!aliveRef.current) return;
-      if (ev.type !== "text_delta") flushStreamingText();
       const debugStreamEnabled = isDebugStreamEnabled();
       // `process` is not defined in the renderer (browser context — esbuild
       // bundles with --platform=browser and no `define:process.env.*`). Read
@@ -179,6 +180,7 @@ export function useChatState(
       if (ev.type === "guidance_dropped") {
         // Engine cleanup can settle guidance after the stream reported an error.
         if (streamId === null || streamId === (activeStreamIdRef.current ?? failedStreamIdRef.current)) {
+          flushStreamingText();
           setEntries((p) => applyTranscriptFrame(p, ev));
         }
         return;
@@ -239,6 +241,7 @@ export function useChatState(
           }
         }
       }
+      if (ev.type !== "text_delta") flushStreamingText();
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "user_message") {
         suggestions.reset();
@@ -393,9 +396,10 @@ export function useChatState(
       toolCallCount: number;
       importedAt: string;
     }) => {
+      flushStreamingText();
       setEntries((p) => appendImportedTriggerEntry(p, payload));
     },
-    [],
+    [flushStreamingText],
   );
 
   /** Insert staged overlays as imported_trigger with provenance; insertion alone never starts a turn. */
@@ -407,6 +411,7 @@ export function useChatState(
       prompt: string;
       summary: string;
     }) => {
+      flushStreamingText();
       setEntries((p) =>
         appendImportedTriggerEntry(p, {
           sessionId: input.sessionId,
@@ -418,7 +423,7 @@ export function useChatState(
         }),
       );
     },
-    [],
+    [flushStreamingText],
   );
 
   // Provider fallback — announced when the LLM provider auto-switches.
@@ -625,9 +630,10 @@ export function useChatState(
   }, [releaseActiveStream, suggestions]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
+    flushStreamingText();
     suggestions.reset();
     setEntries((p) => appendUserEntry(p, content, injectHint));
-  }, [suggestions]);
+  }, [flushStreamingText, suggestions]);
 
   const dropUserMessage = useCallback((content: string): void => {
     setEntries((p) => dropOptimisticUserEntry(p, content));
@@ -684,8 +690,9 @@ export function useChatState(
 
   const appendSystemEntry = useCallback((text: string): void => {
     if (text.length === 0) return;
+    flushStreamingText();
     setEntries((p) => [...p, { kind: "system", text }]);
-  }, []);
+  }, [flushStreamingText]);
 
   const applyLoadedSession = useCallback((loaded: ChatEntry[]) => {
     // Session switch: clear any in-flight compact indicator. If a compact was running in the previous session, its
