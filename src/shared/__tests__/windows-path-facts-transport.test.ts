@@ -453,7 +453,7 @@ describe("Windows path facts transport", () => {
     }
   });
 
-  it("shares the holder transport across checks and retires it without replaying a failed request", async () => {
+  it("shares the holder transport, preserves failures and stops polling at the shutdown deadline", async () => {
     const child = new BootChild();
     startChild(child);
     const path = resolve("holder path");
@@ -477,13 +477,28 @@ describe("Windows path facts transport", () => {
       startProcess.mockReturnValueOnce(undefined);
       expect(() => read(() => pinWindowsPaths([path]))).toThrow("did not complete startup");
       expect(execute).not.toHaveBeenCalled();
+
+      const pending = new BootChild();
+      const exited = vi.fn(() => false);
+      pending.exited = exited;
+      startChild(pending);
+      expect(read(() => pinWindowsPaths([path]))).toHaveLength(1);
+      const shutdown = new AbortController();
+      const reason = new Error("Shutdown deadline expired");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const stop = stopWindowsRuntimePathFacts(shutdown.signal);
+      const rejected = expect(stop).rejects.toBe(reason);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(exited).toHaveBeenCalledTimes(2);
+      shutdown.abort(reason);
+      await rejected;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(exited).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(() => read(() => pinWindowsPaths([path]))).toThrow("session is closed");
     } finally {
-      try {
-        await stopWindowsRuntimePathFacts(new AbortController().signal);
-        expect(() => read(() => pinWindowsPaths([path]))).toThrow("session is closed");
-      } finally {
-        vi.unstubAllGlobals();
-      }
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 

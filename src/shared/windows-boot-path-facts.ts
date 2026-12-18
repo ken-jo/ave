@@ -63,6 +63,7 @@ class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
   private cleanupFailed = false;
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
+  private shutdownSignal: AbortSignal | undefined;
   private nextId = 0;
   active = true;
 
@@ -274,9 +275,12 @@ class WindowsBootPathFactsSession {
     }
     const confirmExit = (until: number): boolean => {
       if (!connection.child.exited(until)) {
-        setTimeout(() => {
-          try { confirmExit(0); } catch (error) { this.recordCleanupFailure(error); }
-        }, 10).unref();
+        if (!this.shutdownSignal?.aborted) {
+          setTimeout(() => {
+            if (this.shutdownSignal?.aborted) return;
+            try { confirmExit(0); } catch (error) { this.recordCleanupFailure(error); }
+          }, 10).unref();
+        }
         return false;
       }
       connection.childExited = true;
@@ -297,6 +301,7 @@ class WindowsBootPathFactsSession {
   }
 
   async close(signal?: AbortSignal): Promise<void> {
+    this.shutdownSignal ??= signal;
     if (this.active) {
       this.active = false;
       const waitForChild = this.ownsHelper && signal === undefined;
