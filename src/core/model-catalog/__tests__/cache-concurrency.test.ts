@@ -47,7 +47,7 @@ it("serializes separate processes sharing one cache into a single request", asyn
         throw new Error(`first refresh exited before holding its response: ${status}`);
       })]);
       second = refreshInProcess(home, "second");
-      // A refresh that bypasses the lock can finish here while the first response is still held.
+      // Keep the first response held until the second writer outlasts the default lock retries.
       const attempt = await Promise.race([second.checkpoint.then(() => "lock-contended"), second.closed]);
       expect(attempt).toBe("lock-contended");
     } finally {

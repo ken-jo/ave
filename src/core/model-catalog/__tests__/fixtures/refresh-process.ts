@@ -17,15 +17,15 @@ if (writer === "first") {
   });
 } else {
   const lock = lockfile.lock;
-  let notified = false;
+  let contendedAttempts = 0;
   lockfile.lock = (path, options) => lock(path, {
     ...options,
     fs: {
       ...fs,
       mkdir(lockPath: string, callback: (error: NodeJS.ErrnoException | null) => void) {
         fs.mkdir(lockPath, (error) => {
-          if (error?.code === "EEXIST" && !notified) {
-            notified = true;
+          // Hold the response past the shared lock's usual five retries.
+          if (error?.code === "EEXIST" && ++contendedAttempts === 7) {
             send("lock-contended");
           }
           callback(error);
