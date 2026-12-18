@@ -38,7 +38,7 @@ describe("Windows tag build", () => {
     const workflow = parse(SOURCE);
     expect(workflow.on.push.tags).toContain("v*.*.*");
     const installers = workflow.jobs.installers;
-    expect(installers.needs).toBe("release-profile");
+    expect(installers.needs).toEqual(["release-profile", "dev-plan"]);
     const windows = installers.strategy.matrix.include.find((entry: { target: string }) => entry.target === "win");
     expect(windows).toMatchObject({ os: "windows-2025", target: "win" });
     expect(installers.env.INSTALLER_TARGET).toBe(expression("matrix.target"));
@@ -77,8 +77,10 @@ describe("Windows tag build", () => {
     expect(tag.run).toContain('"$target_sha" != "$EXPECTED_SOURCE_SHA"');
     expect(profile.outputs.tag_object_id).toBe(expression("steps.release-tag.outputs.tag_object_id"));
     const job = jobs[publisher];
-    expect(job.needs).toEqual(["release-profile", "installers"]);
-    expect(job.if).toBe("github.event_name == 'push'");
+    expect(job.needs).toEqual(publisher === "publish-r2"
+      ? ["release-profile", "dev-plan", "installers", "dev-installers"]
+      : ["release-profile", "installers"]);
+    expect(job.if).toContain("github.event_name == 'push'");
     const download = namedStep(job.steps, "Download Windows installers");
     expect(download.with).toEqual({ name: "ave-win-installers", path: "release-staging" });
     const recheck = namedStep(job.steps, "Recheck the annotated tag object");

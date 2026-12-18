@@ -7,6 +7,9 @@ inputs:
   skip-code-sign:
     description: Build unsigned installers. Manual builds can set this to false.
     default: 'true'
+  dev-version:
+    description: Package an unsigned dev build with this prerelease version.
+    default: ''
 runs:
   using: composite
   steps:
@@ -57,9 +60,12 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
         SKIP_CODE_SIGN: ${{ inputs.skip-code-sign }}
+        DEV_VERSION: ${{ inputs.dev-version }}
       run: |
         args=(--linux --skip-native-rebuild --arch x64 --publish never)
-        if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$SKIP_CODE_SIGN" != false ]; then
+        if [ -n "${DEV_VERSION:-}" ]; then
+          args+=(--skip-code-sign --dev-version "$DEV_VERSION")
+        elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$SKIP_CODE_SIGN" != false ]; then
           args+=(--skip-code-sign)
         fi
         node scripts/build-installers.mjs "${args[@]}"
