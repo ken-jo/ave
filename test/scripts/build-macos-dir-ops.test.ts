@@ -9,6 +9,7 @@ import { buildMacosDirOps, MACOS_DIR_OPS_TEST_BUILDS, macosDirOpsOutput } from "
 import { assertPackagedMacosDirOps, assertSignedMacosDirOps, macosDirOpsBundlePinDeclaration, recordMacosDirOpsPackageBuild } from "../../scripts/lib/macos-dir-ops-package.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
 import { machoFixture } from "./fixtures/macho-fixture.js";
+import { checkReceiptVerifier, runParity } from "./probes/macos-dir-ops-parity.mjs";
 
 const roots: string[] = [];
 const TARGET = "aarch64-apple-darwin";
@@ -50,6 +51,15 @@ function fixture() {
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+it.runIf(process.platform === "darwin" && process.arch === "arm64")("matches the pinned helper after checking native receipt identities", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "ave-dir-ops-receipts-"));
+  roots.push(scratch);
+  checkReceiptVerifier(scratch);
+  const otherVolume = process.env.AVE_TEST_DIR_OPS_OTHER_VOLUME;
+  const summary = await runParity(otherVolume);
+  expect(summary.passed).toBe(otherVolume ? 69 : 67);
+}, 60_000);
 
 describe("buildMacosDirOps", () => {
   it("skips refresh off macOS and rejects explicit builds or unsupported architecture before spawning", () => {
