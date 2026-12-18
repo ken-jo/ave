@@ -5,8 +5,8 @@
 //!   ave-holder-sweep prove <label> <control>   check that a stale identity of one member is refused; signal nothing
 //!
 //! A member is a process whose sandbox allows `mach-lookup` of <label> and denies it for <control>; an unsandboxed
-//! process allows both, so the control removes it. Every check and signal goes through one audit token per process
-//! per pass, built from the pid and its pid version, so a recycled pid is never signalled.
+//! process allows both, so the control removes it. The checks and signal use one audit token built from the pid and its
+//! pid version, and the identity is read again after the checks, so a recycled pid is never signalled.
 //!
 //! Exit: 0 clean (sweep) or proven (prove); 3 members remained after the pass bound; 4 a member refused the signal;
 //! 5 not proven; 64 usage; 70 the process list or a process query failed.
@@ -17,6 +17,17 @@ use std::io::{Read, Write};
 #[derive(Clone, Copy)]
 struct AuditToken {
     val: [u32; 8],
+}
+
+enum Membership {
+    Member,
+    NotMember,
+    Retry,
+}
+
+struct MemberPass {
+    found: Vec<(c_int, AuditToken)>,
+    incomplete: bool,
 }
 
 // struct proc_uniqidentifierinfo (xnu bsd/sys/proc_info.h; not in the public SDK headers).
@@ -115,29 +126,46 @@ fn token(pid: c_int) -> Option<AuditToken> {
     Some(AuditToken { val: [0, short.uid, short.gid, short.ruid, short.rgid, pid as u32, 0, uniq.idversion as u32] })
 }
 
-fn allowed(token: &AuditToken, name: &CString) -> bool {
+fn check(token: &AuditToken, name: &CString) -> c_int {
     let filter = SANDBOX_FILTER_GLOBAL_NAME | unsafe { SANDBOX_CHECK_NO_REPORT };
-    unsafe { sandbox_check_by_audit_token(*token, c"mach-lookup".as_ptr(), filter, name.as_ptr()) == 0 }
+    unsafe { sandbox_check_by_audit_token(*token, c"mach-lookup".as_ptr(), filter, name.as_ptr()) }
 }
 
-fn is_member(token: &AuditToken, label: &CString, control: &CString) -> bool {
-    allowed(token, label) && !allowed(token, control)
+fn classify_membership(label_check: c_int, control_check: c_int, token_unchanged: bool) -> Membership {
+    if !token_unchanged {
+        return Membership::NotMember;
+    }
+    match (label_check, control_check) {
+        (0, 1) => Membership::Member,
+        (0 | 1, 0 | 1) => Membership::NotMember,
+        _ => Membership::Retry,
+    }
+}
+
+fn membership(pid: c_int, first: &AuditToken, label: &CString, control: &CString) -> Membership {
+    let label_check = check(first, label);
+    let control_check = check(first, control);
+    let token_unchanged = token(pid).is_some_and(|again| again.val == first.val);
+    classify_membership(label_check, control_check, token_unchanged)
 }
 
 // Members of one pass, each with the token its checks used.
-fn members(label: &CString, control: &CString) -> Option<Vec<(c_int, AuditToken)>> {
+fn members(label: &CString, control: &CString) -> Option<MemberPass> {
     let me = unsafe { getpid() };
     let mut found = Vec::new();
+    let mut incomplete = false;
     for pid in pids()? {
         if pid <= 1 || pid == me {
             continue;
         }
         let Some(token) = token(pid) else { continue };
-        if is_member(&token, label, control) {
-            found.push((pid, token));
+        match membership(pid, &token, label, control) {
+            Membership::Member => found.push((pid, token)),
+            Membership::NotMember => {}
+            Membership::Retry => incomplete = true,
         }
     }
-    Some(found)
+    Some(MemberPass { found, incomplete })
 }
 
 // Ok(()) signalled or already gone; Err(()) the kernel refused for another reason.
@@ -159,10 +187,11 @@ fn sweep(label: &CString, control: &CString) -> i32 {
     let mut clean = 0;
     let mut signalled = 0usize;
     for round in 0..PASS_BOUND {
-        let Some(found) = members(label, control) else {
+        let Some(pass) = members(label, control) else {
             say(&format!("result failed signalled={signalled}"));
             return 70;
         };
+        let found = pass.found;
         let refused = found.iter().filter(|(_, token)| kill(token).is_err()).count();
         signalled += found.len() - refused;
         say(&format!("pass {round} members={} refused={refused}", found.len()));
@@ -170,7 +199,7 @@ fn sweep(label: &CString, control: &CString) -> i32 {
             say(&format!("result refused signalled={signalled}"));
             return 4;
         }
-        if found.is_empty() {
+        if found.is_empty() && !pass.incomplete {
             clean += 1;
             if clean == 2 {
                 say(&format!("result clean signalled={signalled}"));
@@ -188,20 +217,20 @@ fn sweep(label: &CString, control: &CString) -> i32 {
 // The kernel must refuse a token whose pid version is stale, for the check and for the signal alike, and the process
 // must still be a member afterwards.
 fn prove(label: &CString, control: &CString) -> i32 {
-    let Some(found) = members(label, control) else {
+    let Some(pass) = members(label, control) else {
         say("result failed");
         return 70;
     };
-    let Some((pid, member)) = found.first() else {
+    let Some((pid, member)) = pass.found.first() else {
         say("result unproven members=0");
         return 5;
     };
     let mut stale = *member;
     stale.val[7] = stale.val[7].wrapping_add(1);
-    let check_refused = !allowed(&stale, label);
+    let check_refused = check(&stale, label) == -1;
     let signal_refused = unsafe { proc_signal_with_audittoken(&stale, SIGKILL) } != 0
         && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH);
-    let still_member = token(*pid).is_some_and(|again| again.val == member.val && is_member(&again, label, control));
+    let still_member = token(*pid).is_some_and(|again| again.val == member.val && matches!(membership(*pid, &again, label, control), Membership::Member));
     let proven = check_refused && signal_refused && still_member;
     say(&format!("result {} check={check_refused} signal={signal_refused} member={still_member}", if proven { "proven" } else { "unproven" }));
     if proven { 0 } else { 5 }
@@ -210,6 +239,31 @@ fn prove(label: &CString, control: &CString) -> i32 {
 fn valid_name(name: &str) -> bool {
     let rest = name.strip_prefix("dev.ave.holder.").unwrap_or("");
     (1..=96).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Membership, classify_membership};
+
+    #[test]
+    fn membership_requires_allow_deny_and_the_same_process() {
+        assert!(matches!(classify_membership(0, 1, true), Membership::Member));
+        assert!(matches!(classify_membership(0, 0, true), Membership::NotMember));
+        assert!(matches!(classify_membership(1, 1, true), Membership::NotMember));
+        assert!(matches!(classify_membership(0, 1, false), Membership::NotMember));
+    }
+
+    #[test]
+    fn a_control_error_after_an_allow_is_retried_not_counted() {
+        assert!(matches!(classify_membership(0, -1, true), Membership::Retry));
+        assert!(matches!(classify_membership(-1, 1, true), Membership::Retry));
+        assert!(matches!(classify_membership(-1, -1, true), Membership::Retry));
+    }
+
+    #[test]
+    fn an_error_for_a_gone_or_reused_process_needs_no_retry() {
+        assert!(matches!(classify_membership(0, -1, false), Membership::NotMember));
+    }
 }
 
 fn main() {

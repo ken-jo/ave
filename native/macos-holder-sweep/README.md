@@ -21,10 +21,13 @@ ave-holder-sweep watch <label> <control>   ignore HUP/INT/TERM/PIPE, read stdin 
 ave-holder-sweep prove <label> <control>   a stale identity of one member must be refused by the check and the signal
 ```
 
-- **Membership.** For each pid from `proc_listallpids`, an audit token is built once from the pid and its pid version
-  (`PROC_PIDUNIQIDENTIFIERINFO`). The process is a member when `sandbox_check_by_audit_token` allows `mach-lookup` of
-  the label and denies it for the control name `dev.ave.holder.ctl`, which no profile allows. An unsandboxed process
-  allows both, so the control removes it.
+- **Membership.** For each pid from `proc_listallpids`, an audit token is built from the pid and its pid version
+  (`PROC_PIDUNIQIDENTIFIERINFO`). The process is a member only when `sandbox_check_by_audit_token` returns `0`
+  (allowed) for the label and `1` (explicitly denied) for the control name `dev.ave.holder.ctl`, which no profile
+  allows. The helper then reads the token again and requires the same pid version. An unsandboxed process allows both,
+  so the control removes it. An error is never a denial: a gone or replaced process is not a member, while an error for
+  the same live identity prevents that pass from counting as clean. The sweep therefore cannot finish until two
+  consecutive complete passes find no member.
 - **Signal.** `proc_signal_with_audittoken` with the same token. The kernel refuses a token whose pid version is stale
   (`ESRCH`), so a recycled pid is never signalled.
 - **Exit.** `0` clean or proven; `3` members remained after 50 passes; `4` a member refused the signal; `5` not
