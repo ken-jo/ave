@@ -1,4 +1,3 @@
-import { pendingStartupAdmission } from "../permissions/startup-admission.js";
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
 import { HostProgramNotFoundError } from "../shared/host-program-path.js";
 import { MCP_DIAGNOSTIC_MESSAGES } from "../shared/agent-plugin-mcp-diagnostic.js";
@@ -703,13 +702,11 @@ export class McpManager {
     return servers;
   }
 
-  async connectAll(signal?: AbortSignal): Promise<{ connected: string[]; failed: Array<{ id: string; error: string }> }> {
+  async connectAll(): Promise<{ connected: string[]; failed: Array<{ id: string; error: string }> }> {
     const { servers: configs, loaded } = await this.withConfigFileLock(() => this.loadConfigFile());
-    signal?.throwIfAborted();
     if (loaded) await this.reconcileOAuthCredentials(configs);
     else log.warn("MCP server configuration was not loaded from its file; stored authorization cleanup skipped");
 
-    signal?.throwIfAborted();
     const results = await Promise.allSettled(
       configs.map((config) => this.connectServer(config).then(() => config.id)),
     );
@@ -2861,8 +2858,6 @@ export class McpManager {
   }
 
   async callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<McpToolCallOutput> {
-    const startup = pendingStartupAdmission();
-    if (startup) await startup;
     const client = this.clients.get(serverId);
     if (!client) {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.serverDoesNotExist", { serverId })}`);

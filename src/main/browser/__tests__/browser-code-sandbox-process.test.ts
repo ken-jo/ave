@@ -1,7 +1,7 @@
 import { createConnection, createServer } from "node:net";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { browserCodeHolderFixture } from "../../../__tests__/support/browser-code-holder.js";
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +12,6 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { MxcBootstrapRefusedError, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
-import { publishWindowsBootConfinement } from "../../../permissions/windows-boot-confinement.js";
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
@@ -334,7 +333,7 @@ describe("browser-code-sandbox child process confinement", () => {
 
   it.each([
     "slow launch", "ready timeout", "partial stdout", "early exit",
-    "bootstrap refusal", "bootstrap refusal after abort", "abort", "launch timeout", "launch timeout after settlement",
+    "bootstrap refusal", "bootstrap refusal after abort", "abort", "launch timeout",
   ] as const)(
     "scopes MXC startup and reports only safe evidence (%s)", async scenario => {
       stubPlatform("win32");
@@ -365,8 +364,6 @@ describe("browser-code-sandbox child process confinement", () => {
         spec.onWindowsProcessOwned?.(child);
         return launch.promise;
       };
-      const confinement = deferred<void>();
-      if (scenario === "launch timeout after settlement") publishWindowsBootConfinement(confinement.promise);
       const pending = runBrowserCodeInChild({ code: "return 'private-source'", signal: controller.signal, dispatch: vi.fn() });
       void pending.catch(() => {});
 
@@ -407,14 +404,7 @@ describe("browser-code-sandbox child process confinement", () => {
         return;
       }
 
-      if (scenario === "launch timeout after settlement") {
-        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
-        expect(warn).not.toHaveBeenCalled();
-        expect(launchSignal).toBeUndefined();
-        confinement.resolve();
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      if (scenario === "abort" || scenario === "launch timeout" || scenario === "launch timeout after settlement") {
+      if (scenario === "abort" || scenario === "launch timeout") {
         if (scenario === "abort") controller.abort();
         else {
           await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs - 1);
@@ -1016,24 +1006,6 @@ describe("browser-code-sandbox child process confinement", () => {
     } finally {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
     }
-  });
-
-  it("checks the Windows child entry after confinement settles", async () => {
-    const platform = process.platform;
-    setProcessPlatform("win32");
-    onTestFinished(() => setProcessPlatform(platform));
-    const dir = mkdtempSync(join(cacheDir, "pending-entry-"));
-    runtime.mainDir = dir;
-    const entry = join(dir, CODE_SANDBOX_CHILD_FILE);
-    writeFileSync(entry, "");
-    const startup = deferred<void>();
-    publishWindowsBootConfinement(startup.promise);
-    const run = runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() });
-    unlinkSync(entry);
-    mkdirSync(entry);
-    startup.resolve();
-    await expect(run).rejects.toMatchObject({ code: "sandbox-entry-missing" });
-    expect(runtime.mxcCalls).toBe(0);
   });
 
   it("fails clearly if the child entry file is missing and never falls back to in-process evaluation", async () => {

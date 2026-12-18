@@ -9,15 +9,11 @@ import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-reso
 import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
-import { raceWithAbort } from "../../shared/abortable-deadline.js";
-import { pendingWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 
 const log = createLogger("ave");
 
-export async function setupMcp(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
+export async function setupMcp(ctx: BootContext): Promise<void> {
   const { approvalGate, toolRegistry } = ctx;
-  ctx.mcpStartupSettled = undefined;
-  ctx.stopMcpStartup = undefined;
 
   const mcpGovernance = new McpGovernance();
   // Route server elicitation through the host approval gate.
@@ -55,25 +51,8 @@ export async function setupMcp(ctx: BootContext, startupSignal?: AbortSignal): P
   try {
     const configs = await mcpManager.loadFromConfig(process.platform === "win32" ? { boot: true } : undefined);
     if (configs.length > 0 || process.platform === "win32") {
-      const connect = async (signal?: AbortSignal): Promise<void> => {
-        if (signal?.aborted) return;
-        await mcpManager.connectAll(signal);
-        log.info("boot: MCP servers connected");
-      };
-      const startup = pendingWindowsBootConfinement();
-      if (startup === undefined) await connect(startupSignal);
-      else {
-        const controller = new AbortController();
-        const signal = startupSignal === undefined ? controller.signal : AbortSignal.any([startupSignal, controller.signal]);
-        const settled = raceWithAbort(startup, signal).then(() => connect(signal)).catch((error: unknown) => {
-          if (!signal.aborted) log.warn({ error }, "boot: MCP initialization failed (non-fatal)");
-        });
-        ctx.mcpStartupSettled = settled;
-        ctx.stopMcpStartup = async () => {
-          controller.abort();
-          await settled;
-        };
-      }
+      await mcpManager.connectAll();
+      log.info("boot: MCP servers connected");
     }
   } catch (err) {
     log.warn("boot: MCP initialization failed (non-fatal): %s", (err as Error).message);

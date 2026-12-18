@@ -30,7 +30,6 @@ const POWERSHELL = vi.hoisted(() => ({
 }));
 const h = vi.hoisted(() => ({
   initialize: vi.fn(),
-  unsubscribeDenyMonitor: vi.fn(),
   checkDeps: vi.fn(),
   offlineConfinement: vi.fn(),
   requireLauncher: vi.fn(),
@@ -94,8 +93,6 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   assertHostWxcExecPin: h.assertLauncherPin,
   resolveHostWxcExecPath: h.verifyLauncher,
 }));
-
-vi.mock("../../permissions/egress-deny-monitor.js", () => ({ startEgressDenyMonitor: () => h.unsubscribeDenyMonitor }));
 
 vi.mock("../../permissions/mxc-extension-process.js", () => ({ assertMxcHolderRuntime: h.assertHolderRuntime }));
 vi.mock("../../shared/powershell-executable.js", async (original) => ({
@@ -1771,45 +1768,6 @@ describe("Windows holder runtime at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
   });
 
-  it.each([true, false])("returns from desktop boot before confinement settles and gates consumers (success: %s)", async success => {
-    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.assertHolderRuntime.mockImplementation(() => {});
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    const probe = deferred<unknown>();
-    h.startProbe.mockReturnValueOnce(probe.promise);
-    const { startWindowsExtension } = await import("../../permissions/windows-extension-launch.js");
-    const { assertExtensionStartAllowed } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
-    await initSandboxGate(harness.context(true, true), undefined, true);
-    expect(getWindowsSandboxSubstrate()?.extensionPlan?.readiness).toBe("checking");
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "blocked", fallbackReason: "sandbox-start-pending" });
-    const backgroundReady = vi.fn();
-    const background = refreshWindowsBackgroundAdmission("holder").then(backgroundReady);
-    const ordinary = vi.fn(async () => {
-      assertExtensionStartAllowed();
-      return "ordinary";
-    });
-    const managed = vi.fn(async () => "managed");
-    const launch = startWindowsExtension(undefined, {
-      ordinary,
-      managed,
-      mxcSelected: () => getWindowsSandboxSubstrate()?.extensions === "mxc",
-    });
-    await Promise.resolve();
-    expect(backgroundReady).not.toHaveBeenCalled();
-    expect(ordinary).not.toHaveBeenCalled();
-    expect(managed).not.toHaveBeenCalled();
-    probe.resolve(success ? MXC_OK : { state: "unavailable", reason: "runtime-root-unproved", detail: "root changed", windowsBuild: null });
-    await background;
-    if (success) {
-      expect(await launch).toBe("managed");
-      expect(backgroundReady.mock.calls[0][0].isBackendOperational("container")).toBe(true);
-    } else {
-      await expect(launch).rejects.toMatchObject({ code: "extension-readiness-refused" });
-      expect(backgroundReady.mock.calls[0][0].isBackendOperational("container")).toBe(false);
-      expect(getWindowsSandboxSubstrate()?.extensionPlan?.readiness).toBe("rejected");
-    }
-  });
-
   it.each([false, true])("degrades boot when its relay session has stopped (root proof lost: %s)", async (rootUnproved) => {
     h.assertHolderRuntime.mockImplementation(() => {});
     h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1836,29 +1794,6 @@ describe("Windows holder runtime at boot", () => {
       dependencyErrors: ["Windows sandbox relay stopped during initialization"],
     });
     expect(detectSandboxCapability()).toMatchObject({ kind: "none" });
-  });
-
-  it("unsubscribes the deny monitor when the relay stops during deferred startup", async () => {
-    h.unsubscribeDenyMonitor.mockClear();
-    h.assertHolderRuntime.mockImplementation(() => {});
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    const relay = vi.fn().mockReturnValue(true);
-    h.initialize.mockResolvedValue({ isCurrent: relay });
-    const probe = deferred<unknown>();
-    h.startProbe.mockReturnValue(probe.promise);
-    const { pendingWindowsBootConfinement } = await import("../../permissions/windows-boot-confinement.js");
-
-    await initSandboxGate(harness.context(true, true), undefined, true);
-    const settlement = pendingWindowsBootConfinement();
-    expect(settlement).toBeDefined();
-    expect(h.unsubscribeDenyMonitor).not.toHaveBeenCalled();
-    relay.mockReturnValue(false);
-    probe.resolve(MXC_OK);
-    await settlement;
-
-    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-windows-init-failed" });
-    expect(detectSandboxCapability()).toMatchObject({ kind: "none" });
-    expect(h.unsubscribeDenyMonitor).toHaveBeenCalledOnce();
   });
 
   it("settles an unanswered container probe", async () => {

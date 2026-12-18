@@ -208,7 +208,6 @@ export interface AppServices {
   /** L1: deferred RoutinesScheduler.start() handle. main.ts calls this AFTER registerIpcHandlers() so a past-due
    * routine firing immediately on boot has a renderer listener attached. Idempotent; safe to call multiple times. */
   startRoutinesScheduler?: () => void;
-  pluginsStarted?: Promise<void>;
   /** Start the initial and hourly host alert scans after IPC is ready; shutdown clears the timer. */
   startWorkBoardDueSoon?: () => void;
   /** Deferred alerts expiry sweep. main.ts calls this beside startWorkBoardDueSoon, once IPC and plugins are up; the timer stops in `shutdown()`. */

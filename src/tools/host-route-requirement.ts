@@ -1,6 +1,5 @@
 import { t } from "../i18n/runtime.js";
 import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
-import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { isWindowsContainerShell } from "../shared/container-platform.js";
 
 // A fact only the host can read. The contained prelude stays pinned, so a contained run would show a wrong value instead of failing.
@@ -80,10 +79,10 @@ function psDriveShowsNoSpace(command: string): boolean {
 }
 
 /** Before the plan is chosen, a contained PowerShell request for a host-only fact becomes a host request carrying the reason. */
-export function withHostRouteRequirement(input: Record<string, unknown>, defaultPlan?: HostShellExecutionPlan): Record<string, unknown> {
+export function withHostRouteRequirement(input: Record<string, unknown>): Record<string, unknown> {
   if (process.platform !== "win32" || typeof input.command !== "string" || input.executionMode === "host" || input.run_in_background === true) return input;
   const requirement = powerShellHostRouteRequirement(input.command);
-  if (requirement === null || !isWindowsContainerShell(defaultPlan ?? getHostShellExecutionPlan("default"))) return input;
+  if (requirement === null || !isWindowsContainerShell(getHostShellExecutionPlan("default"))) return input;
   const justification = typeof input.justification === "string" && input.justification.trim() !== "" ? input.justification : requirement.reason;
   return { ...input, executionMode: "host", justification };
 }

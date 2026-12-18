@@ -1,15 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { deferred } from "../../__tests__/support/deferred.js";
-import { publishWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 import type { McpOAuthDependencies } from "../../mcp/mcp-oauth.js";
 
 const capture = vi.hoisted(() => ({ args: [] as unknown[], sink: undefined as { getAllWindows(): unknown[] } | undefined }));
 vi.mock("../../mcp/mcp-manager.js", () => ({
   McpManager: class {
     constructor(...args: unknown[]) { capture.args = args; }
-    loadFromConfig = vi.fn(async () => [{ id: "configured" }]);
-    connectAll = vi.fn(async (_signal?: AbortSignal) => ({ connected: [], failed: [] }));
-    disconnectAll = vi.fn(async () => {});
+    async loadFromConfig() { return []; }
+    async connectAll() { return { connected: [], failed: [] }; }
     async handlePolicyWithdrawal() {}
   },
 }));
@@ -39,44 +36,10 @@ async function wiring(encrypted = true) {
     host: { desktop: { shellOpenExternal, openOAuthLogin, getAppWindows: () => windows } },
   } as unknown as BootContext;
   await setupMcp(context);
-  return { context, windows, settings, hostFetch, shellOpenExternal, openOAuthLogin, oauth: capture.args[7] as McpOAuthDependencies };
+  return { windows, settings, hostFetch, shellOpenExternal, openOAuthLogin, oauth: capture.args[7] as McpOAuthDependencies };
 }
 
 describe("remote authorization boot boundaries", () => {
-  it("cancels and joins a deferred connection before MCP disconnects", async () => {
-    const confinement = deferred<void>();
-    const configuration = deferred<void>();
-    publishWindowsBootConfinement(confinement.promise);
-    const { context } = await wiring();
-    const manager = context.mcpManager;
-    const connected = vi.fn();
-    let signal: AbortSignal | undefined;
-    vi.mocked(manager.connectAll).mockImplementation(async (startupSignal?: AbortSignal) => {
-      signal = startupSignal;
-      await configuration.promise;
-      if (!startupSignal?.aborted) connected();
-      return { connected: [], failed: [] };
-    });
-    confinement.resolve();
-    await vi.waitFor(() => expect(manager.connectAll).toHaveBeenCalledOnce());
-
-    const stop = async () => {
-      await context.stopMcpStartup?.();
-      await manager.disconnectAll();
-    };
-    const shutdown = stop();
-    try {
-      await Promise.resolve();
-      expect(signal?.aborted).toBe(true);
-      expect(manager.disconnectAll).not.toHaveBeenCalled();
-    } finally {
-      configuration.resolve();
-      await shutdown;
-    }
-    expect(connected).not.toHaveBeenCalled();
-    expect(manager.disconnectAll).toHaveBeenCalledOnce();
-  });
-
   it("resolves disconnect recipients through live app ownership", async () => {
     const { windows } = await wiring();
     expect(capture.sink?.getAllWindows()).toEqual([]);

@@ -1,4 +1,3 @@
-import { pendingStartupAdmission } from "../permissions/startup-admission.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -409,8 +408,6 @@ export async function runToolInvocation(
   hostTerminalReapproval?: HostTerminalReapproval,
   onHostTerminalReapproval?: (reapproval: HostTerminalReapproval) => void,
 ): Promise<ToolResult | RationaleRequiredExecuteOneOutcome> {
-  const startup = pendingStartupAdmission(opts.abortSignal);
-  if (startup) await startup;
   const context: string[] = [];
   const parentInfluence = hookInfluenceContext.getStore();
   const appendContext = (content: string): string => context.length ? `${content}\n\n${context.join("\n\n")}` : content;
@@ -1000,27 +997,7 @@ async function runToolInvocationAttempt(
       ? preResult.updatedInput
       : sessionInput;
     const defaultedInput = withPathFieldDefaults(tool, normalizeMcpResourceReadInput(tool, rewrittenInput));
-    // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
-    // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
-    const holdForPendingShellRoute = async (input: Record<string, unknown>): Promise<void> => {
-      if (!isWindowsShellRoutePending()) return;
-      emitToolStart(callbacks, toolUse.name, input, meta);
-      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta, { note: true });
-      try { await waitForShellRouteSettled(abortSignal); }
-      finally { callbacks?.onToolOutput?.(toolUse.name, "", meta, { note: true }); }
-      emitToolStart(callbacks, toolUse.name, input, meta);
-    };
-    const windowsPowerShellInput = process.platform === "win32" && isCanonicalPowerShellTool(tool) && toolUse.name === tool.name
-      ? parseHostShellExecutionInput(defaultedInput)
-      : undefined;
-    if (windowsPowerShellInput && isWindowsShellRoutePending()) await holdForPendingShellRoute(defaultedInput);
-    // Classify and select the plan in the same turn of the event loop. Keep a
-    // pending plan blocked even if confinement settles during hook dispatch.
-    const defaultWindowsPlan = windowsPowerShellInput ? getHostShellExecutionPlan("default") : undefined;
-    const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput, defaultWindowsPlan) : defaultedInput;
-    const windowsPowerShellPlan = windowsPowerShellInput && finalInput.executionMode === "host"
-      ? getHostShellExecutionPlan("host")
-      : defaultWindowsPlan;
+    const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput) : defaultedInput;
     let resolvedPluginOperation: ResolvedPluginOperation | undefined;
     let pluginOperationPrincipal: PluginOperationPrincipal | undefined;
     if (tool.operationPolicy) {
@@ -1238,10 +1215,20 @@ async function runToolInvocationAttempt(
       (process.platform === "darwin" || process.platform === "linux")) {
       conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
     }
-    if (hostShellInput !== undefined && windowsPowerShellPlan === undefined) await holdForPendingShellRoute(finalInput);
+    // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
+    // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
+    const holdForPendingShellRoute = async (): Promise<void> => {
+      if (!isWindowsShellRoutePending()) return;
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta, { note: true });
+      try { await waitForShellRouteSettled(abortSignal); }
+      finally { callbacks?.onToolOutput?.(toolUse.name, "", meta, { note: true }); }
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+    };
+    if (hostShellInput !== undefined) await holdForPendingShellRoute();
     const hostShellExecutionPlan =
       hostShellInput !== undefined
-        ? windowsPowerShellPlan ?? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
+        ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
             conversationRoute: conversationRouteSelection,
           })
         : undefined;
@@ -1463,7 +1450,7 @@ async function runToolInvocationAttempt(
       && approvalMemory.scope.kind === "terminal-command" && typeof finalInput.command === "string"
       ? { command: finalInput.command, cwd: approvalMemory.scope.physicalCwd } : undefined;
     // The agent's command is a host shell under the boot privacy floor: the permission check gets the host plan only when it carries that floor.
-    if (hostTerminalCommand !== undefined) await holdForPendingShellRoute(finalInput);
+    if (hostTerminalCommand !== undefined) await holdForPendingShellRoute();
     const hostTerminalPlan = hostTerminalCommand === undefined ? undefined : getHostShellExecutionPlan("host");
     const hostTerminalFloorPlan = hostTerminalPlan !== undefined
       && (blockedShellPlanDenial(hostTerminalPlan) !== undefined || requiresUnsandboxedShellAsk(hostTerminalPlan)) ? hostTerminalPlan : undefined;

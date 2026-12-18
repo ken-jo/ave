@@ -11,7 +11,6 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { aveHome } from "../../shared/ave-home.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { pendingWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 import { registerBootPluginShutdown } from "../../main/app-shutdown.js";
 import { emitEvent, onEvent as onHostEvent } from "../types.js";
 import { PluginRuntime } from "../../plugins/runtime.js";
@@ -145,7 +144,6 @@ export interface InitPluginRuntimeInput {
   getAlertsService: () => import("../../alerts/service.js").AlertsService | undefined;
   /** Production defers activation until Skill/Hook/MCP lifecycle wiring exists. */
   deferStart?: boolean;
-  startupSignal?: AbortSignal;
   /** Refresh manifest domains after load and before startAll can spawn confined children. */
   refreshSandboxUnionDomains?: () => Promise<void>;
   /** Renderer authority revocation hook owned by the IPC layer. */
@@ -167,7 +165,7 @@ export interface InitPluginRuntimeOutput {
   /** Late-bind bundle projections after workflow, Hook, and MCP services exist. */
   setBundleLifecycleHandler: (handler: PluginBundleLifecycleHandler) => void;
   /** Idempotent cold-start entrypoint used after bundle lifecycle wiring. */
-  startPlugins: (publishStartupUpdates?: boolean) => Promise<void>;
+  startPlugins: () => Promise<void>;
   /** Admit one durable managed operation while the boot runtime is unsealed. */
   admitPreStartOperation: <T>(operation: () => Promise<T>) => Promise<T>;
 }
@@ -361,10 +359,7 @@ export async function initPluginRuntime(
     }
   };
   const preStartPhase = new PluginRuntimePreStartPhase();
-  const startPluginsOnce = async (publishStartupUpdates: boolean): Promise<void> => {
-    const startup = pendingWindowsBootConfinement();
-    if (startup !== undefined) await startup;
-    input.startupSignal?.throwIfAborted();
+  const startPluginsOnce = async (): Promise<void> => {
     // After plugin processes may start, delete plugin trees only during boot.
     noteConfinedProcessesMayRun();
     // Refresh the final durable registry before HostApi creation and trust decisions.
@@ -374,15 +369,10 @@ export async function initPluginRuntime(
     await pruneBackgroundEffectApprovals();
     // Refresh confinement domains from loaded manifests before any child can spawn.
     await input.refreshSandboxUnionDomains?.();
-    input.startupSignal?.throwIfAborted();
     await pluginRuntime.startAll();
-    if (publishStartupUpdates) {
-      for (const { id } of pluginRuntime.listPluginCards()) onRuntimeUpdated?.(id);
-    }
     log.info("boot: plugins loaded: %s", pluginRuntime.listToolNames());
   };
-  const startPlugins = (publishStartupUpdates = false): Promise<void> =>
-    preStartPhase.start(() => startPluginsOnce(publishStartupUpdates));
+  const startPlugins = (): Promise<void> => preStartPhase.start(startPluginsOnce);
   if (!input.deferStart) await startPlugins();
   // Refresh installed plugin trust metadata; tool synchronization belongs to activation callbacks.
   onHostEvent("plugin.installed", (data) => {

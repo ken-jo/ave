@@ -55,7 +55,6 @@ import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, getWindowsHolderBackendPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
-import { pendingWindowsBootConfinement } from "../permissions/windows-boot-confinement.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
@@ -333,8 +332,6 @@ export async function runOneHookScript(
     spawnEnv = childEnvBase;
   }
 
-  const startup = pendingWindowsBootConfinement();
-  if (startup !== undefined) await startup;
   if (abortSignal?.aborted) return deny("Hook execution cancelled");
   assertManagedChildProcessAdmissionOpen("hook:script");
   // A plugin hook follows the extension backend. A user hook follows its admitted host-shell plan.

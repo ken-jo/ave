@@ -1,4 +1,3 @@
-import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -786,7 +785,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const bound = policy.windowsShellRouteSettleWaitMs;
     afterEach(() => { policy.windowsShellRouteSettleWaitMs = bound; });
 
-    const held = (mode: "strict" | "auto" | "allow", hooks?: ScriptHookManager) => {
+    const held = (mode: "strict" | "auto" | "allow") => {
       partialWindowsSandbox();
       publish({ state: "checking" });
       const manager = new PermissionManager(join(testRoot, "permissions.json"));
@@ -797,7 +796,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       registry.register(tool);
       const { gate, send } = gateResolving("allow-once");
       const events: string[] = [];
-      const run = (input: Record<string, unknown>, headless = false, abortSignal?: AbortSignal) => new ToolExecutor(registry, undefined, manager, undefined, gate, hooks).executeAll(
+      const run = (input: Record<string, unknown>, headless = false, abortSignal?: AbortSignal) => new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
         [{ id: "held", name: tool.name, input }],
         { sessionId: "held-shell", executionCwd: testRoot, permissionContext: permissionContext(headless ? { headless: true } : {}),
           ...(abortSignal === undefined ? {} : { abortSignal }), callbacks: {
@@ -828,44 +827,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(h.execute.mock.calls[0]?.[1].hostShellExecutionPlan).toMatchObject({ sandboxed: true, substrate: "mxc" });
         // The note is cleared and the call's own start replaces the waiting row, so the notice does not outlive the hold.
         expect(h.events.slice(h.events.indexOf(waiting) + 1).slice(0, 2)).toEqual(["note:", "start"]);
-      } finally {
-        h.gate.disposeAll();
-      }
-    });
-
-    it("uses the same host approval route during startup as after settlement", async () => {
-      const h = held("strict");
-      try {
-        const input = { command: "Get-PSDrive" };
-        const pending = h.run(input, true);
-        await vi.waitFor(() => expect(h.events).toContain(`note:${t("shellExecution.sandboxStarting")}`));
-        publish({ state: "available" });
-        const [duringStartup] = await pending;
-        const [settled] = await h.run(input, true);
-        expect(settled?.executionPlan).toMatchObject({ executionRequest: "host", mode: "plain" });
-        expect(duringStartup?.executionPlan).toEqual(settled?.executionPlan);
-        expect(duringStartup?.is_error).toBe(true);
-        expect(h.cards()).toHaveLength(0);
-      } finally {
-        h.gate.disposeAll();
-      }
-    });
-
-    it("keeps the pending shell refusal when the route settles in PreToolUse", async () => {
-      policy.windowsShellRouteSettleWaitMs = 1;
-      const hooks = new ScriptHookManager();
-      const pre = vi.spyOn(hooks, "runPreToolUse").mockImplementation(async () => {
-        publish({ state: "available" });
-        return { decision: "allow", reason: "continue", results: [] };
-      });
-      const h = held("allow", hooks);
-      try {
-        const [result] = await h.run({ command: "Get-PSDrive" }, true);
-        expect(pre).toHaveBeenCalledOnce();
-        expect(result?.executionPlan).toMatchObject({ executionRequest: "default", mode: "blocked" });
-        expect(result?.is_error).toBe(true);
-        expect(h.execute).not.toHaveBeenCalled();
-        expect(h.cards()).toHaveLength(0);
       } finally {
         h.gate.disposeAll();
       }

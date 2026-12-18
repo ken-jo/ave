@@ -151,7 +151,6 @@ export function assembleAppServices(
         attempt(() => ctx.askUserQuestionGate.disposeAll());
         attempt(() => ctx.mcpGovernance.stopPolicyRefresh());
         await stopRoutines;
-        await attemptAsync(async () => { await ctx.stopMcpStartup?.(); });
         await attemptAsync(() => ctx.mcpManager.disconnectAll());
         await attemptAsync(async () => { await closeToolInvocations(); });
         await attemptAsync(() => ctx.tracing.shutdown());

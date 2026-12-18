@@ -8,7 +8,6 @@ import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
-import { pendingWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
@@ -16,7 +15,7 @@ import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
 import { createCompactLogger } from "../../lib/logger.js";
-import { raceWithAbort, raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
 import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
@@ -350,16 +349,8 @@ function adaptOfflineHolder(
 async function spawnCodeSandboxChild(
   entryPath: string,
   signal: AbortSignal,
-  windowsStartup: { confinementSettled(): void; launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
+  windowsStartup: { launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
 ): Promise<SpawnedCodeSandboxChild> {
-  if (process.platform === "win32") {
-    const startup = pendingWindowsBootConfinement();
-    if (startup !== undefined) {
-      await raceWithAbort(startup, signal);
-      signal.throwIfAborted();
-    }
-    windowsStartup.confinementSettled();
-  }
   let isFile: boolean;
   try {
     isFile = statSync(entryPath).isFile();
@@ -563,7 +554,11 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         failStartup("ready-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox worker did not become ready in time"));
       }, startupTimeoutMs);
     };
-    if (!windows) startReadyTimer();
+    if (windows) {
+      startupTimer = setTimeout(() => {
+        failStartup("launch-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox holder launch timed out"));
+      }, TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
+    } else startReadyTimer();
 
     const handleChildMessage = (raw: unknown): void => {
       if (settled || combinedSignal.aborted || !child) return;
@@ -653,11 +648,6 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     // A late holder is released without connecting its command pipe or sending code.
     let startupStage: StartupStage = "holder-launch";
     void spawnCodeSandboxChild(entryPath, combinedSignal, {
-      confinementSettled: () => {
-        startupTimer = setTimeout(() => {
-          failStartup("launch-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox holder launch timed out"));
-        }, TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
-      },
       launchPending: () => { launchStartedAt = performance.now(); },
       onOwned: (owned) => {
         startupProcess = owned;

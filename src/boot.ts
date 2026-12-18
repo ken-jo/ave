@@ -99,7 +99,6 @@ import {
   type AveHomeDocUpgradeMarker,
 } from "./main/seed-ave-home-docs.js";
 
-import { publishStartupAdmission } from "./permissions/startup-admission.js";
 import { assertBootContextReady, createBootContext } from "./boot/context.js";
 import { assembleAppServices } from "./boot/assemble-services.js";
 import { setupNetworkFetch } from "./boot/steps/network-fetch-setup.js";
@@ -170,7 +169,6 @@ export async function bootstrap(
   launch: BootLaunch,
   host: BootHost,
   startupSignal?: AbortSignal,
-  deferPluginStartup = false,
 ): Promise<AppServices> {
   startupSignal?.throwIfAborted();
   const resources = getConfiguredHostResources();
@@ -653,7 +651,6 @@ export async function bootstrap(
     // setupAlerts() runs below this call, before plugins start.
     getAlertsService: () => ctx.alertsService,
     deferStart: true,
-    startupSignal,
     // Lazily reads ctx: setupMarketplace() installs the closure AFTER this
     // call, but startPluginsOnce only fires at startPlugins() further below.
     refreshSandboxUnionDomains: () => ctx.refreshSandboxNetworkConfig(),
@@ -814,7 +811,7 @@ export async function bootstrap(
   // startPluginsOnce refreshes it (same builder, safe global live-swap) after
   // load() and before startAll().
   recordBootPhase("conversation-wiring");
-  await initSandboxGate(ctx, startupSignal, deferPluginStartup && !headless);
+  await initSandboxGate(ctx, startupSignal);
   recordBootPhase("sandbox-gate");
   if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.
@@ -822,13 +819,10 @@ export async function bootstrap(
   }
 
   // §9.5: MCP servers + signed marketplace artifact stores.
-  await setupMcp(ctx, startupSignal);
+  await setupMcp(ctx);
   // An interrupted bootstrap disconnects MCP before it stops the plugin
   // runtime, as the normal shutdown does (see runIncompleteBootShutdown).
-  registerBootMcpDisconnect(async () => {
-    await ctx.stopMcpStartup?.();
-    await ctx.mcpManager.disconnectAll();
-  });
+  registerBootMcpDisconnect(() => ctx.mcpManager.disconnectAll());
   recordBootPhase("mcp");
 
   // Skills, Hook runtime, and external MCP manager now all exist. Bind the
@@ -865,19 +859,8 @@ export async function bootstrap(
   await pluginBundleLifecycle.recoverRetirements();
 
   startupSignal?.throwIfAborted();
-  const pluginStartTime = performance.now();
-  const pluginsStarted = startPlugins(deferPluginStartup && !headless);
-  if (deferPluginStartup && !headless) {
-    publishStartupAdmission(Promise.all([pluginsStarted, ctx.mcpStartupSettled]).then(() => {}), startupSignal);
-    void pluginsStarted.then(() => {
-      const now = performance.now();
-      log.info({ phase: "plugin-start", durationMs: Math.round(now - pluginStartTime), elapsedMs: Math.round(now - bootStarted) },
-        "boot: phase completed");
-    }).catch((error: unknown) => log.error({ error }, "boot: plugin startup failed"));
-  } else {
-    await pluginsStarted;
-    recordBootPhase("plugin-start");
-  }
+  await startPlugins();
+  recordBootPhase("plugin-start");
 
   log.info(
     "boot: ready (%d tools, %d plugins, %d mcp)",
@@ -957,6 +940,5 @@ export async function bootstrap(
 
   assertBootContextReady(ctx);
   startupSignal?.throwIfAborted();
-  const services = assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));
-  return deferPluginStartup && !headless ? { ...services, pluginsStarted } : services;
+  return assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));
 }

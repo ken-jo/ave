@@ -131,8 +131,6 @@ vi.mock("../app-state.js", () => ({
   getServices: (...a: unknown[]) => getServices(...a),
   takePendingGitMarketplaceLink: vi.fn(),
   getBootInstallNotice: vi.fn(),
-  setAppQuitRequested: vi.fn(),
-  isAppShutdownStarted: () => false,
   isAppShutdownCompleted: () => shutdownCompleted,
   setAppShutdownCompleted: (v: boolean) => {
     shutdownCompleted = v;
@@ -922,7 +920,7 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     const outcome = await runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
     expect(outcome).toBe("completed");
     expect(sealManagedChildProcessAdmission).toHaveBeenCalledWith("before-quit");
-    expect(calls.slice(0, 2)).toEqual(["closePluginAdmission", "unregister"]);
+    expect(calls[0]).toBe("unregister");
     expect(calls.at(-1)).toBe("closeFileLogSink");
     expect(calls.indexOf("unregister")).toBeLessThan(calls.indexOf("closeFileLogSink"));
   });
@@ -961,7 +959,8 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     vi.resetModules();
     const { runAppShutdownCleanup } = await configuredShutdown();
     await runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
-    expect(calls.indexOf("closePluginAdmission")).toBeLessThan(calls.indexOf("shutdownRoutines"));
+    // Plugin shutdown handlers and shutdown routines may still call plugins.
+    expect(calls.indexOf("shutdownRoutines")).toBeLessThan(calls.indexOf("closePluginAdmission"));
     expect(calls.indexOf("closePluginAdmission")).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf("closePluginAdmission")).toBeLessThan(calls.indexOf("servicesShutdown"));
     expect(calls.indexOf("servicesShutdown")).toBeLessThan(calls.indexOf("stopPluginRuntime"));
@@ -1012,72 +1011,6 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
   });
 
 
-
-  it("closes startup before confinement settles during quit cleanup", async () => {
-    const controller = new AbortController();
-    let settleConfinement!: () => void;
-    const confinement = new Promise<void>((resolve) => { settleConfinement = resolve; });
-    const startMcp = vi.fn();
-    const startPlugins = vi.fn();
-    const pluginsStarted = confinement.then(() => {
-      if (!controller.signal.aborted) startMcp();
-      if (!calls.includes("closePluginAdmission")) startPlugins();
-    });
-    const services = { ...makeServices(), pluginsStarted };
-    getServices.mockReturnValue(services);
-    vi.resetModules();
-    const { createAppBeforeQuitHandler } = await configuredShutdown();
-    let finishQuit!: () => void;
-    const quit = new Promise<void>((resolve) => { finishQuit = resolve; });
-    const beforeQuit = createAppBeforeQuitHandler({
-      quit: finishQuit,
-      getResourceStartup: () => Promise.resolve(),
-      cancelResourceStartup: () => controller.abort(),
-    });
-
-    beforeQuit({ preventDefault: vi.fn() });
-    settleConfinement();
-    await quit;
-    expect(startMcp).not.toHaveBeenCalled();
-    expect(startPlugins).not.toHaveBeenCalled();
-  });
-
-  it("waits for published plugin startup before running shutdown routines", async () => {
-    let finishStartup!: () => void;
-    const pluginsStarted = new Promise<void>((resolve) => { finishStartup = resolve; });
-    const services = { ...makeServices(), pluginsStarted };
-    getServices.mockReturnValue(services);
-    vi.resetModules();
-    const { runAppShutdownCleanup } = await configuredShutdown();
-    runShutdownRoutines.mockClear();
-
-    const shutdown = runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
-    await vi.waitFor(() => expect(calls).toContain("closePluginAdmission"));
-    try {
-      expect(runShutdownRoutines).not.toHaveBeenCalled();
-    } finally {
-      finishStartup();
-      await shutdown;
-    }
-    expect(runShutdownRoutines).toHaveBeenCalledOnce();
-  });
-
-  it("skips shutdown routines if plugin startup was cancelled", async () => {
-    let cancelStartup!: (error: Error) => void;
-    const pluginsStarted = new Promise<void>((_, reject) => { cancelStartup = reject; });
-    const services = { ...makeServices(), pluginsStarted };
-    getServices.mockReturnValue(services);
-    vi.resetModules();
-    const { runAppShutdownCleanup } = await configuredShutdown();
-    runShutdownRoutines.mockClear();
-
-    const shutdown = runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
-    await vi.waitFor(() => expect(calls).toContain("closePluginAdmission"));
-    cancelStartup(new Error("plugin startup cancelled"));
-    await shutdown;
-    expect(runShutdownRoutines).not.toHaveBeenCalled();
-    expect(services.shutdown).toHaveBeenCalledOnce();
-  });
 
   it("stops subscription runtimes after a routine failure and then uses the managed-child backstop", async () => {
     const services = makeServices();

@@ -219,10 +219,7 @@ vi.mock("../steps/plugin-runtime.js", () => ({
         retireGeneration: vi.fn(async () => {}),
       },
       setBundleLifecycleHandler: vi.fn(() => h.rec("lifecycleBound")),
-      startPlugins: vi.fn(async () => {
-        h.rec("startPlugins");
-        await (h.captured.pluginStartBarrier as Promise<void> | undefined);
-      }),
+      startPlugins: vi.fn(async () => h.rec("startPlugins")),
       admitPreStartOperation: vi.fn(async (operation) => operation()),
     };
   }),
@@ -598,9 +595,7 @@ vi.mock("../../permissions/permission-settings-store.js", async () => {
     readJudgeSettings: vi.fn(() => normalizeJudgeSettings(undefined)),
   };
 });
-vi.mock("../../permissions/user-approval-store.js", async (original) => ({
-  ...await original<typeof import("../../permissions/user-approval-store.js")>(),
-  lookupUserDecision: vi.fn(async () => null),
+vi.mock("../../permissions/user-approval-store.js", () => ({
   setApprovalConversationRootResolver: vi.fn(),
 }));
 vi.mock("../../permissions/manifest-integrity.js", () => ({
@@ -1187,60 +1182,3 @@ describe("bootstrap() headless launch opens no discretionary service connection"
     expect(emittedWarningNames()).not.toContain("MaxListenersExceededWarning");
   });
 });
-
-it("returns interactive services while plugin startup is still pending", async () => {
-    const { ToolExecutor } = await import("../../tools/executor-implementation.js");
-    const { ToolRegistry } = await import("../../tools/registry.js");
-    const { userPermissionContext } = await import("../../tools/__tests__/tool-context-fixture.js");
-    const { ScriptHookManager } = await import("../../hooks/script-hook-manager.js");
-    const hooks = new ScriptHookManager();
-    const pluginStart = deferred<void>();
-    let pluginHookInstalled = false;
-    h.captured.pluginStartBarrier = pluginStart.promise.then(() => { pluginHookInstalled = true; });
-    const preTool = deferred<void>();
-    vi.spyOn(hooks, "runPreToolUse").mockImplementation(async () => {
-      preTool.resolve();
-      return pluginHookInstalled
-        ? { decision: "deny", reason: "Startup plugin denied the tool", results: [] }
-        : { decision: "allow", reason: "No matching hooks", results: [] };
-    });
-    const registry = new ToolRegistry();
-    const execute = vi.fn(async () => ({ output: "built-in tool ran", isError: false }));
-    registry.register({ name: "startup_read", description: "Read startup fixture", category: "read",
-      source: "builtin", version: "1.0.0", toJsonSchema: () => ({ type: "object", properties: {} }),
-      isReadOnly: () => true, execute });
-    const { PermissionManager } = await import("../../permissions/permission-manager.js");
-    const manager = new PermissionManager(join(h.root, "startup-permissions.json"));
-    manager.setMode("allow");
-    const executor = new ToolExecutor(registry, undefined, manager, undefined, undefined, hooks);
-    const window = fakeWindow();
-    try {
-      const services = await bootstrap(`${h.root}/project`, window, () => window, "interactive", createIntegrationHost(), undefined, true);
-      const started = vi.fn();
-      expect(services.pluginsStarted).toBeDefined();
-      void services.pluginsStarted?.then(started);
-      await Promise.resolve();
-      expect(started).not.toHaveBeenCalled();
-      expect(services.pluginRuntime.listPluginIds()).toEqual([]);
-      const pending = executor.executeConversationTools(
-        [{ id: "startup-tool", name: "startup_read", input: {} }],
-        { sessionId: "startup-turn", executionCwd: h.root, permissionContext: userPermissionContext() },
-      );
-      let nextTurn: ReturnType<typeof setImmediate> | undefined;
-      try {
-        await Promise.race([preTool.promise, new Promise<void>((resolve) => { nextTurn = setImmediate(resolve); })]);
-      } finally {
-        if (nextTurn !== undefined) clearImmediate(nextTurn);
-        pluginStart.resolve();
-      }
-      await services.pluginsStarted;
-      expect(started).toHaveBeenCalledOnce();
-      const [result] = await pending;
-      expect(result?.content).toContain("Startup plugin denied the tool");
-      expect(result?.hostRefused).toBe(true);
-      expect(execute).not.toHaveBeenCalled();
-    } finally {
-      pluginStart.resolve();
-      delete h.captured.pluginStartBarrier;
-    }
-  });

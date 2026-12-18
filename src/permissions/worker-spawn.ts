@@ -4,7 +4,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { errorMessage } from "../shared/error-message.js";
 import { createLogger } from "../lib/logger.js";
 import { registerWorkerOutputFlow } from "./worker-flow.js";
-import { pendingWindowsBootConfinement } from "./windows-boot-confinement.js";
 import { partitionPluginDirectoryReadPaths, type PluginDirectoryReadGrantSnapshot } from "./plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
@@ -251,8 +250,6 @@ export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "output-
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "stdio-control-v1" }): Promise<StdioControlWorker>;
 export function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>;
 export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker> {
-  const startup = pendingWindowsBootConfinement();
-  if (startup !== undefined) await startup;
   // A selected container backend carries the worker itself; its holder asserts the native entry. The legacy guard
   // refuses that plan, and the legacy gate reads off under it, so neither is consulted on this route.
   // Windows and macOS: the selection already names the platforms whose extensions run in containers.
