@@ -793,9 +793,10 @@ describe("HttpTransport — SSE streaming", () => {
           const head = initPayload.slice(0, midpoint);
           const tail = initPayload.slice(midpoint);
           return sseResponse([
-            "event: message\ndata: ",
-            head,
-            tail + "\n\n",
+            "event: ignored\ndata: invalid\n\n: comment\r\nid: 17\r\nretry: 1000\r\n",
+            `event: message\r\ndata: \r\ndata: ${head}`,
+            tail + "\r\n\r",
+            "\n",
           ]);
         }
         if (method === "notifications/initialized") {

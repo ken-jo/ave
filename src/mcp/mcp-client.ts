@@ -2517,34 +2517,38 @@ class HttpTransport implements McpTransport {
       if (!response.body) return;
       const reader = response.body.getReader();
       const decoder = new TextDecoder("utf-8");
-      let buffer = "";
+      const parts: string[] = [];
+      const delimiter = /\n\n|\r\n\r\n/g;
+      let tail = "";
+      let eventLength = 0;
       // eslint-disable-next-line no-constant-condition
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         // Fire activity so McpClient can reset per-request timeout timers. Long-streaming tool calls otherwise hit the 30s timeout even while data is still flowing.
         this.activityHandler?.();
-        buffer += decoder.decode(value, { stream: true });
-        // Spec allows \n\n or \r\n\r\n as event delimiter.
-        let delimIdx: number;
-        // Process every complete event in the buffer.
-        while (
-          (delimIdx = indexOfAny(buffer, ["\n\n", "\r\n\r\n"])) !== -1
-        ) {
-          const rawEvent = buffer.slice(0, delimIdx);
-          // Skip past whichever delimiter matched.
-          const sep = buffer.startsWith("\r\n\r\n", delimIdx) ? 4 : 2;
-          buffer = buffer.slice(delimIdx + sep);
-          this.dispatchSseEvent(rawEvent);
+        const decoded = decoder.decode(value, { stream: true });
+        eventLength += decoded.length;
+        // The previous string buffer rejected an oversized append before dispatching any events.
+        if (eventLength > bufferConstants.MAX_STRING_LENGTH) throw new RangeError("Invalid string length");
+        const text = tail + decoded;
+        let start = 0;
+        delimiter.lastIndex = 0;
+        for (let match = delimiter.exec(text); match !== null; match = delimiter.exec(text)) {
+          parts.push(text.slice(start, match.index));
+          this.dispatchSseEvent(parts.join(""));
+          parts.length = 0;
+          start = delimiter.lastIndex;
         }
+        // Keep up to three characters to recognize a delimiter split across chunks.
+        const tailStart = Math.max(start, text.length - 3);
+        if (start < tailStart) parts.push(text.slice(start, tailStart));
+        tail = text.slice(tailStart);
+        if (start !== 0) eventLength = text.length - start;
       }
-      // Flush any bytes held in the streaming TextDecoder (e.g., an incomplete multi-byte UTF-8 sequence split across the last chunk).
-      // Calling decode() with no arguments uses stream:false (the default), which flushes the internal buffer accumulated by the stream:true calls.
-      buffer += decoder.decode();
-      // Dispatch any trailing event that arrived without a closing blank line.
-      if (buffer.trim().length > 0) {
-        this.dispatchSseEvent(buffer);
-      }
+      parts.push(tail, decoder.decode());
+      const trailing = parts.join("");
+      if (trailing.trim().length > 0) this.dispatchSseEvent(trailing);
     } finally {
       this.inflight.delete(controller);
     }
@@ -2582,16 +2586,6 @@ function hasAuthorization(headers: Record<string, string>): boolean {
 /** Strip likely secret material from error bodies before surfacing them in logs or UI, then bound the length; this variant is for a short UI/error surface, not a full log line. Re-exported from `shared/dlp.ts` rather than implemented
  * here: a caller wanting a bounded error string should not have to import a transport module to get one, and two copies of "scrub then slice" would drift on the slice. The name is kept because every existing MCP call site uses it. */
 export const scrubSecrets = scrubShortError;
-
-function indexOfAny(haystack: string, needles: string[]): number {
-  let earliest = -1;
-  for (const needle of needles) {
-    const idx = haystack.indexOf(needle);
-    if (idx === -1) continue;
-    if (earliest === -1 || idx < earliest) earliest = idx;
-  }
-  return earliest;
-}
 
 /** stdio spawn-command resolution for MCP servers; one caller (`connectStdio` below), no other consumer. A stdio server config's `command` sometimes arrives as an inline `uvx <package>` invocation (from marketplace manifests
  * copy-pasted from upstream MCP server docs). `uvx` is not guaranteed to be on PATH inside the packaged app, so this rewrites it to Ave's bundled `uv` binary via `uv tool run`, which is equivalent but does not depend on an ambient install. */
