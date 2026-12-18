@@ -351,9 +351,14 @@ export async function translateLinuxHolderRequest(input: {
     if (!overflowed) chunks.push(chunk);
   });
   child.stderr?.resume();
+  // Abort emits an error when the signal is sent. The launcher can still be writing its log until it closes.
+  let childError: Error | undefined;
+  child.on("error", (error) => { childError ??= error; });
   const code = await new Promise<number | null>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", resolve);
+    child.once("close", (exitCode) => {
+      if (childError !== undefined) reject(childError);
+      else resolve(exitCode);
+    });
   });
   input.signal?.throwIfAborted();
   if (overflowed) throw new LinuxHolderRequestRejected(`the bwrap record exceeds ${RECORD_LIMIT} bytes`);
