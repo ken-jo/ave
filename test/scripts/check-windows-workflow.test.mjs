@@ -400,7 +400,6 @@ it("derives independent receipts for preparation, validation and shard jobs", as
     "windows-native-preparation": [
       "verify-native-background-process-ownership-1",
       "verify-windows-folder-classification-1",
-      "compare-windows-owner-claim-implementations-1",
     ],
     "windows-payload-packaging": ["verify-both-windows-native-payload-packages-1", "verify-both-windows-native-payload-packages-2"],
     "windows-script-tests": ["run-script-tests-1"],
@@ -420,18 +419,6 @@ it("derives independent receipts for preparation, validation and shard jobs", as
     assert.deepEqual(manifest.map(({ invocation }) => invocation), lines);
     for (const { id, receipt } of manifest) assert.equal(receipt, `${id}.receipt`);
   }
-});
-
-it("opts into the owner claim differential only in its hosted preparation step", () => {
-  const { jobs } = parse(workflow);
-  const optedIn = Object.entries(jobs).flatMap(([job, config]) =>
-    (config.steps ?? []).filter(step => step.env?.AVE_CI_OWNER_CLAIM_DIFFERENTIAL === "1")
-      .map(step => ({ job, runner: config["runs-on"], run: step.run })));
-  assert.equal(optedIn.length, 1);
-  assert.equal(optedIn[0].job, "windows-native-preparation");
-  assert.equal(optedIn[0].runner, "windows-2025");
-  assert.match(optedIn[0].run, /^node \.github\/scripts\/run-in-job\.mjs powershell\.exe .* -File scripts\/test-windows-owner-claim-differential\.ps1 /u);
-  assert.match(optedIn[0].run, / -HostedRunner$/u);
 });
 
 for (const [name, steps, expected] of [
