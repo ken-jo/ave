@@ -135,13 +135,13 @@ fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
     } else {
         (Descriptor::read(handle)?, None)
     };
-    let owner = json(&security::sid_text(security.owner).ok()?);
+    let owner = json(&security.owner_text()?);
     let mut output = format!(r#"{{"identity":{{{}}},"owner":{owner}"#, identity(facts.id));
-    if !security.group.is_null() {
+    if security.has_group() {
         write!(
             output,
             r#","group":{}"#,
-            json(&security::sid_text(security.group).ok()?)
+            json(&security.group_text()?)
         )
         .unwrap();
     }
@@ -239,7 +239,7 @@ fn file_access_row(path: &[u16]) -> Option<String> {
     if basic(file).ok()?.change != facts.change || !verify(&pinned) {
         return None;
     }
-    let owner = json(&security::sid_text(descriptor.owner).ok()?);
+    let owner = json(&descriptor.owner_text()?);
     let label = label_json(label);
     let mut count = 0;
     let acl = if let Some(revision) = descriptor.dacl_revision() {

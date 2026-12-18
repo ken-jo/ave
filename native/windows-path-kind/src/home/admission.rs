@@ -1,4 +1,4 @@
-use super::{aligned, descriptor::*, identity::Identity, root::*};
+use super::{descriptor::*, identity::Identity, root::*};
 use crate::{security::Descriptor, windows::*};
 use std::ptr::null_mut;
 
@@ -219,9 +219,8 @@ fn repair_root(home: &Handle, user: &[u8]) -> Result<i32> {
         Ok(repair) => repair,
         Err(outcome) => return Ok(outcome),
     };
-    let bytes = serialize_descriptor(None, Some(&repair.acl), repair.flags)
+    let bytes = HomeSecurityDescriptor::new(None, Some(&repair.acl), repair.flags)
         .ok_or("Home root replacement could not be serialized")?;
-    let bytes = aligned(&bytes);
     // Only write the DACL of this handle. This API does not propagate to descendants.
     let status = unsafe { NtSetSecurityObject(home.raw(), 4, bytes.as_ptr()) };
     if status < 0 {
@@ -232,6 +231,16 @@ fn repair_root(home: &Handle, user: &[u8]) -> Result<i32> {
         return Err("Home root repair protection is unverified".into());
     }
     Ok(repair.removed)
+}
+
+fn relative(
+    options: &HomeOpen,
+    parent: &Handle,
+    leaf: &[u16],
+    descriptor: &HomeSecurityDescriptor,
+) -> std::result::Result<Option<Handle>, i32> {
+    // Only the descriptor serializer can construct this aligned storage.
+    unsafe { options.relative(parent, leaf, descriptor.as_ptr()) }
 }
 
 pub(super) fn open(
@@ -272,11 +281,10 @@ pub(super) fn open(
     boot.chain.push((volume, volume_id));
 
     let acl = private_acl(&user.sid);
-    let owner = serialize_descriptor(Some(&user.sid), None, 0)
+    let owner = HomeSecurityDescriptor::new(Some(&user.sid), None, 0)
         .ok_or("Home owner descriptor could not be serialized")?;
-    let private = serialize_descriptor(Some(&user.sid), Some(&acl), DACL_PROTECTED)
+    let private = HomeSecurityDescriptor::new(Some(&user.sid), Some(&acl), DACL_PROTECTED)
         .ok_or("Home private descriptor could not be serialized")?;
-    let (owner, private) = (aligned(&owner), aligned(&private));
     let mut components = names.split(|unit| *unit == 92).peekable();
     let mut leaf = &[][..];
     while let Some(name) = components.next() {
@@ -294,14 +302,12 @@ pub(super) fn open(
             no_reparse: true,
         };
         let descriptor = if last { &private } else { &owner };
-        let open = options
-            .relative(parent, name, descriptor)
+        let open = relative(&options, parent, name, descriptor)
             .map_err(nt("Home ancestor could not be opened"))?;
         let handle = match open {
             None if last && repair => {
                 options.disposition = CREATE;
-                options
-                    .relative(parent, name, descriptor)
+                relative(&options, parent, name, descriptor)
                     .map_err(nt("Home could not be created"))?
             }
             other => other,
@@ -322,14 +328,14 @@ pub(super) fn open(
             Root::Strict => (Some(-2), false),
             _ => {
                 let parent = &boot.chain[boot.chain.len() - 2].0;
-                let writable = HomeOpen {
+                let options = HomeOpen {
                     access: HOME_ACCESS | WRITE_DAC,
                     share: PINNED_SHARE,
                     disposition: OPEN,
                     directory: true,
                     no_reparse: true,
-                }
-                .relative(parent, leaf, &private)
+                };
+                let writable = relative(&options, parent, leaf, &private)
                 .map_err(nt("Home repair handle could not be opened"))?
                 .ok_or("Home repair identity changed")?;
                 if identity(&writable)? != *home_id {

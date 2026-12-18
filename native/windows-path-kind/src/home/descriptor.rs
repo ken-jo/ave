@@ -67,7 +67,7 @@ impl RawAcl {
     pub fn serialize(&self) -> Option<Vec<u8>> {
         let mut length = ACL_HEADER;
         for RawAce(bytes) in &self.aces {
-            if word(bytes, 2)? != bytes.len() || bytes.len() % 4 != 0 {
+            if bytes.len() < 4 || word(bytes, 2)? != bytes.len() || bytes.len() % 4 != 0 {
                 return None;
             }
             length = length.checked_add(bytes.len())?;
@@ -112,15 +112,7 @@ pub(super) fn serialize_descriptor(
 
 #[cfg(feature = "fixture")]
 pub(super) fn snapshot(source: &crate::security::Descriptor) -> Option<Snapshot> {
-    use crate::security::copy_sid;
-    let copy = |sid: crate::windows::Raw| {
-        if sid.is_null() {
-            Some(None)
-        } else {
-            // The pointers are owned by the live security descriptor.
-            Some(Some(unsafe { copy_sid(sid) }?))
-        }
-    };
+    let (owner, group) = source.sids()?;
     let dacl = match (source.control & DACL_PRESENT != 0, source.raw_dacl()) {
         (false, None) => Dacl::Absent,
         (true, None) => Dacl::Null,
@@ -128,9 +120,25 @@ pub(super) fn snapshot(source: &crate::security::Descriptor) -> Option<Snapshot>
         (false, Some(_)) => return None,
     };
     Some(Snapshot {
-        owner: copy(source.owner)?,
-        group: copy(source.group)?,
+        owner,
+        group,
         control: source.control,
         dacl,
     })
+}
+
+// Only the serializer can construct the aligned, self-relative descriptor used
+// across the native open and write boundaries.
+#[cfg(feature = "fixture")]
+pub(super) struct HomeSecurityDescriptor(Vec<u32>);
+
+#[cfg(feature = "fixture")]
+impl HomeSecurityDescriptor {
+    pub(super) fn new(owner: Option<&[u8]>, acl: Option<&RawAcl>, flags: u16) -> Option<Self> {
+        Some(Self(super::aligned(&serialize_descriptor(owner, acl, flags)?)))
+    }
+
+    pub(super) fn as_ptr(&self) -> *const u32 {
+        self.0.as_ptr()
+    }
 }

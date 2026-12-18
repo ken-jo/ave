@@ -535,11 +535,12 @@ pub(crate) struct HomeOpen {
 
 #[cfg(feature = "fixture")]
 impl HomeOpen {
-    pub fn relative(
+    /// The descriptor must be valid, aligned and readable until the open returns.
+    pub unsafe fn relative(
         &self,
         parent: &Handle,
         leaf: &[u16],
-        security: &[u32],
+        security: *const u32,
     ) -> Result<Option<Handle>, i32> {
         const INVALID_NAME: i32 = 0xc0000033_u32 as i32;
         if leaf.is_empty()
@@ -560,7 +561,7 @@ impl HomeOpen {
             capacity,
             text: text.as_ptr(),
         };
-        self.open(parent, &name, security.as_ptr().cast_mut().cast())
+        self.open(parent, &name, security.cast_mut().cast())
     }
 
     // A directory walker can acquire listing access without reopening it by path.
