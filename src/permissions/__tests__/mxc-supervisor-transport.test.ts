@@ -708,7 +708,11 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       events.push(event.type);
       if (event.type === "native-created") f.fixture.stderr.write(record);
     });
-    await expect(start).rejects.toThrow(/bootstrap refused startup/);
+    await expect(start).rejects.toMatchObject({
+      code: "bootstrap-refused",
+      win32Status: 5,
+      message: "Extension bootstrap refused startup (Win32 5)",
+    });
     expect(events).toContain("native-created");
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
@@ -1103,11 +1107,15 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       f.fixture.stdout.end(); f.fixture.stderr.end(Buffer.from([0, 255, 128]));
       f.fixture.resolve({ exitCode: 17, timedOut: false });
     });
-    const owned: OwnedMxcExtensionProcess = await f.launch();
+    const ownedAtStart: OwnedMxcExtensionProcess["workerStatus"][] = [];
+    const owned = await f.launch(undefined, undefined, undefined, process => { ownedAtStart.push(process.workerStatus); });
+    expect(ownedAtStart).toEqual([{ state: "not-created" }]);
+    expect(owned.workerStatus).toEqual({ state: "unknown" });
     const output = collect(owned.stdout), errors = collect(owned.stderr);
     const bytes = Buffer.alloc(512 * 1024); for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
     owned.stdin.end(bytes);
     expect(await owned.completion).toEqual({ exitCode: 17, timedOut: false });
+    expect(owned.workerStatus).toEqual({ state: "exited", exitCode: 17 });
     expect(await output).toEqual(bytes);
     expect(await errors).toEqual(Buffer.from([0, 255, 128]));
     expect(owned.id).toBe(42);

@@ -720,6 +720,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         expect(role === "plugin-child" ? ["EPERM"] : ["EPERM", "EBUSY"]).toContain(refusals.rootRename);
         expect(protectedPaths.some(existsSync)).toBe(false);
         const owned: OwnedMxcExtensionProcess = {
+          workerStatus: { state: "unknown" },
           id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
           completion: new Promise(() => {}),
           diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },

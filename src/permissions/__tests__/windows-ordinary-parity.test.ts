@@ -163,6 +163,7 @@ vi.mock("../mxc-extension-process.js", async importActual => {
         evidence: { installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
           uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true },
       },
+      workerStatus: { state: "unknown" as const },
       dispose: async () => { observed.events.push("dispose holder"); target?.kill(); },
     };
     options.onOwned?.(process);

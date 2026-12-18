@@ -12,6 +12,13 @@ import { assertMxcShellCallStack, MXC_SHELL_ASYNC_STACK_BYTES } from "../mxc-she
 const GENERATION = "a".repeat(64);
 const KEY = Buffer.alloc(32, 1);
 const encode = (frame: MxcStreamFrame) => encodeMxcFrame(frame, KEY, "supervisor");
+function supervisorPacket(text: string): Buffer {
+  const body = Buffer.from(text);
+  const mac = createHmac("sha256", KEY).update("supervisor").update(body).digest();
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(body.length + mac.length);
+  return Buffer.concat([header, body, mac]);
+}
 // What a ready frame must carry beside its diagnostics: the request it started and contract fields 1-5.
 const STARTED = { requestDigest: "c".repeat(64), startEvidence: { installedPayloadVerified: true, baseContainerReady: true,
   exactRequestAccepted: true, uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true } };
@@ -191,6 +198,35 @@ describe("bounded supervisor frames", () => {
     expect([...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(encode(frame))]).toEqual([frame]);
   });
 
+  const refusal = { version: 1, generation: GENERATION, sequence: 0, type: "error", code: "bootstrap-refused", message: "Rejected" } as const;
+  describe.each(["shell", "windows-extension"] as const)("%s error codes", (protocol) => {
+    it.each([
+      { name: "a bootstrap refusal array", code: [refusal.code] },
+      { name: "a contract code array", code: ["contract"] },
+      { name: "an object", code: {} },
+      { name: "a number", code: 5 },
+      { name: "a boolean", code: true },
+      { name: "null", code: null },
+      { name: "a missing code", code: undefined },
+    ])("rejects $name on encode and decode", ({ code }) => {
+      const frame = { ...refusal, code };
+      const decode = new MxcFrameDecoder(GENERATION, KEY, "supervisor", protocol);
+      expect.soft(() => encodeMxcFrame(frame as MxcStreamFrame, KEY, "supervisor", protocol)).toThrow(MxcProcessContractError);
+      expect(() => [...decode.read(supervisorPacket(JSON.stringify(frame)))]).toThrow(MxcProcessContractError);
+    });
+  });
+
+  it("accepts a bootstrap refusal with a numeric status only on the Windows extension protocol", () => {
+    const frame = { ...refusal, win32Status: 5 };
+    const packet = encodeMxcFrame(frame, KEY, "supervisor", "windows-extension");
+    expect([...new MxcFrameDecoder(GENERATION, KEY, "supervisor", "windows-extension").read(packet)]).toEqual([frame]);
+    expect(() => [...new MxcFrameDecoder(GENERATION, KEY, "supervisor", "shell").read(packet)]).toThrow(MxcProcessContractError);
+    expect(() => [...new MxcFrameDecoder(GENERATION, KEY, "supervisor", "windows-extension")
+      .read(supervisorPacket(JSON.stringify(refusal)))]).toThrow(MxcProcessContractError);
+    expect(() => [...new MxcFrameDecoder(GENERATION, KEY, "supervisor", "windows-extension")
+      .read(supervisorPacket(JSON.stringify({ ...refusal, win32Status: "5" })))]).toThrow(MxcProcessContractError);
+  });
+
   it.each(["creating", "spawning", "spawn-authorized"] as const)("authenticates the native creation receipt %s", (type) => {
     const frame: MxcStreamFrame = { version: 1, generation: GENERATION, sequence: 0, type };
     expect([...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(encode(frame))]).toEqual([frame]);
@@ -299,9 +335,7 @@ describe("bounded supervisor frames", () => {
   it("refuses malformed JSON, unknown fields, invalid base64 and truncated EOF", () => {
     const bodies = ["{", JSON.stringify({ version: 1, generation: GENERATION, sequence: 0, type: "stop", extra: true }), JSON.stringify({ version: 1, generation: GENERATION, sequence: 0, type: "stdin", data: "??" })];
     for (const text of bodies) {
-      const body = Buffer.from(text), header = Buffer.alloc(4); header.writeUInt32BE(body.length + 32);
-      const mac = createHmac("sha256", KEY).update("supervisor").update(body).digest();
-      expect(() => [...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(Buffer.concat([header, body, mac]))]).toThrow(MxcProcessContractError);
+      expect(() => [...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(supervisorPacket(text))]).toThrow(MxcProcessContractError);
     }
     const decoder = new MxcFrameDecoder(GENERATION, KEY, "supervisor");
     expect([...decoder.read(Buffer.from([0]))]).toEqual([]);

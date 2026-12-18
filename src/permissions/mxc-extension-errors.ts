@@ -9,6 +9,18 @@ export class MxcProcessContractError extends Error {
   }
 }
 
+export class MxcBootstrapRefusedError extends MxcProcessContractError {
+  readonly code = "bootstrap-refused";
+  constructor(readonly win32Status: number) {
+    super(`Extension bootstrap refused startup (Win32 ${win32Status})`);
+    this.name = "MxcBootstrapRefusedError";
+  }
+}
+
+export function isMxcBootstrapWin32Status(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffffffff;
+}
+
 // Each path shown within this many UTF-8 bytes, so a 500-byte cut of the longest template keeps the code.
 const DENY_ANCESTOR_DISPLAY_BYTES = 120;
 

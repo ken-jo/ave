@@ -22,7 +22,7 @@ import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } fr
 import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord, type MxcManagedPythonImagePin } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
@@ -43,7 +43,11 @@ function notifyLifecycle(observer: LifecycleObserver | undefined, event: MxcProc
     throw new MxcProcessContractError("Extension lifecycle observer failed", { cause });
   }
 }
+type MxcWorkerStatus = { readonly state: "not-created" | "unknown" } | { readonly state: "exited"; readonly exitCode: number };
+
 export interface OwnedMxcExtensionProcess {
+  /** Latest authenticated workload evidence. An open supervisor channel does not prove worker liveness. */
+  readonly workerStatus: MxcWorkerStatus;
   readonly id: number;
   readonly stdin: Writable;
   readonly stdout: PassThrough;
@@ -71,6 +75,10 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   private readonly liveness: Duplex;
   private readonly closed: Promise<void>;
   private result: ProcessResult | undefined;
+  get workerStatus(): MxcWorkerStatus {
+    if (this.result) return { state: "exited", exitCode: this.result.exitCode };
+    return { state: this.creationStarted ? "unknown" : "not-created" };
+  }
   private failure: Error | undefined;
   private lifecycleFailure: Error | undefined;
   private creationRequested = false;
@@ -226,6 +234,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         if (isMxcApprovedReadHoldRefusal(frame.code)) {
           throw new PluginDirectoryReadGrantError(frame.code);
         }
+        if (frame.code === "bootstrap-refused") throw new MxcBootstrapRefusedError(frame.win32Status);
         if (frame.code !== "start-refused" && frame.code !== "launch-rejected" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);
         if (frame.code === "launch-rejected") throw new MxcLaunchRejectedError(frame.message, frame.launch);
         if (frame.code === "cleanup-unverified") throw new MxcProcessCleanupError(frame.message);

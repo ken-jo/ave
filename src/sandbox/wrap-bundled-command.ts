@@ -670,6 +670,7 @@ export interface MxcBundledHolderInput {
   /** The live holder this one descends from: row 2 refuses the start once it is gone and ends this holder with it. */
   readonly parent?: MxcConfinedChildSpawn;
   readonly onLifetimeRegistered?: MxcConfinedChildSpec["onLifetimeRegistered"];
+  readonly onWindowsProcessOwned?: MxcConfinedChildSpec["onWindowsProcessOwned"];
   readonly signal?: AbortSignal;
 }
 
@@ -773,6 +774,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
       ...(input.onLifetimeRegistered ? { onLifetimeRegistered: input.onLifetimeRegistered } : {}),
+      ...(input.onWindowsProcessOwned ? { onWindowsProcessOwned: input.onWindowsProcessOwned } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
       ...(posixLaunch && posixLaunch.files.length > 1 ? { interpretedFiles: posixLaunch.files.filter(file => file !== executable) } : {}),
     });

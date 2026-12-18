@@ -4,8 +4,11 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { getSystemErrorMap, types } from "node:util";
+import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
+import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
+import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
+import { isMxcBootstrapWin32Status } from "../../permissions/mxc-extension-errors.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
@@ -39,10 +42,12 @@ const KNOWN_STARTUP_CODES = new Set([
 const KNOWN_ERRNOS = new Set([
   ...Array.from(getSystemErrorMap().values(), ([name]) => name),
   "ABORT_ERR", "ERR_ACCESS_DENIED", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
+  "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "ERR_DLOPEN_FAILED", "ERR_UNKNOWN_FILE_EXTENSION",
 ]);
 
 type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
-type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "ready-timeout" | "cancelled";
+type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "launch-timeout" | "ready-timeout" | "cancelled";
+type WindowsStartupProcess = Parameters<NonNullable<MxcBundledHolderInput["onWindowsProcessOwned"]>>[0];
 type HolderAdmissionReason = "holder-plan-missing" | "holder-plan-not-ready" | "runtime-inactive" | "home-privacy-unverified";
 
 export class BrowserCodeHostRefusalError extends Error {
@@ -71,14 +76,31 @@ function ownErrorCode(error: unknown): unknown {
   return !types.isProxy(error) && isRecord(error) ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
 }
 
-function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError): void {
+interface StartupDiagnostic {
+  readonly phase: "admission" | "launch-pending" | "launched" | "bytes-seen";
+  readonly admissionMs: number;
+  readonly launchMs: number | null;
+  readonly workerReadyWaitMs: number | null;
+  readonly holderState: "alive" | "exited" | "not-created" | "unknown";
+  readonly exitCode?: number;
+  readonly stdoutBytes: number;
+  readonly completeFrames: number;
+  readonly stderrTail: string;
+}
+
+function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProcessError, diagnostic?: StartupDiagnostic): void {
   const causeCode = error.code === "sandbox-protocol" ? undefined : ownErrorCode(error.cause);
   const errno = typeof causeCode === "string" && KNOWN_ERRNOS.has(causeCode) ? causeCode : undefined;
+  const win32Status = stage === "holder-launch" && diagnostic && causeCode === "bootstrap-refused"
+    ? Object.getOwnPropertyDescriptor(error.cause, "win32Status")?.value
+    : undefined;
   log.warn({
     stage,
     code: KNOWN_STARTUP_CODES.has(error.code) ? error.code : "sandbox-unavailable",
     reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : "failed",
     ...(errno === undefined ? {} : { errno }),
+    ...(isMxcBootstrapWin32Status(win32Status) ? { win32Status } : {}),
+    ...diagnostic,
   });
 }
 
@@ -167,29 +189,40 @@ export function buildCodeSandboxNodeArgs(entryPath: string): string[] {
   ];
 }
 
-function collectBoundedStderr(stream: Readable | null, maxBytes = 1024): () => string {
-  if (!stream) return () => "";
-  const chunks: Buffer[] = [];
+const STDERR_TAIL_BYTES = 1024;
+
+function collectBoundedStderr(stream: Readable): () => string {
+  const tail = Buffer.alloc(STDERR_TAIL_BYTES);
   let bytes = 0;
   stream.on("data", (chunk: Buffer) => {
-    chunks.push(chunk);
-    bytes += chunk.length;
-    while (bytes > maxBytes && chunks.length > 1) {
-      const dropped = chunks.shift();
-      if (dropped) bytes -= dropped.length;
-    }
+    const incoming = chunk.subarray(-tail.length);
+    const keep = Math.min(bytes, tail.length - incoming.length);
+    tail.copyWithin(0, bytes - keep, bytes);
+    incoming.copy(tail, keep);
+    bytes = keep + incoming.length;
   });
-  return () => {
-    const raw = Buffer.concat(chunks).toString("utf8").replace(/\[[^\]]*:ERROR:electron\/shell\/common\/mac\/codesign_util[^\n]*\n?/gu, "");
-    let clean = raw.replace(/\s+/gu, " ").trim();
-    const errIdx = clean.search(/Error(?:\s+\[ERR_[^\]]+\])?:/u);
-    clean = errIdx >= 0 ? clean.slice(errIdx, errIdx + 170) : clean.slice(0, 170);
-    const home = homedir();
-    for (const prefix of [mainDir, home]) {
-      if (prefix && prefix.length > 1) clean = clean.replaceAll(prefix, "<host>");
-    }
-    return clean;
-  };
+  return () => tail.toString("utf8", 0, bytes);
+}
+
+function redactStartupStderr(raw: string): string {
+  // Loader errors may echo private startup inputs. Keep only recognized diagnostic
+  // words and codes from the captured tail, even if a path or credential was cut.
+  const clean = scrubDiagnosticSecrets(stripVTControlCharacters(raw).replace(/[\p{Cc}\p{Cf}]/gu, " "));
+  const evidence = clean.match(/\b(?:[A-Z][A-Z0-9_]+|Cannot find (?:module|package)|Access is denied|Permission denied|SyntaxError|TypeError|bad option)\b/gu);
+  return evidence?.filter(token => /[a-z]/u.test(token) || KNOWN_ERRNOS.has(token)).join(" ").slice(0, STDERR_TAIL_BYTES)
+    || (raw ? "[redacted]" : "");
+}
+
+function formatExitStderr(stderr: string): string {
+  const raw = stderr.replace(/\[[^\]]*:ERROR:electron\/shell\/common\/mac\/codesign_util[^\n]*\n?/gu, "");
+  let clean = raw.replace(/\s+/gu, " ").trim();
+  const errIdx = clean.search(/Error(?:\s+\[ERR_[^\]]+\])?:/u);
+  clean = errIdx >= 0 ? clean.slice(errIdx, errIdx + 170) : clean.slice(0, 170);
+  const home = homedir();
+  for (const prefix of [mainDir, home]) {
+    if (prefix && prefix.length > 1) clean = clean.replaceAll(prefix, "<host>");
+  }
+  return clean;
 }
 
 interface SpawnedCodeSandboxChild {
@@ -197,7 +230,7 @@ interface SpawnedCodeSandboxChild {
   readonly stdin: Writable;
   readonly stdout: Readable;
   release(): Promise<void>;
-  onClose(listener: (detail: () => string, error?: unknown) => void): void;
+  onClose(listener: (detail: () => string, error?: unknown, exitCode?: number) => void): void;
 }
 
 // On success, verify cleanup before returning the result. The lifetime registry
@@ -226,8 +259,12 @@ function adaptOfflineHolder(
     };
     release(): Promise<void>;
   },
+  readStderr = collectBoundedStderr(holder.process.stderr),
 ): SpawnedCodeSandboxChild {
-  const readStderr = collectBoundedStderr(holder.process.stderr);
+  const exitDetail = (status: string) => {
+    const stderr = formatExitStderr(readStderr());
+    return stderr ? `${status} stderr=${stderr}` : status;
+  };
   return {
     confinement,
     stdin: holder.process.stdin,
@@ -235,14 +272,18 @@ function adaptOfflineHolder(
     release: () => holder.release(),
     onClose: (listener) => {
       void holder.process.completion.then(
-        ({ exitCode }) => listener(() => `exit=${exitCode}${readStderr() ? ` stderr=${readStderr()}` : ""}`),
-        (error: unknown) => listener(() => `err=${errorMessage(error)}${readStderr() ? ` stderr=${readStderr()}` : ""}`, error),
+        ({ exitCode }) => listener(() => exitDetail(`exit=${exitCode}`), undefined, exitCode),
+        (error: unknown) => listener(() => exitDetail(`err=${errorMessage(error)}`), error),
       );
     },
   };
 }
 
-async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Promise<SpawnedCodeSandboxChild> {
+async function spawnCodeSandboxChild(
+  entryPath: string,
+  signal: AbortSignal,
+  windowsStartup: { launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
+): Promise<SpawnedCodeSandboxChild> {
   let isFile: boolean;
   try {
     isFile = statSync(entryPath).isFile();
@@ -292,6 +333,8 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
     const physicalEntryRoot = resolveWindowsPhysicalEntryRoot(entryPath);
     const physicalReadRoots = [...new Set([dirname(process.execPath), physicalEntryRoot, cwd])];
     assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
+    windowsStartup.launchPending();
+    let readStderr: (() => string) | undefined;
     const holder = await spawnMxcBundledHolder({
       label: HOLDER_LABEL,
       replacementScope: HOLDER_LABEL,
@@ -305,13 +348,16 @@ async function spawnCodeSandboxChild(entryPath: string, signal: AbortSignal): Pr
       allowWrite: [],
       egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "browser-code", network: "offline" },
       workerTransport: "stdio-control-v1",
+      onWindowsProcessOwned: (owned) => {
+        readStderr = windowsStartup.onOwned(owned);
+      },
       signal,
     });
     if (holder.confinement !== "windows-mxc") {
       await verifyRelease(holder);
       throw new BrowserCodeSandboxProcessError("sandbox-confinement-mismatch", "Browser code sandbox holder is not a Windows MXC container");
     }
-    return adaptOfflineHolder("windows-mxc", holder);
+    return adaptOfflineHolder("windows-mxc", holder, readStderr);
   }
 
   throw new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable");
@@ -335,6 +381,14 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   let settled = false;
   let ready = false;
   let startupInterruptionLogged = false;
+  const windows = process.platform === "win32";
+  const admissionStartedAt = performance.now();
+  let launchStartedAt: number | undefined;
+  let launchedAt: number | undefined;
+  let stdoutBytes = 0;
+  let completeFrames = 0;
+  let startupProcess: WindowsStartupProcess | undefined;
+  let readStartupStderr: (() => string) | undefined;
   let runSent = false;
   let calls = 0;
   let inFlightCalls = 0;
@@ -362,9 +416,28 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       stopChild();
       reject(err);
     };
-    const failStartup = (stage: StartupStage, error: BrowserCodeSandboxProcessError): void => {
-      if (stage === "ready-timeout" || stage === "cancelled") startupInterruptionLogged = true;
-      warnStartupFailure(stage, error);
+    const snapshotStartup = (exitCode?: number): StartupDiagnostic => {
+      const now = performance.now();
+      const status = startupProcess?.workerStatus;
+      const knownExit = exitCode ?? (status?.state === "exited" ? status.exitCode : undefined);
+      return {
+        phase: stdoutBytes > 0 ? "bytes-seen" : launchedAt !== undefined ? "launched"
+          : launchStartedAt !== undefined ? "launch-pending" : "admission",
+        admissionMs: Math.round((launchStartedAt ?? now) - admissionStartedAt),
+        launchMs: launchStartedAt === undefined ? null : Math.round((launchedAt ?? now) - launchStartedAt),
+        workerReadyWaitMs: launchedAt === undefined ? null : Math.round(now - launchedAt),
+        holderState: knownExit !== undefined ? "exited" : status?.state ?? (child ? "unknown" : "not-created"),
+        ...(knownExit === undefined ? {} : { exitCode: knownExit }),
+        stdoutBytes,
+        completeFrames,
+        stderrTail: redactStartupStderr(readStartupStderr?.() ?? ""),
+      };
+    };
+    const failStartup = (stage: StartupStage, error: BrowserCodeSandboxProcessError, exitCode?: number): void => {
+      if (stage === "launch-timeout" || stage === "ready-timeout" || stage === "cancelled") startupInterruptionLogged = true;
+      const hasDiagnostic = windows && (stage === "launch-timeout" || stage === "ready-timeout" || stage === "cancelled"
+        || stage === "worker-ready" || (stage === "holder-launch" && startupProcess !== undefined));
+      warnStartupFailure(stage, error, hasDiagnostic ? snapshotStartup(exitCode) : undefined);
       fail(error);
     };
     const failProtocol = (message: string, cause?: unknown): void => {
@@ -422,9 +495,16 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     };
 
     options.signal?.addEventListener("abort", onExternalAbort, { once: true });
-    startupTimer = setTimeout(() => {
-      failStartup("ready-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox worker did not become ready in time"));
-    }, startupTimeoutMs);
+    const startReadyTimer = (): void => {
+      startupTimer = setTimeout(() => {
+        failStartup("ready-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox worker did not become ready in time"));
+      }, startupTimeoutMs);
+    };
+    if (windows) {
+      startupTimer = setTimeout(() => {
+        failStartup("launch-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox holder launch timed out"));
+      }, TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
+    } else startReadyTimer();
 
     const handleChildMessage = (raw: unknown): void => {
       if (settled || combinedSignal.aborted || !child) return;
@@ -511,34 +591,50 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Unknown message type from sandbox"));
     };
 
-    // Startup, including OS admission, is cancellable and shares one deadline.
-    // A late holder is released without connecting its pipes or sending code.
+    // A late holder is released without connecting its command pipe or sending code.
     let startupStage: StartupStage = "holder-launch";
-    void spawnCodeSandboxChild(entryPath, combinedSignal).then(started => {
+    void spawnCodeSandboxChild(entryPath, combinedSignal, {
+      launchPending: () => { launchStartedAt = performance.now(); },
+      onOwned: (owned) => {
+        startupProcess = owned;
+        readStartupStderr = collectBoundedStderr(owned.stderr);
+        return readStartupStderr;
+      },
+    }).then(started => {
       if (settled || combinedSignal.aborted) { releaseAfterFailure(started); return; }
       child = started;
       startupStage = "pipe-setup";
-      const parseStream = decodeCodeSandboxFrames(handleChildMessage);
+      if (windows) {
+        launchedAt = performance.now();
+        clearTimeout(startupTimer);
+        startReadyTimer();
+      }
+      const parseStream = decodeCodeSandboxFrames((message) => {
+        if (windows && !ready) completeFrames += 1;
+        handleChildMessage(message);
+      });
       started.stdin.on("error", cause => {
         if (settled) return;
         const error = new BrowserCodeSandboxProcessError("sandbox-pipe-closed", "Code sandbox child pipe error", { cause });
         if (ready) fail(error);
         else failStartup("worker-ready", error);
       });
-      started.onClose((detail, cause) => {
+      started.onClose((detail, cause, exitCode) => {
         if (settled) return;
         if (ready) fail(new BrowserCodeSandboxProcessError("sandbox-exited", `Code sandbox worker exited before completing (${detail()})`));
-        else failStartup("worker-ready", new BrowserCodeSandboxProcessError("sandbox-exited", "Code sandbox worker exited before becoming ready", { cause }));
+        else failStartup("worker-ready", new BrowserCodeSandboxProcessError("sandbox-exited", "Code sandbox worker exited before becoming ready", { cause }), exitCode);
       });
       started.stdout.on("data", (chunk: Buffer) => {
         if (settled) return;
+        if (windows && !ready) stdoutBytes += chunk.length;
         try { parseStream(chunk); } catch (err) {
           if (ready) fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-protocol", "Malformed sandbox frame"));
           else failProtocol("Malformed sandbox frame", err);
         }
       });
     }).catch((error: unknown) => {
-      if (startupStage === "holder-launch" && startupInterruptionLogged && combinedSignal.aborted && error === combinedSignal.reason) return;
+      if (startupStage === "holder-launch" && startupInterruptionLogged && combinedSignal.aborted
+        && (startupProcess !== undefined || error === combinedSignal.reason)) return;
       if (error instanceof BrowserCodeSandboxProcessError) {
         if (error.code === "sandbox-entry-missing" || error.code === "sandbox-entry-boundary-invalid") startupStage = "entry-check";
         else if (error.code === "sandbox-unavailable") startupStage = "holder-admission";
