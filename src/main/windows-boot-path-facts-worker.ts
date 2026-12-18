@@ -55,9 +55,13 @@ export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootP
     const bytes = Buffer.concat(chunks, size);
     const expectedId = pending.id.toString(16).padStart(REPLY_ID_BYTES, "0");
     const status = bytes.readUInt8(REPLY_ID_BYTES) - 0x30;
-    if (bytes.toString("latin1", 0, REPLY_ID_BYTES) !== expectedId || status < 0 || status > 5
+    if (status < 0 || status > 5
       || (status !== 0 && size !== REPLY_PREFIX_BYTES + 2) || bytes[size - 2] !== 0x0d) {
       stop({ kind: "framing" });
+      return;
+    }
+    if (bytes.toString("latin1", 0, REPLY_ID_BYTES) !== expectedId) {
+      stop({ kind: "crossed", bytes });
       return;
     }
     finish(status === 0 ? { kind: "facts", bytes: bytes.subarray(REPLY_PREFIX_BYTES) } : { kind: "exit", status });

@@ -224,7 +224,7 @@ describe("Windows path facts transport", () => {
     expect(() => lease.run(() => pinWindowsPaths([path]))).toThrow("session is closed");
   });
 
-  it.each(["owner", "abort", "image", "crash", "crossed", "garbled"] as const)(
+  it.each(["owner", "abort", "image", "crash", "garbled"] as const)(
     "refuses a scoped pin after %s and never retries the dispatched batch", async failure => {
       const child = new BootChild();
       startChild(child);
@@ -234,46 +234,54 @@ describe("Windows path facts transport", () => {
         if (!ownsLease) throw new Error("Invocation ended");
       });
       const path = resolve("lease path");
-      let firstBatch!: Buffer;
-      child.respond = frame => {
-        firstBatch = frame;
-        child.send(frame);
-      };
       try {
         scope.run(() => pinWindowsPaths([path]));
         ownsLease = failure !== "owner";
         if (failure === "image") imageIdentity.mockReturnValueOnce("changed-image");
         child.respond = frame => {
           if (failure === "abort") controller.abort(new Error("Lease aborted"));
-          else if (failure === "crossed") child.send(firstBatch);
           else if (failure === "garbled") child.chunks.push(Buffer.from("broken\r\n"));
           else if (failure === "crash") child.exitStatus = () => 3;
           else child.send(frame);
         };
         const message = {
           owner: "Invocation ended", abort: "Lease aborted", image: "helper identity changed",
-          crash: "helper failed (exit 3)", crossed: "Invalid Windows path facts response",
+          crash: "helper failed (exit 3)",
           garbled: "Invalid Windows path facts response",
         }[failure];
-        const scopedRead = vi.fn(() => scope.run(() => pinWindowsPaths([path])));
-        expect(scopedRead).toThrow(message);
+        expect(() => scope.run(() => pinWindowsPaths([path]))).toThrow(message);
         expect(execute).not.toHaveBeenCalled();
-        if (failure === "crossed") {
-          child.send(firstBatch);
-          const staleReply = child.chunks.pop();
-          if (!staleReply) throw new Error("Expected a stale resident reply");
-          replyOnce(staleReply);
-          expect(() => pinWindowsPaths([path])).toThrow(expect.objectContaining({
-            name: scopedRead.mock.results[0]?.value.name,
-            message: scopedRead.mock.results[0]?.value.message,
-          }));
-        }
       } finally {
         await scope.close();
       }
       expect(child.closed).toBe(true);
     },
   );
+
+  it("rejects stale reply bytes with the same syntax error through both pin transports", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const scope = createPinScope();
+    const path = resolve("lease path");
+    const staleReply = Buffer.from("000000010[]\r\n");
+    const expected = thrown(() => JSON.parse(staleReply.toString()));
+    const read = () => pinWindowsPaths([path]);
+    try {
+      scope.run(read);
+      child.respond = () => { child.chunks.push(staleReply); };
+      const resident = thrown(() => scope.run(read));
+      expect(execute).not.toHaveBeenCalled();
+      replyOnce(staleReply);
+      const oneShot = thrown(read);
+      for (const error of [resident, oneShot]) {
+        expect(error.constructor).toBe(SyntaxError);
+        expect(error.message).toBe(expected.message);
+      }
+    } finally {
+      await scope.close();
+    }
+    expect(child.closed).toBe(true);
+  });
 
   it("refuses lease return when the helper job teardown cannot be verified", async () => {
     const child = new BootChild();
@@ -371,7 +379,7 @@ describe("Windows path facts transport", () => {
     };
     await runBoot(() => {
       expect(pinWindowsPaths([resolve("first")])).toHaveLength(1);
-      expect(() => pinWindowsPaths([resolve("second")])).toThrow("Invalid Windows path facts response");
+      expect(() => pinWindowsPaths([resolve("second")])).toThrow(SyntaxError);
       expect(child.killed).toBe(true);
     });
   });

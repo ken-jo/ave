@@ -240,12 +240,7 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
 }
 
 export function decodeWindowsPathFacts(output: string, expectedRows: number, mode: "--pin" | "--dacl", flags: readonly string[] = [], expectedPaths?: readonly string[]): WindowsPathFacts[] {
-  let response: unknown;
-  try {
-    response = JSON.parse(output);
-  } catch {
-    throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
-  }
+  const response: unknown = JSON.parse(output);
   if (!Array.isArray(response) || response.length !== expectedRows) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
   // The wire descriptor is flat; the typed view distinguishes an absent DACL
   // snapshot from a present descriptor whose ACL is unrestricted.
