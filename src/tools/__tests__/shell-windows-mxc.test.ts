@@ -1730,7 +1730,7 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(bindDirect).not.toHaveBeenCalled();
   });
 
-  it.each(["inline", "pipe", "ordinary"] as const)("scopes the native image hold to %s launch delivery", async (route) => {
+  it.each(["inline", "pipe", "ordinary", "failed-stop"] as const)("retains native images through %s wrapper termination", async (route) => {
     bootMxcShells();
     const system = "C:/Windows/System32";
     vi.spyOn(pathKindLauncher, "queryWindowsSystemDirectorySync").mockReturnValue(system);
@@ -1771,16 +1771,46 @@ describe("builtin shell — Windows MXC containers", () => {
         },
       }));
     }
+    const abort = new AbortController();
+    const started = deferred<ChildProcess>();
+    if (route === "failed-stop") {
+      const hold = vi.mocked(holdHostShellSpawnDirectory);
+      const holdDirectory = hold.getMockImplementation();
+      if (holdDirectory === undefined) throw new Error("Missing directory hold fixture");
+      hold.mockImplementationOnce(holdDirectory).mockImplementationOnce(async (authorization, identity) => ({
+        ...await holdDirectory(authorization, identity),
+        bind(launcher) {
+          const verdict = deferred<WindowsHoldVerdict>();
+          started.resolve(launcher);
+          return { verdict: verdict.promise, stop: () => {
+            verdict.resolve({ kind: "unconfirmed" });
+            return verdict.promise;
+          } };
+        },
+      }));
+    }
     childProcessMock.spawn.mockImplementation((_file, args: readonly string[]) => {
       if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
       expect(acquire).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 2);
       expect(releaseTarget).not.toHaveBeenCalled();
       expect(releaseInterpreter).not.toHaveBeenCalled();
-      return route === "pipe" ? hangingChild() : fakeChild(CONTAINER_OUTPUT, 0);
+      return route === "pipe" || route === "failed-stop" ? hangingChild() : fakeChild(CONTAINER_OUTPUT, 0);
     });
-    const result = await executePowerShell({ ...ctx, windowsNativeInvocation: proof }, route === "ordinary" ? undefined : command);
-    if (route !== "pipe") expect(result.isError).toBe(false);
-    if (route === "pipe") expect(releasedAtDelivery).toHaveBeenCalledWith(1, 1);
+    const execution = executePowerShell({ ...ctx, windowsNativeInvocation: proof, abortSignal: abort.signal }, route === "ordinary" ? undefined : command);
+    if (route === "failed-stop") {
+      const launcher = await started.promise;
+      try {
+        abort.abort();
+        expect(await execution).toMatchObject({ isError: true, notice: expect.stringContaining("cwd-pin-unconfirmed") });
+        expect(releaseTarget).not.toHaveBeenCalled();
+        expect(releaseInterpreter).not.toHaveBeenCalled();
+      } finally {
+        launcher.emit("exit", 1, null);
+        await Promise.resolve();
+      }
+    } else if (route !== "pipe") expect((await execution).isError).toBe(false);
+    else await execution;
+    if (route === "pipe") expect(releasedAtDelivery).toHaveBeenCalledWith(0, 0);
     expect(acquire).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 2);
     expect(releaseTarget).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 1);
     expect(releaseInterpreter).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 1);

@@ -155,6 +155,7 @@ import { admitMxcGitDiscoveryProject } from "../permissions/mxc-git-discovery.js
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
+import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
@@ -2810,9 +2811,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       assertNativeRelease?.();
       const releaseImages = holdPreparedWindowsNativeImages(prepared);
-      let child: ChildProcess;
-      try {
-        child = process.platform === "win32"
+      const child = spawnWithImageHold(releaseImages, (): ChildProcess => process.platform === "win32"
         ? spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)
         : spawn(shell.cmd, [...argv], {
           cwd,
@@ -2820,13 +2819,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
           env,
           shell: false,
           detached: true,
-        });
-      } catch (error) {
-        releaseImages?.();
-        throw error;
-      }
-      // A job wrapper's spawn only confirms creation of the wrapper itself.
-      if (releaseImages !== undefined) child.once("close", releaseImages);
+        }));
       spawned = child;
       const held = hold?.bind(child);
       const cleanup = transferPreparedShellInvocation(prepared);
@@ -2834,7 +2827,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       else void held.verdict.then(cleanup);
       control = prelude === undefined || authorization === undefined ? undefined : attachHostShellControlChannel(
         child, authorization, plan, AbortSignal.any([AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellCeilingGraceMs), ...(signal ? [signal] : [])]),
-        undefined, assertNativeRelease, releaseImages,
+        undefined, assertNativeRelease,
       );
       return backgroundShellManager.register({
         sessionId,
@@ -3622,13 +3615,12 @@ async function spawnWithTimeout(
     assertManagedChildProcessAdmissionOpen("tool:bash");
     const observation = startShellObservation(command, cwd);
     let child: PipedChild;
-    let releaseImages: (() => void) | undefined;
     try {
       const target = launchHold?.command(shell.cmd, argv) ?? { executable: shell.cmd, args: [...argv] };
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       assertPreparedShellAvailable(prepared);
-      releaseImages = holdPreparedWindowsNativeImages(prepared);
-      child = spawn(target.executable, target.args, {
+      const releaseImages = holdPreparedWindowsNativeImages(prepared);
+      child = spawnWithImageHold(releaseImages, () => spawn(target.executable, target.args, {
         windowsHide: true,
         detached: hostPlatform.spawn.detached,
         cwd,
@@ -3636,17 +3628,13 @@ async function spawnWithTimeout(
         // Only generic shell and locale variables pass through.
         env: { ...environment },
         shell: false,
-      }) as PipedChild;
+      }) as PipedChild);
     }
-    catch (error) { releaseImages?.(); observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
-    if (releaseImages !== undefined) {
-      if (launchHold === undefined && prelude === undefined) releaseImages();
-      else child.once("close", releaseImages);
-    }
+    catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
     const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(
-      child, spawnAuthorization, plan, signal, validateInputs, assertNativeRelease, releaseImages,
+      child, spawnAuthorization, plan, signal, validateInputs, assertNativeRelease,
     );
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
     // Detached from the result, so a failure is logged.
@@ -5910,7 +5898,6 @@ async function spawnPowerShellInMxc(
   const assertInterpreter = installation.assertStillValid;
   const interpreterWriteRoots = [requestedCwd, ...writePaths];
   let interpreterImage: ReturnType<typeof proveLocalShellExecutable>;
-  let releaseNativeImages: (() => void) | undefined;
   const nativeImageRefusal = "The selected Windows native invocation changed before launch";
   let nativeImagesChanged = false;
   const assertNativeImages = (): void => {
@@ -6071,13 +6058,14 @@ async function spawnPowerShellInMxc(
         catch { /* Unavailable image evidence is refused by the release check. */ }
       }
       assertNativeImages();
+      let releaseNativeImages: (() => void) | undefined;
       try {
         releaseNativeImages = holdWindowsNativeInvocation(windowsNativeInvocation, command, requestedCwd, "powershell", interpreterImage);
       } catch (error) {
         nativeImagesChanged = true;
         throw error;
       }
-      child = spawn(target.executable, target.args, {
+      child = spawnWithImageHold(releaseNativeImages, () => spawn(target.executable, target.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
         // directory travels in the request.
@@ -6087,20 +6075,14 @@ async function spawnPowerShellInMxc(
         windowsHide: true,
         // The launcher's own environment: the container's is in the request.
         env: launcherEnv,
-      });
-      // Inline policy has no delivery acknowledgement. Keep the images held until the wrapper closes.
-      if (releaseNativeImages !== undefined) child.once("close", releaseNativeImages);
+      }));
       launcherSpawned = child.pid !== undefined;
       const launcher = child;
       held = bindForegroundShellHold(cwdHold, launcher, sessionId, bindHeldPolicy === undefined ? undefined : {
-        bindReader: releaseNativeImages === undefined ? (pid, onFailure) => bindHeldPolicy(launcher, pid, onFailure) : async (pid, onFailure) => {
-          await bindHeldPolicy(launcher, pid, onFailure);
-          releaseNativeImages?.();
-        },
+        bindReader: (pid, onFailure) => bindHeldPolicy(launcher, pid, onFailure),
         onFailure: () => lifecycle.revoke(),
       });
     } catch (error) {
-      if (child === undefined) releaseNativeImages?.();
       if (error instanceof HostShellDirectoryHoldError || error instanceof ConversationShellRouteChangedError) throw error;
       confirmContainerAfterLauncherError(error, backendObservation);
       throw launcherError(error);

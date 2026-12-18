@@ -1,4 +1,4 @@
-﻿import { execFileSync, spawnSync } from "node:child_process";
+﻿import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse, resolve, win32 } from "node:path";
@@ -17,6 +17,7 @@ import { inspectPowerShellPermissionPaths } from "../../permissions/rules/powers
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
 import { disposePreparedShellInvocation, prepareShellInvocation, preparedShellCommand, preparedShellFacts } from "../prepared-shell-invocation.js";
 import { normalizePowerShellAstSummary, powerShellAstParserFor } from "../powershell-ast.js";
+import { spawnWithImageHold } from "../shell-image-hold.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { findPowerShellAstPathViolation } from "../shell-tools.js";
 
@@ -81,6 +82,70 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
       for (const path of [target, interpreter]) renameSync(path, `${path}.renamed`);
     } finally { systemDirectory.mockRestore(); }
   });
+  it.each(["exit", "spawn-throw", "spawn-error", "timeout", "kill", "abort", "failed-stop"] as const)(
+    "releases both Windows image fixtures at child termination after %s", async (ending) => {
+      const images = mkdtempSync(join(root, "image-lifetime-"));
+      const target = join(images, "whoami.exe");
+      const interpreter = join(images, "interpreter.exe");
+      const paths = [target, interpreter];
+      writeFileSync(target, "target fixture");
+      copyFileSync(resolveWindowsJobLauncher(), interpreter);
+      const interpreterProof = proveLocalShellExecutable(interpreter, [cwd]);
+      const command = `${target.replaceAll("\\", "/")} /groups`;
+      const systemDirectory = vi.spyOn(pathHelper, "queryWindowsSystemDirectorySync").mockReturnValue(images);
+      const assertHeld = () => {
+        for (const path of paths) expect(() => renameSync(path, `${path}.renamed`)).toThrow();
+      };
+      try {
+        const proof = prepareWindowsNativeInvocation(command, cwd, "bash", [cwd]);
+        expect(proof).toBeDefined();
+        const release = holdWindowsNativeInvocation(proof, command, cwd, "bash", interpreterProof);
+        if (ending === "spawn-throw") {
+          expect(() => spawnWithImageHold(release, () => {
+            assertHeld();
+            throw new Error("Fixture spawn threw");
+          })).toThrow("Fixture spawn threw");
+        } else {
+          const controller = new AbortController();
+          const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
+          const child = spawnWithImageHold(release, () => spawn(
+            ending === "spawn-error" ? join(images, "missing.exe") : node,
+            ["-e", "process.stdin.resume()"],
+            { windowsHide: true, signal: controller.signal, ...(ending === "timeout" ? { timeout: 1000 } : {}) },
+          ));
+          const onError = vi.fn();
+          const terminated = new Promise<void>((resolve) => {
+            child.once("exit", () => resolve());
+            child.on("error", (error) => {
+              onError(error);
+              if (child.pid === undefined) resolve();
+            });
+          });
+          try {
+            assertHeld();
+            if (ending === "kill") expect(child.kill()).toBe(true);
+            if (ending === "abort") controller.abort();
+            if (ending === "failed-stop") {
+              // A failed kill reports an error while the child still owns its pipes.
+              child.emit("error", new Error("Fixture stop failed"));
+              await Promise.resolve();
+              assertHeld();
+            }
+            if (ending === "exit" || ending === "failed-stop") child.stdin.end();
+            await terminated;
+            if (ending === "exit" || ending === "failed-stop") expect(child.exitCode).toBe(0);
+            if (ending === "kill" || ending === "abort" || ending === "timeout") expect(child.signalCode).toBe("SIGTERM");
+            if (ending === "spawn-error") expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "ENOENT" }));
+            if (ending === "abort") expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "ABORT_ERR" }));
+          } finally {
+            if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill();
+            await terminated;
+          }
+        }
+        for (const path of paths) renameSync(path, `${path}.renamed`);
+      } finally { systemDirectory.mockRestore(); }
+    },
+  );
   const ast = (command: string) => normalizePowerShellAstSummary(JSON.parse(execFileSync(
     join(system, "WindowsPowerShell/v1.0/powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(powerShellAstParserFor(command), "utf16le").toString("base64")],
