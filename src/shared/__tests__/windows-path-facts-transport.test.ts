@@ -16,7 +16,7 @@ import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-ho
 
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { admitObligations, admitWindowsLookupPaths } from "../../permissions/admitted-obligation.js";
-import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { prepareMxcHolderStart, spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import * as confinementPaths from "../../permissions/confinement-state-paths.js";
 import * as extensionIntegrity from "../../permissions/windows-extension-start-integrity.js";
@@ -37,6 +37,7 @@ vi.mock("../../permissions/confined-child.js", () => ({
 vi.mock("../../permissions/sandbox-capability.js", async original => ({
   ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   getWindowsHolderBackendPlan: () => planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
+  getExtensionBackendPlan: () => planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
 }));
 vi.mock("../windows-boot-path-facts.js", async original => {
   const actual = await original<typeof import("../windows-boot-path-facts.js")>();
@@ -410,20 +411,26 @@ describe("Windows path facts transport", () => {
     ["authorized share and healthy local facts", "staging reached"],
     ["authorized share and local transport failure", "Container filesystem footprint could not be admitted"],
     ["authorized share enclosing a share write", "confinement-state-write-grant"],
+    ["holder workspace on a share", "Container working directory admission changed or could not be held"],
+    ["holder write on a share outside authorized projects", "confinement-state-write-grant"],
   ])("checks holder admission with %s", async (scenario, expected) => {
     const executable = "C:\\host\\runtime\\holder.exe";
     const alias = "C:\\write-alias";
     const workspace = "C:\\workspace";
     const predecessor = "C:\\other\\holder.exe";
     const share = "\\\\fileserver\\team\\project";
-    const shareScenario = scenario.startsWith("authorized share");
+    const ownShareWorkspace = scenario === "holder workspace on a share";
+    const ownShareWrite = scenario === "holder write on a share outside authorized projects";
+    const shareScenario = scenario.startsWith("authorized share") || ownShareWorkspace || ownShareWrite;
+    const cwd = ownShareWorkspace ? share : workspace;
     const shareWrite = scenario === "authorized share enclosing a share write";
-    const write = shareWrite ? "\\\\FILESERVER\\team\\project\\output" : alias;
+    const write = ownShareWrite ? "\\\\fileserver\\team\\outside\\output"
+      : shareWrite ? "\\\\FILESERVER\\team\\project\\output" : alias;
     const image = { ...DIRECTORY, canonical: executable, directory: false, attributes: 0 };
     const guardPassed = new Error("staging reached");
     const staging = vi.spyOn(extensionIntegrity, "requireExtensionStagingParent").mockImplementation(() => { throw guardPassed; });
     const statePaths = vi.spyOn(confinementPaths, "declaredConfinementStatePaths")
-      .mockReturnValue(shareWrite ? [{ path: resolve("."), stateClass: "container-runtime" }] : []);
+      .mockReturnValue(shareScenario ? [{ path: resolve("."), stateClass: "container-runtime" }] : []);
     if (shareScenario) {
       vi.mocked(listAuthorizedWorkspaceProjects).mockReturnValue([
         { projectRoot: workspace, projectName: "Local", isDefault: true },
@@ -458,21 +465,30 @@ describe("Windows path facts transport", () => {
     useWarmHolder = scenario === "warm transport and CLI replay unavailable";
     if (useWarmHolder) startChild(child);
     try {
+      const writeRefusal = { code: expected, path: write, reason: "grant-unresolved" };
+      if (ownShareWrite) {
+        expect(() => prepareMxcHolderStart({ label: "holder", executable, baseEnv: {}, allowWrite: [write] }))
+          .toThrow(expect.objectContaining(writeRefusal));
+        expect(staging).not.toHaveBeenCalled();
+      }
       const decision = spawnMxcBundledHolder({
+        ...(shareScenario ? { cwd } : {}),
         label: "holder", command: scenario === "PATH predecessor unavailable" ? "holder" : executable,
         args: [], baseEnv: { PATH: "C:\\other;C:\\host\\runtime" }, holderEnv: {},
-        allowRead: [], allowWrite: [write], ownedReadRoots: [],
-        workspaceRoots: shareScenario || scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [workspace] : [],
+        allowRead: shareScenario ? [cwd] : [], allowWrite: [write], ownedReadRoots: [],
+        workspaceRoots: shareScenario || scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [cwd] : [],
         egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
       });
-      if (expected === "executable-not-admissible") await expect(decision).rejects.toMatchObject({ code: expected });
-      else if (shareWrite) await expect(decision).rejects.toMatchObject({ code: expected, path: write, reason: "grant-unresolved" });
+      if (expected === "staging reached") await expect(decision).rejects.toBe(guardPassed);
+      else if (expected === "executable-not-admissible") await expect(decision).rejects.toMatchObject({ code: expected });
+      else if (shareWrite || ownShareWrite) await expect(decision).rejects.toMatchObject(writeRefusal);
       else await expect(decision).rejects.toThrow(expected);
       if (expected === "staging reached") expect(staging).toHaveBeenCalledOnce();
       else expect(staging).not.toHaveBeenCalled();
       if (shareScenario) {
+        expect(listAuthorizedWorkspaceProjects).toHaveBeenCalled();
         expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(share);
-        if (shareWrite) expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(write);
+        if (shareWrite || ownShareWrite) expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(write);
       }
       if (useWarmHolder) expect(execute.mock.calls.map(([, args]) => args)).toEqual([["--pin", alias]]);
       if (scenario === "partial rows") {

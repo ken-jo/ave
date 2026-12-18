@@ -735,11 +735,19 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
   });
   withWindowsRuntimePathFacts(() => assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths()));
+  const requestedCwd = input.cwd;
+  if (windowsHost() && requestedCwd !== undefined && classifyWindowsSpelling(requestedCwd).kind === "share") {
+    // Staging and executable-derived reads are local. A share cwd cannot supply a native directory identity.
+    const inAdmittedFolder = [...input.allowRead, ...input.allowWrite].some(root => atOrUnderOnHost(requestedCwd, root));
+    throw new MxcProcessContractError(inAdmittedFolder
+      ? "Container working directory admission changed or could not be held"
+      : `${input.label}: the working directory is outside this process's admitted folders`);
+  }
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
-  const cwd = input.cwd ?? staging.home;
+  const cwd = requestedCwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
   const lifetimeOwnsStaging = scoped || input.parent?.confinement === "windows-mxc";
