@@ -884,7 +884,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ave
-          fetch-depth: 2
+          fetch-depth: 0 # The owner-claim differential reads the migration baseline.
           persist-credentials: false
       # Pin Node 24 rather than whichever Node the runner image ships. The
       # docs classifier below runs on it.
@@ -1042,6 +1042,8 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         timeout-minutes: 30
         working-directory: ave
+        env:
+          AVE_CI_OWNER_CLAIM_DIFFERENTIAL: "1"
         # Windows PowerShell ships with every Windows install; the default
         # shell depends on whether PowerShell 7 is present.
         shell: powershell

@@ -67,20 +67,18 @@ fn claim(
     };
     let handle = open(path, access)?;
     let attributes = tag(handle.raw())?.attributes;
-    let directory = attributes & (DIRECTORY | REPARSE) == DIRECTORY;
+    let directory = is_claim_directory(attributes);
     if require_directory && !directory {
         #[cfg(feature = "fixture")]
         return Err(ClaimError::NotDirectory);
         #[cfg(not(feature = "fixture"))]
         unreachable!();
     }
-    if owner(&handle)? != administrators {
-        return Err(ClaimError::OwnerChanged);
-    }
+    let info = checked_claim_info(&owner(&handle)?, administrators, directory)?;
     let user = security::parse_sid(claimant).ok_or_else(last_error)?;
     let mut descriptor = Local(null_mut());
     let mut dacl = null_mut();
-    let info = if directory {
+    if info == OWNER_PROTECTED_DACL_SECURITY_INFORMATION {
         let text = c_wide(&ascii(&format!(
             "D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)",
             String::from_utf16_lossy(claimant)
@@ -100,10 +98,7 @@ fn claim(
         if present == 0 || dacl.is_null() {
             return Err(ClaimError::Windows(1336));
         }
-        OWNER_PROTECTED_DACL_SECURITY_INFORMATION
-    } else {
-        OWNER_SECURITY_INFORMATION
-    };
+    }
     let result =
         unsafe { SetSecurityInfo(handle.raw(), 1, info, user.0, null_mut(), dacl, null_mut()) };
     if result == 0 {
@@ -113,12 +108,47 @@ fn claim(
     }
 }
 
+fn is_claim_directory(attributes: u32) -> bool {
+    attributes & (DIRECTORY | REPARSE) == DIRECTORY
+}
+
+fn checked_claim_info(
+    current: &[u16],
+    administrators: &[u16],
+    directory: bool,
+) -> Result<u32, ClaimError> {
+    if current != administrators {
+        return Err(ClaimError::OwnerChanged);
+    }
+    Ok(if directory {
+        OWNER_PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        OWNER_SECURITY_INFORMATION
+    })
+}
+
 fn batch(paths: &[&[u16]]) -> Result<String, ClaimError> {
     let claimant = security::current_user_sid()?;
     let administrators = ascii(ADMINISTRATORS);
+    batch_with(
+        paths,
+        &claimant,
+        &administrators,
+        |path| owner(&open(path, READ_CONTROL)?),
+        |path| claim(path, &claimant, &administrators, false),
+    )
+}
+
+fn batch_with(
+    paths: &[&[u16]],
+    claimant: &[u16],
+    administrators: &[u16],
+    mut read_owner: impl FnMut(&[u16]) -> Result<Vec<u16>, u32>,
+    mut claim_owner: impl FnMut(&[u16]) -> Result<(), ClaimError>,
+) -> Result<String, ClaimError> {
     let previous = paths
         .iter()
-        .map(|path| owner(&open(path, READ_CONTROL)?))
+        .map(|path| read_owner(path))
         .collect::<Result<Vec<_>, _>>()?;
     let refused = previous
         .iter()
@@ -132,7 +162,7 @@ fn batch(paths: &[&[u16]]) -> Result<String, ClaimError> {
         } else if refused {
             "unclaimed"
         } else {
-            claim(path, &claimant, &administrators, false)?;
+            claim_owner(path)?;
             "set"
         };
         if index > 0 {
@@ -168,7 +198,86 @@ fn decimal_sid(sid: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ascii, decimal_sid};
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn foreign_owner_prevents_every_write() {
+        let admin = ascii(ADMINISTRATORS);
+        let user = ascii("S-1-5-21-1-2-3-1001");
+        let foreign = ascii("S-1-5-18");
+        let owners = [admin.clone(), foreign.clone(), user.clone()];
+        let reply = batch_with(
+            &[&[0], &[1], &[2]],
+            &user,
+            &admin,
+            |path| Ok(owners[path[0] as usize].clone()),
+            |_| panic!("foreign owner must prevent all writes"),
+        );
+        assert_eq!(
+            reply.ok().as_deref(),
+            Some(
+                r#"{"value":[{"previousOwner":"S-1-5-32-544","outcome":"unclaimed"},{"previousOwner":"S-1-5-18","outcome":"refused"},{"previousOwner":"S-1-5-21-1-2-3-1001","outcome":"kept"}]}"#
+            )
+        );
+    }
+
+    #[test]
+    fn owner_change_after_preflight_refuses_the_write() {
+        let admin = ascii(ADMINISTRATORS);
+        let user = ascii("S-1-5-21-1-2-3-1001");
+        let result = batch_with(
+            &[&[0]],
+            &user,
+            &admin,
+            |_| Ok(admin.clone()),
+            |_| {
+                checked_claim_info(&user, &admin, false).map(|_| panic!("write after owner change"))
+            },
+        );
+        assert!(matches!(result, Err(ClaimError::OwnerChanged)));
+    }
+
+    #[test]
+    fn write_failure_keeps_earlier_write_and_stops_without_success() {
+        let admin = ascii(ADMINISTRATORS);
+        let user = ascii("S-1-5-21-1-2-3-1001");
+        let owners = RefCell::new([admin.clone(), admin.clone(), admin.clone()]);
+        let mut attempts = Vec::new();
+        let result = batch_with(
+            &[&[0], &[1], &[2]],
+            &user,
+            &admin,
+            |path| Ok(owners.borrow()[path[0] as usize].clone()),
+            |path| {
+                attempts.push(path[0]);
+                if path[0] == 1 {
+                    return Err(ClaimError::Windows(5));
+                }
+                owners.borrow_mut()[path[0] as usize] = user.clone();
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(ClaimError::Windows(5))));
+        assert_eq!(attempts, [0, 1]);
+        assert_eq!(owners.into_inner(), [user, admin.clone(), admin]);
+    }
+
+    #[test]
+    fn only_non_reparse_directories_get_a_protected_dacl_write() {
+        let admin = ascii(ADMINISTRATORS);
+        for (attributes, expected) in [
+            (0, 1),
+            (REPARSE, 1),
+            (DIRECTORY | REPARSE, 1),
+            (DIRECTORY, 0x80000005),
+        ] {
+            assert_eq!(
+                checked_claim_info(&admin, &admin, is_claim_directory(attributes)).ok(),
+                Some(expected)
+            );
+        }
+    }
 
     #[test]
     fn reports_large_identifier_authorities_in_decimal() {

@@ -27,6 +27,17 @@ const spawnPinFixture = (args, options) => withPinFixture(path => spawn(path, ar
 const spawnPinFixtureSync = (args, options) => withPinFixture(path => spawnSync(path, args, options));
 const replyDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+if (process.env.AVE_CI_OWNER_CLAIM_DIFFERENTIAL === "1" && process.env.GITHUB_ACTIONS === "true"
+  && process.env.RUNNER_ENVIRONMENT === "github-hosted") {
+  withHelper(factsPath => withVerifiedWindowsExecutable(join(output, "ave-owner-claim.exe"), ownerClaimBinarySha256, claimPath => {
+    execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+      join(root, "scripts", "test-windows-owner-claim-differential.ps1"),
+      "-FactsHelper", factsPath, "-ClaimHelper", claimPath,
+    ], { windowsHide: true, stdio: "inherit" });
+  }));
+}
+
 function runWithInput(args, input) {
   const result = spawnHelperSync(args, { input, windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;

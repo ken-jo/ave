@@ -1,0 +1,151 @@
+param(
+  [Parameter(Mandatory = $true)][string]$FactsHelper,
+  [Parameter(Mandatory = $true)][string]$ClaimHelper
+)
+
+$ErrorActionPreference = 'Stop'
+if ($env:AVE_CI_OWNER_CLAIM_DIFFERENTIAL -cne '1' -or
+    $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+  Write-Output 'Owner claim differential skipped outside hosted CI'
+  exit 0
+}
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Write-Output 'Owner claim differential skipped without an administrator token'
+  exit 0
+}
+
+# Load the baseline from history so the comparison executes its actual batch and handle checks.
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$baseline = '53fd6d7eef091dcdeb2e089d0f7d93837aa3efb8'
+$managed = (& git -C $repo show "${baseline}:src/shared/windows-owner-claim.ts") -join "`n"
+if ($LASTEXITCODE -ne 0 -or $managed -notmatch '(?s)WINDOWS_OWNER_CLAIM_SOURCE = `([^`]+)`;') {
+  throw 'Baseline owner claim source is unavailable'
+}
+Add-Type -TypeDefinition $Matches[1]
+$source = (& git -C $repo show "${baseline}:src/main/codex-executable-location.ts") -join "`n"
+if ($LASTEXITCODE -ne 0) { throw 'Baseline owner claim batch is unavailable' }
+$start = $source.IndexOf('  "$claims = $null",')
+$end = $source.IndexOf('  "$paths = @(', $start)
+if ($start -lt 0 -or $end -le $start) { throw 'Baseline owner claim batch is invalid' }
+$lines = @([regex]::Matches($source.Substring($start, $end - $start), '(?m)^  (".*"),$') |
+  ForEach-Object { $_.Groups[1].Value })
+$oldBatch = [scriptblock]::Create((ConvertFrom-Json ('[' + ($lines -join ',') + ']')) -join "`n")
+
+$administrator = 'S-1-5-32-544'
+$foreign = 'S-1-5-18'
+$user = $identity.User.Value
+$root = Join-Path $env:RUNNER_TEMP ('ave-owner-claim-' + [guid]::NewGuid().ToString('N'))
+$icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+
+function Set-FixtureOwner($path, $owner) {
+  & $icacls $path /setowner "*$owner" /L /Q | Out-Null
+  if ($LASTEXITCODE -ne 0 -or [WindowsOwnerClaim]::Owner($path) -cne $owner) {
+    throw 'Failed to set the fixture owner'
+  }
+}
+
+function Invoke-NativeRequest($helper, $arguments, $operation, $operand) {
+  $hex = [BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($operand)).Replace('-', '')
+  $frame = @("1 $operation $hex" | & $helper @arguments)
+  if ($LASTEXITCODE -ne 0 -or $frame.Count -ne 3 -or $frame[0] -cne 'READY' -or $frame[2] -cne 'END 1') {
+    throw 'Invalid native helper response frame'
+  }
+  return ConvertFrom-Json $frame[1]
+}
+
+function Read-Fixtures($paths) {
+  foreach ($path in $paths) {
+    $reply = Invoke-NativeRequest $FactsHelper @('--executable-acl-facts') 'descriptor' $path
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String($reply.value), 0)
+    [pscustomobject]@{
+      Owner = $descriptor.Owner.Value
+      Access = $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+    }
+  }
+}
+
+function Invoke-Scenario($scenario, $implementation) {
+  $base = Join-Path $root "$scenario-$implementation"
+  $null = New-Item -ItemType Directory -Path $base
+  $first = Join-Path $base 'first'
+  $last = Join-Path $base 'last'
+  $null = New-Item -ItemType File -Path $first, $last
+  Set-FixtureOwner $first $administrator
+  Set-FixtureOwner $last $administrator
+  $observed = @($first, $last)
+  $targets = $observed
+  if ($scenario -eq 'foreign') {
+    Set-FixtureOwner $last $foreign
+  } elseif ($scenario -eq 'repeated') {
+    # Both copies preflight as Administrators. The second write then observes the first write.
+    $targets = @($first, $first, $last)
+  } else {
+    $directory = Join-Path $base 'directory'
+    $junction = Join-Path $base 'junction'
+    $null = New-Item -ItemType Directory -Path $directory
+    $null = New-Item -ItemType Junction -Path $junction -Target $directory
+    Set-FixtureOwner $directory $administrator
+    Set-FixtureOwner $junction $administrator
+    $observed = @($first, $directory, $junction)
+    $targets = $observed
+  }
+  $before = @(Read-Fixtures $observed)
+  $outcomes = @()
+  $ownerChanged = $false
+  if ($implementation -eq 'old') {
+    $request = @{ setOwner = $true }
+    try {
+      . $oldBatch
+      $outcomes = @($claims | ForEach-Object { $_.outcome })
+    } catch {
+      if ($_.Exception.ToString() -notmatch 'Owner changed during the claim') { throw }
+      $ownerChanged = $true
+    }
+  } else {
+    $reply = Invoke-NativeRequest $ClaimHelper @() 'claim' ($targets -join [char]0)
+    if ($reply.ownerChanged -eq $true -and $null -eq $reply.value) {
+      $ownerChanged = $true
+    } elseif ($null -ne $reply.value) {
+      $outcomes = @($reply.value | ForEach-Object { $_.outcome })
+    } else {
+      throw 'Unexpected native claim reply'
+    }
+  }
+  $after = @(Read-Fixtures $observed)
+  if ($scenario -eq 'foreign') {
+    if (($outcomes -join ',') -cne 'unclaimed,refused' -or $ownerChanged -or
+        (ConvertTo-Json -InputObject $before -Compress) -cne (ConvertTo-Json -InputObject $after -Compress)) {
+      throw 'Foreign owner did not preserve the whole batch'
+    }
+  } elseif ($scenario -eq 'repeated') {
+    if (!$ownerChanged -or $outcomes.Count -ne 0 -or $after[0].Owner -cne $user -or $after[1].Owner -cne $administrator) {
+      throw 'An owner change did not withhold success and stop subsequent writes'
+    }
+  } elseif (($outcomes -join ',') -cne 'set,set,set' -or @($after | Where-Object Owner -CNE $user).Count -ne 0 -or
+      $before[0].Access -cne $after[0].Access -or $before[2].Access -cne $after[2].Access -or
+      $after[1].Access -cne "D:P(A;OICI;FA;;;$user)(A;OICI;FA;;;SY)") {
+    throw 'File, directory, or junction claim changed the wrong security information'
+  }
+  return [pscustomobject]@{ After = $after; Outcomes = $outcomes; OwnerChanged = $ownerChanged }
+}
+
+try {
+  $null = New-Item -ItemType Directory -Path $root
+  foreach ($scenario in @('foreign', 'repeated', 'directory')) {
+    $old = Invoke-Scenario $scenario 'old'
+    $new = Invoke-Scenario $scenario 'new'
+    if ((ConvertTo-Json $old -Depth 5 -Compress) -cne (ConvertTo-Json $new -Depth 5 -Compress)) {
+      throw "Owner claim implementations differ for $scenario"
+    }
+    Write-Output "Owner claim differential passed for $scenario"
+  }
+} finally {
+  # Unlink junctions before recursively removing their fixture roots.
+  Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
+    $junction = Join-Path $_.FullName 'junction'
+    if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction) }
+  }
+  Remove-Item -LiteralPath $root -Recurse -Force
+}
