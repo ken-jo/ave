@@ -335,6 +335,28 @@ describe("teardown is the one destructive operation", () => {
     expect(child.terminated).toEqual([]);
     expect(onClosed).toHaveBeenCalledTimes(1);
   });
+
+  it("completes retirement on verified exit when the stop reply never arrives", async () => {
+    vi.useFakeTimers();
+    const child = processLink((frame, reply) => {
+      if (frame.method === PLUGIN_INSTANCE_METHODS.construct) {
+        reply({ jsonrpc: "2.0", id: frame.id, result: { ...CONSTRUCTED, lifecycleHooks: ["stop"] } });
+      }
+    }, false);
+    const { hostApi } = watchedHostApi();
+    const onClosed = vi.fn(async () => undefined);
+    const onDeadline = vi.fn();
+    const session = await openPluginProtocolSession(sessionSpec(child.link, hostApi, onClosed));
+    const stopped = session.stopForRetirement(onDeadline);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.sent.some(frame => frame.method === PLUGIN_INSTANCE_METHODS.stop)).toBe(true);
+    child.exit(EXIT_REASON);
+    await stopped;
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
+    expect(onDeadline).not.toHaveBeenCalled();
+    expect(child.terminated).toEqual([]);
+    expect(onClosed).toHaveBeenCalledOnce();
+  });
 });
 
 describe("cancellation", () => {

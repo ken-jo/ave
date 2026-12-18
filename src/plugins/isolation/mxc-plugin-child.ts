@@ -218,6 +218,13 @@ export async function spawnMxcPluginChild(
   admission?: WindowsExtensionMxcAdmission & { readonly attempt: WindowsExtensionAttempt },
 ): Promise<MxcPluginChild> {
   const admitStart = bindAveHomeAuthority();
+  const timeLaunch = process.platform === "win32" && intent.pluginId === "local-indexer";
+  let stageStarted = performance.now();
+  const logStage = (stage: string): void => {
+    const now = performance.now();
+    log.debug({ stage, elapsedMs: Math.round(now - stageStarted) }, "local-indexer confined child startup");
+    stageStarted = now;
+  };
   let admitted: MxcConfinedChildSpawn;
   let recoveringDeadline = false;
   try {
@@ -250,6 +257,10 @@ export async function spawnMxcPluginChild(
       baseEnv: intent.baseEnv,
       ...(intent.processEnv ? { holderEnv: intent.processEnv } : {}),
       signal: launch.signal,
+      ...(timeLaunch ? {
+        beforeCreate: async () => logStage("admission-and-preflight"),
+        onWindowsProcessOwned: () => logStage("supervisor-spawn"),
+      } : {}),
       deferUnverifiedTermination: () => recoveringDeadline,
       assertStillValid: () => {
         launch.assertCurrent();
@@ -266,6 +277,7 @@ export async function spawnMxcPluginChild(
         assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
       } : {}),
     });
+    if (timeLaunch) logStage("container-ready");
   } catch (error) {
     // Unverified startup cleanup keeps the planner's state: the process may still exist.
     if (error instanceof MxcProcessCleanupError) throw new PluginChildTerminationUnverifiedError(intent.pluginId, { cause: error });
