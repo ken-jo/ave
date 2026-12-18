@@ -39,7 +39,7 @@ pub(crate) fn fixture(args: &[Vec<u16>]) -> u8 {
 
 #[cfg(feature = "fixture")]
 fn fixture_output(args: &[Vec<u16>]) -> admission::Result<String> {
-    use crate::windows::{ascii, eq, hex};
+    use crate::windows::{eq, hex};
     use descriptor::Dacl;
     use root::Root;
     use std::os::windows::ffi::OsStrExt;
@@ -63,13 +63,11 @@ fn fixture_output(args: &[Vec<u16>]) -> admission::Result<String> {
         return Err("Unknown home fixture mode".into());
     }
     let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").ok_or("AVE_TEST_TMP_ROOT is required")?;
-    let scratch = admission::full_path(&scratch.encode_wide().collect::<Vec<_>>())?;
+    let scratch = admission::full_path(&scratch.encode_wide().collect::<Vec<_>>())
+        .map_err(|error| format!("Fixture containment: {error}"))?;
     let path = admission::full_path(target)?;
-    let prefix = [scratch, vec![92], ascii("home-primitives-")].concat();
-    if !path.starts_with(&prefix) {
-        return Err("Expected a home-primitives fixture under AVE_TEST_TMP_ROOT".into());
-    }
-    let (home, removed) = admission::open(&path, &user, repair)?;
+    let containment = admission::FixtureContainment::check(&scratch, &path)?;
+    let (home, removed) = admission::open(&path, &user, repair, &containment)?;
     let (raw, snapshot) = admission::read(&home)?;
     let class = match Root::classify(&snapshot, &user.sid) {
         Root::Refused => "refused",

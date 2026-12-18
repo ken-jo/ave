@@ -13,6 +13,11 @@ unsafe extern "system" {
     fn NtSetSecurityObject(handle: Raw, info: u32, descriptor: *const u32) -> i32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLongPathNameW(path: *const u16, output: *mut u16, capacity: u32) -> u32;
+}
+
 pub(super) type Result<T> = std::result::Result<T, String>;
 
 fn win32(operation: &str) -> impl FnOnce(u32) -> String + '_ {
@@ -45,7 +50,70 @@ pub(super) fn full_path(path: &[u16]) -> Result<Vec<u16>> {
         return Err("Home path is invalid".into());
     }
     output.truncate(length);
+    // The managed caller validates path characters before the relative open.
+    // Wildcards are also rejected by its path permission checks.
+    if output.iter().any(|unit| matches!(unit, 0..=31 | 34 | 42 | 60 | 62 | 63 | 124))
+        || output.split(|unit| *unit == 92).any(|part| part.len() > 255)
+    {
+        return Err("Home path is invalid".into());
+    }
+    if output.contains(&126) {
+        // Expansion is best effort. A missing leaf still needs its existing
+        // parent expanded. The walk subsequently opens each component without
+        // following reparse points, whether the name is long or short.
+        if let Some(long) = long_path(&output) {
+            output = long;
+        } else if let Some(index) = output.iter().rposition(|unit| *unit == 92) {
+            if let Some(mut parent) = long_path(&output[..index]) {
+                parent.extend_from_slice(&output[index..]);
+                output = parent;
+            }
+        }
+    }
     Ok(output)
+}
+
+fn long_path(path: &[u16]) -> Option<Vec<u16>> {
+    let input = c_wide(path);
+    let mut output = vec![0; 32768];
+    let length = unsafe {
+        GetLongPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32)
+    } as usize;
+    if length == 0 || length >= output.len() {
+        return None;
+    }
+    output.truncate(length);
+    Some(output)
+}
+
+pub(super) struct FixtureContainment {
+    depth: usize,
+    _scratch: Handle,
+    id: FileId,
+}
+
+impl FixtureContainment {
+    pub fn check(scratch: &[u16], path: &[u16]) -> Result<Self> {
+        let error = || "Fixture containment: expected a home-primitives fixture under AVE_TEST_TMP_ROOT".to_string();
+        let prefix = [scratch, &[92], &ascii("home-primitives-")].concat();
+        if !path.get(..prefix.len()).is_some_and(|head| {
+            head.iter().zip(&prefix).all(|(&left, &right)| {
+                left == right || (left <= 127 && right <= 127
+                    && (left as u8).eq_ignore_ascii_case(&(right as u8)))
+            })
+        }) {
+            return Err(error());
+        }
+        let handle = open_extended(scratch, READ_ATTRIBUTES, PINNED_SHARE, BACKUP_SEMANTICS | OPEN_REPARSE)
+            .map_err(|_| error())?;
+        directory(&handle).map_err(|_| error())?;
+        let id = identity(&handle).map_err(|_| error())?;
+        Ok(Self {
+            depth: scratch.iter().filter(|unit| **unit == 92).count(),
+            _scratch: handle,
+            id,
+        })
+    }
 }
 
 pub(super) fn identity_key(id: FileId) -> String {
@@ -166,7 +234,12 @@ fn repair_root(home: &Handle, user: &[u8]) -> Result<i32> {
     Ok(repair.removed)
 }
 
-pub(super) fn open(path: &[u16], user: &Identity, repair: bool) -> Result<(Handle, Option<i32>)> {
+pub(super) fn open(
+    path: &[u16],
+    user: &Identity,
+    repair: bool,
+    fixture: &FixtureContainment,
+) -> Result<(Handle, Option<i32>)> {
     let [65..=90 | 97..=122, 58, 92, names @ ..] = path else {
         return Err("Home must be a local directory below a drive root".into());
     };
@@ -235,6 +308,9 @@ pub(super) fn open(path: &[u16], user: &Identity, repair: bool) -> Result<(Handl
         }
         .ok_or("Home ancestor could not be opened")?;
         let id = identity(&handle)?;
+        if boot.chain.len() == fixture.depth && id != fixture.id {
+            return Err("Fixture containment: scratch directory identity changed".into());
+        }
         boot.chain.push((handle, id));
     }
     let (home, home_id) = boot.chain.last().expect("home is pinned");
