@@ -282,6 +282,44 @@ describe("Windows path facts transport", () => {
     }
   });
 
+  it("blocks the next effect when termination succeeds without confirming exit", () => {
+    const child = new BootChild();
+    let exited = false;
+    child.exited = () => exited;
+    startChild(child);
+    const scope = createPinScope();
+    const publish = vi.fn();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      scope.run(() => pinWindowsPaths([resolve("lease path")]));
+      expect(() => {
+        scope.close();
+        publish();
+      }).toThrow("helper teardown could not be confirmed");
+      expect(child.killed).toBe(true);
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      exited = true;
+      warning.mockRestore();
+    }
+  });
+
+  it("blocks the next effect when the worker fails after the final reply", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const scope = createPinScope();
+    const launch = vi.fn();
+    scope.run(() => pinWindowsPaths([resolve("holder path")]));
+    await Promise.resolve();
+    workers[0]?.emit("error", new Error("worker failed during handshake"));
+    expect(() => {
+      scope.close();
+      launch();
+    }).toThrow("helper session was refused");
+    expect(child.closed).toBe(true);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it("serves all 24 desktop boot observations through one child and stops it when boot closes", async () => {
     const root = resolve("boot home");
     const boundary = resolve(root, "config");

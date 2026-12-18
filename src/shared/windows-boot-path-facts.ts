@@ -62,6 +62,7 @@ class WindowsBootPathFactsSession {
   private executable: string | undefined;
   private identity: string | undefined;
   private refused = false;
+  private workerFailed = false;
 
   constructor(private readonly entry: string, private readonly assertCurrent?: () => void) {}
 
@@ -102,7 +103,7 @@ class WindowsBootPathFactsSession {
     }
     const stopped = () => {
       if (this.connection !== connection) return;
-      if (this.assertCurrent) this.refused = true;
+      if (this.assertCurrent) this.workerFailed = true;
       this.stop(0);
     };
     worker.on("error", stopped);
@@ -120,7 +121,7 @@ class WindowsBootPathFactsSession {
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
     oneShot: (deadline: number) => T, identify?: () => string): T {
     if (this.cleanupFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
-    if (this.refused) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
+    if (this.refused || this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
     this.assertCurrent?.();
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     const recover = (): T => {
@@ -211,7 +212,7 @@ class WindowsBootPathFactsSession {
       return true;
     };
     const confirmed = confirmExit(this.cleanupFailed ? 0 : deadline);
-    if (!confirmed && this.active && !this.cleanupFailed) {
+    if (!confirmed && (this.active || this.assertCurrent) && !this.cleanupFailed) {
       this.recordCleanupFailure(new Error("Windows path facts helper exit was not confirmed"));
     }
     return confirmed && !this.cleanupFailed;
@@ -229,6 +230,7 @@ class WindowsBootPathFactsSession {
     if (this.assertCurrent && this.cleanupFailed) {
       throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
     }
+    if (this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
   }
 }
 

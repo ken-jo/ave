@@ -66,6 +66,19 @@ describe("container egress lease", () => {
     await lease.close();
     await expect(request(lease.port)).rejects.toThrow();
   });
+  it("disposes the bound endpoint if final preparation refuses publication", async () => {
+    const { invocation, relay } = await fixture();
+    const assertStillValid = vi.fn();
+    const refusal = new Error("Path facts teardown was not confirmed");
+    const beforePublish = vi.fn(() => {
+      expect(assertStillValid).toHaveBeenCalledTimes(5);
+      throw refusal;
+    });
+    await expect(openMxcEgressLease(invocation.token, assertStillValid, { beforePublish })).rejects.toBe(refusal);
+    expect(beforePublish).toHaveBeenCalledOnce();
+    expect(relay.registerPort).not.toHaveBeenCalled();
+    expect(relay.close).toHaveBeenCalledOnce();
+  });
   it("keeps a held endpoint bound and refusing after release, until its owner closes it", async () => {
     const { invocation, relay } = await fixture();
     const lease = await openMxcEgressLease(invocation.token, undefined, { holdPortAfterRelease: true });

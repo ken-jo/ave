@@ -553,9 +553,13 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
       holder?.approvedReadHolds?.map(hold => ({ ...hold.source, canonicalPath: hold.directory.canonicalPath }))));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
+    const beforeSpawn = holder && (() => {
+      holder.supervisorPins?.close();
+      holder.beforeSpawn();
+    });
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
       env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
-    }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
+    }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, beforeSpawn, options.onOwned,
     { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease,
       ...(holder?.recordDirectoryReadSupervisor === undefined ? {} : {
         recordDirectoryReadSupervisor: holder.recordDirectoryReadSupervisor,

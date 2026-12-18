@@ -818,7 +818,7 @@ async function startMxcConfinedChild(spec: MxcConfinedChildSpec,
       });
       try {
         const portLease = await openMxcEgressLease(egress.token, () => leasePins.run(() => withLocalityDecision(assertHolder)),
-          darwin ? { holdPortAfterRelease: true } : {});
+          darwin ? { holdPortAfterRelease: true } : { beforePublish: () => leasePins.close() });
         lease = portLease;
         proxyUrl = portLease.url;
       } finally {
