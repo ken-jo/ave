@@ -1,5 +1,5 @@
 import { chatSurface } from "../chat-surface.js";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
@@ -336,7 +336,7 @@ function focusPendingQuestion(scope: HTMLElement | null): boolean {
 
 /** Bottom foreground approval surface, one per drawing surface. The dock is deliberately an absolutely positioned sibling of the content of the surface that draws it; a pane's body or a side chat's panel. It never changes that content's measured height and it does not portal over the viewport, so the user can keep
  * reading and navigating around the card, and a card in one tile leaves every other tile untouched: no backdrop, no focus steal, no inert composer outside its own scope. All ApprovalRequest variants share this one queue head and no approval surface uses role=dialog, aria-modal, a backdrop, a focus trap, or body scroll lock. */
-export function ApprovalDock({
+export const ApprovalDock = memo(function ApprovalDock({
   queue,
   conversationLabel,
   onOpenConversation,
@@ -612,7 +612,7 @@ export function ApprovalDock({
       <ApprovalRequestStatus queue={queue} />
     </section>
   );
-}
+});
 
 export function ApprovalRequestStatus({ queue }: Pick<ApprovalDockProps, "queue">) {
   const { t } = useTranslation();

@@ -28,7 +28,7 @@ import type { PluginEntry } from "./types.js";
 import type { QuickAction } from "./components/command-actions.js";
 import { type AskUserQuestionRequest } from "./components/AskUserQuestionCard.js";
 import type { ApprovalRequest, AveApi } from "./types.js";
-import { ApprovalDock } from "./components/permissions/ApprovalDock.js";
+import { ApprovalDock, type ApprovalDockProps } from "./components/permissions/ApprovalDock.js";
 import { useApprovalSurface } from "./hooks/use-approval.js";
 import type { SubAgentSpawn } from "./subagents/types.js";
 import type { SkillBadgeProps } from "./components/SkillBadge.js";
@@ -191,6 +191,12 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
+  const approvalId = approvalHead?.id;
+  const decideApproval = approvals.decide;
+  const handleApprovalDecision = useCallback<ApprovalDockProps["onDecide"]>((choice, pattern, extras) => {
+    if (approvalId === undefined) return;
+    void decideApproval(approvalId, choice, pattern, extras);
+  }, [approvalId, decideApproval]);
   const workflowApi = getApi();
   const debugStreamEnabled = isDebugStreamEnabled();
   // The conversation column is the drop target, not only the input: a file let go over the transcript is attached too.
@@ -390,6 +396,21 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     for (const anchor of anchors) observer.observe(anchor);
     return () => observer.disconnect();
   }, [panelLayout.mode, approvalHead]);
+  const approvalEntries = useTranscriptDerivationEntries(entries, ["user", "imported_trigger"]);
+  const approvalTrigger = useMemo(() => approvalHead?.sessionId === currentSessionId && approvalHead
+    ? approvalTriggerMessage(approvalEntries, approvalHead.createdAt) : undefined,
+    [approvalHead, currentSessionId, approvalEntries]);
+  const approvalConversationLabel = useMemo(() => {
+    if (approvalHead === null) return "";
+    return approvalTrigger ?? resolveConversationTitle({
+      sessionId: currentSessionId ?? "",
+      title: currentSessionTitle,
+      messages: currentSessionTitle ? undefined : entries.flatMap((entry) => entry.kind === "assistant"
+        || entry.kind === "user" && entry.injectHint !== "sub-agent" && !entry.resumesInterruptedTurn
+        ? [{ role: entry.kind, content: entry.text }] : []),
+    }, t);
+  }, [approvalHead, approvalTrigger, currentSessionId, currentSessionTitle, entries, t]);
+
   const dockedPanelWidth = revealedPanelOverlay
     ? Math.min(panelLayout.max, Math.max(panelLayout.min, sidePanelWidth)) : columns.panelWidth;
   const dockedPanelShouldOpen = columns.panelVisible || revealedPanelOverlay;
@@ -1107,23 +1128,13 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
       />
       <ApprovalDock
         queue={pendingApprovals}
-        conversationLabel={(approvalHead !== null && approvalHead.sessionId === currentSessionId
-          ? approvalTriggerMessage(entries, approvalHead.createdAt) : undefined) ?? resolveConversationTitle({
-          sessionId: currentSessionId ?? "",
-          title: currentSessionTitle,
-          messages: entries.flatMap((entry) => entry.kind === "assistant"
-            || entry.kind === "user" && entry.injectHint !== "sub-agent" && !entry.resumesInterruptedTurn
-            ? [{ role: entry.kind, content: entry.text }] : []),
-        }, t)}
+        conversationLabel={approvalConversationLabel}
         proposedChoice={
           approvalHead !== null && approvals.proposal?.requestId === approvalHead.id
             ? approvals.proposal.choice
             : null
         }
-        onDecide={(choice, pattern, extras) => {
-          if (approvalHead === null) return;
-          void approvals.decide(approvalHead.id, choice, pattern, extras);
-        }}
+        onDecide={handleApprovalDecision}
         onOpenPermanentDeny={approvals.openPermanentDeny}
         interactionLocked={approvalHead !== null && approvals.lockedRequestId === approvalHead.id}
         reviewerSuggestion={approvals.reviewerSuggestion}

@@ -1055,7 +1055,7 @@ export function ChatGroupSession({
   // Which of the pane's two slots draws them: over the composer while the conversation is what the pane shows, the frame's
   // settle slot while a view covers it. Never both — one card, one place.
   const routed = hidden && !paneHidden;
-  const pendingApprovals = routed ? [] : drawnApprovals;
+  const pendingApprovals = useMemo(() => routed ? [] : drawnApprovals, [routed, drawnApprovals]);
   const composerAskQuestions = routed ? [] : drawnAskQuestions;
   const settleApprovalHead = routed ? drawnApprovals[0] ?? null : null;
   // Both cards sit at the same z-index, so DOM order is the stacking order: the question first, the approval after it — the
