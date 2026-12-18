@@ -525,10 +525,12 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             if (windowsStart !== "none") {
               const check = settleWindowsExtensionCheck(windowsStart);
               if (deferWindowsProbe && extensionPending) {
+                const assertWindowsRelayCurrent = (): void => {
+                  if (windowsRelayFailure === undefined) canSettleWindowsRoute();
+                  if (windowsRelayFailure !== undefined) throw windowsRelayFailure;
+                };
                 publishWindowsBootConfinement(check.then(() => {
-                  if (windowsRelayFailure !== undefined) {
-                    recordGate("degrade", "degrade-windows-init-failed", [windowsRelayFailure.message], ["init-failed"]);
-                  }
+                  assertWindowsRelayCurrent();
                   const substrate = getWindowsSandboxSubstrate();
                   if (substrate === null) return;
                   const warning = workerRequested ? windowsExtensionBootWarning(substrate) : undefined;
@@ -536,7 +538,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
                   sandboxActive = substrate.extensions === "mxc";
                   warnHostClassifyInterlock();
                 }).catch((error: unknown) => {
-                  if (getWindowsSandboxSubstrate() === lastPublished) {
+                  unsubscribeDenyMonitor?.();
+                  if (windowsRelayFailure !== undefined) {
+                    recordGate("degrade", "degrade-windows-init-failed", [windowsRelayFailure.message], ["init-failed"]);
+                  } else if (getWindowsSandboxSubstrate() === lastPublished) {
                     extensionPending = false;
                     recordWindows("none", true);
                     setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: "Windows confinement check failed" });
@@ -546,9 +551,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
                 }));
               } else {
                 await check;
+                if (windowsRelayFailure === undefined) canSettleWindowsRoute();
+                if (windowsRelayFailure !== undefined) throw windowsRelayFailure;
               }
-              if (windowsRelayFailure === undefined) canSettleWindowsRoute();
-              if (windowsRelayFailure !== undefined) throw windowsRelayFailure;
             }
             const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
             const extensionWarning = workerRequested ? windowsExtensionBootWarning(substrate) : undefined;

@@ -30,6 +30,7 @@ const POWERSHELL = vi.hoisted(() => ({
 }));
 const h = vi.hoisted(() => ({
   initialize: vi.fn(),
+  unsubscribeDenyMonitor: vi.fn(),
   checkDeps: vi.fn(),
   offlineConfinement: vi.fn(),
   requireLauncher: vi.fn(),
@@ -93,6 +94,8 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   assertHostWxcExecPin: h.assertLauncherPin,
   resolveHostWxcExecPath: h.verifyLauncher,
 }));
+
+vi.mock("../../permissions/egress-deny-monitor.js", () => ({ startEgressDenyMonitor: () => h.unsubscribeDenyMonitor }));
 
 vi.mock("../../permissions/mxc-extension-process.js", () => ({ assertMxcHolderRuntime: h.assertHolderRuntime }));
 vi.mock("../../shared/powershell-executable.js", async (original) => ({
@@ -1833,6 +1836,29 @@ describe("Windows holder runtime at boot", () => {
       dependencyErrors: ["Windows sandbox relay stopped during initialization"],
     });
     expect(detectSandboxCapability()).toMatchObject({ kind: "none" });
+  });
+
+  it("unsubscribes the deny monitor when the relay stops during deferred startup", async () => {
+    h.unsubscribeDenyMonitor.mockClear();
+    h.assertHolderRuntime.mockImplementation(() => {});
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const relay = vi.fn().mockReturnValue(true);
+    h.initialize.mockResolvedValue({ isCurrent: relay });
+    const probe = deferred<unknown>();
+    h.startProbe.mockReturnValue(probe.promise);
+    const { pendingWindowsBootConfinement } = await import("../../permissions/windows-boot-confinement.js");
+
+    await initSandboxGate(harness.context(true, true), undefined, true);
+    const settlement = pendingWindowsBootConfinement();
+    expect(settlement).toBeDefined();
+    expect(h.unsubscribeDenyMonitor).not.toHaveBeenCalled();
+    relay.mockReturnValue(false);
+    probe.resolve(MXC_OK);
+    await settlement;
+
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-windows-init-failed" });
+    expect(detectSandboxCapability()).toMatchObject({ kind: "none" });
+    expect(h.unsubscribeDenyMonitor).toHaveBeenCalledOnce();
   });
 
   it("settles an unanswered container probe", async () => {
