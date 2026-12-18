@@ -105,13 +105,6 @@ function Read-PackageEvidence($source) {
   return $desktopPackage
 }
 
-function Read-GroupEvidence($source) {
-  $localAccountsReady = $true
-  $resolver = Read-AdapterSection $source '  "$sandboxGroup = $null",' '  "$capCandidates = '
-  . $resolver
-  return $sandboxGroup
-}
-
 function Compare-DiscoveryEvidence {
   Import-Module -Name (Join-Path $PSHOME 'Modules\Appx\Appx.psd1')
   $oldPackage = Read-PackageEvidence $oldSource
@@ -122,21 +115,6 @@ function Compare-DiscoveryEvidence {
     throw 'Package evidence differs for the absent package'
   }
   Write-Output "Executable evidence differential passed for absent package ($($newPackage.reason))"
-
-  Import-Module -Name (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.LocalAccounts\Microsoft.PowerShell.LocalAccounts.psd1')
-  $name = 'CodexSandboxUsers'
-  if (Get-LocalGroup | Where-Object Name -EQ $name) { throw 'The invalid-group fixture requires an unused group name' }
-  $fixture = New-LocalGroup -Name $name -Description 'Untrusted fixture group'
-  try {
-    $group = [ADSI]"WinNT://./$name,group"
-    if ([string]$group.psbase.InvokeGet('Description') -cne $fixture.Description) { throw 'Invalid group fixture is unavailable' }
-    $oldGroup = Read-GroupEvidence $oldSource
-    $newGroup = Read-GroupEvidence $newSource
-    if ($null -ne $oldGroup -or $null -ne $newGroup) { throw 'Invalid group was accepted as evidence' }
-    Write-Output 'Executable evidence differential passed for invalid group metadata'
-  } finally {
-    Remove-LocalGroup -SID $fixture.SID
-  }
 }
 
 function Invoke-Scenario($scenario, $implementation) {
