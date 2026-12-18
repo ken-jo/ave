@@ -15,7 +15,7 @@ import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders } from "./mxc-linux-placeholders.js";
 import {
-  linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
+  isLinuxLauncherExitUnverified, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { createLinuxPrivateSockets, type LinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
@@ -253,6 +253,9 @@ export async function startLinuxContainerHolder(input: {
     }
     return holder;
   } catch (error) {
+    if (isLinuxLauncherExitUnverified(error)) {
+      throw new MxcProcessCleanupError("Linux holder launcher exit could not be verified", { cause: error });
+    }
     // An unverified stop keeps the placeholders, the Git hold and the watched claim.
     if (!(error instanceof MxcProcessCleanupError)) {
       await release().catch((cause: unknown) => { log.warn(`Linux holder release failed: ${errorMessage(cause)}`); });

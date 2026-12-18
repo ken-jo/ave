@@ -23,7 +23,7 @@ import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
 import {
-  establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
+  establishLinuxCaptureFolder, isLinuxLauncherExitUnverified, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
@@ -1121,7 +1121,7 @@ async function runLinuxHolderCanary(
         }
         return { rawIpProbe, offlineProven: true };
       } catch (error) {
-        if (error instanceof MxcProcessCleanupError) throw error;
+        if (error instanceof MxcProcessCleanupError || isLinuxLauncherExitUnverified(error)) throw error;
         signal?.throwIfAborted();
         log.warn("Linux offline holder canary failed: %s", errorMessage(error));
         return { rawIpProbe, offlineProven: false };
@@ -1130,7 +1130,7 @@ async function runLinuxHolderCanary(
         ipv6.close();
       }
     } catch (error) {
-      cleanupUnverified = error instanceof MxcProcessCleanupError;
+      cleanupUnverified = error instanceof MxcProcessCleanupError || isLinuxLauncherExitUnverified(error);
       throw error;
     }
   } finally {
