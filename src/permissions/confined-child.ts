@@ -77,6 +77,11 @@ import { mainDir } from "../main/main-paths.js";
 
 const log = createLogger("confined-child");
 
+declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
+const WINDOWS_PATH_FACTS_WORKER_ENTRY = typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string"
+  ? join(mainDir, "windows-boot-path-facts-worker.js")
+  : undefined;
+
 // Where the confined child runtime's entry lives: the reference runtime a plugin child runs, and the stdio relay a Windows sandboxed process runs through. Resolved from `mainDir`, NOT from this module's own `import.meta.url`: the main process is an esbuild bundle with code splitting, so this file executes from `main.js` or from a hashed `chunks/*.js` and has no fixed relationship to any emitted sibling. `main-paths.ts` is the one place that answers "where are the runtime assets", and `plugin-child-main` is registered as its own esbuild entry point so an actual file exists there to run.
 export function resolvePluginChildEntryPath(): string {
   return join(mainDir, "plugin-child-main.js");
@@ -600,7 +605,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   // same scope is handed to the supervisor checks and retired before publication.
   const boundary = {
     run<T extends object>(compose: () => T) {
-      const pins = createWindowsPinScope(spec.signal);
+      const pins = createWindowsPinScope(spec.signal, undefined, WINDOWS_PATH_FACTS_WORKER_ENTRY);
       try {
         return { ...homeBoundary.run(() => pins.run(compose)), pins };
       } catch (refusal) {
@@ -828,7 +833,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           if (egressInvocationOwner(egress.token) !== egress.owner) {
             throw new Error("Container egress invocation ended during preparation");
           }
-        });
+        }, WINDOWS_PATH_FACTS_WORKER_ENTRY);
         let pinsRetired = false;
         const checkHolder = () => withLocalityDecision(assertHolder);
         try {

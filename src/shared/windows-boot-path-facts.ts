@@ -1,6 +1,4 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { mainDir } from "../main/main-paths.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
@@ -260,8 +258,6 @@ class WindowsBootPathFactsSession {
 const bootPathFacts = new AsyncLocalStorage<WindowsBootPathFactsSession>();
 let scopedPins: WindowsBootPathFactsSession | undefined;
 
-declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
-
 class WindowsPinScope {
   private readonly session: WindowsBootPathFactsSession | undefined;
   private closed = false;
@@ -311,8 +307,7 @@ class WindowsPinScope {
   }
 }
 
-export function createWindowsPinScope(signal?: AbortSignal, assertOwner?: () => void,
-  entry = typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string" ? join(mainDir, "windows-boot-path-facts-worker.js") : undefined) {
+export function createWindowsPinScope(signal?: AbortSignal, assertOwner?: () => void, entry?: string) {
   return new WindowsPinScope(signal, assertOwner, entry);
 }
 
