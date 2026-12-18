@@ -10,6 +10,7 @@ import * as pathHelper from "../../main/windows-path-kind-launcher.js";
 import { getCachedBashInterpreter, prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { proveLocalShellExecutable } from "../../permissions/rules/windows-shell-executable.js";
 import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
 import { inspectPowerShellPermissionPaths } from "../../permissions/rules/powershell-exfiltration.js";
 import { assertWindowsNativeInvocationCurrent, prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
@@ -60,6 +61,7 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
       const facts = preparedShellFacts(handle);
       expect(facts.windowsNativeInvocation).toBeDefined();
       expect(preparedShellCommand(handle)).toMatchObject({
+        shell: { cmd: expect.stringMatching(/\\usr\\bin\\bash\.exe$/iu) },
         argv: ["--noprofile", "--norc", "-c", command],
         environment: { MSYS2_ARG_CONV_EXCL: "*", MSYS_NO_PATHCONV: "1" },
       });
@@ -140,6 +142,19 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
     mkdirSync(groups);
     const command = `Get-Item ${groups.replaceAll("\\", "/")}`;
     expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], true, command)).toMatchObject({ kind: "sandbox-boundary", path: groups });
+  });
+
+  it("rejects an interpreter that would have a redirected system directory", () => {
+    const path = join(root, "win32-interpreter.exe");
+    const image = Buffer.alloc(90);
+    image.writeUInt16LE(0x5a4d);
+    image.writeUInt32LE(64, 0x3c);
+    image.writeUInt32LE(0x00004550, 64);
+    image.writeUInt16LE(0x014c, 68);
+    image.writeUInt16LE(0x10b, 88);
+    writeFileSync(path, image);
+    expect(proveLocalShellExecutable(path, [cwd])).toBeDefined();
+    expect(proveLocalShellExecutable(path, [cwd], { require64Bit: true })).toBeUndefined();
   });
 
   it("refuses a changed system directory before launch", () => {

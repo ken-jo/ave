@@ -1,5 +1,6 @@
 import type { ShellCommandEvent } from "../shared/shell-execution.js";
 import { win32 } from "node:path";
+import { WINDOWS_VERIFIED_BASH_INSTALLATIONS } from "../shared/host-git-executable.js";
 import { queryWindowsSystemDirectorySync } from "../main/windows-path-kind-launcher.js";
 import { isWindowsNativeCommand, windowsNativeOperandRoles } from "../shared/windows-native-command-operands.js";
 import { proveLocalShellExecutable, sameShellExecutable, type ShellExecutableIdentity } from "./rules/windows-shell-executable.js";
@@ -58,6 +59,18 @@ export function windowsNativeInvocationFor(
 export function matchesWindowsNativeBashEvent(proof: NativeInvocation | undefined, event: ShellCommandEvent): proof is NativeInvocation {
   return proof !== undefined && event.argv.length === proof.argv.length
     && proof.argv.every((word, index) => word === event.argv[index] && word === event.original.words[index]?.source.raw);
+}
+
+/** The installation launcher can forward to another process. Pin the shell image that consumes the script. */
+export function proveWindowsNativeBashInterpreter(selected: string, writeRoots: readonly string[]): ShellExecutableIdentity | undefined {
+  if (process.platform !== "win32" || process.arch === "ia32") return undefined;
+  const installation = WINDOWS_VERIFIED_BASH_INSTALLATIONS.find(({ executable }) =>
+    win32.relative(selected, executable) === "" ||
+    win32.relative(selected, win32.resolve(win32.dirname(executable), "..", "..", "bin", "bash.exe")) === "");
+  if (!installation) return undefined;
+  try {
+    return proveLocalShellExecutable(installation.executable, writeRoots, { require64Bit: true });
+  } catch { return undefined; }
 }
 
 export function assertWindowsNativeInvocationCurrent(

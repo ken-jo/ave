@@ -1,4 +1,5 @@
-import { assertWindowsNativeInvocationCurrent, prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
+import { assertWindowsNativeInvocationCurrent, prepareWindowsNativeInvocation, proveWindowsNativeBashInterpreter } from "../permissions/windows-native-invocation.js";
+import { sameShellExecutable, type ShellExecutableIdentity } from "../permissions/rules/windows-shell-executable.js";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { getPolicyHome } from "../shared/policy-home.js";
@@ -29,6 +30,7 @@ interface PreparedState {
   readonly identity: Readonly<ShellInvocationIdentity>;
   readonly shell: Readonly<ResolvedShellCommand>;
   readonly interpreterStamp?: string;
+  readonly nativeBashImage?: ShellExecutableIdentity;
   readonly argv: readonly string[];
   readonly executionCommand: string;
   readonly verifiedExecutable?: string;
@@ -53,17 +55,19 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const executionCommand = verified?.command ?? identity.command;
   const selected = verified?.bashExecutable === undefined ? identity.plan.bashInterpreter ?? resolveShell("bash")
     : { cmd: verified.bashExecutable, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command], fileStamp: undefined };
-  const windowsNativeInvocation = verified === undefined && identity.plan.mode === "plain"
-    && isGitBashHostPlan(identity.plan) && identity.plan.bashInterpreter?.windowsFlavor === "msys"
-    && identity.plan.bashInterpreter.fileStamp !== undefined
-    ? prepareWindowsNativeInvocation(identity.command, identity.resolvedCwd, "bash", [identity.executionCwd, identity.resolvedCwd])
-    : undefined;
-  const shell = Object.freeze(windowsNativeInvocation === undefined ? { ...selected }
-    : { ...selected, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command] });
-  const interpreterStamp = identity.plan.bashInterpreter === undefined ? undefined : shellInterpreterStamp(shell.cmd);
-  if (shell.fileStamp !== undefined && interpreterStamp !== shell.fileStamp) {
+  const selectedStamp = identity.plan.bashInterpreter === undefined ? undefined : shellInterpreterStamp(selected.cmd);
+  if (selected.fileStamp !== undefined && selectedStamp !== selected.fileStamp) {
     throw new Error("The selected Bash interpreter changed after startup");
   }
+  const writeRoots = [identity.executionCwd, identity.resolvedCwd];
+  const nativeCandidate = verified === undefined && identity.plan.mode === "plain" && isGitBashHostPlan(identity.plan)
+    && selected.windowsFlavor === "msys" && selected.fileStamp !== undefined
+    ? prepareWindowsNativeInvocation(identity.command, identity.resolvedCwd, "bash", writeRoots) : undefined;
+  const nativeBashImage = nativeCandidate === undefined ? undefined : proveWindowsNativeBashInterpreter(selected.cmd, writeRoots);
+  const windowsNativeInvocation = nativeBashImage === undefined ? undefined : nativeCandidate;
+  const shell = Object.freeze(nativeBashImage === undefined ? { ...selected }
+    : { ...selected, cmd: nativeBashImage.path, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command] });
+  const interpreterStamp = nativeBashImage === undefined ? selectedStamp : shellInterpreterStamp(shell.cmd);
   const wrapperBaseline = captureSandboxEnvironmentBaseline();
   const safe = shellEnvForChild(shell, identity.plan.mode === "plain" ? buildHostShellChildEnv() : buildSafeChildEnv());
   const hostHome = getPolicyHome(safe);
@@ -91,7 +95,7 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
     signal?.throwIfAborted();
     const handle = Object.freeze({}) as PreparedShellInvocation;
     issued.set(handle, {
-      identity: Object.freeze({ ...identity }), shell, interpreterStamp, argv, executionCommand, verifiedExecutable: verified?.executable, probedArgv, cwdProbe, environment, wrapperBaseline,
+      identity: Object.freeze({ ...identity }), shell, interpreterStamp, nativeBashImage, argv, executionCommand, verifiedExecutable: verified?.executable, probedArgv, cwdProbe, environment, wrapperBaseline,
       facts: Object.freeze({ dialect: "bash", environment, ...capabilities, windowsNativeInvocation }),
       home, hostHome, phase: "prepared",
     });
@@ -212,12 +216,17 @@ export function claimPreparedShellInvocation(handle: PreparedShellInvocation): (
 }
 
 export function assertPreparedShellAvailable(handle: PreparedShellInvocation): void {
-  const { identity, shell, interpreterStamp, facts } = stateOf(handle);
+  const { identity, shell, interpreterStamp, facts, nativeBashImage } = stateOf(handle);
   if (interpreterStamp !== undefined && shellInterpreterStamp(shell.cmd) !== interpreterStamp) {
     throw new Error("The selected Bash interpreter changed before launch");
   }
   const { command, resolvedCwd, verifiedShellCommand } = identity;
-  if (facts.windowsNativeInvocation !== undefined) assertWindowsNativeInvocationCurrent(facts.windowsNativeInvocation, command, resolvedCwd, "bash");
+  if (facts.windowsNativeInvocation !== undefined) {
+    if (nativeBashImage === undefined || !sameShellExecutable(
+      proveWindowsNativeBashInterpreter(shell.cmd, [identity.executionCwd, resolvedCwd]), nativeBashImage,
+    )) throw new Error("The selected Bash image changed before launch");
+    assertWindowsNativeInvocationCurrent(facts.windowsNativeInvocation, command, resolvedCwd, "bash");
+  }
   if (verifiedShellCommand !== undefined) assertVerifiedShellExecutableCurrent(verifiedShellCommand, { command, dialect: "bash", cwd: resolvedCwd });
 }
 
