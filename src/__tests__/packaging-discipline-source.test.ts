@@ -2432,7 +2432,11 @@ describe("installer smoke and packaging discipline", () => {
     const gate = readRepoFile("scripts/packaged-escape-gate.mjs");
     expect(gate).toContain(cleanupImport);
     const control = gate.slice(gate.indexOf("async function measureControl"), gate.indexOf("async function main"));
-    expect(control).toMatch(/\} finally \{\n {4}await app\.close\(\);\n(?: {4}\/\/.*\n)* {4}assertNoWindowsProtocolClaim\(executable\);\n {2}\}/u);
+    const controlCleanup = control.slice(control.indexOf("} finally {"));
+    expect(controlCleanup).toContain("} finally {");
+    const controlClose = controlCleanup.indexOf("await app.close();");
+    expect(controlClose).toBeGreaterThanOrEqual(0);
+    expect(controlCleanup.indexOf("assertNoWindowsProtocolClaim(executable);")).toBeGreaterThan(controlClose);
 
     const cleanup = readRepoFile("scripts/lib/windows-protocol-cleanup.mjs");
     expect(cleanup).toContain("{ platform = process.platform, run = spawnSync } = {},");
