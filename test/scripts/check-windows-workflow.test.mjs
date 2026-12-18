@@ -360,6 +360,7 @@ it("opts into the owner claim differential only in its hosted preparation step",
   assert.equal(optedIn[0].job, "windows-native-preparation");
   assert.equal(optedIn[0].runner, "windows-2025");
   assert.match(optedIn[0].run, /^node \.github\/scripts\/run-in-job\.mjs powershell\.exe .* -File scripts\/test-windows-owner-claim-differential\.ps1 /u);
+  assert.match(optedIn[0].run, / -HostedRunner$/u);
 });
 
 for (const [name, steps, expected] of [
