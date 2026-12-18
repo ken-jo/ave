@@ -165,20 +165,22 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       if (!Number.isInteger(frame.exitCode) || typeof frame.timedOut !== "boolean") fail();
       fields = ["exitCode", "timedOut"];
       break;
-    case "error":
-      if ((!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified", "bootstrap-refused"].includes(String(frame.code)) && !isMxcApprovedReadHoldRefusal(frame.code))
+    case "error": {
+      const code = frame.code;
+      if (typeof code !== "string"
+        || (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified", "bootstrap-refused"].includes(code) && !isMxcApprovedReadHoldRefusal(code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
-      if (frame.code === "launch-rejected") {
+      if (code === "launch-rejected") {
         if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
         fields.push("launch");
-      } else if (frame.code === "bootstrap-refused") {
+      } else if (code === "bootstrap-refused") {
         if (protocol !== "windows-extension" || !isMxcBootstrapWin32Status(frame.win32Status)) fail();
         fields.push("win32Status");
-      } else if (frame.code === "image-path-unverified" || frame.code === "install-acl-weak" || frame.code === "managed-python-unverified"
-        || isMxcApprovedReadHoldRefusal(frame.code)) {
+      } else if (code === "image-path-unverified" || code === "install-acl-weak" || code === "managed-python-unverified"
+        || isMxcApprovedReadHoldRefusal(code)) {
         if (protocol !== "windows-extension") fail();
-      } else if (frame.code === "start-refused") {
+      } else if (code === "start-refused") {
         if (Object.hasOwn(frame, "sdkCode") && (typeof frame.sdkCode !== "string" || !/^[a-z_]{1,64}$/.test(frame.sdkCode))) fail();
         fields.push("sdkCode");
       } else if (protocol === "windows-extension") {
@@ -186,6 +188,7 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
         fields.push("backendLoss");
       }
       break;
+    }
     default: return fail();
   }
   const allowed = new Set(["version", "generation", "sequence", "type", ...fields]);
