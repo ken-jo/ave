@@ -66,6 +66,9 @@ it("requires the hosted NSIS result exactly when selected", () => {
   const smokeBudget = action.runs.steps[0].run.match(/--hosted-timeout-ms (\d+)/u);
   assert.ok(smokeBudget);
   assert.ok(smokeStep["timeout-minutes"] * 60_000 - Number(smokeBudget[1]) >= 120_000);
+  const stepBudgets = job.steps.map(entry => entry["timeout-minutes"]);
+  assert.ok(stepBudgets.every(minutes => Number.isInteger(minutes) && minutes > 0));
+  assert.ok(stepBudgets.reduce((total, minutes) => total + minutes, 0) < job["timeout-minutes"]);
   assert.equal(job.steps.find(entry => entry.name === "Clean isolated NSIS app data")?.if, "always()");
   assert.equal(job.steps.find(entry => entry.name === "Stage redacted NSIS smoke evidence")?.if, "always()");
   assert.equal(job.steps.find(entry => entry.name === "Upload NSIS smoke evidence")?.if, "always()");

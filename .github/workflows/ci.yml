@@ -1385,6 +1385,8 @@ jobs:
     needs: build
     if: needs.build.outputs.windows_nsis_smoke == 'true'
     runs-on: windows-2025
+    # Reserve 16 minutes for preparation, 25 for build, 12 for smoke,
+    # two each for cleanup, staging and upload, and one for runner overhead.
     timeout-minutes: 60
     env:
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
@@ -1394,20 +1396,28 @@ jobs:
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
     steps:
       - name: Initialize NSIS evidence
+        timeout-minutes: 1
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/ave-nsis-evidence"
           printf 'source=%s event=%s\n' "$GITHUB_SHA" "$GITHUB_EVENT_NAME" > "$RUNNER_TEMP/ave-nsis-evidence/run.txt"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
         with:
           persist-credentials: false
-      - *windows-node
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 1
+        with:
+          node-version: "24"
+          package-manager-cache: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           bun-version-file: .bun-version
       - name: Restore package manager and installer caches
+        timeout-minutes: 1
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1419,14 +1429,18 @@ jobs:
             ${{ runner.os }}-installers-${{ hashFiles('bun.lock') }}-
             ${{ runner.os }}-installers-
       - uses: ./.github/actions/cache-runtime-tools
+        timeout-minutes: 1
       - name: Scope the builder cache as CommonJS
+        timeout-minutes: 1
         shell: bash
         run: |
           mkdir -p "$ELECTRON_BUILDER_CACHE"
           printf '{ "type": "commonjs" }\n' > "$ELECTRON_BUILDER_CACHE/package.json"
       - name: Install the pinned path helper toolchain
+        timeout-minutes: 3
         run: node .github/scripts/install-windows-path-kind-rust.mjs x64
       - name: Install dependencies
+        timeout-minutes: 6
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
@@ -1462,6 +1476,7 @@ jobs:
         run: node .github/scripts/stage-windows-nsis-evidence.mjs
       - name: Upload NSIS smoke evidence
         if: always()
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nsis-smoke
