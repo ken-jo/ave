@@ -253,9 +253,9 @@ function pathForms(paths: readonly string[]): string[] {
   const local = admitWindowsLookupPaths(paths, "mxc-launch");
   return paths.flatMap(path => {
     const lexical = winPath.normalize(path);
-    // Lookup excludes share spellings before probing. Compare them in the UNC
-    // namespace, which is disjoint from admitted local drive paths.
-    if (classifyWindowsSpelling(path).kind === "share") return [lexical];
+    const spelling = classifyWindowsSpelling(path);
+    // Only shares without a drive alias can compare in the disjoint UNC namespace.
+    if (spelling.kind === "share" && spelling.driveAlias === undefined) return [lexical];
     const target = local.get(path)?.target;
     if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
     return target.toLowerCase() === lexical.toLowerCase() ? [lexical] : [lexical, target];

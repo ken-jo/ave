@@ -409,6 +409,7 @@ describe("Windows path facts transport", () => {
     ["canonical disjoint", "staging reached"],
     ["PATH predecessor unavailable", "executable-not-admissible"],
     ["authorized share and healthy local facts", "staging reached"],
+    ["authorized share alias enclosing the executable", "Container filesystem footprint could not be admitted"],
     ["authorized share and local transport failure", "Container filesystem footprint could not be admitted"],
     ["authorized share enclosing a share write", "confinement-state-write-grant"],
     ["holder workspace on a share", "Container working directory admission changed or could not be held"],
@@ -418,7 +419,7 @@ describe("Windows path facts transport", () => {
     const alias = "C:\\write-alias";
     const workspace = "C:\\workspace";
     const predecessor = "C:\\other\\holder.exe";
-    const share = "\\\\fileserver\\team\\project";
+    const share = scenario === "authorized share alias enclosing the executable" ? "\\\\localhost\\C$\\host\\runtime" : "\\\\fileserver\\team\\project";
     const ownShareWorkspace = scenario === "holder workspace on a share";
     const ownShareWrite = scenario === "holder write on a share outside authorized projects";
     const shareScenario = scenario.startsWith("authorized share") || ownShareWorkspace || ownShareWrite;
