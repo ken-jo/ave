@@ -398,52 +398,76 @@ describe("Windows path facts transport", () => {
   });
 
   // Admission normalizes drive paths before pinning, which requires the host's Windows path implementation.
-  it.runIf(process.platform === "win32").each([false, true])("matches the CLI holder decision with lexical-only guard evidence %s", async lexicalFallback => {
-    const canonical = "C:/host/runtime";
+  it.runIf(process.platform === "win32").each([
+    ["CLI unavailable", "Container filesystem footprint could not be admitted"],
+    ["warm transport and CLI replay unavailable", "Container filesystem footprint could not be admitted"],
+    ["partial rows", "Container filesystem footprint could not be admitted"],
+    ["live-writer lookup unavailable", "Container filesystem footprint could not be admitted"],
+    ["canonical overlap", "executable-not-admissible"],
+    ["canonical disjoint", "staging reached"],
+    ["PATH predecessor unavailable", "executable-not-admissible"],
+  ])("checks holder admission with %s", async (scenario, expected) => {
     const executable = "C:\\host\\runtime\\holder.exe";
     const alias = "C:\\write-alias";
+    const workspace = "C:\\workspace";
+    const predecessor = "C:\\other\\holder.exe";
     const image = { ...DIRECTORY, canonical: executable, directory: false, attributes: 0 };
-    const guardPassed = new Error("Executable guard passed with the lexical write root");
+    const guardPassed = new Error("staging reached");
     const staging = vi.spyOn(extensionIntegrity, "requireExtensionStagingParent").mockImplementation(() => { throw guardPassed; });
     const statePaths = vi.spyOn(confinementPaths, "declaredConfinementStatePaths").mockReturnValue([]);
     const child = new BootChild();
     child.respond = frame => {
       const args = frame.subarray(8).toString("utf16le").split("\0");
-      if (!lexicalFallback) frameReply(child, frame, JSON.stringify([{ ...DIRECTORY, canonical }]));
-      else if (args.includes(executable)) frameReply(child, frame, JSON.stringify([image]));
+      if (args.includes(executable)) frameReply(child, frame, JSON.stringify([image]));
       else child.chunks.push(Buffer.from("bad framing\r\n"));
     };
+    const unavailable = () => Object.assign(new Error("CLI unavailable"), { syscall: "spawn", code: "ENOENT" });
     execute.mockImplementation((_file, args) => {
-      if (args.includes(executable)) return Buffer.from(JSON.stringify([image]));
-      if (lexicalFallback) throw Object.assign(new Error("CLI unavailable"), { syscall: "spawn", code: "ENOENT" });
-      return Buffer.from(JSON.stringify([DIRECTORY]));
-    });
-    const decision = () => spawnMxcBundledHolder({
-      label: "holder", command: executable,
-      args: [], baseEnv: {}, holderEnv: {}, allowRead: [], allowWrite: [alias], ownedReadRoots: [],
-      egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
-    }).then(() => ({ allowed: true }), (error: Error & { code?: string }) =>
-      ({ allowed: error === guardPassed, code: error.code, reason: error.message }));
-    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
-    try {
-      useWarmHolder = false;
-      const cli = await decision();
-      expect(cli).toMatchObject({ allowed: lexicalFallback, code: lexicalFallback ? undefined : "executable-not-admissible" });
-      execute.mockClear();
-      useWarmHolder = true;
-      if (!lexicalFallback) startProcess.mockReturnValueOnce(undefined);
-      startChild(child);
-      expect(await decision()).toEqual(cli);
-      expect(execute.mock.calls[0]?.[1]).toEqual(["--pin", lexicalFallback ? alias : executable]);
-    } finally {
-      if (!lexicalFallback && !child.killed) {
-        child.respond = () => { child.chunks.push(Buffer.from("bad framing\r\n")); };
-        withWindowsRuntimePathFacts(() => pinWindowsPaths([alias]));
+      const paths = args.slice(1);
+      if (scenario === "PATH predecessor unavailable" && paths.includes(predecessor)) {
+        if (paths.length > 1) throw Object.assign(new Error("CLI path refused"), { status: 4 });
+        throw unavailable();
       }
+      if (paths.includes(executable)) return Buffer.from(JSON.stringify([image]));
+      if (scenario === "CLI unavailable" || scenario === "warm transport and CLI replay unavailable") throw unavailable();
+      if (scenario === "partial rows" && paths.includes(alias)) {
+        if (paths.length > 1) throw Object.assign(new Error("CLI path refused"), { status: 4 });
+        throw unavailable();
+      }
+      if (scenario === "live-writer lookup unavailable" && paths.length === 1 && paths.includes(workspace)) throw unavailable();
+      return Buffer.from(JSON.stringify(paths.map(path => ({ ...DIRECTORY,
+        canonical: scenario === "canonical overlap" ? "C:\\host\\runtime" : path,
+      }))));
+    });
+    useWarmHolder = scenario === "warm transport and CLI replay unavailable";
+    if (useWarmHolder) startChild(child);
+    try {
+      const decision = spawnMxcBundledHolder({
+        label: "holder", command: scenario === "PATH predecessor unavailable" ? "holder" : executable,
+        args: [], baseEnv: { PATH: "C:\\other;C:\\host\\runtime" }, holderEnv: {},
+        allowRead: [], allowWrite: [alias], ownedReadRoots: [],
+        workspaceRoots: scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [workspace] : [],
+        egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
+      });
+      if (expected === "executable-not-admissible") await expect(decision).rejects.toMatchObject({ code: expected });
+      else await expect(decision).rejects.toThrow(expected);
+      if (scenario === "canonical disjoint") expect(staging).toHaveBeenCalledOnce();
+      else expect(staging).not.toHaveBeenCalled();
+      if (useWarmHolder) expect(execute.mock.calls.map(([, args]) => args)).toEqual([["--pin", alias]]);
+      if (scenario === "partial rows") {
+        expect(execute.mock.calls.map(([, args]) => args)).toEqual([
+          ["--pin", executable], ["--pin", workspace, alias], ["--pin", workspace], ["--pin", alias],
+        ]);
+      }
+      if (scenario === "live-writer lookup unavailable") {
+        expect(execute.mock.calls.map(([, args]) => args)).toEqual([
+          ["--pin", executable], ["--pin", workspace, alias], ["--pin", workspace],
+        ]);
+      }
+    } finally {
       useWarmHolder = true;
       staging.mockRestore();
       statePaths.mockRestore();
-      vi.unstubAllGlobals();
     }
   });
 

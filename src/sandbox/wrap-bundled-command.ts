@@ -254,7 +254,8 @@ function pathForms(paths: readonly string[]): string[] {
   return paths.flatMap(path => {
     const lexical = winPath.normalize(path);
     const target = local.get(path)?.target;
-    return target === undefined || target.toLowerCase() === lexical.toLowerCase() ? [lexical] : [lexical, target];
+    if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
+    return target.toLowerCase() === lexical.toLowerCase() ? [lexical] : [lexical, target];
   });
 }
 
@@ -284,7 +285,12 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
     }
     const candidates = directories.map(directory => winPath.join(directory, name));
     const entries = admitWindowsLookupPaths(candidates, "mxc-launch");
-    canonical = [...entries.values()].find(entry => entry.kind === "file")?.target;
+    // An unobserved candidate could shadow every later candidate on PATH.
+    const first = candidates.find(path => {
+      const entry = entries.get(path);
+      return entry === undefined || entry.kind === "file";
+    });
+    canonical = first === undefined ? undefined : entries.get(first)?.target;
   }
   if (canonical === undefined) throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
   if (!/\.exe$/iu.test(canonical)) {
