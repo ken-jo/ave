@@ -1323,9 +1323,11 @@ interface FakeAclHost {
   answer: (request: WindowsAclRequest) => void;
 }
 
+type FakePackageReply = string | undefined | ((host: FakeAclHost, id: string) => void);
+
 // Simulate the adapter's outer request and reply framing independently of native pipes.
 function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFirst?: (host: FakeAclHost) => void,
-  packageReplies?: (string | undefined)[]): FakeAclHost[] {
+  packageReplies?: FakePackageReply[], startNative?: (host: FakeAclHost) => void): FakeAclHost[] {
   const transport = new WindowsAclHost((command, args, options) =>
     spawnManaged(command, args, options, { label: "windows-acl-host" }));
   _setWindowsAclTransportForTest({
@@ -1362,10 +1364,12 @@ function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFir
         const line = buffered.slice(0, newline);
         buffered = buffered.slice(newline + 1);
         if (command === "native-facts") {
-          const [id, operation] = line.split(" ");
+          const [id = "", operation] = line.split(" ");
+          host.lines.push(line);
           const reply = operation === "package" ? packageReplies?.shift() : '{"value":"descriptor"}';
           queueMicrotask(() => {
             if (reply === undefined) child.emit("exit", 1, null);
+            else if (typeof reply === "function") reply(host, id);
             else stdout.write(`${reply}\nEND ${id}\n`);
           });
           continue;
@@ -1404,7 +1408,10 @@ function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFir
     });
     if (hosts.length === 0) configureFirst?.(host);
     hosts.push(host);
-    queueMicrotask(() => { stdout.write("READY\n"); });
+    queueMicrotask(() => {
+      if (command === "native-facts" && startNative) startNative(host);
+      else stdout.write("READY\n");
+    });
     return child as unknown as ChildProcess;
   }) as unknown as typeof spawn);
   return hosts;
@@ -1418,6 +1425,57 @@ function corruptReply(fixture: ReturnType<typeof windowsFixture>, request: Windo
 }
 
 describe("Windows ACL host", () => {
+  it.each(["", "READY", "READ"])("refuses native startup ending before a complete READY (%j)", async (startup) => {
+    const fixture = desktopPackageFixture();
+    const hosts = aclHostFixture(fixture, undefined, [JSON.stringify({ value: PACKAGE_SID })], ({ child }) => {
+      child.stdout.write(startup);
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+    });
+    await expect(assertCodexExecutableLocation(fixture.candidate)).rejects.toThrow("Windows ACL host exited (0)");
+    expect(hosts[1]?.lines).toEqual([]);
+    expect(hosts[1]?.child.kill).toHaveBeenCalled();
+  });
+
+  it.each<[string, (id: string) => string]>([
+    ["missing END", () => ""],
+    ["wrong END number", (id) => `END ${Number(id) + 1}\n`],
+    ["END without LF", (id) => `END ${id}`],
+    ["trailing stdout in the END chunk", (id) => `END ${id}\nextra\n`],
+  ])("refuses a native package reply with %s", async (_case, ending) => {
+    const fixture = desktopPackageFixture();
+    const hosts = aclHostFixture(fixture, undefined, [(host, id) => {
+      host.child.stdout.write(`${JSON.stringify({ value: PACKAGE_SID })}\n${ending(id)}`);
+      host.child.exitCode = 0;
+      host.child.emit("exit", 0, null);
+    }]);
+    await expect(assertCodexExecutableLocation(fixture.candidate)).rejects.toThrow("Executable access rules could not be read");
+    expect(hosts[1]?.child.kill).toHaveBeenCalled();
+  });
+
+  it.each(["late stdout", "nonzero exit"])("retires the native child on %s after a complete frame", async (fault) => {
+    const fixture = desktopPackageFixture();
+    const hosts = aclHostFixture(fixture, undefined, [(host, id) => {
+      host.child.stdout.write(`${JSON.stringify({ value: PACKAGE_SID })}\nEND ${id}\n`);
+      queueMicrotask(() => {
+        if (fault === "late stdout") host.child.stdout.write("extra\n");
+        else {
+          host.child.exitCode = 1;
+          host.child.emit("exit", 1, null);
+        }
+      });
+    }]);
+    await expect(assertCodexExecutableLocation(fixture.candidate)).resolves.toBeUndefined();
+    expect(hosts[1]?.child.kill).toHaveBeenCalled();
+    fixture.modify((paths) => {
+      for (const path of paths) path.entries.push({ sid: PACKAGE_SID, mask: 0x1f01ff, flags: 0, type: 0 });
+    });
+    await expect(assertCodexExecutableLocation(String.raw`C:\Tools\later.exe`)).resolves.toBeUndefined();
+    expect(hosts).toHaveLength(3);
+    expect(hosts[0]?.requests.map((request) => request.skipPackage)).toEqual([false, true]);
+    expect(hosts[2]?.lines[0]).toMatch(/^\d+ descriptor /);
+  });
+
   it.each([
     undefined, "{}", '{"value":"S-1---"}', '{"value":"S-1-15-2-4294967296-2-3-4-5-6-7"}',
     '{"error":0}', '{"error":1}', '{"error":262656}', '{"error":-1}', '{"error":1.5}', '{"error":"5"}', '{"error":4294967296}',
