@@ -158,10 +158,33 @@ jobs:
       # leave out a suite with a Windows-only test. Main, scheduled and every
       # other run plan every default suite. Test-only shards then run only the
       # changed suites.
+      - name: Read Windows timings from a successful main run
+        if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
+        working-directory: ave
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Historical weights are optional. Only complete main-push matrices
+          # provide samples. The committed weights cover misses and new suites.
+          timing_dir="$RUNNER_TEMP/windows-timings"
+          mkdir -p "$timing_dir"
+          if ! runs=$(timeout 8s gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status success --limit 2 --json databaseId --jq '.[].databaseId'); then
+            echo "Could not list Windows timing sources"
+            exit 0
+          fi
+          for run in $runs; do
+            if timeout 15s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/logs" > "$timing_dir/logs.zip" &&
+               unzip -oq "$timing_dir/logs.zip" 'Windows tests (*)/*_Run Windows regressions.txt' -d "$timing_dir/$run" &&
+               node scripts/collect-windows-test-times.mjs "$timing_dir/$run" "$RUNNER_TEMP/windows-test-times.json"; then
+              echo "Read Windows timing weights from main run $run"
+              break
+            fi
+          done
       - name: Plan Windows regressions
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         env:
+          AVE_WINDOWS_TIMES_FILE: ${{ runner.temp }}/windows-test-times.json
           AVE_WINDOWS_TEST_TIERS: ${{ steps.tiers.outputs.windows_tiers }}
           AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
         run: bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
