@@ -1,3 +1,4 @@
+import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import { drainMxcHolderLifetimes, registerMxcHolderLifetime } from "../mxc-holder-lifetime.js";
 import { ok } from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -1030,14 +1031,31 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       onLoss: () => () => {},
       release: async () => {},
     };
+    let scopeActive = false;
+    const scopedCheck = vi.fn();
+    const newSupervisorPins = () => {
+      const pins = createWindowsPinScope();
+      const run = pins.run.bind(pins);
+      vi.spyOn(pins, "run").mockImplementation(<T>(check: () => T): T => {
+        expect(scopeActive).toBe(false);
+        scopeActive = true;
+        scopedCheck();
+        try { return run(check); } finally { scopeActive = false; }
+      });
+      return pins;
+    };
+    const beforeSupervisor = vi.fn(() => scopeActive);
     const supervisor = vi.mocked(spawnManaged);
     const stoppedAtSpawn = new Error("Reached the mocked supervisor start");
-    supervisor.mockImplementation(() => { throw stoppedAtSpawn; });
+    supervisor.mockImplementation(() => {
+      expect(scopeActive).toBe(false);
+      throw stoppedAtSpawn;
+    });
     vi.mocked(getHostResources).mockReturnValue({ resourcePath: parent, isPackaged: true });
     const onLifecycle = vi.fn();
     const launch = [
       () => spawnMxcExtensionProcess(request, {
-        onLifecycle, beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
+        onLifecycle, beforeSpawn: () => {}, beforeSupervisor, supervisorPins: newSupervisorPins(), paths: [], watchRelease: () => () => {},
         cwdHold,
       }),
       () => spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle }),
@@ -1048,12 +1066,44 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         await expect(start()).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant });
       }
       expect(supervisor).not.toHaveBeenCalled();
+      expect(scopedCheck).not.toHaveBeenCalled();
       expect(onLifecycle).not.toHaveBeenCalled();
       for (const admittedDeny of [directDeny, "C:\\Ave\\private"]) {
         filesystem.deniedPaths = [admittedDeny];
         for (const start of launch) await expect(start()).rejects.toBe(stoppedAtSpawn);
       }
       expect(supervisor).toHaveBeenCalledTimes(4);
+      expect(scopedCheck).toHaveBeenCalledTimes(6);
+      expect(beforeSupervisor.mock.results.map(result => result.value)).toEqual([true, true, true, false, true, true, true, false]);
+
+      const transport = transportFixture(request);
+      supervisor.mockImplementation((file, [entry, modules, generation]) =>
+        transport.spawnSupervisor(entry ?? file, modules ?? "", generation ?? ""));
+      const asyncAdmission = spawnMxcExtensionProcess(request, {
+        beforeSpawn: async () => {},
+        beforeSupervisor, supervisorPins: newSupervisorPins(), paths: [], watchRelease: () => () => {},
+        cwdHold,
+      }).then(async child => {
+        await child.dispose();
+      });
+      await expect(asyncAdmission).rejects.toMatchObject({
+        message: "Extension admission revalidation failed",
+        cause: { message: "Extension admission check must be synchronous" },
+      });
+      expect(transport.spawn).not.toHaveBeenCalled();
+      await transport.service;
+
+      supervisor.mockClear();
+      const create = vi.fn();
+      const refused = new Error("Windows path facts helper session was refused");
+      const failedPins = createWindowsPinScope();
+      vi.spyOn(failedPins, "close").mockRejectedValueOnce(refused);
+      await expect(spawnMxcExtensionProcess(request, {
+        beforeSpawn: create, beforeSupervisor: () => {}, supervisorPins: failedPins, paths: [],
+        watchRelease: () => () => {}, cwdHold,
+      })).rejects.toBe(refused);
+      expect(supervisor).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
     } finally {
       supervisor.mockReset();
       vi.mocked(getHostResources).mockReturnValue({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });

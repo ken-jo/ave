@@ -1,6 +1,7 @@
 /** End to end through the runtime, the real out-of-process factory and the real envelope registration:
  * a native plugin child whose termination is unverified quarantines before any second spawn or replacement. */
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PluginDirectoryReadGrantError } from "../../../permissions/plugin-directory-read-grant-types.js";
 import { configureHostResources } from "../../../main/host-resources.js";
 import { t } from "../../../i18n/runtime.js";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -347,6 +348,20 @@ describe("native plugin child quarantine through the runtime", () => {
     expect(spawnNativeChild).toHaveBeenCalledTimes(3);
     await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
     await expect(runtime.call("native_quarantine_ping")).resolves.toBe("pong");
+  });
+
+  it("reports a directory read grant refused while restarting the native child", async () => {
+    await installPlugin(PONG);
+    const child = ownedChild(0);
+    const refusal = new PluginDirectoryReadGrantError("plugin-read-root-changed");
+    spawnNativeChild.mockReset().mockResolvedValueOnce(child.owned).mockRejectedValueOnce(refusal);
+    const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir });
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    await expect(runtime.restartPlugin(PLUGIN_ID)).resolves.toBe("failed");
+    const card = runtime.listPluginCards().find((entry) => entry.id === PLUGIN_ID);
+    expect(card?.loadStatus).toBe("failed");
+    expect(card?.installFailureMessage).toBe(t("pluginDirectoryRead.plugin-read-root-changed"));
   });
 
   it("reports windows-mxc only after the handshake and withdraws it when the child begins terminating", async () => {

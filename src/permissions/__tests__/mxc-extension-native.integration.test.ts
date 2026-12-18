@@ -9,7 +9,9 @@ import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPackage } from "@electron/asar";
+import { build } from "esbuild";
 import { buildBrowserCodeSandboxChild } from "../../__tests__/support/browser-code-sandbox-bundle.js";
+import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
@@ -26,7 +28,10 @@ import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js
 import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
+import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
+import * as factsJob from "../../shared/windows-boot-path-facts-job.js";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -37,6 +42,7 @@ import { startEgressRelayService, stopEgressRelayService } from "../egress-relay
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
 import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, supervisorReleasePaths, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
+import { pinWindowsFilesystemConfig, windowsPinnedPaths } from "../windows-stamp-targets.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { assertMxcStartAuthorization, createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
@@ -60,7 +66,16 @@ function publishVerifiedLauncher(): void {
   publishWindowsExtensionBootLauncher(identity);
 }
 
-afterEach(() => { publishWindowsExtensionBootLauncher(undefined); });
+afterEach(() => {
+  publishWindowsExtensionBootLauncher(undefined);
+  _resetAveHomePrivacyForTest();
+});
+
+async function prepareNativeHolderHome(): Promise<void> {
+  const home = aveHome();
+  protectAveHomeFixture(home);
+  await initializeAveHomeFixture(home);
+}
 
 vi.mock("../egress-host-listener.js", async (original) => ({
   ...await original<typeof import("../egress-host-listener.js")>(),
@@ -588,6 +603,36 @@ describe.runIf(process.platform === "win32")("native extension container filesys
     }
   });
 
+  it.skipIf(process.platform !== "win32")("observes a replaced directory through a live path facts job", async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-path-facts-")));
+    const entry = join(root, "facts-worker.mjs");
+    const directory = join(root, "current");
+    try {
+      await build({
+        entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
+        outfile: entry, bundle: true, platform: "node", format: "esm", external: ["koffi"],
+        banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(join(process.cwd(), "package.json"))});` },
+      });
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      mkdirSync(directory);
+      const start = vi.spyOn(factsJob, "startWindowsBootPathFactsProcess");
+      const scope = createWindowsPinScope(undefined, undefined, entry);
+      try {
+        const read = scope.run(() => windowsPinnedPaths(pinWindowsFilesystemConfig({ allowRead: [directory] }).allowRead));
+        expect(scope.run(() => read[0])).toBe(directory);
+        renameSync(directory, join(root, "previous"));
+        mkdirSync(directory);
+        expect(() => scope.run(() => read[0])).toThrow("Sandbox stamp target identity changed");
+        expect(start).toHaveBeenCalledOnce();
+        expect(start.mock.results[0]?.value).toBeDefined();
+      } finally {
+        try { await scope.close(); } finally { start.mockRestore(); }
+      }
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   it("loads the archived browser code worker with its private staging HOME as cwd", { timeout: 180_000 }, async (context) => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     await requireMxcCapability(context.skip);
@@ -697,6 +742,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
       publishVerifiedLauncher();
+      await prepareNativeHolderHome();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-holder-native-")));
       const cwd = join(root, "generation");
       mkdirSync(cwd);
@@ -799,7 +845,11 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       const args = [entry, helperDirectory, sibling, ...quoting];
       const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
       const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
-      const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
+      const getPlan = role === "hook"
+        ? vi.spyOn(sandboxCapability, "getWindowsHolderBackendPlan").mockReturnValue(plan)
+        : vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
+      // The native canary proves the hook route without running desktop boot.
+      const hookBootGuard = role === "hook" ? vi.spyOn(osSandbox, "assertExtensionStartAllowed").mockImplementation(() => {}) : undefined;
       let release: (() => Promise<void>) | undefined;
       let observedStaging: string | undefined;
       const start = vi.mocked(spawnMxcExtensionProcess);
@@ -876,6 +926,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         await release?.();
         start.mockReset();
         fixtureBootstrap.path = "";
+        hookBootGuard?.mockRestore();
         getPlan.mockRestore();
         rmSync(root, { recursive: true, force: true });
       }
@@ -891,6 +942,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
     configureHostResources(sourceResources);
     const mxc = await requireMxcCapability(context.skip);
     const executable = process.execPath;
+    await prepareNativeHolderHome();
     const fixture = await openMxcMachineFixture("Ave-Mcp-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
     const start = vi.mocked(spawnMxcExtensionProcess);
     const lease = vi.mocked(openMxcEgressLease);
@@ -1004,6 +1056,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
       publishVerifiedLauncher();
+      await prepareNativeHolderHome();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
       const parent = join(root, "mcp-data");
       const own = join(parent, "own");
