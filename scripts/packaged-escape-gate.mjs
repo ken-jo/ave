@@ -246,8 +246,6 @@ if (process.argv[2] === "--gate-worker") {
   } catch (error) {
     process.stderr.write(`[packaged-escape-gate] ${error.message}\n`);
     process.exitCode = 1;
-  } finally {
-    process.disconnect?.();
   }
 } else {
   try {

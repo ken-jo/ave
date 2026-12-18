@@ -1,4 +1,4 @@
-import { fork, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const OUTPUT_LIMIT = 4_000;
@@ -19,7 +19,9 @@ export function startGateWorker(script, args, { env, jobLauncher, receipt }) {
     worker.stdin.on("error", () => {});
     return worker;
   }
-  return fork(script, args, { detached: true, env, silent: true });
+  return spawn(process.execPath, [script, ...args], {
+    detached: true, env, stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 function verifyJobCleanup(receipt) {
@@ -28,7 +30,7 @@ function verifyJobCleanup(receipt) {
   }
 }
 
-async function stopOwnedProcesses(worker, browserPid, receipt) {
+async function stopOwnedProcesses(worker, receipt) {
   if (receipt) {
     // Owner EOF requests termination and an empty-job receipt even after the command exits.
     if (worker.exitCode === null && worker.signalCode === null) {
@@ -47,21 +49,16 @@ async function stopOwnedProcesses(worker, browserPid, receipt) {
     verifyJobCleanup(receipt);
     return;
   }
-  if (browserPid) {
-    // The control launcher creates a process group for its own child.
-    try { process.kill(-browserPid, "SIGKILL"); } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
-  }
-  // The worker and its direct run-as-node probe share this process group.
-  if (worker.pid) {
+  // The detached spawn creates our worker's group. Once its leader exits, the
+  // numeric group ID is no longer an ownership proof. Control PIDs are log data.
+  if (worker.pid && worker.exitCode === null && worker.signalCode === null) {
     try { process.kill(-worker.pid, "SIGKILL"); } catch (error) {
       if (error.code !== "ESRCH") throw error;
     }
   }
 }
 
-export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child, controlPid) => stopOwnedProcesses(child, controlPid, receipt), write = (chunk) => process.stdout.write(chunk) }) {
+export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child) => stopOwnedProcesses(child, receipt), write = (chunk) => process.stdout.write(chunk) }) {
   return new Promise((resolve, reject) => {
     let phase = "worker setup";
     let bootLogs = "(none yet)";
@@ -94,13 +91,12 @@ export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child,
         `${limit} timed out after ${ms}ms; phase=${phase}; live or last observed child pids: worker=${workerPid ?? "none"}, control=${browserPid ?? "none"}, probe=${probePid ?? "none"}; boot logs=${bootLogs}; control boot start=${launchedAt ?? "unknown"}\nlast stdout:\n${stdout || "(empty)"}\nlast stderr:\n${stderr || "(empty)"}`,
       );
       try {
-        await stop(worker, browserPid);
+        await stop(worker);
       } catch (stopError) {
         error.message += `\ntermination failed: ${stopError.message}`;
       } finally {
         worker.stdout.destroy();
         worker.stderr.destroy();
-        if (worker.connected) worker.disconnect();
         worker.unref();
         finish(error);
       }
