@@ -145,15 +145,14 @@ class WindowsBootPathFactsSession {
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
     oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string, recoverTransport = false): T {
-    const recoverTransportRead = () => oneShot(performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    this.assertCurrent?.();
+    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
-      if (recoverTransport) return recoverTransportRead();
+      if (recoverTransport) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
         ? "Windows path facts helper teardown could not be confirmed"
         : "Windows path facts helper session was refused");
     }
-    this.assertCurrent?.();
-    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     const recover = (): T => {
       this.assertCurrent?.();
       const result = oneShot(deadline);
@@ -166,57 +165,84 @@ class WindowsBootPathFactsSession {
     frame.writeUInt32LE(argv.length);
     frame.writeUInt32LE(id, 4);
     argv.copy(frame, 8);
-    let canRecoverTransport = recoverTransport;
+    let transportFault: unknown;
+    const failTransport = (error: Error): never => {
+      transportFault = error;
+      throw error;
+    };
     let nativeRefusal: Error | undefined;
+    let completeRuntimeReply = false;
     try {
       if (this.ownsHelper) {
         const identity = identify?.();
         if (identity === undefined || (this.identity !== undefined
           && (identity !== this.identity || executable !== this.executable))) {
-          canRecoverTransport = false;
           throw windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
         }
         this.identity = identity;
         this.executable = executable;
       }
-      const connection = this.connection ?? this.start(executable, deadline);
+      let connection: WindowsBootPathFactsConnection | undefined;
+      try {
+        connection = this.connection ?? this.start(executable, deadline);
+      } catch (error) {
+        transportFault = error;
+        throw error;
+      }
       if (!connection) {
-        if (this.runtime) throw requestFailure({ kind: "startup" });
+        if (this.runtime) return failTransport(requestFailure({ kind: "startup" }));
         return recover();
       }
       const { port, state } = connection;
       const { waiting, replied, closed } = WindowsBootPathFactsState;
-      if (Atomics.compareExchange(state, 0, replied, waiting) === closed) throw requestFailure({ kind: "framing" });
+      if (Atomics.compareExchange(state, 0, replied, waiting) === closed) failTransport(requestFailure({ kind: "framing" }));
       const request: WindowsBootPathFactsRequest = { id, frame, maxBytes, deadline };
       if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
-      port.postMessage(request);
+      try {
+        port.postMessage(request);
+      } catch (error) {
+        transportFault = error;
+        throw error;
+      }
       const remaining = deadline - performance.now();
-      if (remaining <= 0 || Atomics.wait(state, 0, waiting, remaining) === "timed-out" || performance.now() >= deadline) {
+      if (remaining <= 0) throw requestFailure({ kind: "timeout" });
+      const wait = Atomics.wait(state, 0, waiting, remaining);
+      if (performance.now() >= deadline) {
         throw requestFailure({ kind: "timeout" });
       }
+      if (wait === "timed-out") failTransport(requestFailure({ kind: "timeout" }));
       this.assertCurrent?.();
       const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
-      if (reply?.id !== id) throw requestFailure({ kind: "framing" });
+      if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
       if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
       if (reply.kind === "invalid-reply") {
-        if (decodeInvalidFrameAsOneShot) decode(reply.bytes);
-        throw requestFailure({ kind: "framing" });
+        if (!recoverTransport && decodeInvalidFrameAsOneShot) decode(reply.bytes);
+        return failTransport(requestFailure({ kind: "framing" }));
+      }
+      // An exception exit indicates a crashed child. Ordinary helper exits
+      // keep the CLI's status mapping even when the session must be retired.
+      if (reply.kind === "framing" || reply.kind === "startup" || reply.kind === "timeout"
+        || (reply.kind === "exit" && reply.status >= 0x80000000)) {
+        return failTransport(requestFailure(reply));
       }
       if (reply.kind !== "facts" && reply.kind !== "native-refusal") throw requestFailure(reply);
-      if (Atomics.load(state, 0) !== replied || (this.ownsHelper && connection.child.exited(0))) throw requestFailure({ kind: "framing" });
+      if (Atomics.load(state, 0) !== replied || (!this.runtime && this.ownsHelper && connection.child.exited(0))) {
+        return failTransport(requestFailure({ kind: "framing" }));
+      }
       if (reply.kind === "native-refusal") {
         nativeRefusal = requestFailure(reply);
         throw nativeRefusal;
       }
+      completeRuntimeReply = this.runtime;
       const result = decode(reply.bytes);
       this.assertCurrent?.();
       return result;
     } catch (error) {
-      if (error === nativeRefusal && nativeRefusal !== undefined) throw error;
+      if (completeRuntimeReply || (error === nativeRefusal && nativeRefusal !== undefined)) throw error;
       if (this.ownsHelper) this.refused = true;
       this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
       // Preserve the original CLI observation when transport failed before producing native facts.
-      if (canRecoverTransport) return recoverTransportRead();
+      if (recoverTransport && error === transportFault) return recover();
       throw error;
     }
   }
