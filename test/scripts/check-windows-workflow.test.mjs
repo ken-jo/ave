@@ -24,6 +24,7 @@ const WINDOWS_VALIDATION_RESULTS = Object.fromEntries(
 const BASE_AGGREGATE_JOBS = [
   "build", "compile", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
+  "windows-nsis-smoke",
 ];
 const SHARD_JOB_EVIDENCE = JSON.stringify([{
   total_count: 1,
@@ -43,10 +44,39 @@ function runAggregate(step, env) {
     WINDOWS_PACKAGING: defaultPrep,
     WINDOWS_SCRIPTS: defaultPrep,
     WINDOWS_DEV_BOOT: defaultPrep,
+    WINDOWS_NSIS_SMOKE: "false:skipped",
     LINUX_X64: defaultPlatform,
     VITEST_SHARDS: "[1]", VITEST_SHARD_COUNT: "1", SHARD_JOB_EVIDENCE, ...env,
   } });
 }
+
+it("requires the hosted NSIS result exactly when selected", () => {
+  const { jobs } = parse(workflow);
+  const job = jobs["windows-nsis-smoke"];
+  const step = jobs["build-and-test"].steps[0];
+  assert.equal(job.if, "needs.build.outputs.windows_nsis_smoke == 'true'");
+  assert.equal(job["runs-on"], "windows-2025");
+  assert.equal(job.steps.find(entry => entry.uses === "./.github/actions/windows-nsis-smoke")?.name, "Smoke-test the installer");
+  assert.equal(job.steps.find(entry => entry.name === "Upload NSIS smoke evidence")?.if, "always()");
+  for (const [smoke, status] of [
+    ["true:success", 0], ["true:skipped", 1], ["true:failure", 1], ["true:cancelled", 1],
+    ["false:skipped", 0], ["false:success", 1], [":skipped", 1],
+  ]) {
+    const result = runAggregate(step, {
+      GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      VITEST_RESULT: "skipped", DOCS_ONLY: "true", PLATFORM_CHECKS: "false",
+      WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped",
+      WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(variable => [variable, "skipped"])),
+      WINDOWS_PREPARATION_RESULT: "skipped", WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped",
+      LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+      WINDOWS_NSIS_SMOKE: smoke,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+  }
+});
 
 it("verifies the aggregate shard count with only built-in and local modules", (t) => {
   const step = parse(workflow).jobs["build-and-test"].steps.find((entry) => entry.name === "Verify the planned shard count");

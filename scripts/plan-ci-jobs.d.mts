@@ -1,6 +1,7 @@
 export interface CiJobSelection {
   windows_arm64_path_kind: boolean;
   windows_payload_packaging: boolean;
+  windows_nsis_smoke: boolean;
   windows_script_tests: boolean;
   windows_dev_boot: boolean;
   background_ui: boolean;

@@ -1,0 +1,13 @@
+name: Windows NSIS installer smoke
+description: Verify silent install, app readiness, protected install ACLs and keep-data uninstall on a hosted Windows runner.
+runs:
+  using: composite
+  steps:
+    - name: Run the hosted silent installer pass
+      shell: pwsh
+      env:
+        AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: '1'
+      run: |
+        node scripts/smoke-windows-nsis-installer.mjs --hosted-silent 2>&1 |
+          Tee-Object -FilePath "$env:RUNNER_TEMP/ave-nsis-evidence/smoke.log"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -34,6 +34,7 @@ describe("CI job path selection", () => {
       })).toMatchObject({
         windows_arm64_path_kind: true,
         windows_payload_packaging: true,
+        windows_nsis_smoke: true,
         windows_script_tests: true,
         windows_dev_boot: true,
         background_ui: true,
@@ -46,6 +47,7 @@ describe("CI job path selection", () => {
     const allTrue = {
       windows_arm64_path_kind: true,
       windows_payload_packaging: true,
+      windows_nsis_smoke: true,
       windows_script_tests: true,
       windows_dev_boot: true,
       background_ui: true,
@@ -65,6 +67,7 @@ describe("CI job path selection", () => {
     expect(pr(["src/engine/auto-compact.ts"])).toMatchObject({
       windows_arm64_path_kind: false,
       windows_payload_packaging: false,
+      windows_nsis_smoke: false,
       windows_script_tests: false,
       windows_dev_boot: false,
       background_ui: false,
@@ -121,6 +124,22 @@ describe("CI job path selection", () => {
       background_ui: false,
       linux_confinement_x64: false,
     });
+  });
+
+  it("selects the hosted installer smoke for packaging and native changes without Windows preparation", () => {
+    for (const path of [
+      "build/installer.nsh",
+      "scripts/build-installers.mjs",
+      "scripts/electron-after-pack.cjs",
+      "scripts/smoke-windows-nsis-installer.mjs",
+      "native/windows-path-kind/src/main.rs",
+      "resources/licenses/mxc/LICENSE",
+    ]) {
+      expect(pr([path], { platformChecks: false }), path).toMatchObject({
+        windows_nsis_smoke: true,
+        windows_payload_packaging: false,
+      });
+    }
   });
 
   it("never enables preparation-dependent jobs when preparation is disabled", () => {
