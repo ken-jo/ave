@@ -123,6 +123,7 @@ import { CODE_SANDBOX_CHILD_FILE } from "../../main/browser/browser-code-sandbox
 import type { FilesystemPathEntry } from "../sandbox-config-types.js";
 import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { gitFixtureEnv } from "../../__tests__/support/git-fixture-env.mjs";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { localFs } from "../../shared/local-path-io.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
@@ -190,7 +191,7 @@ describe("hosted write policy spellings", () => {
     const profile = native(profileDir);
     vi.spyOn(os, "homedir").mockReturnValue(profile);
     vi.stubEnv("USERPROFILE", profile);
-    vi.stubEnv("HOME", profile);
+    for (const [name, value] of Object.entries(gitFixtureEnv(profile, {}))) vi.stubEnv(name, value);
     vi.stubEnv("AVE_HOME", win32.join(profile, ".ave"));
     vi.stubEnv("LOCALAPPDATA", win32.join(profile, "AppData", "Local"));
     vi.stubEnv("ProgramData", win32.join(profile, "machine"));
