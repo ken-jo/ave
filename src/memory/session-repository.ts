@@ -918,7 +918,7 @@ export class SessionRepository {
         matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
       }));
     } finally {
-      this.searchIndex.close();
+      if (process.platform === "win32") this.searchIndex.close();
     }
   }
 
@@ -1148,7 +1148,6 @@ export class SessionRepository {
     };
   }
 
-  // Open and close the index per operation so persistence leaves no database handle blocking directory cleanup.
   protected indexSessionForSearch(sessionId: string, messages: unknown[]): void {
     if (!this.searchIndex.open()) return;
     try {
@@ -1156,7 +1155,7 @@ export class SessionRepository {
       if (input) this.searchIndex.upsertSession(input);
       else this.searchIndex.deleteSession(sessionId);
     } finally {
-      this.searchIndex.close();
+      if (process.platform === "win32") this.searchIndex.close();
     }
   }
   private deleteSessionFromSearchIndex(sessionId: string): void {
@@ -1164,46 +1163,27 @@ export class SessionRepository {
     try {
       this.searchIndex.deleteSession(sessionId);
     } finally {
-      this.searchIndex.close();
+      if (process.platform === "win32") this.searchIndex.close();
+    }
+  }
+
+  private *searchInputs(files: string[], acceptsId: (id: string) => boolean): Iterable<IndexedSessionInput> {
+    for (const file of files) {
+      const id = file.slice(0, -".jsonl".length);
+      if (!acceptsId(id)) continue;
+      const messages = this.loadSession(id);
+      if (!Array.isArray(messages)) continue;
+      const input = this.buildIndexInput(id, messages);
+      if (input) yield input;
     }
   }
 
   // Rebuild the complete search projection after detach so retries repair partial metadata/index updates.
   private repairAllSessionSearchRowsForProjectDetach(): void {
-    const dbPath = this.searchIndex.getDbPath();
-    this.searchIndex.close();
     try {
-      for (const suffix of ["", "-wal", "-shm"]) {
-        try {
-          unlinkSync(`${dbPath}${suffix}`);
-        } catch (error) {
-          if (!isMissingPathError(error)) throw error;
-        }
-      }
-      if (!this.searchIndex.open()) {
-        throw new Error("search index could not be opened after reset");
-      }
-
-      let expectedRows = 0;
-      const sessionFiles = readdirIfPresent(this.sessionsDir)
-        .filter((file) => file.endsWith(".jsonl"))
-        .sort();
-      for (const file of sessionFiles) {
-        const sessionId = file.slice(0, -".jsonl".length);
-        if (!isValidSessionId(sessionId)) continue;
-        const messages = this.loadSession(sessionId);
-        if (!Array.isArray(messages)) continue;
-        const input = this.buildIndexInput(sessionId, messages);
-        if (!input) continue;
-        this.searchIndex.upsertSession(input);
-        expectedRows += 1;
-      }
-      const actualRows = this.searchIndex.rowCount();
-      if (actualRows !== expectedRows) {
-        throw new Error(
-          `search index row count mismatch (expected ${expectedRows}, got ${actualRows})`,
-        );
-      }
+      this.searchIndex.discard();
+      if (!this.searchIndex.open()) throw new Error("search index could not be opened after reset");
+      this.searchIndex.writeRebuiltSessions(this.searchInputs(this.listSessionJsonlFiles().sort(), isValidSessionId));
     } catch (cause) {
       throw Object.assign(
         new Error("workspace session search index repair failed"),
@@ -1238,16 +1218,8 @@ export class SessionRepository {
       return;
     }
     try {
-      const UUID_RE = /^[0-9a-f-]{8,}$/i;
-      for (const file of sessionFiles) {
-        const stem = file.replace(".jsonl", "");
-        if (!UUID_RE.test(stem)) continue;
-        const messages = this.loadSession(stem);
-        if (!Array.isArray(messages)) continue;
-        // Keep one index handle across the bulk rebuild.
-        const input = this.buildIndexInput(stem, messages);
-        if (input) this.searchIndex.upsertSession(input);
-        else this.searchIndex.deleteSession(stem);
+      for (const input of this.searchInputs(sessionFiles, (id) => /^[0-9a-f-]{8,}$/i.test(id))) {
+        this.searchIndex.upsertSession(input);
       }
       log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
     } finally {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
 import { promises as fsPromises, mkdirSync, chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -111,9 +112,21 @@ const INSERT_SESSION_ROW = `INSERT INTO sessions_fts
   (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
   VALUES (?, ?, ?, ?, ?, ?, ?)`;
 
-function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): void {
-  insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
+function insertSessionRow(db: BetterSqlite3.Database, input: IndexedSessionInput, hash: string): void {
+  const { lastInsertRowid } = db.prepare(INSERT_SESSION_ROW).run(input.sessionId, input.content, input.timestamp, input.sessionKind,
     input.routineId ?? "", input.projectRoot ?? "", input.title ?? "");
+  db.prepare("INSERT INTO session_search_rows VALUES (?, ?, ?)").run(input.sessionId, lastInsertRowid, hash);
+}
+
+function indexHash(input: IndexedSessionInput): string {
+  return createHash("sha256").update(input.content).update("\0")
+    .update(JSON.stringify([input.timestamp, input.sessionKind, input.routineId ?? "", input.projectRoot ?? "", input.title ?? ""]))
+    .digest("hex");
+}
+
+function deleteSessionRows(db: BetterSqlite3.Database, sessionId: string): void {
+  db.prepare("DELETE FROM sessions_fts WHERE rowid IN (SELECT rowid FROM session_search_rows WHERE sessionId = ?)").run(sessionId);
+  db.prepare("DELETE FROM session_search_rows WHERE sessionId = ?").run(sessionId);
 }
 
 // Keep each database instance bound to its owning manager's namespace.
@@ -154,6 +167,19 @@ export class SessionSearchIndex {
           tokenize='trigram'
         );`,
       );
+      const database = db;
+      database.transaction(() => {
+        if (database.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_search_rows'").get()) return;
+        database.exec(`
+          CREATE TABLE session_search_rows (
+            sessionId TEXT NOT NULL,
+            rowid INTEGER NOT NULL,
+            hash TEXT,
+            PRIMARY KEY (sessionId, rowid)
+          ) WITHOUT ROWID;
+          INSERT INTO session_search_rows (sessionId, rowid) SELECT sessionId, rowid FROM sessions_fts;
+        `);
+      }).immediate();
       this.db = db;
       try {
         chmodSync(this.dbPath, PRIVATE_FILE_MODE);
@@ -209,35 +235,11 @@ export class SessionSearchIndex {
 
   // Index maintenance must never block source transcript persistence.
   upsertSession(input: IndexedSessionInput): void {
-    if (!this.db) return;
-    try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
-      this.db
-        .prepare(
-          `INSERT INTO sessions_fts (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          input.sessionId,
-          input.content,
-          input.timestamp,
-          input.sessionKind,
-          input.routineId ?? "",
-          input.projectRoot ?? "",
-          input.title ?? "",
-        );
-    } catch (err) {
-      log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
-    }
+    this.upsertSessionAdmitted(input);
   }
 
   deleteSession(sessionId: string): void {
-    if (!this.db) return;
-    try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
-    } catch (err) {
-      log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
-    }
+    this.deleteSessionAdmitted(sessionId);
   }
 
   // Match three-plus code points with escaped trigram FTS, two with escaped LIKE, and reject shorter queries.
@@ -335,11 +337,10 @@ export class SessionSearchIndex {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
     db.transaction(() => {
-      db.exec("DELETE FROM sessions_fts");
-      const insert = db.prepare(INSERT_SESSION_ROW);
+      db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_rows");
       let expectedRows = 0;
       for (const input of inputs) {
-        insertSessionRow(insert, input);
+        insertSessionRow(db, input, indexHash(input));
         expectedRows += 1;
       }
       const actualRows = this.rowCount();
@@ -353,10 +354,13 @@ export class SessionSearchIndex {
     const db = this.db;
     if (!db) return false;
     try {
+      const hash = indexHash(input);
       db.transaction(() => {
-        db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
-        insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
-      })();
+        const rows = db.prepare("SELECT hash FROM session_search_rows WHERE sessionId = ?").all(input.sessionId) as { hash: string | null }[];
+        if (rows.length === 1 && rows[0]?.hash === hash) return;
+        deleteSessionRows(db, input.sessionId);
+        insertSessionRow(db, input, hash);
+      }).immediate();
       return true;
     } catch (err) {
       log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
@@ -365,9 +369,10 @@ export class SessionSearchIndex {
   }
 
   deleteSessionAdmitted(sessionId: string): boolean {
-    if (!this.db) return false;
+    const db = this.db;
+    if (!db) return false;
     try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+      db.transaction(() => deleteSessionRows(db, sessionId)).immediate();
       return true;
     } catch (err) {
       log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
