@@ -88,6 +88,13 @@ pub struct IntegrityLabel {
 }
 
 impl Descriptor {
+    #[cfg(feature = "fixture")]
+    pub(crate) fn raw_dacl(&self) -> Option<&[u8]> {
+        // The validated ACL and its complete extent belong to the descriptor allocation.
+        let acl = unsafe { self.acl.as_ref() }?;
+        Some(unsafe { std::slice::from_raw_parts(self.acl.cast(), acl.size.into()) })
+    }
+
     pub fn read(handle: Raw) -> Option<Self> {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION)
     }
@@ -296,13 +303,13 @@ pub fn account_text(sid: Raw) -> Option<Vec<u16>> {
     Some(domain)
 }
 
-fn token() -> Result<Handle, u32> {
+pub(crate) fn token() -> Result<Handle, u32> {
     let mut raw = null_mut();
     check(unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut raw) })?;
     unsafe { Handle::from_raw(raw) }
 }
 
-fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
+fn with_user_sid<T>(token: Raw, read: impl FnOnce(Raw) -> Result<T, u32>) -> Result<T, u32> {
     let mut needed = 0;
     unsafe {
         GetTokenInformation(token, 1, null_mut(), 0, &mut needed);
@@ -314,7 +321,25 @@ fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
     check(unsafe {
         GetTokenInformation(token, 1, storage.as_mut_ptr().cast(), needed, &mut needed)
     })?;
-    sid_text(unsafe { (*storage.as_ptr().cast::<SidAndAttributes>()).sid })
+    read(unsafe { (*storage.as_ptr().cast::<SidAndAttributes>()).sid })
+}
+
+pub(crate) fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
+    with_user_sid(token, sid_text)
+}
+
+#[cfg(feature = "fixture")]
+pub(crate) fn token_sid_bytes(token: Raw) -> Result<Vec<u8>, u32> {
+    with_user_sid(token, |sid| unsafe { copy_sid(sid) }.ok_or(1337))
+}
+
+/// The SID must remain valid and readable for the duration of the call.
+#[cfg(feature = "fixture")]
+pub(crate) unsafe fn copy_sid(sid: Raw) -> Option<Vec<u8>> {
+    if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(sid.cast(), GetLengthSid(sid) as usize) }.to_vec())
 }
 
 #[allow(dead_code)]
@@ -346,22 +371,25 @@ pub struct TokenContext {
 pub fn context() -> Option<TokenContext> {
     let token = token().ok()?;
     let user = user_sid(token.raw()).ok()?;
+    Some(TokenContext {
+        user,
+        elevated: token_is_elevated(token.raw()).ok()?,
+    })
+}
+
+pub(crate) fn token_is_elevated(token: Raw) -> Result<bool, u32> {
     let mut elevated = 0_u32;
     let mut needed = 0;
     check(unsafe {
         GetTokenInformation(
-            token.raw(),
+            token,
             20,
             (&mut elevated as *mut u32).cast(),
             4,
             &mut needed,
         )
-    })
-    .ok()?;
-    Some(TokenContext {
-        user,
-        elevated: elevated != 0,
-    })
+    })?;
+    Ok(elevated != 0)
 }
 
 #[cfg(feature = "fixture")]

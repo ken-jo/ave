@@ -1,0 +1,274 @@
+use super::{aligned, descriptor::*, identity::Identity, root::*};
+use crate::{security::Descriptor, windows::*};
+use std::ptr::null_mut;
+
+const ANCESTOR_ACCESS: u32 = SYNCHRONIZE | READ_ATTRIBUTES | TRAVERSE;
+const HOME_ACCESS: u32 = ANCESTOR_ACCESS | READ_CONTROL;
+const WRITE_DAC: u32 = 0x40000;
+const PINNED_SHARE: u32 = SHARE_READ | SHARE_WRITE;
+const BACKUP_SEMANTICS: u32 = 0x02000000;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSetSecurityObject(handle: Raw, info: u32, descriptor: *const u32) -> i32;
+}
+
+pub(super) type Result<T> = std::result::Result<T, String>;
+
+fn win32(operation: &str) -> impl FnOnce(u32) -> String + '_ {
+    move |error| format!("{operation} ({error})")
+}
+
+fn nt(operation: &str) -> impl FnOnce(i32) -> String + '_ {
+    move |status| format!("{operation} ({:08X})", status as u32)
+}
+
+pub(super) fn full_path(path: &[u16]) -> Result<Vec<u16>> {
+    if path.is_empty() || path.contains(&0) {
+        return Err("Home path is invalid".into());
+    }
+    // Extended/device paths are preserved by full-path normalization and rejected by admission.
+    if path.starts_with(&ascii(r"\\?\")) || path.starts_with(&ascii(r"\\.\")) {
+        return Ok(path.to_vec());
+    }
+    let input = c_wide(path);
+    let mut output = vec![0; 32768];
+    let length = unsafe {
+        GetFullPathNameW(
+            input.as_ptr(),
+            output.len() as u32,
+            output.as_mut_ptr(),
+            null_mut(),
+        )
+    } as usize;
+    if length == 0 || length >= output.len() {
+        return Err("Home path is invalid".into());
+    }
+    output.truncate(length);
+    Ok(output)
+}
+
+pub(super) fn identity_key(id: FileId) -> String {
+    format!("0x{:016x}:0x{}", id.volume, hex(id.bytes.into_iter().rev()))
+}
+
+pub(super) fn identity(handle: &Handle) -> Result<FileId> {
+    let id = file_id(handle.raw()).map_err(win32("Home identity is unverified"))?;
+    if id.bytes == [0; 16] {
+        return Err("Home identity is unverified".into());
+    }
+    Ok(id)
+}
+
+// Parent matching uses the same legacy identity fields as existing callers.
+#[allow(dead_code)]
+pub(super) fn legacy_parent_matches(expected: &Handle, actual: &Handle) -> Result<bool> {
+    let message = "File identity is unavailable";
+    let expected = legacy(expected.raw()).map_err(win32(message))?;
+    let actual = legacy(actual.raw()).map_err(win32(message))?;
+    Ok(expected.volume == actual.volume && expected.index() == actual.index())
+}
+
+pub(super) fn directory(handle: &Handle) -> Result<()> {
+    let attributes = tag(handle.raw()).map_err(win32("Directory attributes could not be read"))?;
+    if attributes.attributes & (REPARSE | DIRECTORY) != DIRECTORY {
+        return Err("Home is a link or junction or is not a directory".into());
+    }
+    Ok(())
+}
+
+fn refuse_profile(home: &Handle, user: &Identity) -> Result<()> {
+    let path = user
+        .profile()
+        .map_err(win32("Account profile is unverified"))?;
+    let profile = open_extended(&path, READ_ATTRIBUTES, SHARE_ALL, BACKUP_SEMANTICS)
+        .map_err(win32("Account profile is unverified"))?;
+    if identity(&profile)? == identity(home)? {
+        return Err("Home cannot be the account profile directory".into());
+    }
+    Ok(())
+}
+
+struct BootPath<'a> {
+    drive: &'a [u16],
+    device: Vec<u16>,
+    chain: Vec<(Handle, FileId)>,
+}
+
+impl<'a> BootPath<'a> {
+    fn volume_verified(&self, volume: &Handle) -> Result<()> {
+        let mut name = [0; 512];
+        let length = unsafe {
+            GetFinalPathNameByHandleW(volume.raw(), name.as_mut_ptr(), name.len() as u32, 10)
+        } as usize;
+        let reported = name.get(..length).unwrap_or_default();
+        let last = reported.iter().rposition(|unit| *unit != 92);
+        if length == 0
+            || length >= name.len()
+            || last.map(|index| &reported[..=index]) != Some(self.device.as_slice())
+            || self.device != drive_device(self.drive)?
+            || volume_flags(volume.raw()).map_err(win32("Home volume is unverified"))? & 8 == 0
+        {
+            return Err("Home volume is unverified".into());
+        }
+        Ok(())
+    }
+
+    fn verify(&self) -> Result<()> {
+        self.volume_verified(&self.chain[0].0)?;
+        for (handle, id) in &self.chain {
+            directory(handle)?;
+            if identity(handle)? != *id {
+                return Err("Home boundary identity changed".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn drive_device(drive: &[u16]) -> Result<Vec<u16>> {
+    let drive = c_wide(drive);
+    let mut device = vec![0; 32768];
+    let length =
+        unsafe { QueryDosDeviceW(drive.as_ptr(), device.as_mut_ptr(), device.len() as u32) };
+    if length == 0 {
+        return Err(win32("Home volume mapping is unverified")(last_error()));
+    }
+    device.truncate(before_nul(&device).len());
+    Ok(device)
+}
+
+pub(super) fn read(home: &Handle) -> Result<(Descriptor, Snapshot)> {
+    directory(home)?;
+    let raw = Descriptor::read(home.raw()).ok_or("Home descriptor could not be read")?;
+    let parsed = snapshot(&raw).ok_or("Home descriptor is unverified")?;
+    Ok((raw, parsed))
+}
+
+fn repair_root(home: &Handle, user: &[u8]) -> Result<i32> {
+    let (_, previous) = read(home)?;
+    let repair = match Repair::plan(&previous, user) {
+        Ok(repair) => repair,
+        Err(outcome) => return Ok(outcome),
+    };
+    let bytes = serialize_descriptor(None, Some(&repair.acl), repair.flags)
+        .ok_or("Home root replacement could not be serialized")?;
+    let bytes = aligned(&bytes);
+    // Only write the DACL of this handle. This API does not propagate to descendants.
+    let status = unsafe { NtSetSecurityObject(home.raw(), 4, bytes.as_ptr()) };
+    if status < 0 {
+        return Err(nt("Home root repair failed")(status));
+    }
+    let (_, current) = read(home)?;
+    if !repair.verified(&previous, &current, user) {
+        return Err("Home root repair protection is unverified".into());
+    }
+    Ok(repair.removed)
+}
+
+pub(super) fn open(path: &[u16], user: &Identity, repair: bool) -> Result<(Handle, Option<i32>)> {
+    let [65..=90 | 97..=122, 58, 92, names @ ..] = path else {
+        return Err("Home must be a local directory below a drive root".into());
+    };
+    if names.is_empty() || names.contains(&58) {
+        return Err("Home must be a local directory below a drive root".into());
+    }
+    let drive = &path[..2];
+    let device = drive_device(drive)?;
+    let digits = device.strip_prefix(ascii(r"\Device\HarddiskVolume").as_slice());
+    if !digits
+        .is_some_and(|digits| !digits.is_empty() && digits.iter().all(|c| (48..=57).contains(c)))
+    {
+        return Err("Home volume mapping is unverified".into());
+    }
+    let mut boot = BootPath {
+        drive,
+        device,
+        chain: Vec::new(),
+    };
+    let volume_path = [ascii(r"\\?\GLOBALROOT"), boot.device.clone(), vec![92]].concat();
+    let volume = open_extended(
+        &volume_path,
+        ANCESTOR_ACCESS,
+        PINNED_SHARE,
+        BACKUP_SEMANTICS | OPEN_REPARSE,
+    )
+    .map_err(win32("Home volume could not be opened"))?;
+    boot.volume_verified(&volume)?;
+    let volume_id = identity(&volume)?;
+    boot.chain.push((volume, volume_id));
+
+    let acl = private_acl(&user.sid);
+    let owner = serialize_descriptor(Some(&user.sid), None, 0)
+        .ok_or("Home owner descriptor could not be serialized")?;
+    let private = serialize_descriptor(Some(&user.sid), Some(&acl), DACL_PROTECTED)
+        .ok_or("Home private descriptor could not be serialized")?;
+    let (owner, private) = (aligned(&owner), aligned(&private));
+    let mut components = names.split(|unit| *unit == 92).peekable();
+    let mut leaf = &[][..];
+    while let Some(name) = components.next() {
+        let last = components.peek().is_none();
+        if last {
+            boot.verify()?;
+            leaf = name;
+        }
+        let parent = &boot.chain.last().expect("volume is pinned").0;
+        let mut options = HomeOpen {
+            access: if last { HOME_ACCESS } else { ANCESTOR_ACCESS },
+            share: PINNED_SHARE,
+            disposition: OPEN,
+            directory: true,
+            no_reparse: true,
+        };
+        let descriptor = if last { &private } else { &owner };
+        let open = options
+            .relative(parent, name, descriptor)
+            .map_err(nt("Home ancestor could not be opened"))?;
+        let handle = match open {
+            None if last && repair => {
+                options.disposition = CREATE;
+                options
+                    .relative(parent, name, descriptor)
+                    .map_err(nt("Home could not be created"))?
+            }
+            other => other,
+        }
+        .ok_or("Home ancestor could not be opened")?;
+        let id = identity(&handle)?;
+        boot.chain.push((handle, id));
+    }
+    let (home, home_id) = boot.chain.last().expect("home is pinned");
+    refuse_profile(home, user)?;
+    let (removed, attempted_repair) = if repair {
+        let (_, before) = read(home)?;
+        match Root::classify(&before, &user.sid) {
+            Root::Refused => (Some(-1), false),
+            Root::Strict => (Some(-2), false),
+            _ => {
+                let parent = &boot.chain[boot.chain.len() - 2].0;
+                let writable = HomeOpen {
+                    access: HOME_ACCESS | WRITE_DAC,
+                    share: PINNED_SHARE,
+                    disposition: OPEN,
+                    directory: true,
+                    no_reparse: true,
+                }
+                .relative(parent, leaf, &private)
+                .map_err(nt("Home repair handle could not be opened"))?
+                .ok_or("Home repair identity changed")?;
+                if identity(&writable)? != *home_id {
+                    return Err("Home repair identity changed".into());
+                }
+                boot.verify()?;
+                (Some(repair_root(&writable, &user.sid)?), true)
+            }
+        }
+    } else {
+        (None, false)
+    };
+    boot.verify()?;
+    if attempted_repair && removed == Some(-1) {
+        return Err("Home root repair protection is unverified".into());
+    }
+    Ok((boot.chain.pop().expect("home is pinned").0, removed))
+}
