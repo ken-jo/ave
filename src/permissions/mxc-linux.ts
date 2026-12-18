@@ -23,7 +23,7 @@ import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
 import {
-  establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
+  establishLinuxCaptureFolder, isLinuxLauncherExitUnverified, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
@@ -834,6 +834,7 @@ async function runLinuxCanary(
 export interface LinuxHolderCanaryResult {
   readonly support: SandboxContainerHolderSupport;
   readonly route?: ProvenLinuxHolderRoute;
+  readonly cause?: Error;
 }
 
 /**
@@ -880,6 +881,8 @@ async function probeLinuxHolderRoute(root: string, route: ProvenLinuxHolderRoute
     const { rawIpProbe, offlineProven } = await runLinuxHolderCanary(root, route, signal);
     return { support: { state: "available", ...(rawIpProbe === undefined ? {} : { rawIpProbe }) }, route: offlineProven ? { ...route, offlineProven } : route };
   } catch (error) {
+    const launcherError = error instanceof Error && isLinuxLauncherExitUnverified(error) ? error : undefined;
+    if (signal?.aborted && launcherError !== undefined) throw launcherError;
     signal?.throwIfAborted();
     if (error instanceof LinuxPrivateSocketError) {
       log.warn("Linux holder canary failed (holder-socket-unavailable): %s: %s", error.message, errorMessage(error.cause));
@@ -887,7 +890,7 @@ async function probeLinuxHolderRoute(root: string, route: ProvenLinuxHolderRoute
     }
     log.warn("Linux holder canary failed: %s", errorMessage(error));
     const reason = error instanceof MxcHolderStartRefusedError && error.reason === "request-rejected" ? error.reason : "holder-start-failed";
-    return { support: { state: "unavailable", reason } };
+    return { support: { state: "unavailable", reason }, ...(launcherError === undefined ? {} : { cause: launcherError }) };
   }
 }
 
@@ -949,6 +952,7 @@ async function runLinuxHolderCanary(
   let targets: Awaited<ReturnType<typeof openLinuxRawIpHostTargets>>;
   let hostConnected = false;
   let cleanupUnverified = false;
+  let launcherError: Error | undefined;
   const unix = createServer(socket => { hostConnected = true; socket.destroy(); });
   try {
     const working = posix.join(scratch, "w");
@@ -1121,7 +1125,7 @@ async function runLinuxHolderCanary(
         }
         return { rawIpProbe, offlineProven: true };
       } catch (error) {
-        if (error instanceof MxcProcessCleanupError) throw error;
+        if (error instanceof MxcProcessCleanupError || isLinuxLauncherExitUnverified(error)) throw error;
         signal?.throwIfAborted();
         log.warn("Linux offline holder canary failed: %s", errorMessage(error));
         return { rawIpProbe, offlineProven: false };
@@ -1130,7 +1134,8 @@ async function runLinuxHolderCanary(
         ipv6.close();
       }
     } catch (error) {
-      cleanupUnverified = error instanceof MxcProcessCleanupError;
+      if (error instanceof Error && isLinuxLauncherExitUnverified(error)) launcherError = error;
+      cleanupUnverified = error instanceof MxcProcessCleanupError || launcherError !== undefined;
       throw error;
     }
   } finally {
@@ -1140,7 +1145,10 @@ async function runLinuxHolderCanary(
       () => proxy?.close(), () => targets?.close(), () => closeProbeListener(unix),
       () => sockets?.remove(),
       () => { if (!cleanupUnverified) return rm(scratch, { recursive: true, force: true }); },
-    ]);
+    ]).catch((error: unknown) => {
+      if (launcherError === undefined) throw error;
+      Object.defineProperty(launcherError, "suppressed", { value: error, configurable: true });
+    });
   }
 }
 
