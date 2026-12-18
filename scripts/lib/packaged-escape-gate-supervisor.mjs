@@ -1,15 +1,50 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const OUTPUT_LIMIT = 4_000;
 
 const PHASE_PREFIX = "[gate phase] ";
 const JOB_STOP_MS = 6_000;
+const FILESYSTEM_MS = 3_000;
+const FILESYSTEM_WORKER = fileURLToPath(new URL("./packaged-escape-gate-filesystem.mjs", import.meta.url));
+
+// The parent can exit even if the filesystem never completes the operation.
+export function runGateFilesystem(operation, path, input, timeoutMs = FILESYSTEM_MS) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [FILESYSTEM_WORKER, operation, path], {
+      stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    });
+    let output = "";
+    let stderr = "";
+    const deadline = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+      reject(Object.assign(new Error(`${operation} filesystem operation timed out after ${timeoutMs}ms`), {
+        code: "GATE_FILESYSTEM_TIMEOUT",
+      }));
+    }, timeoutMs);
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+    child.stdout.on("data", (chunk) => { output = (output + chunk).slice(-OUTPUT_LIMIT); });
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-OUTPUT_LIMIT); });
+    child.once("error", (error) => {
+      clearTimeout(deadline);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimeout(deadline);
+      if (code === 0) resolve(output);
+      else reject(new Error(`${operation} filesystem operation failed (exit=${code})\n${stderr}`));
+    });
+  });
+}
 
 export function reportGatePhase(message) {
   process.stderr.write(`${PHASE_PREFIX}${JSON.stringify(message)}\n`);
@@ -81,8 +116,8 @@ export function startGateWorker(script, args, { env, jobLauncher, receipt }) {
   });
 }
 
-function verifyJobCleanup(receipt) {
-  if (readFileSync(receipt, "utf8") !== "0") {
+async function verifyJobCleanup(receipt) {
+  if (await runGateFilesystem("receipt", receipt) !== "0") {
     throw new Error(`Windows job cleanup unconfirmed (no empty-job receipt at ${receipt})`);
   }
 }
@@ -103,7 +138,7 @@ async function stopOwnedProcesses(worker, receipt) {
         worker.stdin.end();
       });
     }
-    verifyJobCleanup(receipt);
+    await verifyJobCleanup(receipt);
     return;
   }
   // The detached spawn creates our worker's group. Once its leader exits, the
@@ -136,9 +171,7 @@ export async function runWithGateLog(run) {
     code = 1;
     diagnostic = `[packaged-escape-gate] FAILED: ${error.message}\n`;
     try {
-      const directory = await mkdtemp(join(tmpdir(), "ave-escape-diagnostic-"));
-      const file = join(directory, "failure.log");
-      await writeFile(file, diagnostic);
+      const file = await runGateFilesystem("save", tmpdir(), diagnostic);
       diagnostic += `[packaged-escape-gate] saved diagnostic: ${file}\n`;
     } catch (writeError) {
       diagnostic += `[packaged-escape-gate] diagnostic file write failed: ${writeError.message}\n`;
@@ -162,7 +195,9 @@ export async function runWithGateLog(run) {
   return code;
 }
 
-export function superviseGate(worker, { stepMs, phaseMs, receipt, control, stop = (child) => stopOwnedProcesses(child, receipt), write }) {
+export function superviseGate(worker, {
+  stepMs, phaseMs, receipt, control, stop = (child) => stopOwnedProcesses(child, receipt), write, onControlLaunch,
+}) {
   return new Promise((resolve, reject) => {
     let phase = "worker setup";
     let bootLogs = "(none yet)";
@@ -212,6 +247,7 @@ export function superviseGate(worker, { stepMs, phaseMs, receipt, control, stop 
       phase = message.phase;
       bootLogs = message.bootLogs ?? bootLogs;
       launchedAt = message.launchedAt ?? launchedAt;
+      if (message.launchedAt !== undefined) onControlLaunch?.(message.launchedAt);
       if ("probePid" in message) probePid = message.probePid;
       if (message.budget) {
         clearTimeout(phaseTimer);
@@ -251,6 +287,8 @@ export function superviseGate(worker, { stepMs, phaseMs, receipt, control, stop 
     });
     worker.once("close", async (code, signal) => {
       if (expiring) return;
+      clearTimeout(stepTimer);
+      clearTimeout(phaseTimer);
       try {
         await control?.stop();
       } catch (error) {
@@ -260,10 +298,13 @@ export function superviseGate(worker, { stepMs, phaseMs, receipt, control, stop 
       if (expiring) return;
       if (receipt) {
         try {
-          verifyJobCleanup(receipt);
+          await verifyJobCleanup(receipt);
         } catch (error) {
-          finish(new Error(`${error.message}; phase=${phase}; boot logs=${bootLogs}\n${stderr}`));
-          return;
+          if (code !== 0 || error.code !== "GATE_FILESYSTEM_TIMEOUT") {
+            finish(new Error(`${error.message}; phase=${phase}; boot logs=${bootLogs}\n${stderr}`));
+            return;
+          }
+          write(`[packaged-escape-gate] warning: ${error.message}\n`);
         }
       }
       finish(code === 0 ? undefined : new Error(`worker failed in ${phase} (exit=${code}, signal=${signal}); boot logs=${bootLogs}\n${stderr}`));

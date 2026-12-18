@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { ownPosixControl, reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "../../scripts/lib/packaged-escape-gate-supervisor.mjs";
+import { ownPosixControl, reportGatePhase, runGateFilesystem, runWithGateLog, startGateWorker, superviseGate } from "../../scripts/lib/packaged-escape-gate-supervisor.mjs";
 
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
 
@@ -75,6 +75,36 @@ else if (fixture === "--posix-worker") {
   });
 }
 else {
+  test("a stuck receipt read cannot hold the supervisor open", {
+    skip: process.platform === "win32", timeout: 2_000,
+  }, async (context) => {
+    const directory = mkdtempSync(join(tmpdir(), "ave-escape-fs-"));
+    const receipt = join(directory, "receipt");
+    try {
+      const fifo = spawnSync("mkfifo", [receipt], { encoding: "utf8" });
+      if (fifo.status !== 0 && /Operation not supported/.test(fifo.stderr)) {
+        context.skip("temporary filesystem has no FIFO support");
+        return;
+      }
+      assert.equal(fifo.status, 0, fifo.stderr);
+      await assert.rejects(runGateFilesystem("receipt", receipt, undefined, 200), {
+        code: "GATE_FILESYSTEM_TIMEOUT",
+      });
+    } finally {
+      await runGateFilesystem("remove", directory);
+    }
+  });
+
+  test("boot diagnostics extract the readiness timestamp from production logs", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ave-escape-boot-"));
+    try {
+      writeFileSync(join(directory, "ave-2026-01-01.log"), '{"time":123,"msg":"boot: ready (1 tools, 2 plugins, 3 mcp)"}\n');
+      assert.equal(await runGateFilesystem("boot", directory), "123");
+    } finally {
+      await runGateFilesystem("remove", directory);
+    }
+  });
+
   for (const scenario of ["deadline", "root-exits"]) {
     test(`POSIX control group is reaped when the ${scenario} scenario fails`, {
       skip: process.platform === "win32", timeout: 10_000,

@@ -2,12 +2,12 @@
 // Measure escape probes against the packaged executable and compare the packaged main-process control.
 // Use isolated scratch profiles and no checkout module resolution.
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ownPosixControl, reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
-import { bootReadinessTimestamp, readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
+import { ownPosixControl, reportGatePhase, runGateFilesystem, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
@@ -173,12 +173,6 @@ async function measureControl(executable, scratch) {
     if (app) {
       reportGatePhase({ phase: "control close and output drain" });
       await app.close();
-      try {
-        const readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, new Map()));
-        process.stdout.write(`[packaged-escape-gate] control startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt })}\n`);
-      } catch (error) {
-        process.stdout.write(`[packaged-escape-gate] control startup timing unavailable: ${error.message}\n`);
-      }
     }
     reportGatePhase({ phase: "protocol verification", budget: "step only" });
     // Isolated launches must not claim the user's protocol handler; verify and undo any owned claim.
@@ -190,25 +184,31 @@ async function main() {
   const { target, releaseDir } = parseArgs(process.argv.slice(3));
   const executable = findPackagedExecutable(target, releaseDir);
   if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
-  const scratch = mkdtempSync(join(tmpdir(), "ave-packaged-escape-gate-"));
+  const scratch = process.env.AVE_GATE_SCRATCH;
+  mkdirSync(scratch, { mode: 0o700 });
+  const control = await measureControl(executable, scratch);
+  process.stdout.write(`[packaged-escape-gate] control ${JSON.stringify(control)}\n`);
+  reportGatePhase({ phase: "probe setup", budget: "probe" });
+  const probes = await measureProbes(executable, scratch);
+  process.stdout.write(
+    `[packaged-escape-gate] probes ${JSON.stringify({
+      platform: process.platform,
+      version: probes.version,
+      requireBare: probes.requireBare.code,
+      importBare: probes.importBare.module,
+      requireVendored: probes.requireVendored.module.kind,
+      usable: probes.usable,
+    })}\n`,
+  );
+}
+
+async function reportBootTiming(write, scratch, launchedAt) {
+  if (launchedAt === undefined) return;
   try {
-    const control = await measureControl(executable, scratch);
-    process.stdout.write(`[packaged-escape-gate] control ${JSON.stringify(control)}\n`);
-    reportGatePhase({ phase: "probe setup", budget: "probe" });
-    const probes = await measureProbes(executable, scratch);
-    process.stdout.write(
-      `[packaged-escape-gate] probes ${JSON.stringify({
-        platform: process.platform,
-        version: probes.version,
-        requireBare: probes.requireBare.code,
-        importBare: probes.importBare.module,
-        requireVendored: probes.requireVendored.module.kind,
-        usable: probes.usable,
-      })}\n`,
-    );
-  } finally {
-    reportGatePhase({ phase: "scratch cleanup", budget: "step only" });
-    rmSync(scratch, { recursive: true, force: true });
+    const readyAt = JSON.parse(await runGateFilesystem("boot", join(scratch, ".ave", "logs")));
+    write(`[packaged-escape-gate] control startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt })}\n`);
+  } catch (error) {
+    write(`[packaged-escape-gate] warning: control startup timing unavailable: ${error.message}\n`);
   }
 }
 
@@ -222,13 +222,15 @@ async function supervise(write) {
   const executable = findPackagedExecutable(target, releaseDir);
   if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
   const windows = process.platform === "win32";
+  const scratch = join(tmpdir(), `ave-packaged-escape-gate-${randomUUID()}`);
   const jobLauncher = windows ? join(dirname(executable), windowsJobLauncherPath()) : undefined;
   const jobScratch = windows ? mkdtempSync(join(tmpdir(), "ave-escape-job-")) : undefined;
   const receipt = jobScratch && join(jobScratch, "job-receipt");
   const control = windows ? undefined : await ownPosixControl(executable);
+  let launchedAt;
   try {
     const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
-      env: { ...process.env, ...control?.env, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
+      env: { ...process.env, ...control?.env, AVE_GATE_SCRATCH: scratch, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
       jobLauncher,
       receipt,
     });
@@ -238,10 +240,21 @@ async function supervise(write) {
       receipt,
       control,
       write,
+      onControlLaunch: (timestamp) => { launchedAt = timestamp; },
     });
   } finally {
-    await control?.stop();
-    if (jobScratch) rmSync(jobScratch, { recursive: true, force: true });
+    try {
+      await control?.stop();
+    } finally {
+      await reportBootTiming(write, scratch, launchedAt);
+      await Promise.all([scratch, jobScratch].filter(Boolean).map(async (directory) => {
+        try {
+          await runGateFilesystem("remove", directory);
+        } catch (error) {
+          write(`[packaged-escape-gate] warning: scratch cleanup failed: ${error.message}\n`);
+        }
+      }));
+    }
   }
   write(`[packaged-escape-gate] passed for ${executable}\n`);
 }
