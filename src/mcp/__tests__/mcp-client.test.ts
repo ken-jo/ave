@@ -1056,6 +1056,7 @@ describe("StdioTransport — regression", () => {
       result: { tools: [{ name: "read", description: "파일 읽기", inputSchema: { type: "object", properties: {} } }] },
     })}\r\n`);
     const cut = bytes.indexOf(Buffer.from("파")) + 1;
+    fake.stdout.write(Buffer.from("{malformed}\n"));
     fake.stdout.write(bytes.subarray(0, cut));
     fake.stdout.write(bytes.subarray(cut));
 

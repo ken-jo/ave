@@ -4,6 +4,7 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { constants as bufferConstants } from "node:buffer";
 import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
 import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
@@ -1800,7 +1801,8 @@ class StdioTransport implements McpTransport {
   private hostRelease: Promise<void> | undefined;
   private hostReleaseUnconfirmed = false;
   private process: ChildProcess | null = null;
-  private inputBuffer = Buffer.alloc(0);
+  private stdoutParts: Buffer[] = [];
+  private stdoutBytes = 0;
   private messageHandler: ((msg: JsonRpcResponse) => void) | null = null;
   private closeHandler: ((reason: string) => void) | null = null;
   private closedExternally = false;
@@ -2224,19 +2226,17 @@ class StdioTransport implements McpTransport {
   }
 
   private handleStdout(chunk: Buffer): void {
-    this.inputBuffer = Buffer.concat([this.inputBuffer, chunk]);
-    this.parseMessages();
-  }
-
-  private parseMessages(): void {
-    // MCP stdio transport (spec "Transports › stdio"): messages are delimited by newlines. The buffer stays bytes until a whole
-    // line is in, so a multi-byte UTF-8 character split across chunks decodes intact (0x0A never occurs inside a multi-byte sequence).
-    while (true) {
-      const lineEnd = this.inputBuffer.indexOf(0x0a);
-      if (lineEnd === -1) break;
-
-      const messageStr = this.inputBuffer.subarray(0, lineEnd).toString("utf-8").replace(/\r$/u, "");
-      this.inputBuffer = this.inputBuffer.subarray(lineEnd + 1);
+    const bufferedBytes = this.stdoutBytes + chunk.length;
+    // Preserve the Buffer.concat size check before dispatching any lines in this chunk.
+    if (bufferedBytes > bufferConstants.MAX_LENGTH) Buffer.allocUnsafe(bufferedBytes);
+    // Scan only the new bytes and keep a split line in bytes until it can be decoded whole.
+    let start = 0;
+    for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
+      const tail = chunk.subarray(start, end);
+      start = end + 1;
+      const line = this.stdoutParts.length === 0 ? tail : Buffer.concat([...this.stdoutParts, tail]);
+      this.stdoutParts = [];
+      const messageStr = line.toString("utf-8").replace(/\r$/u, "");
       if (messageStr.trim().length === 0) continue;
 
       try {
@@ -2247,6 +2247,8 @@ class StdioTransport implements McpTransport {
         log.warn(`${this.config.id} JSON parse failed: %s`, messageStr.slice(0, 200));
       }
     }
+    if (start < chunk.length) this.stdoutParts.push(chunk.subarray(start));
+    this.stdoutBytes = start === 0 ? bufferedBytes : chunk.length - start;
   }
 }
 
