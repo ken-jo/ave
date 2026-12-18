@@ -25,7 +25,12 @@ fn win32(operation: &str) -> impl FnOnce(u32) -> String + '_ {
 }
 
 fn nt(operation: &str) -> impl FnOnce(i32) -> String + '_ {
-    move |status| format!("{operation} ({:08X})", status as u32)
+    move |status| match status as u32 {
+        0xc0000033 => "Directory leaf is invalid".into(),
+        0xc000050b => "Directory is a link or junction".into(),
+        0xc0000103 => "Path is not a directory".into(),
+        _ => format!("{operation} ({:08X})", status as u32),
+    }
 }
 
 pub(super) fn full_path(path: &[u16]) -> Result<Vec<u16>> {
@@ -128,7 +133,8 @@ pub(super) fn identity(handle: &Handle) -> Result<FileId> {
     Ok(id)
 }
 
-// Parent matching uses the same legacy identity fields as existing callers.
+// Step 2 must resolve and reopen the parent before using this comparator and
+// return false if the resolved parent is missing.
 #[allow(dead_code)]
 pub(super) fn legacy_parent_matches(expected: &Handle, actual: &Handle) -> Result<bool> {
     let message = "File identity is unavailable";
@@ -316,6 +322,10 @@ pub(super) fn open(
             other => other,
         }
         .ok_or("Home ancestor could not be opened")?;
+        let attributes = tag(handle.raw()).map_err(win32("Directory attributes could not be read"))?;
+        if attributes.attributes & REPARSE != 0 {
+            return Err("Directory is a link or junction".into());
+        }
         let id = identity(&handle)?;
         if boot.chain.len() == fixture.depth && id != fixture.id {
             return Err("Fixture containment: scratch directory identity changed".into());
