@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
+import { redactNsisLog } from "../../.github/scripts/stage-windows-nsis-evidence.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
@@ -79,6 +80,25 @@ it("requires the hosted NSIS result exactly when selected", () => {
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr);
   }
+});
+
+it("redacts Windows runner paths and account names before staging logs", () => {
+  const log = [
+    String.raw`install: D:\a\_temp\ave-nsis-profile-secret\ave-home`,
+    String.raw`{"path":"C:\\Users\\TestOperator\\profile"}`,
+    "workspace: /d/a/private/project",
+    String.raw`share: \\host\profiles\testoperator`,
+    "account: TESTOPERATOR",
+    "boot: ready (3 tools, 2 plugins, 1 mcp)",
+  ].join("\n");
+  assert.equal(redactNsisLog(log, ["TestOperator"]), [
+    "install: [path]",
+    '{"path":"[path]',
+    "workspace: [path]",
+    "share: [path]",
+    "account: [account]",
+    "boot: ready (3 tools, 2 plugins, 1 mcp)",
+  ].join("\n"));
 });
 
 it("verifies the aggregate shard count with only built-in and local modules", (t) => {

@@ -2091,14 +2091,13 @@ async function installAndDiscover(installer, timeoutMs) {
 }
 
 async function assertHostedInstallAcl(machineInstall) {
-  const result = await runProcess(powershellExecutable(), [
+  await runProcess(powershellExecutable(), [
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
     fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
     "-InstallDirectory", machineInstall.installDir,
     "-Uninstaller", machineInstall.uninstaller,
     "-Architecture", process.arch,
-  ], { timeoutMs: 30_000, env: windowsPowerShellEnv() });
-  process.stdout.write(result.stdout);
+  ], { timeoutMs: 30_000, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
 }
 
 async function uninstallAndVerify(

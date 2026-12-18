@@ -1431,6 +1431,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
       - name: Build installer
+        id: build-installer
         timeout-minutes: 25
         shell: bash
         env:
@@ -1440,16 +1441,26 @@ jobs:
           node scripts/build-installers.mjs --win --skip-code-sign --skip-native-rebuild --publish never 2>&1 |
             tee "$RUNNER_TEMP/ave-nsis-evidence/build.log"
       - name: Smoke-test the installer
+        id: smoke
         timeout-minutes: 10
         uses: ./.github/actions/windows-nsis-smoke
+      - name: Stage redacted NSIS smoke evidence
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build-installer.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          SMOKE_EXIT: ${{ steps.smoke.outputs.exit-code }}
+        run: node .github/scripts/stage-windows-nsis-evidence.mjs
       - name: Upload NSIS smoke evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nsis-smoke
           path: |
-            ${{ runner.temp }}/ave-nsis-evidence/
-            ${{ runner.temp }}/ave-nsis-profile-*/ave-home/logs/*.log
+            ${{ runner.temp }}/ave-nsis-evidence/run.txt
+            ${{ runner.temp }}/ave-nsis-upload/steps.json
+            ${{ runner.temp }}/ave-nsis-upload/acl.json
+            ${{ runner.temp }}/ave-nsis-upload/*.redacted.log
           if-no-files-found: error
 
   windows-payload-packaging:
