@@ -1418,7 +1418,10 @@ function corruptReply(fixture: ReturnType<typeof windowsFixture>, request: Windo
 }
 
 describe("Windows ACL host", () => {
-  it.each([undefined, "{}"])("retries package evidence on a later executable after a native transport failure (%s)", async (reply) => {
+  it.each([
+    undefined, "{}", '{"value":"S-1---"}', '{"value":"S-1-15-2-4294967296-2-3-4-5-6-7"}',
+    '{"error":4294967296}', JSON.stringify({ value: PACKAGE_SID, extra: true }), '{"error":5,"extra":true}',
+  ])("retries package evidence on a later executable after a native transport failure (%s)", async (reply) => {
     const fixture = desktopPackageFixture();
     const replies = [reply, JSON.stringify({ value: PACKAGE_SID })];
     aclHostFixture(fixture, undefined, replies);
@@ -1429,6 +1432,17 @@ describe("Windows ACL host", () => {
     await expect(assertCodexExecutableLocation(String.raw`C:\Tools\later.exe`)).resolves.toBeUndefined();
     expect(replies).toHaveLength(0);
   });
+  it.each([JSON.stringify({ value: PACKAGE_SID }), '{"error":4294967295}'])(
+    "caches a completed native package reply (%s)", async (reply) => {
+      const fixture = desktopPackageFixture();
+      const replies = [reply, "{}"];
+      const hosts = aclHostFixture(fixture, undefined, replies);
+      await expect(assertCodexExecutableLocation(fixture.candidate)).resolves.toBeUndefined();
+      await expect(assertCodexExecutableLocation(String.raw`C:\Tools\later.exe`)).resolves.toBeUndefined();
+      expect(hosts[0]?.requests.map((request) => request.skipPackage)).toEqual([false, true]);
+      expect(replies).toEqual(["{}"]);
+    },
+  );
   it("launches the host with the per-probe binary, argument shape and environment", async () => {
     vi.stubEnv("PSModulePath", String.raw`C:\module-fixture`);
     vi.stubEnv("PSMODULEPATH", String.raw`C:\other-module-fixture`);

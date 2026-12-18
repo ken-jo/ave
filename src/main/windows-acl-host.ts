@@ -91,6 +91,15 @@ interface HostStartup {
 const MAX_ERROR_OUTPUT_CHARS = 1024;
 // The raw security descriptor contains a DACL with a 16-bit length.
 const MAX_DESCRIPTOR_REPLY_BYTES = 128 * 1024;
+const MAX_NATIVE_UINT32 = 0xffff_ffff;
+
+function isPackageFactReply(reply: string): boolean {
+  const sid = /^\{"value":"S-1-15-2-([0-9]{1,10}(?:-[0-9]{1,10}){6})"\}$/u.exec(reply)?.[1];
+  if (sid !== undefined) return sid.split("-").every((part) => Number(part) <= MAX_NATIVE_UINT32);
+  // Rust serializes HRESULTs and Win32 error codes as unsigned 32-bit integers.
+  const code = /^\{"error":(0|[1-9][0-9]{0,9})\}$/u.exec(reply)?.[1];
+  return code !== undefined && Number(code) <= MAX_NATIVE_UINT32;
+}
 
 // JSON with every non-ASCII code unit escaped, so the host's input code page cannot alter a path.
 function asciiJson(value: unknown): string {
@@ -307,7 +316,7 @@ export class WindowsAclHost implements WindowsAclTransport {
       command: "", args: [], options: launch.options,
     }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES }).then(
       (reply) => {
-        if (operation === "package" && !/^\{"(?:value":"S-1-[0-9-]+"|error":\d+)\}$/u.test(reply)) {
+        if (operation === "package" && !isPackageFactReply(reply)) {
           this.fail(child, new WindowsAclHostError("Windows ACL package fact reply is invalid"));
           return;
         }
