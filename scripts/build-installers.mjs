@@ -441,7 +441,7 @@ async function main() {
   if (skipCodeSign) {
     delete env.CSC_LINK;
     delete env.CSC_KEY_PASSWORD;
-    delete env.CSC_NAME;
+    if (devVersion) delete env.CSC_NAME;
     delete env.WIN_CSC_LINK;
     delete env.WIN_CSC_KEY_PASSWORD;
     delete env.APPLE_ID;

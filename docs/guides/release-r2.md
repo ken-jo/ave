@@ -46,6 +46,8 @@ dispatch it from `main` with `installer_scope: dev`. The workflow reads the full
 SHA in `dev/latest` through the authenticated object API and skips the matrix
 when that SHA matches the event SHA. A rerun also checks the pointer before
 uploading so an older workflow run cannot replace a newer publication.
+The pointer write and retention rely on the installer's workflow concurrency
+group. Any additional publisher must coordinate both operations with it.
 
 macOS, Windows, and Linux installers carry a dev version such as
 `0.16.0-dev.20261218.g0123456789`. The matrix runs the existing packaged

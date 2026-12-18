@@ -76,7 +76,7 @@ describe("Windows tag build", () => {
     expect(profile.outputs.tag_object_id).toBe(expression("steps.release-tag.outputs.tag_object_id"));
     const job = jobs[publisher];
     expect(job.needs).toEqual(publisher === "publish-r2"
-      ? ["release-profile", "dev-plan", "installers"]
+      ? ["release-profile", "dev-plan", "installers", "dev-installers"]
       : ["release-profile", "installers"]);
     expect(job.if).toContain("github.event_name == 'push'");
     const download = namedStep(job.steps, "Download Windows installers");

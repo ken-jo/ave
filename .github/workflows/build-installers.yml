@@ -176,22 +176,21 @@ jobs:
     needs: [release-profile, dev-plan]
     if: >-
       !cancelled() && needs.release-profile.result == 'success'
-      && (needs.dev-plan.outputs.build == 'true'
-      || (needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'))
+      && needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'
     # Matrix builds only produce workflow artifacts. The atomic publisher owns
     # the sole contents:write permission in its separate job.
-    permissions:
+    permissions: &installer-permissions
       contents: read
     strategy:
       fail-fast: false
-      # Linux uses a native x64 runner so the packaged app can launch.
+      # Linux cross-builds the x64 target on ARM64 for tags and manual candidates.
       matrix:
         include:
           - name: macOS installer
             os: macos-15
             target: mac
           - name: Linux installer
-            os: ubuntu-24.04
+            os: ubuntu-24.04-arm
             target: linux
           - name: Windows installer
             os: windows-2025
@@ -199,10 +198,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     # One shell on every OS. On Windows `bash` is the image's Git for Windows
     # shell; an unset shell there would depend on which PowerShell is installed.
-    defaults:
+    defaults: &installer-defaults
       run:
         shell: bash
-    env:
+    env: &installer-env
       INSTALLER_TARGET: ${{ matrix.target }}
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
@@ -214,7 +213,7 @@ jobs:
       # Both native owner preflight and installer teardown mutate only the
       # disposable hosted Windows job. Other matrix entries receive no grant.
       AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${{ matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable' && '1' || '' }}
-    steps:
+    steps: &installer-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -358,8 +357,8 @@ jobs:
             args+=("--arch" "x64")
           fi
           # Matrix jobs only upload workflow artifacts. Disposable validation
-          # and dev builds explicitly use publish=never.
-          # The publishers assemble the artifacts after the matrix completes.
+          # explicitly uses publish=never; other builds use that script default.
+          # The separate publisher assembles all platforms for tag releases.
           node scripts/build-installers.mjs "${args[@]}"
       - name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
@@ -459,6 +458,29 @@ jobs:
             release/latest*.yml
           if-no-files-found: error
           retention-days: 14
+
+  dev-installers:
+    name: Dev ${{ matrix.name }}
+    needs: [release-profile, dev-plan]
+    if: needs.dev-plan.outputs.build == 'true'
+    permissions: *installer-permissions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS installer
+            os: macos-15
+            target: mac
+          - name: Linux installer
+            os: ubuntu-24.04
+            target: linux
+          - name: Windows installer
+            os: windows-2025
+            target: win
+    runs-on: ${{ matrix.os }}
+    defaults: *installer-defaults
+    env: *installer-env
+    steps: *installer-steps
 
   # ─────────────────────────────────────────────────────────────────────
   # publish-release — atomic single-job publisher.
@@ -596,10 +618,11 @@ jobs:
   # and explicit dev dispatches reach only the dev branch of this publisher.
   publish-r2:
     name: Publish installers to R2
-    needs: [release-profile, dev-plan, installers]
+    needs: [release-profile, dev-plan, installers, dev-installers]
     if: >-
-      !cancelled() && needs.installers.result == 'success'
-      && (github.event_name == 'push' || (github.ref == 'refs/heads/main' && needs.dev-plan.outputs.build == 'true'))
+      !cancelled()
+      && ((github.event_name == 'push' && needs.installers.result == 'success')
+      || (github.ref == 'refs/heads/main' && needs.dev-installers.result == 'success'))
     runs-on: ubuntu-24.04-arm
     environment: release
     permissions:
@@ -724,7 +747,7 @@ jobs:
 
   installer-gate:
     name: Verify installer workflow results
-    needs: [release-profile, dev-plan, installers, publish-release, publish-r2]
+    needs: [release-profile, dev-plan, installers, dev-installers, publish-release, publish-r2]
     if: always()
     runs-on: ubuntu-24.04-arm
     permissions: {}
@@ -736,6 +759,7 @@ jobs:
           DEV_PLAN: ${{ needs.dev-plan.result }}
           DEV_BUILD: ${{ needs.dev-plan.outputs.build }}
           INSTALLERS: ${{ needs.installers.result }}
+          DEV_INSTALLERS: ${{ needs.dev-installers.result }}
           RELEASE: ${{ needs.publish-release.result }}
           R2: ${{ needs.publish-r2.result }}
           INSTALLER_SCOPE: ${{ inputs.installer_scope }}
@@ -743,14 +767,14 @@ jobs:
           set -euo pipefail
           test "$PROFILE" = success
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            test "$INSTALLERS/$RELEASE/$R2" = success/success/success
+            test "$INSTALLERS/$DEV_INSTALLERS/$RELEASE/$R2" = success/skipped/success/success
           elif [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$INSTALLER_SCOPE" = dev ]; then
-            test "$DEV_PLAN/$RELEASE" = success/skipped
+            test "$DEV_PLAN/$INSTALLERS/$RELEASE" = success/skipped/skipped
             case "$DEV_BUILD" in
-              true) test "$INSTALLERS/$R2" = success/success ;;
-              false) test "$INSTALLERS/$R2" = skipped/skipped ;;
+              true) test "$DEV_INSTALLERS/$R2" = success/success ;;
+              false) test "$DEV_INSTALLERS/$R2" = skipped/skipped ;;
               *) exit 1 ;;
             esac
           else
-            test "$INSTALLERS/$RELEASE/$R2" = success/skipped/skipped
+            test "$INSTALLERS/$DEV_INSTALLERS/$RELEASE/$R2" = success/skipped/skipped/skipped
           fi

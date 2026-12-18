@@ -260,7 +260,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(build.split("elif")[0]).toContain('args+=("--skip-code-sign" "--publish" "never")');
     expect(build.split("elif")[0]).toContain('echo "skip_sign=true" >> "$GITHUB_OUTPUT"');
     expect(jobs.get("publish-release")).toContain("&& github.event_name == 'push'");
-    expect(jobs.get("publish-r2")).toContain("github.event_name == 'push' || (github.ref == 'refs/heads/main' && needs.dev-plan.outputs.build == 'true')");
+    expect(jobs.get("publish-r2")).toContain("github.event_name == 'push' && needs.installers.result == 'success'");
+    expect(jobs.get("publish-r2")).toContain("github.ref == 'refs/heads/main' && needs.dev-installers.result == 'success'");
     expect(jobs.get("dev-plan")).toContain("github.event_name == 'schedule' || inputs.installer_scope == 'dev'");
     const disposableWindows = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
     const smokeGrant = githubExpression(`${disposableWindows} && '1' || ''`);
@@ -424,7 +425,7 @@ describe("installer smoke and packaging discipline", () => {
     const r2 = jobs.get("publish-r2");
     if (r2 === undefined) throw new Error("build-installers.yml has no publish-r2 job");
 
-    expect(r2).toMatch(/^ {4}needs: \[release-profile, dev-plan, installers\]$/mu);
+    expect(r2).toMatch(/^ {4}needs: \[release-profile, dev-plan, installers, dev-installers\]$/mu);
     expect(r2).toContain("needs.installers.result == 'success'");
     expect(r2).toMatch(/^ {6}contents: read$/mu);
     expect(r2).not.toContain("continue-on-error");
@@ -1093,7 +1094,7 @@ describe("installer smoke and packaging discipline", () => {
     }
   });
 
-  it("pins release coordination to hosted ARM64 and runs Linux installers on hosted x64", () => {
+  it("pins release coordination and tag Linux builds to hosted ARM64", () => {
     const linuxRunner = "runs-on: ubuntu-24.04-arm";
     const installers = workflowJobs(readRepoFile(".github/workflows/build-installers.yml"));
     for (const id of ["release-profile", "dev-plan", "publish-release", "publish-r2", "installer-gate"]) {
@@ -1101,7 +1102,8 @@ describe("installer smoke and packaging discipline", () => {
       if (body === undefined) throw new Error(`build-installers.yml has no ${id} job`);
       expect(body.match(/^ {4}runs-on: .*$/gmu), id).toEqual([`    ${linuxRunner}`]);
     }
-    expect(installers.get("installers")).toMatch(/^ {12}os: ubuntu-24\.04\n {12}target: linux$/mu);
+    expect(installers.get("installers")).toMatch(/^ {12}os: ubuntu-24\.04-arm\n {12}target: linux$/mu);
+    expect(installers.get("dev-installers")).toMatch(/^ {12}os: ubuntu-24\.04\n {12}target: linux$/mu);
     const probe = workflowJobs(readRepoFile(".github/workflows/r2-probe.yml")).get("probe");
     if (probe === undefined) throw new Error("r2-probe.yml has no probe job");
     expect(probe.match(/^ {4}runs-on: .*$/gmu)).toEqual([`    ${linuxRunner}`]);
@@ -1163,13 +1165,13 @@ describe("installer smoke and packaging discipline", () => {
     // Each matrix entry names a pinned hosted image.
     expect(installers.match(/^ {12}os: .*$/gmu)).toEqual([
       "            os: macos-15",
-      "            os: ubuntu-24.04",
+      "            os: ubuntu-24.04-arm",
       "            os: windows-2025",
     ]);
     expect(installers.match(/^ {4}runs-on: .*$/gmu)).toEqual(["    runs-on: ${{ matrix.os }}"]);
 
     // Every step runs in one shell that exists on all three hosts.
-    expect(installers).toMatch(/^ {4}defaults:\n {6}run:\n {8}shell: bash$/mu);
+    expect(installers).toMatch(/^ {4}defaults: &installer-defaults\n {6}run:\n {8}shell: bash$/mu);
 
     // The checkout keeps no token, and Node is the pinned 24 rather than the
     // image's own. Nothing is left over from a self-hosted runner: no clean

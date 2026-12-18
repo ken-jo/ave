@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,9 +33,11 @@ test("the daily schedule and main-only dispatch run the same matrix and gate", (
   assert.ok(WORKFLOW.on.workflow_dispatch.inputs.installer_scope.options.includes("dev"));
   assert.match(jobs["dev-plan"].if, /^github.ref == 'refs\/heads\/main'/);
   assert.match(step("dev-plan", "Compare main with dev/latest").run, /--check-dev/);
-  assert.match(jobs.installers.if, /needs\.dev-plan\.outputs\.build == 'true'/);
-  assert.deepEqual(jobs.installers.strategy.matrix.include.map(({ target }) => target).sort(), ["linux", "mac", "win"]);
-  assert.equal(jobs.installers.strategy.matrix.include.find(({ target }) => target === "linux").os, "ubuntu-24.04");
+  assert.equal(jobs["dev-installers"].if, "needs.dev-plan.outputs.build == 'true'");
+  assert.deepEqual(jobs["dev-installers"].strategy.matrix.include.map(({ target }) => target).sort(), ["linux", "mac", "win"]);
+  assert.equal(jobs["dev-installers"].strategy.matrix.include.find(({ target }) => target === "linux").os, "ubuntu-24.04");
+  assert.deepEqual(jobs["dev-installers"].steps, jobs.installers.steps);
+  assert.match(jobs["publish-r2"].if, /needs\.dev-installers\.result == 'success'/);
   assert.match(step("installers", "Build installer").run, /--skip-code-sign" "--publish" "never" "--dev-version"/);
   assert.match(step("installers", "Smoke launch packaged app").if, /needs\.dev-plan\.outputs\.build == 'true'/);
   assert.match(jobs["publish-release"].if, /&& github\.event_name == 'push'/);
@@ -44,6 +47,40 @@ test("the daily schedule and main-only dispatch run the same matrix and gate", (
   }
   assert.equal(step("publish-r2", "Prune older dev builds").if, "github.event_name != 'push'");
   assert.deepEqual(jobs["installer-gate"].needs.sort(), Object.keys(jobs).filter((id) => id !== "installer-gate").sort());
+});
+
+test("tag installer matrix and effective step definitions match the release baseline", () => {
+  const installers = WORKFLOW.jobs.installers;
+  assert.equal(installers["runs-on"], "${{ matrix.os }}");
+  assert.deepEqual(installers.strategy, {
+    "fail-fast": false,
+    matrix: {
+      include: [
+        { name: "macOS installer", os: "macos-15", target: "mac" },
+        { name: "Linux installer", os: "ubuntu-24.04-arm", target: "linux" },
+        { name: "Windows installer", os: "windows-2025", target: "win" },
+      ],
+    },
+  });
+  assert.match(installers.if, /needs\.dev-plan\.result == 'skipped'/);
+  const steps = structuredClone(installers.steps);
+  const build = steps.find(({ id }) => id === "build");
+  delete build.env.DEV_VERSION;
+  // A tag takes the earlier push branch. Remove only the unreachable dev arm.
+  build.run = build.run.replace(
+    'elif [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$INSTALLER_SCOPE" = "dev" ]; then\n'
+    + '  args+=("--skip-code-sign" "--publish" "never" "--dev-version" "${DEV_VERSION:?missing dev version}")\n'
+    + '  echo "skip_sign=true" >> "$GITHUB_OUTPUT"\n',
+    "",
+  );
+  for (const name of ["Smoke launch packaged app", "Packaged escape gate"]) {
+    const gate = steps.find((entry) => entry.name === name);
+    gate.if = gate.if.replace(" || needs.dev-plan.outputs.build == 'true'", "");
+  }
+  // Fingerprint of the parsed baseline steps, including their order, shell
+  // bodies, conditions, and action pins. This also works in shallow checkouts.
+  assert.equal(createHash("sha256").update(JSON.stringify(steps)).digest("hex"),
+    "a2dbbaa08d22c8ab6614ef6321cd4518437a50e136b298df746e3f3314a660db");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {

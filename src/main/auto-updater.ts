@@ -10,7 +10,7 @@ import { t } from "../i18n/index.js";
 import type { AppUpdateCheckResult } from "../shared/restart-settings.js";
 import type { UpdateState } from "../shared/update-state.js";
 import { getAveAppVersion } from "../shared/app-version.js";
-import { compareSemver, SEMVER_CORE_PATTERN } from "../shared/semver-compare.js";
+import { compareSemver, isStableSemver, SEMVER_CORE_PATTERN } from "../shared/semver-compare.js";
 import {
   beginAppUpdateInstallRequest,
   clearAppUpdateInstallRequested,
@@ -61,6 +61,8 @@ export interface UpdaterLike {
   quitAndInstall(): void;
   // Hardening: explicit anti-downgrade + channel pin + manual-download flag. Optional on the type so tests can pass minimal fakes.
   allowDowngrade?: boolean;
+  allowPrerelease?: boolean;
+  isUpdateSupported?: (info: UpdateFeed) => boolean | Promise<boolean>;
   channel?: string;
   // When false (our choice), `checkForUpdates` only detects — caller must invoke `downloadUpdate()` explicitly. Default in electron-updater is `true`,
   // which would silently fetch ~100MB on every app start.
@@ -71,7 +73,6 @@ export interface UpdaterLike {
 // Keep the last good state on transient feed or download errors; log failures without inventing a renderer state.
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
-const STABLE_UPDATE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 
 // macOS self-install requires matching developer signing; unsigned builds need manual installation. Cache the immutable running signature.
 let _canSelfInstall: boolean | null = null;
@@ -132,7 +133,10 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
   let wired = false;
   let lastState: UpdateState = { kind: "idle" };
   let latestFeed: UpdateFeed | undefined;
+  let downloadingFeed: UpdateFeed | undefined;
   let installInProgress = false;
+  let autoInstallOnAppQuit: boolean | undefined;
+  let downloadedVersionEligible = false;
   let unsubscribeRelaunch: (() => void) | undefined;
   const { platform, arch } = deps.client ?? process;
 
@@ -161,6 +165,8 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     }
   };
 
+  const onGetState = (): UpdateState => lastState;
+
   const skippedVersion = (): string | undefined => {
     const value = deps.getSkippedVersion?.()?.trim();
     return value ? value : undefined;
@@ -187,7 +193,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
 
   const broadcastOrSkip = (state: UpdateState): void => {
     if (state.kind === "available" || state.kind === "downloaded") {
-      if (!STABLE_UPDATE_VERSION.test(state.version)) {
+      if (!isStableSemver(state.version)) {
         log.warn("update v%s refused: the stable feed requires a stable version", state.version);
         broadcast({ kind: "idle" });
         return;
@@ -210,18 +216,28 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     broadcast(state);
   };
 
+  const refreshQuitInstall = (u: UpdaterLike): void => {
+    u.autoInstallOnAppQuit = downloadedVersionEligible && !isAppRelaunchRequested()
+      ? autoInstallOnAppQuit
+      : false;
+  };
+
   const wire = (u: UpdaterLike) => {
+    if (!wired) autoInstallOnAppQuit = u.autoInstallOnAppQuit;
     if (!unsubscribeRelaunch) {
-      const autoInstallOnAppQuit = u.autoInstallOnAppQuit;
-      unsubscribeRelaunch = onAppRelaunchChanged((requested) => {
-        u.autoInstallOnAppQuit = requested ? false : autoInstallOnAppQuit;
-      });
+      unsubscribeRelaunch = onAppRelaunchChanged(() => refreshQuitInstall(u));
     }
     if (wired) return;
     wired = true;
     // Reject downgrades and pin the stable channel: feed integrity alone cannot prevent forged older metadata or channel redirection.
-    u.allowDowngrade = false;
     u.channel = "latest";
+    u.allowDowngrade = false;
+    u.allowPrerelease = false;
+    const isUpdateSupported = u.isUpdateSupported?.bind(u);
+    // The generic feed may contain any SemVer. This hook runs before the library caches the offer.
+    u.isUpdateSupported = (info) => isStableSemver(info.version)
+      && isNewerThanRunning(info.version)
+      && (isUpdateSupported?.(info) ?? true);
     // 사용자 명시 클릭 전엔 다운로드 금지 — electron-updater의 default (autoDownload=true) 를 끄지 않으면 checkForUpdates 가 새 버전을 감지한 즉시 ~100MB 를 백그라운드로 받아버린다.
     u.autoDownload = false;
     u.on("update-available", (info) => {
@@ -239,6 +255,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     });
     u.on("download-progress", (p) => {
       // Broadcast progress only during a user-gated download; updater probe events otherwise have no version to display.
+      if (downloadingFeed && downloadingFeed !== latestFeed) return;
       if (lastState.kind !== "downloading" && lastState.kind !== "available") {
         return;
       }
@@ -247,6 +264,9 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     });
     u.on("update-downloaded", (info) => {
       log.info("update-downloaded: v%s", info.version);
+      // The dependency reads this flag immediately after the downloaded event.
+      downloadedVersionEligible = isStableSemver(info.version) && isNewerThanRunning(info.version);
+      refreshQuitInstall(u);
       broadcastOrSkip({ kind: "downloaded", version: info.version });
     });
     u.on("error", (err) => {
@@ -295,12 +315,16 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     if (lastState.kind !== "available") {
       return { ok: false, reason: `not-available (state=${lastState.kind})` };
     }
+    if (downloadingFeed) return { ok: false, reason: "download-in-progress" };
+    const candidate = latestFeed;
+    const { version } = lastState;
+    if (candidate?.version !== version || !isStableSemver(version) || !isNewerThanRunning(version)
+      || !feedMatchesClientArch(candidate.files, platform, arch)) {
+      return { ok: false, reason: "update-check-failed" };
+    }
     if (platform === "darwin") {
-      if (latestFeed?.version !== lastState.version || !feedMatchesClientArch(latestFeed.files, platform, arch)) {
-        return { ok: false, reason: "update-check-failed" };
-      }
       // The downloader reads this same record and may prefer the hardware architecture on a translated process.
-      latestFeed.files = latestFeed.files?.filter((file) => isClientZip(file, arch));
+      candidate.files = candidate.files?.filter((file) => isClientZip(file, arch));
     }
     if (isSkippedVersion(lastState.version)) {
       broadcast({ kind: "idle" });
@@ -308,16 +332,19 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     }
     log.info("user-initiated download for v%s", lastState.version);
     // Promote state immediately so the badge flips to "다운로드 중…" even before electron-updater emits the first progress event.
-    const version = lastState.version;
+    downloadingFeed = candidate;
     broadcast({ kind: "downloading", version, percent: 0 });
     try {
       await u.downloadUpdate();
       return { ok: true };
     } catch (err) {
       log.warn("downloadUpdate failed: %s", (err as Error).message);
-      // Revert badge to "available" so the user can retry instead of being stuck on a spinning "downloading…" state with no progress events.
-      broadcast({ kind: "available", version });
+      if (onGetState().kind === "downloading") {
+        broadcastOrSkip(latestFeed === candidate ? { kind: "available", version } : { kind: "idle" });
+      }
       return { ok: false, reason: (err as Error).message };
+    } finally {
+      downloadingFeed = undefined;
     }
   };
 
@@ -330,6 +357,9 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     }
     if (lastState.kind !== "downloaded") {
       return { ok: false, reason: `not-downloaded (state=${lastState.kind})` };
+    }
+    if (!isStableSemver(lastState.version) || !isNewerThanRunning(lastState.version)) {
+      return { ok: false, reason: "update-check-failed" };
     }
     if (hasPluginInstallInFlight()) {
       return { ok: false, reason: "plugin-install-in-progress" };
@@ -455,8 +485,6 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     if (!isAuthorizedHostRenderer(event)) return rejectUnauthorizedIpc(CHANNELS.update.checkNow, event);
     return checkNow();
   };
-
-  const onGetState = (): UpdateState => lastState;
 
   // Load IPC at start and skip absent APIs so unit tests can use the updater outside the desktop runtime.
   let ipcRegistered = false;
