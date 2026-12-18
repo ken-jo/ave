@@ -317,7 +317,10 @@ describe("Windows path facts transport", () => {
     { fault: "timeout", replay: true },
     { fault: "status 4", status: 4, replay: false },
     { fault: "status 5", status: 5, replay: false },
-    { fault: "helper error", status: 3, replay: false },
+    { fault: "framed helper error", status: 3, replay: false },
+    { fault: "unframed helper error", status: 3, replay: true },
+    { fault: "reply write fails then exit 3", replay: true },
+    { fault: "unframed zero exit", replay: true },
     { fault: "decode", replay: false },
     { fault: "budget exhaustion", replay: false },
   ])("matches the CLI path observation after $fault", ({ fault, status, replay }) => {
@@ -341,7 +344,10 @@ describe("Windows path facts transport", () => {
     });
     const cli = outcome(read);
     execute.mockClear();
-    execute.mockReturnValue(Buffer.from(`${facts}\r\n`));
+    execute.mockImplementation(() => {
+      if (status !== undefined) throw Object.assign(new Error("CLI exit"), { status });
+      return Buffer.from(`${facts}\r\n`);
+    });
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     const wait = vi.spyOn(Atomics, "wait");
@@ -351,7 +357,8 @@ describe("Windows path facts transport", () => {
     child.respond = frame => {
       now = fault === "budget exhaustion" ? 300 : 100;
       if (fault === "death") child.exitStatus = () => 0xc0000005;
-      else if (fault === "helper error") child.exitStatus = () => 3;
+      else if (fault === "unframed helper error" || fault === "reply write fails then exit 3") child.exitStatus = () => 3;
+      else if (fault === "unframed zero exit") child.exitStatus = () => 0;
       else if (fault === "framing") child.chunks.push(Buffer.from("bad framing\r\n"));
       else if (status !== undefined) frameReply(child, frame, "", status);
       else frameReply(child, frame, fault === "decode" ? "invalid JSON" : facts);

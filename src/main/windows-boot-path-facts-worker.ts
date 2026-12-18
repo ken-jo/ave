@@ -7,7 +7,7 @@ const REPLY_ID_BYTES = 8;
 const REPLY_PREFIX_BYTES = REPLY_ID_BYTES + 1;
 const STARTUP_FRAME = Buffer.from("AVBF1\r\n");
 
-export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootPathFactsWorkerData): void {
+export function serveWindowsBootPathFacts({ port, handles, state, runtime }: WindowsBootPathFactsWorkerData): void {
   const { waiting, replied, closed } = WindowsBootPathFactsState;
   let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
   let ready = false;
@@ -105,6 +105,11 @@ export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootP
           receive(bytes);
         }
         if (!pending) return;
+      }
+      // EOF before a complete runtime reply leaves the CLI to observe the request.
+      if (runtime) {
+        stop({ kind: "framing" });
+        return;
       }
       const status = pipe.exitStatus(request.deadline);
       stop(status === 0

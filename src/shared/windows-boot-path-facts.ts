@@ -36,6 +36,7 @@ export interface WindowsBootPathFactsWorkerData {
   readonly port: MessagePort;
   readonly handles: WindowsBootPathFactsHandles;
   readonly state: Int32Array;
+  readonly runtime: boolean;
 }
 
 export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";
@@ -110,7 +111,7 @@ class WindowsBootPathFactsSession {
     const connection = { port: port1, child, state, childExited: false, workerExited: false };
     let worker: Worker;
     try {
-      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state };
+      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state, runtime: this.runtime };
       worker = new Worker(this.entry, { workerData, transferList: [port2] });
     } catch {
       port2.close();
@@ -220,13 +221,11 @@ class WindowsBootPathFactsSession {
         if (!this.runtime && decodeInvalidFrameAsOneShot) decode(reply.bytes);
         return failTransport(requestFailure({ kind: "framing" }));
       }
-      // An exception exit indicates a crashed child. Ordinary helper exits
-      // keep the CLI's status mapping even when the session must be retired.
-      if (reply.kind === "framing" || reply.kind === "startup" || reply.kind === "timeout"
-        || (reply.kind === "exit" && reply.status >= 0x80000000)) {
-        return failTransport(requestFailure(reply));
+      if (reply.kind !== "facts" && reply.kind !== "native-refusal") {
+        const error = requestFailure(reply);
+        if (this.runtime) return failTransport(error);
+        throw error;
       }
-      if (reply.kind !== "facts" && reply.kind !== "native-refusal") throw requestFailure(reply);
       if (Atomics.load(state, 0) !== replied || (!this.runtime && this.ownsHelper && connection.child.exited(0))) {
         return failTransport(requestFailure({ kind: "framing" }));
       }
