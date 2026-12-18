@@ -78,7 +78,13 @@ else if (fixture === "--posix-worker") {
   });
   launcher.stdout.once("data", (chunk) => {
     writeFileSync(join(directory, "group.json"), JSON.stringify([launcher.pid, Number(chunk)]));
-    reportGatePhase({ phase: "control running", budget: "control" });
+    const reportLaunch = () => reportGatePhase({ phase: "control running", budget: "control" });
+    if (mode === "wrapper-exits") {
+      launcher.once("exit", reportLaunch);
+      launcher.kill("SIGKILL");
+    } else {
+      reportLaunch();
+    }
     if (mode === "root-exits") process.exit(7);
   });
 }
@@ -136,7 +142,7 @@ else {
     }
   });
 
-  for (const scenario of ["deadline", "root-exits"]) {
+  for (const scenario of ["deadline", "root-exits", "wrapper-exits"]) {
     test(`POSIX control group is reaped when the ${scenario} scenario fails`, {
       skip: process.platform === "win32", timeout: 10_000,
     }, async () => {
@@ -148,20 +154,12 @@ else {
         });
         await assert.rejects(
           superviseGate(worker, { stepMs: 3_000, phaseMs: { control: 100 }, control, write: () => {} }),
-          scenario === "deadline" ? /control timed out/ : /exit=7/,
+          scenario === "root-exits" ? /exit=7/ : /control timed out/,
         );
-        const group = JSON.parse(readFileSync(join(directory, "group.json"), "utf8"));
-        for (const pid of group) {
-          assert(Number.isSafeInteger(pid) && pid > 0);
-          const result = spawn("ps", ["-o", "stat=", "-p", String(pid)], { stdio: ["ignore", "pipe", "ignore"] });
-          let state = "";
-          result.stdout.on("data", (chunk) => { state += chunk; });
-          await new Promise((resolve, reject) => {
-            result.once("error", reject);
-            result.once("close", resolve);
-          });
-          assert.match(state.trim(), /^(?:Z.*)?$/, `original process ${pid} is still running`);
-        }
+        const [pgid, controlPid] = JSON.parse(readFileSync(join(directory, "group.json"), "utf8"));
+        assert(Number.isSafeInteger(pgid) && pgid > 0);
+        assert(Number.isSafeInteger(controlPid) && controlPid > 0);
+        assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
       } finally {
         await control.stop();
       }

@@ -12,8 +12,7 @@ const {
 const owner = connect({ host: "127.0.0.1", port: Number(AVE_GATE_CONTROL_PORT) });
 let control;
 
-// The detached launcher is the group leader. Only it signals the group,
-// while the PID used as its group ID still belongs to this launcher.
+// The detached launcher can stop its group even if the supervisor disconnects.
 function stop() {
   if (control) process.kill(-process.pid, "SIGKILL");
   else process.exit(1);
@@ -21,7 +20,7 @@ function stop() {
 
 // An independently started wrapper must never launch the executable.
 process.kill(-process.pid, 0);
-owner.once("connect", () => owner.write(AVE_GATE_CONTROL_TOKEN));
+owner.once("connect", () => owner.write(`${AVE_GATE_CONTROL_TOKEN} ${process.pid}\n`));
 owner.once("data", (ack) => {
   if (ack.toString() !== "1") return stop();
   control = spawn(AVE_GATE_EXECUTABLE, process.argv.slice(2), { env, stdio: "inherit" });

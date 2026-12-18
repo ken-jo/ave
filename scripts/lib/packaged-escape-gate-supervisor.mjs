@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { escapeRegExp } from "../../src/shared/escape-reg-exp.ts";
 
@@ -90,6 +91,7 @@ export function reportGatePhase(message) {
 export async function ownPosixControl(executable) {
   const token = randomBytes(32).toString("hex");
   let control;
+  let pgid;
   let stopping;
   const connections = new Set();
   const server = createServer((socket) => {
@@ -100,8 +102,15 @@ export async function ownPosixControl(executable) {
     let request = "";
     function authenticate(chunk) {
       request += chunk.toString();
-      if (request.length < token.length) return;
-      if (request !== token || control || stopping) return socket.destroy();
+      if (!request.includes("\n")) {
+        if (request.length > token.length + 32) socket.destroy();
+        return;
+      }
+      const [helloToken, group, tail] = request.split("\n")[0].split(" ");
+      const groupId = Number(group);
+      if (helloToken !== token || !/^[1-9]\d*$/.test(group) || !Number.isSafeInteger(groupId)
+        || groupId <= 1 || groupId > 0x7fffffff || tail !== undefined || control || stopping) return socket.destroy();
+      pgid = groupId;
       control = socket;
       socket.removeListener("data", authenticate);
       socket.setTimeout(0);
@@ -120,20 +129,30 @@ export async function ownPosixControl(executable) {
       AVE_GATE_EXECUTABLE: executable,
     },
     stop() {
-      stopping ??= new Promise((resolve, reject) => {
-        const deadline = setTimeout(() => {
-          control?.destroy();
-          reject(new Error("POSIX control cleanup unconfirmed"));
-        }, JOB_STOP_MS);
-        server.close(() => {
-          clearTimeout(deadline);
-          resolve();
-        });
-        for (const socket of connections) {
-          if (socket === control) socket.end();
-          else socket.destroy();
+      stopping ??= (async () => {
+        server.close();
+        for (const socket of connections) socket.destroy();
+        if (!pgid) return;
+        function signalGroup(signal) {
+          try {
+            process.kill(-pgid, signal);
+            return true;
+          } catch (error) {
+            if (error.code === "ESRCH") return false;
+            throw error;
+          }
         }
-      });
+        try {
+          if (!signalGroup(0) || !signalGroup("SIGKILL")) return;
+          const deadline = performance.now() + JOB_STOP_MS;
+          while (signalGroup(0)) {
+            if (performance.now() >= deadline) throw new Error("process group survived SIGKILL");
+            await delay(25);
+          }
+        } catch (error) {
+          throw new Error(`POSIX control cleanup unconfirmed: ${error.message}`, { cause: error });
+        }
+      })();
       return stopping;
     },
   };
