@@ -217,7 +217,9 @@ export async function bootstrap(
   // Create protected storage boundaries before any feature writes.
   // Under the host-instance lock: the full protection (subdirectory repair, runtime-root claim, the narrow root repair) and the
   // sealed result. The pre-lock phase (createAveHomeIfAbsent, in ensureWorkspaceCwd) only ever creates a missing home.
-  const homePrivacy = ensureAveHomePrivate();
+  const homePrivacy = ensureAveHomePrivate(undefined, undefined, (step, durationMs) => {
+    log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
+  });
   setAveHomePrivacyAtBoot(homePrivacy);
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
     log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");

@@ -90,11 +90,12 @@ class WindowsBootPathFactsSession {
     console.warn("Windows boot path facts cleanup failed", error);
   }
 
-  private start(executable: string, deadline: number): WindowsBootPathFactsConnection | undefined {
+  private start(executable: string, deadline: number, onSpawnTiming?: (step: string, durationMs: number) => void): WindowsBootPathFactsConnection | undefined {
     // requestNative holds the verified helper path across this synchronous creation.
     const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsProcess | undefined;
+    const spawnStarted = onSpawnTiming ? performance.now() : undefined;
     try {
       child = startWindowsBootPathFactsProcess(executable, deadline, error => this.recordCleanupFailure(error), !this.runtime);
     } catch (error) {
@@ -102,6 +103,8 @@ class WindowsBootPathFactsSession {
       port2.close();
       if (isWindowsPathKindHelperUnavailable(error)) throw error;
       throw requestFailure({ kind: "startup" });
+    } finally {
+      if (spawnStarted !== undefined) onSpawnTiming?.("spawn-path-kind-session", performance.now() - spawnStarted);
     }
     if (!child) {
       port1.close();
@@ -146,7 +149,8 @@ class WindowsBootPathFactsSession {
   }
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
-    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string): T {
+    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string,
+    onSpawnTiming?: (step: string, durationMs: number) => void): T {
     this.assertCurrent?.();
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
@@ -187,7 +191,7 @@ class WindowsBootPathFactsSession {
       }
       let connection: WindowsBootPathFactsConnection | undefined;
       try {
-        connection = this.connection ?? this.start(executable, deadline);
+        connection = this.connection ?? this.start(executable, deadline, onSpawnTiming);
       } catch (error) {
         transportFault = error;
         throw error;
@@ -419,7 +423,7 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
 }
 
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
-  oneShot: (deadline: number) => T, identify?: () => string): T | undefined {
+  oneShot: (deadline: number) => T, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T | undefined {
   const [verb, ...operands] = args;
   const boot = bootPathFacts.getStore();
   const scope = verb === "--pin" ? scopedPins : undefined;
@@ -436,5 +440,5 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   }
   if (!session?.active) return undefined;
   // Runtime reads use the same decoder as the one-shot request.
-  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify);
+  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify, onSpawnTiming);
 }
