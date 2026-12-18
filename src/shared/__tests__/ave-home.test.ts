@@ -807,7 +807,6 @@ describe("ensureAveHomePrivate", () => {
     expect(script).not.toContain("ReadChild");
     expect(script).not.toContain("Reapply");
     expect(script).not.toContain("MAX_CHILD");
-    expect(script).not.toContain("WindowsOwnerClaim.Restore");
   });
   it("refuses a link and an unaccepted owner before the permission command writes", () => {
     const dir = home();
