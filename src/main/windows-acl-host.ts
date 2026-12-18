@@ -11,7 +11,7 @@ export interface WindowsAclRequest {
   readonly paths: readonly string[];
   readonly capSids: readonly string[];
   readonly skipPackage: boolean;
-  // Make the current account the owner of every path before reading it. The host takes the owner from its own token; a request never names one.
+  // Claim eligible paths before reading their descriptors. The native transaction takes the claimant from its token.
   readonly setOwner: boolean;
 }
 
@@ -20,6 +20,10 @@ export interface WindowsAclHostLaunch {
   readonly command: string;
   readonly args: readonly string[];
   readonly options: { readonly windowsHide: true; readonly env: Readonly<Record<string, string>> };
+  // Synchronous launch callbacks hold the verified image and its parents across process creation.
+  readonly spawnFacts?: (spawn: WindowsAclHostSpawn) => ChildProcess;
+  readonly spawnClaim?: (spawn: WindowsAclHostSpawn) => ChildProcess;
+  readonly packageFamily?: string;
 }
 
 export interface WindowsAclLimits {
@@ -50,11 +54,13 @@ export function _setWindowsAclTransportForTest(transport: WindowsAclTransport | 
 // A host process failure: timeout, oversized reply, exit, error output, extra output or a failed write. Callers see it as they saw a failed probe
 // process before, not as an access-rule refusal.
 export class WindowsAclHostError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "WindowsAclHostError";
   }
 }
+
+export class WindowsAclPackageTransportError extends WindowsAclHostError {}
 
 interface PendingRequest {
   readonly resolve: (line: string) => void;
@@ -67,6 +73,14 @@ interface PendingRequest {
   readonly endMarker: string;
   reply?: string;
   bytes: number;
+  facts?: {
+    readonly request: WindowsAclRequest;
+    readonly launch: WindowsAclHostLaunch;
+    pathIndex: number;
+    claimRequested: boolean;
+    packageRequested: boolean;
+    waiting: boolean;
+  };
 }
 
 interface HostStartup {
@@ -75,6 +89,17 @@ interface HostStartup {
 }
 
 const MAX_ERROR_OUTPUT_CHARS = 1024;
+// The raw security descriptor contains a DACL with a 16-bit length.
+const MAX_DESCRIPTOR_REPLY_BYTES = 128 * 1024;
+const MAX_NATIVE_UINT32 = 0xffff_ffff;
+
+function isPackageFactReply(reply: string): boolean {
+  const sid = /^\{"value":"S-1-15-2-([0-9]{1,10}(?:-[0-9]{1,10}){6})"\}$/u.exec(reply)?.[1];
+  if (sid !== undefined) return sid.split("-").every((part) => Number(part) <= MAX_NATIVE_UINT32);
+  // Package failures use unsigned HRESULTs with the failure bit set.
+  const code = Number(/^\{"error":([1-9][0-9]{0,9})\}$/u.exec(reply)?.[1]);
+  return code >= 0x8000_0000 && code <= MAX_NATIVE_UINT32;
+}
 
 // JSON with every non-ASCII code unit escaped, so the host's input code page cannot alter a path.
 function asciiJson(value: unknown): string {
@@ -95,6 +120,9 @@ export class WindowsAclHost implements WindowsAclTransport {
   private pending: PendingRequest | undefined;
   private startup: HostStartup | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
+  private factsHost: WindowsAclHost | undefined;
+  private claimHost: WindowsAclHost | undefined;
+  private factsRequestId = 0;
   // Hosts this instance has started; tests read it to tell reuse from a fresh start.
   starts = 0;
 
@@ -105,6 +133,13 @@ export class WindowsAclHost implements WindowsAclTransport {
   }
 
   request(request: WindowsAclRequest, launch: WindowsAclHostLaunch, limits: WindowsAclLimits): Promise<string> {
+    const { id, paths, capSids, skipPackage, setOwner } = request;
+    return this.requestLine(id, asciiJson({ id, paths, capSids, skipPackage, setOwner }), launch, limits, launch.spawnFacts && {
+      request, launch, pathIndex: 0, claimRequested: false, packageRequested: false, waiting: false,
+    });
+  }
+
+  private requestLine(id: number, line: string, launch: WindowsAclHostLaunch, limits: WindowsAclLimits, facts?: PendingRequest["facts"]): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       // Callers serialize requests; a second one in flight would read the first one's reply.
       if (this.pending) {
@@ -119,10 +154,11 @@ export class WindowsAclHost implements WindowsAclTransport {
         reject,
         maxBytes: limits.maxBytes,
         chunks: [],
-        endMarker: `END ${request.id}`,
+        endMarker: `END ${id}`,
         bytes: 0,
         timeoutMs: limits.timeoutMs,
-        line: `${asciiJson({ id: request.id, paths: request.paths, capSids: request.capSids, skipPackage: request.skipPackage, setOwner: request.setOwner })}\n`,
+        line: `${line}\n`,
+        facts,
       };
       try {
         if (this.child) this.writeRequest(this.child);
@@ -186,6 +222,10 @@ export class WindowsAclHost implements WindowsAclTransport {
       this.fail(child, new WindowsAclHostError("Windows ACL host wrote outside a request"));
       return;
     }
+    if (pending.facts?.waiting) {
+      this.fail(child, new WindowsAclHostError("Windows ACL host wrote before receiving its fact"));
+      return;
+    }
     pending.bytes += chunk.length;
     // Count framing separately from the caller's reply budget.
     const framingBytes = Buffer.byteLength(pending.endMarker) + 4;
@@ -199,7 +239,20 @@ export class WindowsAclHost implements WindowsAclTransport {
     for (let newline = buffered.indexOf(0x0a); newline !== -1; newline = buffered.indexOf(0x0a)) {
       const line = buffered.subarray(0, newline).toString("utf8").replace(/\r$/, "");
       buffered = buffered.subarray(newline + 1);
+      if (pending.facts && line.startsWith("FACT ")) {
+        if (buffered.length !== 0 || pending.reply !== undefined || !this.requestFact(child, pending, line)) {
+          this.fail(child, new WindowsAclHostError("Windows ACL host fact request is invalid"));
+        } else {
+          pending.bytes = 0;
+        }
+        return;
+      }
       if (pending.reply === undefined) {
+        if (pending.facts && (pending.facts.pathIndex !== pending.facts.request.paths.length
+          || pending.facts.claimRequested !== pending.facts.request.setOwner)) {
+          this.fail(child, new WindowsAclHostError("Windows ACL host skipped a native observation"));
+          return;
+        }
         if (Buffer.byteLength(line) > pending.maxBytes) {
           this.fail(child, new WindowsAclHostError("Windows ACL host reply exceeds its limit"));
           return;
@@ -222,6 +275,74 @@ export class WindowsAclHost implements WindowsAclTransport {
     pending.chunks.push(buffered);
   }
 
+  private requestFact(child: ChildProcess, pending: PendingRequest, line: string): boolean {
+    const facts = pending.facts;
+    if (!facts) return false;
+    const { request, launch } = facts;
+    const path = request.paths[facts.pathIndex];
+    let operation: string;
+    let operand: string;
+    if (line === `FACT ${request.id} claim` && request.setOwner && !facts.claimRequested && launch.spawnClaim) {
+      operation = "claim";
+      operand = request.paths.join("\0");
+      facts.claimRequested = true;
+    } else if (line === `FACT ${request.id} descriptor` && path !== undefined
+      && request.setOwner === facts.claimRequested) {
+      operation = "descriptor";
+      operand = path;
+      facts.pathIndex += 1;
+    } else if (line === `FACT ${request.id} package` && facts.pathIndex === request.paths.length
+      && !facts.packageRequested && !request.skipPackage && launch.packageFamily) {
+      operation = "package";
+      operand = launch.packageFamily;
+      facts.packageRequested = true;
+    } else {
+      return false;
+    }
+    facts.waiting = true;
+    const spawn = facts.claimRequested ? launch.spawnClaim : launch.spawnFacts;
+    if (!spawn) return false;
+    let host: WindowsAclHost;
+    if (facts.claimRequested) {
+      this.claimHost ??= new WindowsAclHost(() => spawn(this.spawnHost));
+      host = this.claimHost;
+    } else {
+      this.factsHost ??= new WindowsAclHost(() => spawn(this.spawnHost));
+      host = this.factsHost;
+    }
+    const id = ++this.factsRequestId;
+    const data = Buffer.from(operand, "utf16le").toString("hex");
+    void host.requestLine(id, `${id} ${operation} ${data}`, {
+      command: "", args: [], options: launch.options,
+    }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES }).then(
+      (reply) => {
+        if (operation === "package" && !isPackageFactReply(reply)) {
+          this.fail(child, new WindowsAclHostError("Windows ACL package fact reply is invalid"));
+          return;
+        }
+        this.replyToFact(child, pending, reply);
+      },
+      (error: unknown) => this.fail(child, error),
+    );
+    return true;
+  }
+
+  private replyToFact(child: ChildProcess, pending: PendingRequest, line: string): void {
+    if (this.child !== child || this.pending !== pending) return;
+    if (!pending.facts || !child.stdin) {
+      this.fail(child, new WindowsAclHostError("Windows ACL host fact pipe is unavailable"));
+      return;
+    }
+    try {
+      pending.facts.waiting = false;
+      child.stdin.write(`${line}\n`, (error) => {
+        if (error) this.fail(child, error);
+      });
+    } catch (error) {
+      this.fail(child, error);
+    }
+  }
+
   private writeRequest(child: ChildProcess): void {
     const pending = this.pending!;
     try {
@@ -238,6 +359,8 @@ export class WindowsAclHost implements WindowsAclTransport {
   }
 
   private complete(pending: PendingRequest): void {
+    this.claimHost?.discard();
+    this.claimHost = undefined;
     this.pending = undefined;
     clearTimeout(pending.timer);
     this.idleTimer = setTimeout(() => this.discard(), this.idleMs);
@@ -247,6 +370,10 @@ export class WindowsAclHost implements WindowsAclTransport {
 
   private fail(child: ChildProcess, error: unknown): void {
     if (child !== this.child) return;
+    this.factsHost?.discard();
+    this.factsHost = undefined;
+    this.claimHost?.discard();
+    this.claimHost = undefined;
     this.child = undefined;
     this.launchKey = undefined;
     if (this.startup) clearTimeout(this.startup.timer);
@@ -257,7 +384,9 @@ export class WindowsAclHost implements WindowsAclTransport {
     this.pending = undefined;
     if (pending) {
       clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.reject(pending.facts?.packageRequested && pending.facts.waiting
+        ? new WindowsAclPackageTransportError("Windows ACL package fact transport failed", { cause: error })
+        : error);
     }
   }
 

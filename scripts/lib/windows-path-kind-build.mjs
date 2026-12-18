@@ -228,6 +228,8 @@ function matchesCompiler(compiler, toolchain, host) {
 
 const PATH_KIND_TARGETS = new Map([
   ["ave-path-kind", "main.rs"],
+  ["ave-owner-claim", "owner_claim.rs"],
+  ["ave-owner-claim-fixture", "owner-claim-fixture.rs"],
   ["ave-path-pin-test", "fixture.rs"],
   ["ave-path-kind-hold-fixture", "hold-fixture.rs"],
 ]);
@@ -244,7 +246,7 @@ export function windowsPathKindCompilerCommand(identity, targetDir, metadata, na
     "--crate-type", "bin", "--emit=dep-info,link",
     "-C", `opt-level=${profileSettings["opt-level"]}`, "-C", "embed-bitcode=no",
     "-C", `codegen-units=${profileSettings["codegen-units"]}`,
-    ...(name !== "ave-path-kind" ? ["--cfg", 'feature="fixture"'] : []),
+    ...(name.endsWith("-fixture") || name === "ave-path-pin-test" ? ["--cfg", 'feature="fixture"'] : []),
     "--check-cfg", "cfg(docsrs,test)", "--check-cfg", 'cfg(feature, values("fixture"))',
     "-C", `metadata=${metadata}`, "--out-dir", deps, "--target", target,
     "-C", `strip=${profileSettings.strip}`,
@@ -302,6 +304,14 @@ export function windowsPathKindPath(arch) {
 
 export function windowsPathKindHoldFixturePath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-path-kind-hold-fixture.exe");
+}
+
+export function windowsOwnerClaimPath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-owner-claim.exe");
+}
+
+export function windowsOwnerClaimFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-owner-claim-fixture.exe");
 }
 
 export function windowsPathKindReceiptPath(arch) {
@@ -392,10 +402,10 @@ function assertSystemImports(bytes) {
   }
 }
 
-export function windowsPathKindReceipt(root, arch, build, binary) {
+export function windowsPathKindReceipt(root, arch, build, binary, name) {
   assertWindowsPathKindMachine(binary, arch);
   assertSystemImports(binary);
-  assertWindowsPathKindInvocation(build);
+  assertWindowsPathKindInvocation(build, name);
   const { identity, invocation, targetDir } = build;
   return { identity, invocation, targetDir, sourceSha256: windowsPathKindSourceDigest(root), binarySha256: sha256(binary) };
 }
@@ -408,6 +418,15 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
   ]) {
     if (!/^[0-9a-f]{64}$/u.test(expected ?? "")) throw new Error(`Missing the producing build's digest for ${file}`);
     if (sha256(readFileSync(join(root, file))) !== expected) throw new Error(`${file} is not the output of the producing build`);
+  }
+  const { ownerClaim, ownerClaimFixtureSha256 } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
+  if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
+    || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
+    throw new Error("The Windows owner claim helper is not the output of the producing build");
+  }
+  if (!/^[0-9a-f]{64}$/u.test(ownerClaimFixtureSha256 ?? "")
+    || sha256(readFileSync(join(root, windowsOwnerClaimFixturePath(arch)))) !== ownerClaimFixtureSha256) {
+    throw new Error("The Windows owner claim fixture is not the output of the producing build");
   }
 }
 
@@ -434,5 +453,11 @@ export function verifyWindowsPathKindReceipt(root, arch) {
   const current = windowsPathKindReceipt(root, arch, { identity, invocation, targetDir }, binary);
   if (receipt.sourceSha256 !== current.sourceSha256 || receipt.binarySha256 !== current.binarySha256) {
     throw new Error("Windows path helper build inputs or binary changed");
+  }
+  const claim = receipt.ownerClaim;
+  const claimBuild = windowsPathKindReceipt(root, arch, { identity, invocation: claim?.invocation, targetDir },
+    readFileSync(join(root, windowsOwnerClaimPath(arch))), "ave-owner-claim");
+  if (claim.sourceSha256 !== claimBuild.sourceSha256 || claim.binarySha256 !== claimBuild.binarySha256) {
+    throw new Error("Windows owner claim helper build inputs or binary changed");
   }
 }

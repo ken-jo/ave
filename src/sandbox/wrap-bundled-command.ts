@@ -16,6 +16,7 @@ import { captureLinuxHolderRows, linuxHolderProcess, startLinuxContainerHolder }
 import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
 import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
 import { createLogger } from "../lib/logger.js";
+import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
@@ -720,12 +721,15 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   input.managedPython?.assertCurrent();
-  const executable = input.managedPython?.image ?? posixLaunch?.command ?? resolveHolderExecutable(input.command, input.baseEnv);
+  const executable = input.managedPython?.image ?? posixLaunch?.command
+    ?? withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv));
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
-  for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
-  assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
-  assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
+  withWindowsRuntimePathFacts(() => {
+    for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
+    assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
+  });
+  withWindowsRuntimePathFacts(() => assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths()));
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);

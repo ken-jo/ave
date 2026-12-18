@@ -36,6 +36,7 @@ import {
   markAppUpdateInstallPrepared,
 } from "./app-update-install-intent.js";
 import { errorMessage } from "../shared/error-message.js";
+import { stopWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { stopWindowsHomeBoundaryRuns } from "../shared/ave-home.js";
 import { interruptRunningTurnsForExit } from "../engine/turn/turn-journal.js";
 import { disposeBrowserUploads } from "./browser/browser-upload.js";
@@ -149,20 +150,27 @@ export function createAppBeforeQuitHandler(options: {
 }
 
 // Release sandbox state after confined children exit.
-async function releaseOsSandboxForExit(): Promise<void> {
+async function releaseOsSandboxForExit(signal: AbortSignal): Promise<void> {
   const { releaseSandboxForExit } = await import("../permissions/os-sandbox.js");
-  await releaseSandboxForExit();
+  const retirement = stopWindowsRuntimePathFacts(signal);
+  const [helper, sandbox] = await Promise.allSettled([retirement, releaseSandboxForExit()]);
+  if (sandbox.status === "rejected") throw sandbox.reason;
+  if (helper.status === "rejected") throw helper.reason;
 }
 
 // Report release failures so startup can recover leftover state.
 async function releaseOsSandboxAfterIncompleteShutdown(reason: string): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
+  const retirement = new AbortController();
   const deadline = new Promise<"timed-out">((resolve) => {
-    timer = setTimeout(() => resolve("timed-out"), OS_SANDBOX_RELEASE_FALLBACK_WAIT_MS);
+    timer = setTimeout(() => {
+      resolve("timed-out");
+      retirement.abort();
+    }, OS_SANDBOX_RELEASE_FALLBACK_WAIT_MS);
     timer.unref?.();
   });
   try {
-    const status = await Promise.race([releaseOsSandboxForExit().then(() => "completed" as const), deadline]);
+    const status = await Promise.race([releaseOsSandboxForExit(retirement.signal).then(() => "completed" as const), deadline]);
     if (status === "timed-out") log.error({ reason }, "shutdown: OS sandbox runtime reset did not finish before exit");
   } catch (error) {
     log.error({ reason }, "shutdown: OS sandbox runtime reset failed: %s", errorMessage(error));
@@ -207,7 +215,7 @@ async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSi
     () => drainMxcHolderLifetimes(),
     () => heldCleanup,
     () => forceKillAndDrainManagedChildProcesses(reason),
-    () => releaseOsSandboxForExit(),
+    () => releaseOsSandboxForExit(signal),
     () => host?.close(),
   ];
   for (const stage of stages) {
@@ -366,7 +374,7 @@ export async function runAppShutdownCleanup(options: {
       // Electron completes an otherwise clean shutdown.
       await forceKillAndDrainManagedChildProcesses(`${options.reason} graceful shutdown`);
       if (signal.aborted) return;
-      await releaseOsSandboxForExit();
+      await releaseOsSandboxForExit(signal);
       } catch (error) {
         shutdownFailure = error;
         throw error;

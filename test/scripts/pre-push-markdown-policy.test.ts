@@ -305,11 +305,16 @@ describe("documentation impact policy", () => {
     // `build` classifies for the required build-and-test check: the Vitest
     // shards and build-and-test read its docs_only output.
     const { jobs } = parse(workflow);
-    for (const jobName of ["build", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"]) {
+    const checkoutDepths = {
+      build: 0,
+      "windows-native-preparation": 0, // The differential reads the migration baseline.
+      "windows-permission-tests": 2,
+      "macos-permission-tests": 0, // The dir-ops differential compiles the pinned C oracle from history.
+      "linux-confinement-tests": 2,
+    };
+    for (const [jobName, checkoutDepth] of Object.entries(checkoutDepths)) {
       const steps = jobs[jobName].steps;
-      // The macOS job compiles the pinned C oracle for the dir-ops differential,
-      // so it needs full history.
-      expect(steps[0].with["fetch-depth"]).toBe(jobName === "build" || jobName === "macos-permission-tests" ? 0 : 2);
+      expect(steps[0].with["fetch-depth"]).toBe(checkoutDepth);
       const classify = steps.findIndex((step: { id?: string }) => step.id === "docs-impact");
       expect(classify).toBeGreaterThan(0);
       // Only runner preflight may precede documentation classification.

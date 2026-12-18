@@ -53,18 +53,20 @@ export function windowsPathKindRustflags(linker: string, inputs: WindowsPathKind
 export function windowsPathKindToolchain(root: string): string;
 export function windowsPathKindTarget(arch: string): string;
 export function windowsPathKindCompiler(root: string, arch: string): WindowsPathKindCompiler;
-type WindowsPathKindTarget = "ave-path-kind" | "ave-path-pin-test" | "ave-path-kind-hold-fixture";
+type WindowsPathKindTarget = "ave-path-kind" | "ave-path-pin-test" | "ave-path-kind-hold-fixture" | "ave-owner-claim" | "ave-owner-claim-fixture";
 export function windowsPathKindCompilerCommand(identity: WindowsPathKindCompiler, targetDir: string, metadata: string, name?: WindowsPathKindTarget): string;
 export function assertWindowsPathKindInvocation(build: WindowsPathKindBuild, name?: WindowsPathKindTarget): void;
 export function windowsPathKindPath(arch: string): string;
 export function windowsPathKindHoldFixturePath(arch: string): string;
+export function windowsOwnerClaimPath(arch: string): string;
+export function windowsOwnerClaimFixturePath(arch: string): string;
 export function windowsPathKindReceiptPath(arch: string): string;
 export function windowsPathKindCrateFiles(root: string): string[];
 export function assertWindowsPathKindLinkInputs(stdout: string, identity: WindowsPathKindCompiler, buildDir: string, exe: string): void;
 export function assertWindowsPathKindInputDigests(inputs: WindowsPathKindInputs): void;
 export function windowsPathKindSourceDigest(root: string, crateRoot?: string): string;
 export function assertWindowsPathKindMachine(bytes: Buffer, arch: string): void;
-export function windowsPathKindReceipt(root: string, arch: string, build: WindowsPathKindBuild, binary: Buffer): WindowsPathKindBuild & {
+export function windowsPathKindReceipt(root: string, arch: string, build: WindowsPathKindBuild, binary: Buffer, name?: WindowsPathKindTarget): WindowsPathKindBuild & {
   sourceSha256: string;
   binarySha256: string;
 };

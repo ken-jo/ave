@@ -438,6 +438,17 @@ if (isMacAppPackage()) {
   assertGraphicsRuntimeFiles(appOutDir, "linux");
 } else if (isWinUnpackedPackage()) {
   assertGraphicsRuntimeFiles(appOutDir, "win32");
+  const helperRoot = resolve(resourcesDir, "windows-path-kind", resolveBetterSqlitePrebuildTarget().split("-")[1]);
+  const helpers = readdirSync(helperRoot).sort();
+  if (helpers.join(",") !== "ave-owner-claim.exe,ave-path-kind.exe") {
+    fail("unexpected Windows ACL helper resources", helpers);
+  }
+  for (const notice of ["APACHE-2.0.txt", "MIT.txt", "rust-library-COPYRIGHT.html"]) {
+    if (!existsSync(resolve(resourcesDir, "licenses", "windows-path-kind", notice))) {
+      fail("Windows Rust standard library notice missing", [notice]);
+    }
+  }
+  process.stdout.write(`[package-footprint] Windows owner claim helper: ${statSync(resolve(helperRoot, "ave-owner-claim.exe")).size} bytes\n`);
 } else {
   fail(`unrecognized graphics runtime package: ${appOutDir}`);
 }

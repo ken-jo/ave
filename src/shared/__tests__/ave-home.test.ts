@@ -1,12 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError, homeInheritanceDiagnostics } from "../ave-home.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { WINDOWS_OWNER_CLAIM_SOURCE } from "../windows-owner-claim.js";
 import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
 import { permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
@@ -808,7 +807,6 @@ describe("ensureAveHomePrivate", () => {
     expect(script).not.toContain("ReadChild");
     expect(script).not.toContain("Reapply");
     expect(script).not.toContain("MAX_CHILD");
-    expect(script).not.toContain("WindowsOwnerClaim.Restore");
   });
   it("refuses a link and an unaccepted owner before the permission command writes", () => {
     const dir = home();
@@ -913,10 +911,12 @@ describe("ensureAveHomePrivate", () => {
     const dir = home();
     expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl" });
     const before = sddl(dir);
-    const error = execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
-      `Add-Type -TypeDefinition @'\n${WINDOWS_OWNER_CLAIM_SOURCE}\n'@\ntry { [WindowsOwnerClaim]::ClaimFromAdministrators($env:AVE_TEST_TARGET, [System.Security.Principal.WindowsIdentity]::GetCurrent().User, $true) } catch { [Console]::Write($_.Exception.InnerException.Message) }`,
-    ], { env: { ...process.env, AVE_TEST_TARGET: dir }, encoding: "utf-8", windowsHide: true });
-    expect(error).toBe("Owner changed during the claim");
+    const result = spawnSync(resolve("resources", "windows-path-kind", process.arch, "ave-owner-claim-fixture.exe"), [], {
+      env: { ...process.env, AVE_TEST_TARGET: dir }, encoding: "utf-8", windowsHide: true,
+      timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+    });
+    expect(result.status).toBe(4);
+    expect(result.stderr).toBe("Owner changed during the claim");
     expect(sddl(dir)).toBe(before);
   });
   it.runIf(process.platform === "win32")("claims an Administrators-owned runtime root with a protected owner-only DACL on an elevated token", (context) => {
@@ -928,9 +928,10 @@ describe("ensureAveHomePrivate", () => {
     if (!token.elevated) context.skip("An elevated token is required to set the fixture owner and exercise the claim directly");
     execFileSync(win32SystemBinary("icacls"), [dir, "/setowner", "*S-1-5-32-544", "/q"], { encoding: "utf-8", windowsHide: true });
     expect(readWindowsDirectoryDacls([dir])[0].ownerSid).toBe("S-1-5-32-544");
-    execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
-      `Add-Type -TypeDefinition @'\n${WINDOWS_OWNER_CLAIM_SOURCE}\n'@\n[WindowsOwnerClaim]::ClaimFromAdministrators($env:AVE_TEST_TARGET, [System.Security.Principal.WindowsIdentity]::GetCurrent().User, $true)`,
-    ], { env: { ...process.env, AVE_TEST_TARGET: dir }, encoding: "utf-8", windowsHide: true });
+    execFileSync(resolve("resources", "windows-path-kind", process.arch, "ave-owner-claim-fixture.exe"), [], {
+      env: { ...process.env, AVE_TEST_TARGET: dir }, encoding: "utf-8", windowsHide: true,
+      timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+    });
     const [after] = readWindowsDirectoryDacls([dir]);
     expect(after.ownerSid).toBe(token.currentUserSid);
     expect(after.protected).toBe(true);

@@ -33,6 +33,21 @@ builds a fresh helper and pin fixture before running:
 node scripts/test-windows-path-kind.mjs
 ```
 
+Executable-location checks use the read-only `--executable-acl-facts` session.
+It returns the raw owner/DACL descriptor from a no-follow open, or derives a
+package SID. The account and package discovery adapter requests each fact at
+its original observation point and decodes the descriptor before requesting
+the next one.
+
+`ave-owner-claim.exe` accepts one ownership batch. It reads all owners before
+any write, rechecks each Administrators owner on the write handle and restricts
+the subsequent descriptor reads to the original paths in order. Its session
+ends with the batch. Each helper uses a `READY` line and exchanges increasing
+request IDs, an operation and a hex UTF-16LE operand, then one JSON result and
+the matching `END` line. Claim operands separate paths with UTF-16 NUL units.
+The build receipt records both binaries. The bundle pins both PE images and
+the packaging hooks verify the copies before and after signing.
+
 The test maps `C:` to a local volume, a `subst` drive to its target, and an
 unused drive letter to exit `1` (fail closed). Installer `beforePack` builds
 the matching architecture and packages only the executable outside ASAR. A

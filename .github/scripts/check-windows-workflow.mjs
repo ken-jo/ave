@@ -397,6 +397,13 @@ function checkPreparationCache(job) {
     || pathKind.run?.trim() !== `${X64_PATH_KIND_BUILD}\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`) {
     throw new Error("Windows preparation must build the Windows path helper on every run");
   }
+  const upload = find("Upload the checked Windows native helpers");
+  const artifacts = upload?.with?.path?.split(/\r?\n/u).map(line => line.trim()) ?? [];
+  for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe"]) {
+    if (!artifacts.includes(`ave/resources/windows-path-kind/x64/${name}`)) {
+      throw new Error(`Windows native preparation must publish ${name} with the producing receipt`);
+    }
+  }
   for (const name of ["Verify native background process ownership",
     "Verify Windows folder classification"]) {
     const step = find(name);

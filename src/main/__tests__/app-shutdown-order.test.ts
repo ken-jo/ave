@@ -105,6 +105,11 @@ const releaseSandboxForExit = vi.fn(async () => { calls.push("releaseOsSandbox")
 vi.mock("../../permissions/os-sandbox.js", () => ({
   releaseSandboxForExit: () => releaseSandboxForExit(),
 }));
+const stopWindowsRuntimePathFacts = vi.fn(async (_signal: AbortSignal) => {});
+vi.mock("../../shared/windows-boot-path-facts.js", async original => ({
+  ...await original<typeof import("../../shared/windows-boot-path-facts.js")>(),
+  stopWindowsRuntimePathFacts: (signal: AbortSignal) => stopWindowsRuntimePathFacts(signal),
+}));
 // A test that exercises the timed-out branch flips this; the body is not run then, exactly as a real deadline abandons a cleanup that never settles.
 let hardTimeoutFires = false;
 let gracefulDeadline: Promise<void> | undefined;
@@ -553,6 +558,32 @@ describe("OS sandbox release at quit", () => {
       vi.useRealTimers();
     }
     expect(logError).toHaveBeenCalledWith(expect.anything(), "shutdown: OS sandbox runtime reset did not finish before exit");
+  });
+
+  it("starts sandbox release immediately and aborts stalled helper retirement at the fallback deadline", async () => {
+    getServices.mockReturnValue(makeServices());
+    stopWindowsRuntimePathFacts.mockImplementationOnce(signal => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    vi.resetModules();
+    const shutdown = await configuredShutdown();
+    vi.useFakeTimers();
+    hardTimeoutFires = true;
+    try {
+      const outcome = shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
+      await vi.advanceTimersByTimeAsync(1_999);
+      const signal = stopWindowsRuntimePathFacts.mock.lastCall?.[0];
+      expect(releaseSandboxForExit).toHaveBeenCalledOnce();
+      expect(signal?.aborted).toBe(false);
+      expect(logError).not.toHaveBeenCalledWith(expect.anything(), "shutdown: OS sandbox runtime reset did not finish before exit");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      expect(await outcome).toBe("timed-out");
+      expect(logError).toHaveBeenCalledWith(expect.anything(), "shutdown: OS sandbox runtime reset did not finish before exit");
+    } finally {
+      hardTimeoutFires = false;
+      vi.useRealTimers();
+    }
   });
 
   it.each(["completed", "timed-out"] as const)("resets the runtime of an interrupted bootstrap (%s cleanup)", async (status) => {

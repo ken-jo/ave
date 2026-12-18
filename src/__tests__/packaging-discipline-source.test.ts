@@ -2805,6 +2805,8 @@ it("builds the native path classifier before the Windows permission boundaries",
     "ave/resources/windows-job/x64/ave-job-policy-reader-test.exe",
     "ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json",
     "ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-owner-claim.exe",
+    "ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe",
   ]));
   const classifier = steps.findIndex(step => step.name === "Verify and configure the shared test inputs");
   const regressions = steps.findIndex(step => step.name === "Run Windows regressions");
