@@ -1,5 +1,5 @@
 import "./setup.js";
-import { act, fireEvent, render, renderHook, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
@@ -370,7 +370,6 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     const view = mountSurface(surface);
     const hook = deferStopHookRevision(outcome, reasoningRounds);
     let running: ReturnType<typeof view.send> | undefined;
-    let live: ChatEntry[] = [];
     try {
       await act(async () => {
         running = view.send("Question", async () => ({
@@ -387,11 +386,12 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         await hook.entered;
       });
       await act(async () => { hook.release(); await hook.revisionStarted; });
-      live = view.entries();
+      await waitFor(() => expect(view.entries()).toContainEqual(expect.objectContaining({
+        kind: "assistant", text: "Revised answer", streaming: true,
+      })));
     } finally {
       await act(async () => { hook.release(); hook.finishRevision(); await running; });
     }
-    expect(live).toContainEqual(expect.objectContaining({ kind: "assistant", text: "Revised answer", streaming: true }));
     const reasoning = view.entries().filter((entry) => entry.kind === "reasoning");
     expect(reasoning.map((entry) => entry.text)).toEqual([
       ...Array.from({ length: reasoningRounds }, (_, index) => `Revision thought ${index + 1}`),
@@ -441,6 +441,9 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       });
       await act(async () => { hook.release(); await hook.revisionStarted; });
       if (outcome === "success") {
+        await waitFor(() => expect(view.entries()).toContainEqual(expect.objectContaining({
+          kind: "assistant", text: "Revised answer", streaming: true,
+        })));
         expect(view.entries()).toContainEqual(expect.objectContaining({
           kind: "reasoning", text: "Revision reasoning", streaming: true,
         }));
@@ -589,12 +592,14 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       view.emit({ type: "reasoning_delta", streamId: 10, text: "New thought" });
       view.emit({ type: "text_delta", streamId: 10, text: PARTIAL });
     });
+    await waitFor(() => expect(view.entries().find(row => row.kind === "assistant" && row.text === PARTIAL))
+      .toMatchObject({ streaming: true }));
     const beforeReplay = view.entries();
-    expect(beforeReplay.find(row => row.kind === "assistant" && row.text === PARTIAL)).toMatchObject({ streaming: true });
     await act(async () => view.emit({ ...replay }));
     expect(view.entries()).toBe(beforeReplay);
     await act(async () => view.emit({ type: "text_delta", streamId: 10, text: " continues" }));
-    expect(view.entries().find(row => row.kind === "assistant" && row.text === `${PARTIAL} continues`)).toMatchObject({ streaming: true });
+    await waitFor(() => expect(view.entries().find(row => row.kind === "assistant" && row.text === `${PARTIAL} continues`))
+      .toMatchObject({ streaming: true }));
     await act(async () => {
       finish.resolve({ ok: true, result: {} });
       await Promise.all([pending, running]);
@@ -663,7 +668,8 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       const added = queue.command({ kind: "add", mode: "queue", generation: queue.current().generation, text: NEXT_PROMPT }, false);
       expect(added).toMatchObject({ ok: true, running: true, snapshot: { rows: [{ text: NEXT_PROMPT }] } });
       await act(async () => { previous.resolve(); await initialSend; await entered.promise; });
-      expect(view.entries().find(row => row.kind === "assistant" && row.text === PARTIAL)).toMatchObject({ streaming: true });
+      await waitFor(() => expect(view.entries().find(row => row.kind === "assistant" && row.text === PARTIAL))
+        .toMatchObject({ streaming: true }));
       expect(queue.publish()).toMatchObject({ running: true, snapshot: { rows: [] } });
       await act(async () => { throwing.resolve(); await activity.activeTurn()?.catch(() => {}); });
       expect(queue.publish()).toMatchObject({ running: false, snapshot: { paused: true, rows: [] } });
@@ -882,8 +888,8 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       await earlyRun;
     });
     if (settleSuccessor) {
-      expect(view.entries().find(row => row.kind === "assistant" && row.text === "Successor"))
-        .toMatchObject({ streaming: true });
+      await waitFor(() => expect(view.entries().find(row => row.kind === "assistant" && row.text === "Successor"))
+        .toMatchObject({ streaming: true }));
       expect(view.streaming()).toBe(true);
       await act(async () => { settleSuccessor?.(); });
       expect(view.streaming()).toBe(false);
