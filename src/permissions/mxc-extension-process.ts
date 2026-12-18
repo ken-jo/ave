@@ -491,7 +491,7 @@ export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest,
   assertMxcStartPathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
 
-function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly string[]): string[] {
+export function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly string[]): string[] {
   const paths = [request.workingDirectory, ...(request.filesystem?.readwritePaths ?? []), ...(request.filesystem?.readonlyPaths ?? []),
     ...(request.filesystem?.deniedPaths ?? []), ...holderPaths];
   for (const [key, value] of Object.entries(request.environment ?? {})) {

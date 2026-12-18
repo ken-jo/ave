@@ -35,9 +35,10 @@ import * as osSandbox from "../os-sandbox.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
-import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
+import { assertMxcHolderRuntime, mxcSupervisorEnvironment, spawnMxcExtensionProcess, supervisorReleasePaths, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
+import { assertMxcStartAuthorization, createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
 import { assertHostWxcExecPin, getHostWxcExecIdentity, rankMxcRowsBySpelling } from "../mxc-windows.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
@@ -593,26 +594,33 @@ describe.runIf(process.platform === "win32")("native extension container filesys
     establishMxcRuntimeRoot();
     publishVerifiedLauncher();
 
+    const physicalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "browser-code-holder-native-")));
+    const install = join(root, "install");
+    const archive = join(install, "resources", "app.asar");
     const start = vi.mocked(spawnMxcExtensionProcess);
     const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
     const getPlan = vi.spyOn(sandboxCapability, "getWindowsHolderBackendPlan").mockReturnValue(plan);
     // The native canary above proves the backend without running the desktop boot sequence.
     const bootGuard = vi.spyOn(osSandbox, "assertExtensionStartAllowed").mockImplementation(() => {});
+    const noAsar = process.noAsar;
+    // Keep the fixture's policy walk from caching an open archive handle in this test process.
+    process.noAsar = true;
     let release: (() => Promise<void>) | undefined;
     try {
-      const install = join(root, "install");
       cpSync(dirname(process.execPath), install, { recursive: true });
       const command = join(install, basename(process.execPath));
       const source = join(root, "archive-source");
       const entryDir = join("dist", "src", "main");
       await buildBrowserCodeSandboxChild(join(source, entryDir));
       writeFileSync(join(source, "package.json"), JSON.stringify({ type: "module" }));
-      const archive = join(install, "resources", "app.asar");
       mkdirSync(dirname(archive), { recursive: true });
-      await createPackage(source, archive);
+      const pendingArchive = join(root, "archive.tmp");
+      await createPackage(source, pendingArchive);
+      physicalFs.renameSync(pendingArchive, archive);
 
-      fixtureBootstrap.path = join(root, "ave-job.exe");
+      fixtureBootstrap.path = join(install, "resources", "windows-job", process.arch, "ave-job.exe");
+      mkdirSync(dirname(fixtureBootstrap.path), { recursive: true });
       copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), fixtureBootstrap.path);
       const input = buildWindowsCodeSandboxHolderRequest(command, join(archive, entryDir, CODE_SANDBOX_CHILD_FILE), archive);
       const systemRoot = windowsSystemRoot();
@@ -620,11 +628,27 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       start.mockImplementationOnce(async (request, options) => {
         options.beforeSpawn();
         const home = request.environment?.HOME;
-        if (home === undefined) throw new Error("The admitted browser holder has no HOME");
+        const filesystem = request.filesystem;
+        if (home === undefined || request.workingDirectory === undefined || filesystem === undefined) {
+          throw new Error("The admitted browser holder has no staging directories");
+        }
         expect(request.workingDirectory).toBe(home);
         expect(request.filesystem?.readwritePaths).toEqual([dirname(home)]);
         expect(request.filesystem?.readonlyPaths).toEqual(expect.arrayContaining([install, archive, fixtureBootstrap.path]));
         expect(request.filesystem?.readonlyPaths?.some(path => isWindowsPathAtOrUnder(path, systemRoot))).toBe(false);
+
+        process.noAsar = false;
+        try {
+          const authorization = createMxcStartAuthorization(
+            root, supervisorReleasePaths(request, options.paths), options.cwdHold.source,
+          );
+          try {
+            assertMxcStartAuthorization(authorization);
+            expect(JSON.parse(readFileSync(authorization.path, "utf8"))).toMatchObject({
+              paths: expect.arrayContaining([archive]),
+            });
+          } finally { authorization.revoke(); }
+        } finally { process.noAsar = true; }
 
         const environment = mxcSupervisorEnvironment(undefined, join(root, "state"));
         const result = runMxcRequest(environment, { container: request, readyBytes: ready.length });
@@ -652,11 +676,18 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       release = holder.release;
       expect(start).toHaveBeenCalledOnce();
     } finally {
-      await release?.();
-      start.mockReset();
-      bootGuard.mockRestore();
-      getPlan.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      try {
+        await release?.();
+        start.mockReset();
+        bootGuard.mockRestore();
+        getPlan.mockRestore();
+        fixtureBootstrap.path = "";
+        // Unlink the fixture and copied runtime archives before recursive cleanup can traverse them.
+        for (const file of [archive, join(install, "resources", "default_app.asar")]) {
+          if (physicalFs.existsSync(file)) physicalFs.unlinkSync(file);
+        }
+        await physicalFs.promises.rm(root, { recursive: true, force: true });
+      } finally { process.noAsar = noAsar; }
     }
   });
 
