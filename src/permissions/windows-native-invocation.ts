@@ -1,0 +1,73 @@
+import type { ShellCommandEvent } from "../shared/shell-execution.js";
+import { win32 } from "node:path";
+import { queryWindowsSystemDirectorySync } from "../main/windows-path-kind-launcher.js";
+import { isWindowsNativeCommand, windowsNativeOperandRoles } from "../shared/windows-native-command-operands.js";
+import { proveLocalShellExecutable, sameShellExecutable, type ShellExecutableIdentity } from "./rules/windows-shell-executable.js";
+
+declare const windowsNativeInvocationBrand: unique symbol;
+export interface WindowsNativeInvocation { readonly [windowsNativeInvocationBrand]: true }
+interface NativeInvocation {
+  readonly command: string;
+  readonly dialect: "bash" | "powershell";
+  readonly cwd: string;
+  readonly argv: readonly string[];
+  readonly image: ShellExecutableIdentity;
+  readonly directoryListing: boolean;
+  readonly nonPathIndices: readonly number[];
+  readonly writeRoots: readonly string[];
+}
+const issued = new WeakMap<WindowsNativeInvocation, NativeInvocation>();
+
+export function prepareWindowsNativeInvocation(
+  command: string, cwd: string, dialect: NativeInvocation["dialect"], writeRoots: readonly string[],
+): WindowsNativeInvocation | undefined {
+  if (process.platform !== "win32" || process.arch === "ia32") return undefined;
+  // Only a single unquoted, unexpanded command in the native drive namespace.
+  if (!/^[ \t]*[A-Za-z]:[\\/](?:[A-Za-z0-9_-]+[\\/])+[A-Za-z]+\.exe(?:[ \t]+\/?[A-Za-z]+)+[ \t]*$(?![\s\S])/i.test(command)) return undefined;
+  const argv = command.trim().split(/[ \t]+/u);
+  const [target] = argv;
+  if (target === undefined) return undefined;
+  if (dialect === "bash" && target.includes("\\")) return undefined;
+  const name = win32.basename(target).toLowerCase();
+  if (!isWindowsNativeCommand(name)) return undefined;
+  const roles = windowsNativeOperandRoles(name, argv.slice(1));
+  if (!roles) return undefined;
+  try {
+    const expected = win32.join(queryWindowsSystemDirectorySync(), name);
+    if (win32.relative(expected, target) !== "") return undefined;
+    const image = proveLocalShellExecutable(expected, writeRoots);
+    if (!image) return undefined;
+    const handle = Object.freeze({}) as WindowsNativeInvocation;
+    issued.set(handle, Object.freeze({
+      command, dialect, cwd, image, argv: Object.freeze(argv),
+      directoryListing: roles.includes("builtin"),
+      nonPathIndices: Object.freeze(roles.map((_, index) => index + 1)),
+      writeRoots: Object.freeze([...writeRoots]),
+    }));
+    return handle;
+  } catch { return undefined; }
+}
+
+export function windowsNativeInvocationFor(
+  handle: WindowsNativeInvocation | undefined, command: string | undefined, cwd: string, dialect: NativeInvocation["dialect"],
+): NativeInvocation | undefined {
+  const proof = handle === undefined ? undefined : issued.get(handle);
+  return proof?.command === command && proof?.dialect === dialect && win32.relative(proof.cwd, cwd) === "" ? proof : undefined;
+}
+
+export function matchesWindowsNativeBashEvent(proof: NativeInvocation | undefined, event: ShellCommandEvent): proof is NativeInvocation {
+  return proof !== undefined && event.argv.length === proof.argv.length
+    && proof.argv.every((word, index) => word === event.argv[index] && word === event.original.words[index]?.source.raw);
+}
+
+export function assertWindowsNativeInvocationCurrent(
+  handle: WindowsNativeInvocation, command: string, cwd: string, dialect: NativeInvocation["dialect"],
+): void {
+  const proof = windowsNativeInvocationFor(handle, command, cwd, dialect);
+  if (proof) {
+    const expected = win32.join(queryWindowsSystemDirectorySync(), win32.basename(proof.image.path));
+    if (win32.relative(expected, proof.image.path) === ""
+      && sameShellExecutable(proveLocalShellExecutable(expected, proof.writeRoots), proof.image)) return;
+  }
+  throw new Error("The selected Windows native invocation changed before launch");
+}

@@ -1,0 +1,154 @@
+﻿import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { BashAstValidator } from "../../main/bash-ast-validator.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import * as pathHelper from "../../main/windows-path-kind-launcher.js";
+import { getCachedBashInterpreter, prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
+import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
+import { inspectPowerShellPermissionPaths } from "../../permissions/rules/powershell-exfiltration.js";
+import { assertWindowsNativeInvocationCurrent, prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
+import { disposePreparedShellInvocation, prepareShellInvocation, preparedShellCommand, preparedShellFacts } from "../prepared-shell-invocation.js";
+import { normalizePowerShellAstSummary, powerShellAstParserFor } from "../powershell-ast.js";
+import { findShellPathPolicyViolation } from "../shell-path-policy.js";
+import { findPowerShellAstPathViolation } from "../shell-tools.js";
+
+const vectors = [
+  ["whoami.exe", "/groups"], ["whoami.exe", "/user"], ["whoami.exe", "/priv"], ["whoami.exe", "/ALL"],
+  ["ipconfig.exe", "/all"], ["ipconfig.exe", "/displaydns"], ["tasklist.exe", "/v"],
+  ["cmd.exe", "/D /C dir /B"],
+] as const;
+
+describe.skipIf(process.platform !== "win32")("verified Windows command operands", () => {
+  let root: string;
+  let cwd: string;
+  let system: string;
+  beforeAll(() => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    system = pathHelper.queryWindowsSystemDirectorySync();
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "native-command-")));
+    cwd = join(root, "workspace");
+    mkdirSync(cwd);
+    prepareWindowsBashAtBoot();
+  });
+  afterAll(() => cleanupTmpDir(root));
+
+  const capability = { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
+    confines: { filesystem: true, process: true, network: true } } as const;
+  const plan = (bash: boolean) => buildHostShellExecutionPlan({
+    platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", activeCapability: capability,
+    ...(bash ? { bashInterpreter: getCachedBashInterpreter() } : {}),
+  });
+  const source = (name: string, args: string) => `${join(system, name).replaceAll("\\", "/")} ${args}`;
+  const ast = (command: string) => normalizePowerShellAstSummary(JSON.parse(execFileSync(
+    join(system, "WindowsPowerShell/v1.0/powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(powerShellAstParserFor(command), "utf16le").toString("base64")],
+    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+  )));
+
+  it.each(vectors)("retains the host approval for %s %s", (name, args) => {
+    const command = source(name, args);
+    const launchPlan = plan(true);
+    expect(launchPlan.fallbackReason).toBe("git-bash-host");
+    const handle = prepareShellInvocation({ command, executionCwd: cwd, resolvedCwd: cwd, plan: launchPlan });
+    try {
+      const facts = preparedShellFacts(handle);
+      expect(facts.windowsNativeInvocation).toBeDefined();
+      expect(preparedShellCommand(handle)).toMatchObject({
+        argv: ["--noprofile", "--norc", "-c", command],
+        environment: { MSYS2_ARG_CONV_EXCL: "*", MSYS_NO_PATHCONV: "1" },
+      });
+      expect(findShellPathPolicyViolation(command, cwd, cwd, [], false, facts)).toBeNull();
+      expect(new BashAstValidator().validate("bash", { command }, { cwd, facts }).decision).toBe("allow");
+      expect(inspectShellPermissionPaths(command, cwd, facts).unproven).toBeNull();
+      const result = new PermissionManager(join(root, "permissions.json")).checkDetailed("bash", "builtin", "shell", undefined, {
+        hostShellExecutionPlan: launchPlan, ruleSubject: { kind: "shell", dialect: "bash", cwd, command },
+        windowsNativeInvocation: facts.windowsNativeInvocation, shellExecution: { runsSandboxed: false, environmentSnapshot: facts.environment },
+      });
+      expect(result.decision).toBe("ask");
+      if (name === "cmd.exe") {
+        writeFileSync(join(cwd, "visible-entry"), "");
+        const launch = preparedShellCommand(handle);
+        const listing = execFileSync(launch.shell.cmd, [...launch.argv], { cwd, env: launch.environment, encoding: "utf8" });
+        expect(listing.split(/\r?\n/u)).toContain("visible-entry");
+      }
+    } finally { disposePreparedShellInvocation(handle); }
+  });
+
+  it.each(vectors)("preserves containment for PowerShell %s %s", (name, args) => {
+    const command = source(name, args);
+    const launchPlan = plan(false);
+    expect(launchPlan).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
+    const proof = prepareWindowsNativeInvocation(command, cwd, "powershell", [cwd]);
+    expect(proof).toBeDefined();
+    expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], false, command, undefined, undefined, proof)).toBeNull();
+    const paths = inspectPowerShellPermissionPaths(command, cwd, {}, undefined, { windowsNativeInvocation: proof }).paths;
+    expect(paths).toHaveLength(name === "cmd.exe" ? 2 : 1);
+    expect(paths.every(path => path.effect === "read")).toBe(true);
+    const result = new PermissionManager(join(root, "permissions.json")).checkDetailed("powershell", "builtin", "shell", undefined, {
+      hostShellExecutionPlan: launchPlan, ruleSubject: { kind: "shell", dialect: "powershell", cwd, command },
+      windowsNativeInvocation: proof, shellExecution: { runsSandboxed: true },
+    });
+    expect(result.pipelineRequest?.shell?.sandboxed).toBe(true);
+  });
+
+  it.each(["/groups /user", "/unknown", "/gro", "'/groups'", "$groups", "/groups/file"])(
+    "uses normal path analysis and conversion for %s", (args) => {
+      const command = source("whoami.exe", args);
+      const handle = prepareShellInvocation({ command, executionCwd: cwd, resolvedCwd: cwd, plan: plan(true) });
+      try {
+        const facts = preparedShellFacts(handle);
+        expect(facts.windowsNativeInvocation).toBeUndefined();
+        expect(facts.environment.MSYS2_ARG_CONV_EXCL).toBeUndefined();
+        expect(facts.environment.MSYS_NO_PATHCONV).toBeUndefined();
+        expect(findShellPathPolicyViolation(command, cwd, cwd, [system], true, facts)).not.toBeNull();
+      } finally { disposePreparedShellInvocation(handle); }
+    },
+  );
+
+  it("keeps path analysis for a directory operand after the fixed cmd body", () => {
+    const command = source("cmd.exe", "/d /c dir /b /groups");
+    expect(prepareWindowsNativeInvocation(source("cmd.exe", "/d /c DIR /b"), cwd, "powershell", [cwd])).toBeUndefined();
+    expect(prepareWindowsNativeInvocation(command, cwd, "powershell", [cwd])).toBeUndefined();
+    expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], true, command)).toMatchObject({ kind: "sandbox-boundary" });
+  });
+
+  it("keeps ordinary executable resolution and conversion", () => {
+    const shadow = join(cwd, "whoami.exe");
+    writeFileSync(shadow, "fixture");
+    for (const command of ["whoami /groups", `${shadow.replaceAll("\\", "/")} /groups`]) {
+      const handle = prepareShellInvocation({ command, executionCwd: cwd, resolvedCwd: cwd, plan: plan(true) });
+      try {
+        const { shell, environment } = preparedShellCommand(handle);
+        expect(environment.MSYS2_ARG_CONV_EXCL).toBeUndefined();
+        expect(environment.MSYS_NO_PATHCONV).toBeUndefined();
+        const resolved = execFileSync(shell.cmd, ["-c", "command -v whoami"], { cwd, env: environment, encoding: "utf8" });
+        expect(resolved.trim()).toMatch(/^\/usr\/bin\/whoami(?:\.exe)?$/u);
+        expect(findShellPathPolicyViolation(command, cwd, cwd, [], true, preparedShellFacts(handle))).not.toBeNull();
+      } finally { disposePreparedShellInvocation(handle); }
+    }
+  });
+
+  it("checks PowerShell bare dir and an existing groups directory as paths", () => {
+    expect(findPowerShellAstPathViolation(ast("dir /b"), cwd, cwd, [], true, "dir /b")).toMatchObject({ kind: "sandbox-boundary" });
+    const groups = join(root, "groups");
+    mkdirSync(groups);
+    const command = `Get-Item ${groups.replaceAll("\\", "/")}`;
+    expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], true, command)).toMatchObject({ kind: "sandbox-boundary", path: groups });
+  });
+
+  it("refuses a changed system directory before launch", () => {
+    const command = source("whoami.exe", "/groups");
+    const proof = prepareWindowsNativeInvocation(command, cwd, "bash", [cwd]);
+    if (proof === undefined) throw new Error("Expected a pinned image");
+    const query = vi.spyOn(pathHelper, "queryWindowsSystemDirectorySync").mockReturnValue(root);
+    try {
+      expect(() => assertWindowsNativeInvocationCurrent(proof, command, cwd, "bash")).toThrow(/changed before launch/u);
+    } finally { query.mockRestore(); }
+  });
+});
