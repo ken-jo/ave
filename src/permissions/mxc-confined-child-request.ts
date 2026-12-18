@@ -81,8 +81,7 @@ function buildMxcRequest(input: MxcChildRequestInput, holderImage?: MxcHolderIma
     HOMEDRIVE: winPath.parse(input.home).root.slice(0, 2), HOMEPATH: input.home.slice(2),
     TEMP: input.temp, TMP: input.temp, TMPDIR: input.temp, PWD: input.cwd,
   });
-  const runtimeEntry = holderImage === undefined ? winPath.dirname(input.command) : input.command;
-  assertMxcFilesystemPolicy(input.grants, [input.cwd, runtimeEntry], input.dataOnlyDirectory);
+  assertMxcFilesystemPolicy(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory);
   const request: ContainerRequest = {
     command,
     containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },

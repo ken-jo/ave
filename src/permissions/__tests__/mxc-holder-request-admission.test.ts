@@ -156,6 +156,7 @@ vi.mock("../confined-child.js", async original => {
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join, resolve, win32 } from "node:path";
+import type * as Ffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -165,8 +166,10 @@ import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { _admitWindowsHolderFilesystemForTest, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
-import { assertMxcExtensionRequest } from "../mxc-extension-request.js";
+import { MxcImagePathUnverifiedError } from "../mxc-extension-errors.js";
+import { assertMxcExtensionRequest, requireMxcHolderRequest } from "../mxc-extension-request.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
+import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { buildMxcShellRequest, powerShellMxcCommandLine } from "../mxc-windows.js";
 import { observeMxcShellFilesystem } from "../../tools/mxc-shell-launch.js";
 import { _powerShellMxcFilesystemForTest } from "../../tools/shell-tools.js";
@@ -207,7 +210,6 @@ const WINDOWS = win32.join(VOLUME, "Windows");
 const SYSTEM32 = win32.join(WINDOWS, "System32");
 const SYSWOW64 = win32.join(WINDOWS, "SysWOW64");
 const WORKSPACE = win32.join(VOLUME, "work", "project");
-const WORKSPACE_MATCH = win32.join(WORKSPACE, "fixture.pem");
 const PLUGIN = win32.join(AVE_HOME, "plugins", "sample", "generation");
 const PLUGIN_DATA = win32.join(VOLUME, "plugin-data", "sample", "data");
 const PLUGIN_MATCH = win32.join(PLUGIN, "fixture.pem");
@@ -230,6 +232,13 @@ function admitAtLaunchBoundary(spec: MxcConfinedChildSpec): never {
       ...spec, grants, bootstrap: BOOTSTRAP, imageIdentity: MXC_FIXTURE_IMAGE_IDENTITY, proxyUrl: PROXY,
     });
     spec.assertRequest?.(request, spec.cwd);
+    if (isWindowsPathAtOrUnder(spec.command, WINDOWS)) {
+      const { originalLine } = requireMxcHolderRequest(request);
+      const kernel = {
+        func: () => { throw new Error("The image gate must refuse before opening the image"); },
+      } as unknown as Ffi.LibraryHandle;
+      holdMxcSupervisorImage(kernel, originalLine, INSTALL, () => undefined, VOLUME);
+    }
     outcome = request;
   } catch (error) {
     outcome = error;
@@ -360,29 +369,30 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted();
   });
 
-  it.each([WINDOWS, SYSTEM32, SYSWOW64, PROGRAM_FILES])("admits only the executable directly under %s", async root => {
-    oversizedRoot = root;
+  it.each([SYSTEM32, SYSWOW64])("refuses the original image under %s at the packaged image gate", async root => {
     const command = win32.join(root, "fixture.exe");
     writeFixture(command);
     await expect(spawnMxcBundledHolder({
       label: "fixture", command, args: [], baseEnv: BASE_ENV, holderEnv: {},
       allowRead: [RESOURCES], allowWrite: [], ownedReadRoots: [RESOURCES],
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fixture" },
-    })).rejects.toBe(STOP_AT_REQUEST);
-    expectAdmitted();
-    expect(outcome).toMatchObject({ filesystem: { readonlyPaths: expect.arrayContaining([command]) } });
+    })).rejects.toBeInstanceOf(MxcImagePathUnverifiedError);
+    expect(captured[0]?.command).toBe(command);
   });
 
-  it("keeps the grant grammar refusal for a volume-root executable without walking the volume", async () => {
-    const command = win32.join(VOLUME, "fixture.exe");
+  it.each([
+    [VOLUME, /reaches another holder or host storage/],
+    [WINDOWS, /refuses a root or one-component path/],
+    [PROGRAM_FILES, /refuses a root or one-component path/],
+  ] as const)("refuses the executable directory grant for %s before walking", async (root, refusal) => {
+    const command = win32.join(root, "fixture.exe");
     writeFixture(command);
     await expect(spawnMxcBundledHolder({
       label: "fixture", command, args: [], baseEnv: BASE_ENV, holderEnv: {},
       allowRead: [RESOURCES], allowWrite: [], ownedReadRoots: [RESOURCES],
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fixture" },
-    })).rejects.toThrow(/refuses a root or one-component path/);
-    expect(captured[0]?.allowRead).toContain(command);
-    expectSafeRoots(captured[0]?.allowRead ?? []);
+    })).rejects.toThrow(refusal);
+    expect(captured[0]?.allowRead).toContain(root);
     expect(entriesRead).toBe(0);
   });
 
@@ -398,9 +408,8 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted();
   });
 
-  it.each(["bundled", "managed Python", "System32"] as const)("ranks the %s HostApi worker request", async variant => {
+  it.each(["bundled", "managed Python", "System32"] as const)("checks admission for the %s HostApi worker", async variant => {
     const managed = variant === "managed Python";
-    if (variant === "System32") oversizedRoot = SYSTEM32;
     const worker = {
       pluginId: "sample", workerId: "fixture", command: variant === "System32" ? SYSTEM_IMAGE : IMAGE, args: [win32.join(PLUGIN, "worker.py")],
       allowReadPaths: [PLUGIN], control: "output-only-v1" as const,
@@ -419,6 +428,10 @@ describe("Windows extension holder request admission", () => {
     const parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
     driveFixture.parent = parent;
     const launched = runWithWindowsMxcWorkerParent(parent, () => spawnWorker(spec), managed ? binding : undefined);
+    if (variant === "System32") {
+      await expect(launched).rejects.toBeInstanceOf(MxcImagePathUnverifiedError);
+      return;
+    }
     await expect(launched).rejects.toBe(STOP_AT_REQUEST);
     expectAdmitted(variant === "bundled" ? MATCH : PLUGIN_MATCH);
     if (managed) expect(outcome).toMatchObject({
@@ -426,18 +439,24 @@ describe("Windows extension holder request admission", () => {
     });
   });
 
-  it.each([undefined, WORKSPACE, SYSTEM32])("ranks the stdio server with oversized root %s", async root => {
-    oversizedRoot = root;
+  it.each([undefined, WORKSPACE, SYSTEM32])("checks stdio server admission with fixture root %s", async root => {
+    if (root === WORKSPACE) oversizedRoot = root;
     const id = "fixture";
     const command = root === SYSTEM32 ? SYSTEM_IMAGE : IMAGE;
-    if (root === SYSTEM32) writeFixture(WORKSPACE_MATCH);
     const client = new McpClient({
       id, transport: "stdio", command, sandboxRoot: WORKSPACE, ...(root === SYSTEM32 ? {} : { bundledPayloadRoot: RESOURCES }),
     }, governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), new ToolRegistry(), unusedNetworkFetch);
     try {
-      await expect(client.connect()).rejects.toThrow(root === WORKSPACE ? budgetMessage(root) : STOP_AT_REQUEST.message);
-      if (root === WORKSPACE) expectBudgetRefusal(root);
-      else expectAdmitted(root === SYSTEM32 ? WORKSPACE_MATCH : MATCH);
+      if (root === SYSTEM32) {
+        await expect(client.connect()).rejects.toThrow(new MxcImagePathUnverifiedError().message);
+        expect(outcome).toBeInstanceOf(MxcImagePathUnverifiedError);
+      } else if (root === WORKSPACE) {
+        await expect(client.connect()).rejects.toThrow(budgetMessage(root));
+        expectBudgetRefusal(root);
+      } else {
+        await expect(client.connect()).rejects.toThrow(STOP_AT_REQUEST.message);
+        expectAdmitted();
+      }
     } finally {
       await client.disconnect();
     }
@@ -455,10 +474,9 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted(PLUGIN_MATCH);
   });
 
-  it.each([undefined, WORKSPACE, SYSTEM32])("ranks a user script hook with oversized root %s", async root => {
-    oversizedRoot = root;
+  it.each([undefined, WORKSPACE, SYSTEM32])("checks user script hook admission with fixture root %s", async root => {
+    if (root === WORKSPACE) oversizedRoot = root;
     const command = root === SYSTEM32 ? SYSTEM_IMAGE : IMAGE;
-    if (root === SYSTEM32) writeFixture(WORKSPACE_MATCH);
     const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc",
       activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
@@ -469,8 +487,11 @@ describe("Windows extension holder request admission", () => {
       id: "user:pre", hookType: "pre", command: [command], hookPath: command, configDir: WORKSPACE, source: "config",
     }, HOOK_PAYLOAD, { cwd: WORKSPACE, authorizeCommand: async () => ({ decision: "allow", reason: "fixture", plan }) });
     expect(captured, result.reason).toHaveLength(1);
-    if (root === WORKSPACE) expectBudgetRefusal(root);
-    else expectAdmitted(root === SYSTEM32 ? WORKSPACE_MATCH : MATCH);
+    if (root === SYSTEM32) {
+      expect(outcome).toBeInstanceOf(MxcImagePathUnverifiedError);
+      expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("image-path-unverified") });
+    } else if (root === WORKSPACE) expectBudgetRefusal(root);
+    else expectAdmitted();
   });
 
   it("admits local inference with its private staging HOME as cwd", async () => {

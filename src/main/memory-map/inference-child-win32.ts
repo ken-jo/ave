@@ -103,6 +103,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
   const entry = join(mainDir, 'memory-map-child.js');
   const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT });
   if (route === 'mxc') {
+    // Configured read denies omit OS content reachable only through package ACLs.
     const runtimeReadRoots = [dirname(process.execPath)];
     assertStillValid();
     const exit = beginWorker?.('container');

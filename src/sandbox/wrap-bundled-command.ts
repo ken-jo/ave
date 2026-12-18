@@ -28,9 +28,7 @@ import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbelt
 import { newHolderLabels } from "../permissions/holder-label-sweep.js";
 import { provenSeatbeltHolderRoute } from "../permissions/seatbelt-holder-boot.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
-import { isFullyQualifiedWindowsPath, windowsVolumeRoot } from "../shared/windows-path-spelling.js";
-import { foldPath } from "../shared/windows-path-containment.js";
-import { windowsSystemRoot } from "../shared/windows-system-path.js";
+import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
 import { getExtensionBackendPlan, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
@@ -241,20 +239,6 @@ export function assertMxcHolderNotBashForm(command: string, shellFlavor?: string
 /** The staging and path rules of the platform this holder runs on: Windows, or macOS. */
 const windowsHost = (): boolean => process.platform === "win32";
 const hostPath = (): typeof winPath => windowsHost() ? winPath : posixPath;
-
-function windowsExecutableReadRoot(executable: string): string {
-  const directory = winPath.dirname(executable);
-  const drive = process.env.SystemDrive ?? "C:";
-  const windows = windowsSystemRoot({ ...process.env, WINDIR: process.env.WINDIR ?? `${drive}\\Windows` });
-  const osDirectories = [
-    windowsVolumeRoot(executable), windows, winPath.join(windows, "System32"), winPath.join(windows, "SysWOW64"),
-    process.env.ProgramFiles ?? `${drive}\\Program Files`,
-    process.env["ProgramFiles(x86)"] ?? `${drive}\\Program Files (x86)`,
-    process.env.ProgramW6432,
-  ];
-  // Default container ACEs cover OS directories. Admit only the image so the policy never walks its parent.
-  return osDirectories.some(root => root && foldPath(root) === foldPath(directory)) ? executable : directory;
-}
 const atOrUnderOnHost = (path: string, root: string): boolean => windowsHost() ? isWindowsPathAtOrUnder(path, root) : posixHolderPaths.atOrUnder(path, root);
 
 function pathForms(paths: readonly string[]): string[] {
@@ -742,11 +726,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
   assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
   assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
-  const executableReads = posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [windowsExecutableReadRoot(executable)];
-  const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
-  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...executableReads])];
+  const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
+  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
   const cwd = input.cwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
