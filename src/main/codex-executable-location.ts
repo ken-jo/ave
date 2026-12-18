@@ -11,6 +11,7 @@ import { queryWindowsSystemDirectory, withWindowsPathKindHelper, withWindowsOwne
 import {
   WindowsAclHost,
   WindowsAclHostError,
+  WindowsAclPackageTransportError,
   windowsAclTransportSeam,
   type WindowsAclHostLaunch,
   type WindowsAclLimits,
@@ -513,6 +514,9 @@ function exchangeWindowsAcl(request: WindowsAclRequest, launch: WindowsAclHostLa
       return validateWindowsAclReply(line, request.id);
     } catch (error) {
       transport.discard();
+      if (error instanceof WindowsAclPackageTransportError) {
+        throw new CodexExecutableLocationError("Executable access rules could not be read");
+      }
       throw error;
     }
   });

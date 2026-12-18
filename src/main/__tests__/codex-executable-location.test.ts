@@ -1324,15 +1324,19 @@ interface FakeAclHost {
 }
 
 // Simulate the adapter's outer request and reply framing independently of native pipes.
-function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFirst?: (host: FakeAclHost) => void): FakeAclHost[] {
+function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFirst?: (host: FakeAclHost) => void,
+  packageReplies?: (string | undefined)[]): FakeAclHost[] {
   const transport = new WindowsAclHost((command, args, options) =>
     spawnManaged(command, args, options, { label: "windows-acl-host" }));
   _setWindowsAclTransportForTest({
-    request: (request, launch, limits) => transport.request(request, { ...launch, spawnFacts: undefined, spawnClaim: undefined }, limits),
+    request: (request, launch, limits) => transport.request(request, {
+      ...launch, spawnClaim: undefined,
+      spawnFacts: packageReplies ? (start) => start("native-facts", [], launch.options) : undefined,
+    }, limits),
     discard: () => transport.discard(),
   });
   const hosts: FakeAclHost[] = [];
-  vi.mocked(spawn).mockImplementation((() => {
+  vi.mocked(spawn).mockImplementation(((command: string) => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const child = Object.assign(new EventEmitter(), {
@@ -1348,6 +1352,8 @@ function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFir
       return true;
     });
     const host: FakeAclHost = { child, lines: [], requests: [], answer: (request) => { stdout.write(`${fixture.reply(request)}\nEND ${request.id}\n`); } };
+    let active: WindowsAclRequest | undefined;
+    let descriptorCount = 0;
     let buffered = "";
     stdin.setEncoding("utf8");
     stdin.on("data", (chunk: string) => {
@@ -1355,10 +1361,45 @@ function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFir
       for (let newline = buffered.indexOf("\n"); newline !== -1; newline = buffered.indexOf("\n")) {
         const line = buffered.slice(0, newline);
         buffered = buffered.slice(newline + 1);
+        if (command === "native-facts") {
+          const [id, operation] = line.split(" ");
+          const reply = operation === "package" ? packageReplies?.shift() : '{"value":"descriptor"}';
+          queueMicrotask(() => {
+            if (reply === undefined) child.emit("exit", 1, null);
+            else stdout.write(`${reply}\nEND ${id}\n`);
+          });
+          continue;
+        }
+        if (packageReplies && active) {
+          const request = active;
+          queueMicrotask(() => {
+            if (descriptorCount < request.paths.length) {
+              descriptorCount++;
+              stdout.write(`FACT ${request.id} descriptor\n`);
+            } else if (!request.skipPackage && descriptorCount === request.paths.length) {
+              descriptorCount++;
+              stdout.write(`FACT ${request.id} package\n`);
+            } else {
+              active = undefined;
+              const result = JSON.parse(line) as { value?: string };
+              if (!request.skipPackage && !result.value) {
+                fixture.probe.desktopPackage = { status: "unavailable", reason: "resolution-failed" };
+              }
+              host.answer(request);
+            }
+          });
+          continue;
+        }
         const request = JSON.parse(line) as WindowsAclRequest;
         host.lines.push(line);
         host.requests.push(request);
-        host.answer(request);
+        if (packageReplies) {
+          active = request;
+          descriptorCount = 1;
+          queueMicrotask(() => { stdout.write(`FACT ${request.id} descriptor\n`); });
+        } else {
+          host.answer(request);
+        }
       }
     });
     if (hosts.length === 0) configureFirst?.(host);
@@ -1377,6 +1418,17 @@ function corruptReply(fixture: ReturnType<typeof windowsFixture>, request: Windo
 }
 
 describe("Windows ACL host", () => {
+  it.each([undefined, "{}"])("retries package evidence on a later executable after a native transport failure (%s)", async (reply) => {
+    const fixture = desktopPackageFixture();
+    const replies = [reply, JSON.stringify({ value: PACKAGE_SID })];
+    aclHostFixture(fixture, undefined, replies);
+    const failure = await assertCodexExecutableLocation(fixture.candidate).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(CodexExecutableLocationError);
+    expect(failure).toHaveProperty("message", "Executable access rules could not be read");
+    fixture.modify((paths) => { for (const path of paths) path.entries.push({ sid: PACKAGE_SID, mask: 0x1f01ff, flags: 0, type: 0 }); });
+    await expect(assertCodexExecutableLocation(String.raw`C:\Tools\later.exe`)).resolves.toBeUndefined();
+    expect(replies).toHaveLength(0);
+  });
   it("launches the host with the per-probe binary, argument shape and environment", async () => {
     vi.stubEnv("PSModulePath", String.raw`C:\module-fixture`);
     vi.stubEnv("PSMODULEPATH", String.raw`C:\other-module-fixture`);

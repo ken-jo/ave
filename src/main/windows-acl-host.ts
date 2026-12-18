@@ -54,11 +54,13 @@ export function _setWindowsAclTransportForTest(transport: WindowsAclTransport | 
 // A host process failure: timeout, oversized reply, exit, error output, extra output or a failed write. Callers see it as they saw a failed probe
 // process before, not as an access-rule refusal.
 export class WindowsAclHostError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "WindowsAclHostError";
   }
 }
+
+export class WindowsAclPackageTransportError extends WindowsAclHostError {}
 
 interface PendingRequest {
   readonly resolve: (line: string) => void;
@@ -304,11 +306,14 @@ export class WindowsAclHost implements WindowsAclTransport {
     void host.requestLine(id, `${id} ${operation} ${data}`, {
       command: "", args: [], options: launch.options,
     }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES }).then(
-      (reply) => this.replyToFact(child, pending, reply),
-      (error: unknown) => {
-        if (operation === "package") this.replyToFact(child, pending, "{}");
-        else this.fail(child, error);
+      (reply) => {
+        if (operation === "package" && !/^\{"(?:value":"S-1-[0-9-]+"|error":\d+)\}$/u.test(reply)) {
+          this.fail(child, new WindowsAclHostError("Windows ACL package fact reply is invalid"));
+          return;
+        }
+        this.replyToFact(child, pending, reply);
       },
+      (error: unknown) => this.fail(child, error),
     );
     return true;
   }
@@ -370,7 +375,9 @@ export class WindowsAclHost implements WindowsAclTransport {
     this.pending = undefined;
     if (pending) {
       clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.reject(pending.facts?.packageRequested && pending.facts.waiting
+        ? new WindowsAclPackageTransportError("Windows ACL package fact transport failed", { cause: error })
+        : error);
     }
   }
 
