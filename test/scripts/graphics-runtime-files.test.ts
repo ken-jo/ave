@@ -120,8 +120,14 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
         const holderSha256 = createHash('sha256').update(process.argv[9]).digest('hex');
         const holderBundle = join(context.appOutDir, 'holder-staging');
         mkdirSync(holderBundle, { recursive: true });
-        writeFileSync(join(holderBundle, 'main.js'), holder.macosHolderSweepBundlePinDeclaration(holderSha256) + '\\n');
+        const dirOps = await import(process.argv[11]);
+        const dirOpsSha256 = createHash('sha256').update(process.argv[12]).digest('hex');
+        writeFileSync(join(holderBundle, 'main.js'), holder.macosHolderSweepBundlePinDeclaration(holderSha256) + '\\n' + dirOps.macosDirOpsBundlePinDeclaration(dirOpsSha256) + '\\n');
         holder.recordMacosHolderSweepPackageBuild({ appOutDir: context.appOutDir, arch: 'arm64', build: { binarySha256: holderSha256, imageSha256: holderSha256 }, bundleDir: holderBundle });
+        dirOps.recordMacosDirOpsPackageBuild({ appOutDir: context.appOutDir, bundleDir: holderBundle, build: {
+          helper: '', target: 'aarch64-apple-darwin', toolchain: '1.92.0', feature: null,
+          sourceSha256: dirOpsSha256, binarySha256: dirOpsSha256, imageSha256: dirOpsSha256,
+        } });
       }
       const copy = JSON.parse(process.argv[6]);
       if (copy) {
