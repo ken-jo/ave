@@ -545,7 +545,7 @@ async function main() {
   // safe to start at any time — `start()` is idempotent.
   const afterPluginStartup = (run: () => void | Promise<void>): void => {
     if (services.pluginsStarted === undefined) {
-      void run();
+      if (!isAppQuitRequested()) void run();
     } else {
       void services.pluginsStarted.then(async () => {
         if (!isAppQuitRequested()) await run();
@@ -555,7 +555,7 @@ async function main() {
   afterPluginStartup(() => services.startRoutinesScheduler?.());
 
   // Start deadline alerts after IPC is wired so the renderer can receive cards.
-  services.startWorkBoardDueSoon?.();
+  afterPluginStartup(() => services.startWorkBoardDueSoon?.());
   // And the alerts expiry sweep, so a card whose lifetime ends is withdrawn
   // from a renderer that is listening.
   services.startAlerts?.();

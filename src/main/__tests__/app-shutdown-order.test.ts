@@ -1012,6 +1012,43 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
 
 
 
+  it("waits for published plugin startup before running shutdown routines", async () => {
+    let finishStartup!: () => void;
+    const pluginsStarted = new Promise<void>((resolve) => { finishStartup = resolve; });
+    const services = { ...makeServices(), pluginsStarted };
+    getServices.mockReturnValue(services);
+    vi.resetModules();
+    const { runAppShutdownCleanup } = await configuredShutdown();
+    runShutdownRoutines.mockClear();
+
+    const shutdown = runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
+    await vi.waitFor(() => expect(calls).toContain("stopRemoteReceiver"));
+    try {
+      expect(runShutdownRoutines).not.toHaveBeenCalled();
+    } finally {
+      finishStartup();
+      await shutdown;
+    }
+    expect(runShutdownRoutines).toHaveBeenCalledOnce();
+  });
+
+  it("skips shutdown routines if plugin startup was cancelled", async () => {
+    let cancelStartup!: (error: Error) => void;
+    const pluginsStarted = new Promise<void>((_, reject) => { cancelStartup = reject; });
+    const services = { ...makeServices(), pluginsStarted };
+    getServices.mockReturnValue(services);
+    vi.resetModules();
+    const { runAppShutdownCleanup } = await configuredShutdown();
+    runShutdownRoutines.mockClear();
+
+    const shutdown = runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
+    await vi.waitFor(() => expect(calls).toContain("stopRemoteReceiver"));
+    cancelStartup(new Error("plugin startup cancelled"));
+    await shutdown;
+    expect(runShutdownRoutines).not.toHaveBeenCalled();
+    expect(services.shutdown).toHaveBeenCalledOnce();
+  });
+
   it("stops subscription runtimes after a routine failure and then uses the managed-child backstop", async () => {
     const services = makeServices();
     runShutdownRoutines.mockImplementationOnce(async () => {

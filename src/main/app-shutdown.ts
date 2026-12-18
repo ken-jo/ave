@@ -4,6 +4,7 @@ import { browserTabRegistry } from "./browser/browser-tab-registry.js";
 // Ordered teardown runs under a hard deadline so a wedged subsystem cannot hang app.quit(). Unordered cleanup belongs in registerShutdownHook instead of
 // separate before-quit listeners.
 import { createLogger, closeFileLogSink, flushLogDestinations } from "../lib/logger.js";
+import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { runShutdownRoutines } from "./shutdown-routines.js";
 import { stopLocalApiServer } from "./local-api-server.js";
 import { stopTailnetObserverServer } from "./tailnet-surface-server.js";
@@ -321,7 +322,10 @@ export async function runAppShutdownCleanup(options: {
       await stopRemoteA2AReceiverServer();
       if (signal.aborted) return;
       // v2 shutdown routines — fire all active shutdown-trigger routines with a 5s timeout so a hung LLM call cannot block app.quit() indefinitely.
-      await runShutdownRoutines(svc);
+      const pluginsReady = svc.pluginsStarted === undefined
+        || await raceWithAbort(svc.pluginsStarted, signal).then(() => true, () => false);
+      if (signal.aborted) return;
+      if (pluginsReady) await runShutdownRoutines(svc);
       if (signal.aborted) return;
       // Shutdown-trigger routines may make normal host LLM calls. Keep the subscription runtime live for them, then stop it
       // immediately at the service-shutdown boundary so no later teardown can create a new text session.
