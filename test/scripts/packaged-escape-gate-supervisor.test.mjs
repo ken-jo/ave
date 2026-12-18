@@ -1,8 +1,52 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { superviseGate } from "../../scripts/lib/packaged-escape-gate-supervisor.mjs";
+import { fileURLToPath } from "node:url";
+import { reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "../../scripts/lib/packaged-escape-gate-supervisor.mjs";
+
+import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
+
+function creationTime(pid) {
+  assert(Number.isSafeInteger(pid) && pid > 0);
+  const script = `$ErrorActionPreference = 'Stop'
+    $item = [System.Diagnostics.Process]::GetProcesses() | Where-Object Id -EQ ${pid}
+    if ($item) {
+      try { $item.StartTime.ToFileTimeUtc() }
+      catch { if (!$item.HasExited) { throw } }
+    }`;
+  return execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+  ], { encoding: "utf8", timeout: 5_000, windowsHide: true }).trim();
+}
+
+async function childFixture(mode, directory) {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
+    stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
+  });
+  const created = creationTime(child.pid);
+  assert.match(created, /^\d+$/);
+  writeFileSync(join(directory, "descendant.json"), JSON.stringify({ pid: child.pid, created }));
+  reportGatePhase({ phase: "descendant holding output open", budget: "probe" });
+  if (mode === "root-exits") process.exit(7);
+  // Fill the runner's unread pipe and then keep the job open until the phase deadline.
+  for (let index = 0; index < 128; index += 1) process.stdout.write("x".repeat(16_384));
+}
+
+async function supervisorFixture(mode, directory) {
+  process.exitCode = await runWithGateLog(async (write) => {
+    const receipt = join(directory, "receipt");
+    const jobLauncher = fileURLToPath(new URL(`../../${windowsJobLauncherPath().replaceAll("\\", "/")}`, import.meta.url));
+    const worker = startGateWorker(fileURLToPath(import.meta.url), ["--worker-fixture", mode, directory], {
+      env: process.env, jobLauncher, receipt,
+    });
+    await superviseGate(worker, { stepMs: 10_000, phaseMs: { probe: 1_500 }, receipt, write });
+  });
+}
 
 function fakeWorker() {
   return Object.assign(new EventEmitter(), {
@@ -15,36 +59,78 @@ function fakeWorker() {
   });
 }
 
-test("the control deadline rejects when the child never reports readiness", { timeout: 1_000 }, async () => {
-  const worker = fakeWorker();
-  const requests = [];
-  const result = superviseGate(worker, {
-    stepMs: 5_000,
-    phaseMs: { control: 20 },
-    stop: (...args) => requests.push(args),
-    write: () => {},
+const [fixture, mode, directory] = process.argv.slice(2);
+if (fixture === "--worker-fixture") await childFixture(mode, directory);
+else if (fixture === "--supervisor-fixture") await supervisorFixture(mode, directory);
+else {
+  test("the control deadline rejects when the child never reports readiness", { timeout: 1_000 }, async () => {
+    const worker = fakeWorker();
+    const requests = [];
+    const result = superviseGate(worker, {
+      stepMs: 5_000,
+      phaseMs: { control: 20 },
+      stop: (...args) => requests.push(args),
+      write: () => {},
+    });
+    worker.stderr.write('[gate phase] {"phase":"control inspector handshake","budget":"control","bootLogs":"profile/logs"}\n');
+    worker.stdout.write("boot began\n");
+    worker.stderr.write("2026-01-01T00:00:00Z pw:browser <laun");
+    worker.stderr.write("ched> pid=456\nlast control stderr\n");
+    await assert.rejects(result, /control timed out after 20ms; phase=control inspector handshake;.*worker=123, control=456.*boot logs=profile\/logs[\s\S]*boot began[\s\S]*last control stderr/);
+    assert.deepEqual(requests, [[worker]]);
+    assert.equal(worker.stdout.destroyed && worker.stderr.destroyed, true);
   });
-  worker.stderr.write('[gate phase] {"phase":"control inspector handshake","budget":"control","bootLogs":"profile/logs"}\n');
-  worker.stdout.write("boot began\n");
-  worker.stderr.write("2026-01-01T00:00:00Z pw:browser <laun");
-  worker.stderr.write("ched> pid=456\nlast control stderr\n");
-  await assert.rejects(result, /control timed out after 20ms; phase=control inspector handshake;.*worker=123, control=456.*boot logs=profile\/logs[\s\S]*boot began[\s\S]*last control stderr/);
-  assert.deepEqual(requests, [[worker]]);
-  assert.equal(worker.stdout.destroyed && worker.stderr.destroyed, true);
-});
 
-test("the step deadline rejects if output stays open after worker exit", { timeout: 1_000 }, async () => {
-  const worker = fakeWorker();
-  const requests = [];
-  const result = superviseGate(worker, {
-    stepMs: 20,
-    phaseMs: {},
-    stop: (...args) => requests.push(args),
-    write: () => {},
+  test("the step deadline rejects if output stays open after worker exit", { timeout: 1_000 }, async () => {
+    const worker = fakeWorker();
+    const requests = [];
+    const result = superviseGate(worker, {
+      stepMs: 20,
+      phaseMs: {},
+      stop: (...args) => requests.push(args),
+      write: () => {},
+    });
+    worker.stderr.write('[gate phase] {"phase":"scratch cleanup"}\n');
+    worker.exitCode = 0;
+    worker.emit("exit", 0);
+    await assert.rejects(result, /gate timed out after 20ms; phase=scratch cleanup;.*worker=none/);
+    assert.deepEqual(requests, [[worker]]);
   });
-  worker.stderr.write('[gate phase] {"phase":"scratch cleanup"}\n');
-  worker.exitCode = 0;
-  worker.emit("exit", 0);
-  await assert.rejects(result, /gate timed out after 20ms; phase=scratch cleanup;.*worker=none/);
-  assert.deepEqual(requests, [[worker]]);
-});
+
+  for (const scenario of ["deadline", "root-exits"]) {
+    test(`Windows job reaps the pipe holder when the ${scenario} scenario fails`, {
+      skip: process.platform !== "win32", timeout: 22_000,
+    }, async () => {
+      const directory = mkdtempSync(join(tmpdir(), "ave-escape-regression-"));
+      const supervisor = spawn(process.execPath, [fileURLToPath(import.meta.url), "--supervisor-fixture", scenario, directory], {
+        env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
+        stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+      });
+      try {
+        // Leave stdout unread to reproduce a stalled runner log consumer.
+        const exit = await new Promise((resolve, reject) => {
+          const bound = setTimeout(() => reject(new Error("supervisor exceeded 15 seconds")), 15_000);
+          supervisor.once("error", (error) => {
+            clearTimeout(bound);
+            reject(error);
+          });
+          supervisor.once("exit", (code) => {
+            clearTimeout(bound);
+            resolve(code);
+          });
+        });
+        const { pid, created } = JSON.parse(readFileSync(join(directory, "descendant.json"), "utf8"));
+        assert.notEqual(creationTime(pid), created, `original descendant ${pid} is still alive`);
+        assert.equal(exit, 1);
+        assert.equal(readFileSync(join(directory, "receipt"), "utf8"), "0");
+        const [diagnostic] = readdirSync(directory).filter((name) => name.startsWith("ave-escape-diagnostic-"));
+        const failure = readFileSync(join(directory, diagnostic, "failure.log"), "utf8");
+        assert.match(failure, /descendant holding output open/);
+        assert.match(failure, scenario === "deadline" ? /probe timed out after 1500ms/ : /exit=7/);
+      } finally {
+        if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill("SIGKILL");
+        supervisor.stdout.destroy();
+      }
+    });
+  }
+}
