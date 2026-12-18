@@ -6,7 +6,7 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { readWindowsBootPathFacts } from "./windows-boot-path-facts.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts } from "./windows-boot-path-facts.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
@@ -240,8 +240,13 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
 }
 
 export function decodeWindowsPathFacts(output: string, expectedRows: number, mode: "--pin" | "--dacl", flags: readonly string[] = [], expectedPaths?: readonly string[]): WindowsPathFacts[] {
-  const response: unknown = JSON.parse(output);
-  if (!Array.isArray(response) || response.length !== expectedRows) throw new Error("Invalid Windows path facts response");
+  let response: unknown;
+  try {
+    response = JSON.parse(output);
+  } catch {
+    throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+  }
+  if (!Array.isArray(response) || response.length !== expectedRows) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
   // The wire descriptor is flat; the typed view distinguishes an absent DACL
   // snapshot from a present descriptor whose ACL is unrestricted.
   const rows = response.map((row: unknown, index) => {

@@ -255,8 +255,19 @@ describe("Windows path facts transport", () => {
           crash: "helper failed (exit 3)", crossed: "Invalid Windows path facts response",
           garbled: "Invalid Windows path facts response",
         }[failure];
-        expect(() => scope.run(() => pinWindowsPaths([path]))).toThrow(message);
+        const scopedRead = vi.fn(() => scope.run(() => pinWindowsPaths([path])));
+        expect(scopedRead).toThrow(message);
         expect(execute).not.toHaveBeenCalled();
+        if (failure === "crossed") {
+          child.send(firstBatch);
+          const staleReply = child.chunks.pop();
+          if (!staleReply) throw new Error("Expected a stale resident reply");
+          replyOnce(staleReply);
+          expect(() => pinWindowsPaths([path])).toThrow(expect.objectContaining({
+            name: scopedRead.mock.results[0]?.value.name,
+            message: scopedRead.mock.results[0]?.value.message,
+          }));
+        }
       } finally {
         await scope.close();
       }

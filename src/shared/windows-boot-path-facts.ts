@@ -35,13 +35,15 @@ export interface WindowsBootPathFactsWorkerData {
   readonly state: Int32Array;
 }
 
+export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";
+
 function requestFailure(result: WindowsBootPathFactsFailure): Error {
   switch (result.kind) {
     case "startup": return windowsPathKindHelperUnavailable("Windows path facts helper did not complete startup");
     case "exit": return Object.assign(new Error("Windows path facts helper exited"), { status: result.status });
     case "timeout": return Object.assign(new Error("Windows boot path facts request timed out"), { code: "ETIMEDOUT" });
     case "overflow": return Object.assign(new Error("Windows path facts helper reply exceeds its limit"), { syscall: "spawn", code: "ENOBUFS" });
-    case "framing": return new Error("Invalid Windows path facts response");
+    case "framing": return new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
   }
 }
 
