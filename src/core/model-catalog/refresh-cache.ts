@@ -10,7 +10,7 @@ import { formatCatalogJson } from "./document-builder.js";
 import { MODEL_CATALOG_CACHE_MAX_ENTRIES, MODEL_CATALOG_MAX_BYTES, MODEL_CATALOG_POINTER_MAX_BYTES } from "./limits.js";
 
 const LOCK_FILE = ".refresh-lock";
-// 21.25 seconds of retry delays covers the 15-second download and allows time for publication.
+// Retry budget: 21.25 s of delays, sized to outlast the 15 s download plus publication (not a hard guarantee).
 const REFRESH_LOCK_RETRIES = 45;
 const MAX_LOCK_BYTES = 64 * 1024;
 const CHECK_FILE = ".refresh-check.json";
