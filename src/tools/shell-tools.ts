@@ -3219,6 +3219,7 @@ async function runPosixContainerShell(input: {
   readonly spawnAuthorization: HostShellSpawnAuthorization | undefined;
   readonly background?: PosixBackgroundOptions;
   readonly transferPreparation?: () => () => void;
+  readonly assertLaunchAvailable?: () => void;
 }): Promise<SpawnResult> {
   const lifecycle = createContainedShellLifecycle();
   const label = `tool:${input.toolName}:mxc-posix`;
@@ -3244,6 +3245,7 @@ async function runPosixContainerShell(input: {
     let collector: ReturnType<typeof createOutputCollector> | undefined;
     let started = false;
     let observedOutcome: ObservedCommandOutcome | undefined;
+    let launchAvailabilityFailure: unknown;
     try {
       input.signal?.throwIfAborted();
       const writePaths = [...input.writePaths, input.homePath];
@@ -3295,13 +3297,25 @@ async function runPosixContainerShell(input: {
       if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);
       else assertHostShellSpawnDirectory(input.spawnAuthorization);
       const authorize = hostShellGrantAuthorizer(input.spawnAuthorization, input.plan);
+      const assertLaunchAvailable = (): void => {
+        try { input.assertLaunchAvailable?.(); }
+        catch (error) {
+          launchAvailabilityFailure = error;
+          throw error;
+        }
+      };
       const { child, completion, readiness } = launch.start(label, async grant => {
-        const decision = await authorize(grant);
+        const decision = await authorize(() => {
+          assertLaunchAvailable();
+          return grant();
+        });
         routeChanged = decision === "route-changed";
         return decision === "start";
       }, () => {
         routeChanged = authorizeShellStart(input.plan) === "route-changed";
-        return !routeChanged;
+        if (routeChanged) return false;
+        assertLaunchAvailable();
+        return true;
       });
       if (input.transferPreparation) lifecycle.defer(input.transferPreparation());
       started = child.pid !== undefined;
@@ -3382,6 +3396,11 @@ async function runPosixContainerShell(input: {
         nativeExit = { status: "failed", exitCode: null, cleanupUnverified: exit.cleanupUnverified, startRefused: true };
         observedOutcome = { kind: "not-run", reason: "container-refused" };
         throw exit.environmentReleaseFailure.error;
+      }
+      if (launchAvailabilityFailure !== undefined) {
+        nativeExit = { status: "failed", exitCode: null, cleanupUnverified: exit.cleanupUnverified, startRefused: true };
+        observedOutcome = { kind: "not-run", reason: "container-refused" };
+        throw launchAvailabilityFailure;
       }
       const failure = "failure" in exit ? exit.failure : undefined;
       const runFailed = "runFailed" in exit && exit.runFailed;
@@ -3556,6 +3575,7 @@ export async function spawnWithSandbox(
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
+      assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
     });
   } finally { releaseClaim(); await cwdHold?.dispose(); }
