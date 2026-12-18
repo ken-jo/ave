@@ -309,7 +309,7 @@ describe("documentation impact policy", () => {
       build: 0,
       "windows-native-preparation": 0, // The differential reads the migration baseline.
       "windows-permission-tests": 2,
-      "macos-permission-tests": 2,
+      "macos-permission-tests": 0, // The dir-ops differential compiles the pinned C oracle from history.
       "linux-confinement-tests": 2,
     };
     for (const [jobName, checkoutDepth] of Object.entries(checkoutDepths)) {

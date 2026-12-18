@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildOracle } from "../../../../test/scripts/probes/macos-dir-ops-parity.mjs";
 import { afterQueuedCallbacks } from "../../../__tests__/support/deferred.js";
 
 // Hooks into the filesystem calls a test needs to steer or observe: a check of the staging folder that fails with a filesystem error, short
@@ -1789,6 +1790,78 @@ const contentKey = (path: string): string => {
 
 const RECOVERY_RECORD = "0123456789abcdef0123456789abcdef.cleanup.json";
 const SECOND_RECOVERY_RECORD = "1123456789abcdef0123456789abcdef.cleanup.json";
+
+describe.runIf(process.platform === "darwin" && process.arch === "arm64")("recovery of a download interrupted before the helper migration", () => {
+  let oracleRoot: string;
+  let oracle: string;
+  let interruptedOracle: string;
+  beforeAll(() => {
+    oracleRoot = mkdtempSync(join(tmpdir(), "ave-dir-ops-oracle-"));
+    const binaries = buildOracle(oracleRoot, [null, "copy-restore-failure"]);
+    oracle = binaries.get(null) ?? "";
+    interruptedOracle = binaries.get("copy-restore-failure") ?? "";
+  });
+  afterAll(() => rmSync(oracleRoot, { recursive: true, force: true }));
+
+  it.each([false, true])("matches oracle recovery with stale evidence = %s", async (stale) => {
+    for (const recoveryHelper of [oracle, macHelper()]) {
+      vi.stubEnv("AVE_HOME", mkdtempSync(join(home, "oracle-staging-")));
+      const prepared = prepare();
+      const root = acrossVolumes({ ...prepared, files: _helperFileOperationsForTest(interruptedOracle) });
+      const chosen = mkdtempSync(join(home, "chosen-"));
+      const target = join(chosen, "report.pdf");
+      writeFileSync(target, "old download");
+      const oldIdentity = tokenOf(target);
+      const { asked, askSavePath } = dialogs();
+      const item = fakeItem();
+      const staged = stageBrowserDownload(item, { root, askSavePath }, Promise.resolve());
+      const done = doneState(staged.download);
+      await settled();
+      asked[0]?.answer(target);
+      await settled();
+      item.complete("new download");
+      expect(await done).toBe("interrupted");
+      expect(existsSync(target)).toBe(false);
+
+      // The host's pre-commit callback has written a durable record through the C helper.
+      const records = readdirSync(root.path).filter(name => name.endsWith(".cleanup.json"));
+      expect(records).toHaveLength(1);
+      const record = join(root.path, records[0] ?? "");
+      const bytes = readFileSync(record);
+      const recordIdentity = tokenOf(record);
+      const entries = readdirSync(chosen);
+      expect(entries).toEqual([expect.stringMatching(/^\.[0-9a-f]{32}\.removing$/u)]);
+      const hidden = join(chosen, entries[0] ?? "");
+      expect(tokenOf(hidden)).toBe(oldIdentity);
+      if (stale) {
+        moveAside(hidden, join(chosen, "displaced"));
+        writeFileSync(hidden, "old download");
+      }
+      const hiddenIdentity = tokenOf(hidden);
+
+      // Re-open the staging root and let the current host decode and act on persisted evidence.
+      const restarted = recoveryHelper === oracle
+        ? { ...prepare(), files: _helperFileOperationsForTest(oracle) }
+        : prepare();
+      expect(await sweepBrowserDownloadStaging(restarted)).toBe(stale ? 0 : 1);
+      expect(await sweepBrowserDownloadStaging(restarted)).toBe(0);
+      if (stale) {
+        expect(readFileSync(record)).toEqual(bytes);
+        expect(tokenOf(record)).toBe(recordIdentity);
+        expect(readFileSync(hidden, "utf8")).toBe("old download");
+        expect(tokenOf(hidden)).toBe(hiddenIdentity);
+        expect(tokenOf(join(chosen, "displaced"))).toBe(oldIdentity);
+        expect(existsSync(target)).toBe(false);
+        expect(readdirSync(root.path)).toEqual(records);
+      } else {
+        expect(readFileSync(target, "utf8")).toBe("old download");
+        expect(tokenOf(target)).toBe(oldIdentity);
+        expect(readdirSync(chosen)).toEqual(["report.pdf"]);
+        expect(readdirSync(root.path)).toEqual([]);
+      }
+    }
+  });
+});
 
 function writeRecoveryRecord(root: Root, name: string, path: string, at: string, identity: unknown): void {
   const { dev, ino } = statSync(path, { bigint: true });

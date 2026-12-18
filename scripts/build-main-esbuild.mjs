@@ -34,6 +34,8 @@ import {
   windowsOwnerClaimBundlePinDeclaration, windowsPathKindBundlePinDeclaration,
 } from "./lib/windows-path-kind-package.mjs";
 import { pinWindowsJob, WINDOWS_JOB_BUNDLE_PIN, windowsJobBundlePinDeclaration } from "./lib/windows-job-package.mjs";
+import { buildMacosDirOps } from "./build-macos-dir-ops.mjs";
+import { MACOS_DIR_OPS_BUNDLE_PIN, macosDirOpsBundlePinDeclaration } from "./lib/macos-dir-ops-package.mjs";
 import { buildMacosHolderSweep } from "./build-macos-holder-sweep.mjs";
 import { MACOS_HOLDER_SWEEP_BUNDLE_PIN, macosHolderSweepBundlePinDeclaration } from "./lib/macos-holder-sweep-package.mjs";
 import { assertBundledDocumentInputs, assertPackagedDocumentInputs } from "./lib/document-consumer-guard.mjs";
@@ -52,6 +54,7 @@ const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null
 const jobSha256 = windowsJob?.sha256 ?? null;
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
+const dirOpsSha256 = buildMacosDirOps({ root: repoRoot, ifStale: true })?.imageSha256 ?? null;
 // Every platform pin the main bundle can carry: the one list both the banner each output starts with and the
 // worst-host budget accounting are built from, so a pin cannot reach the banner without being counted.
 const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
@@ -59,6 +62,7 @@ const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
   { platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration },
   { platform: "win32", sha256: jobSha256, declaration: windowsJobBundlePinDeclaration },
   { platform: "darwin", sha256: holderSweepSha256, declaration: macosHolderSweepBundlePinDeclaration },
+  { platform: "darwin", sha256: dirOpsSha256, declaration: macosDirOpsBundlePinDeclaration },
 ]);
 const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);
 await buildSkillScripts();
@@ -88,6 +92,7 @@ const buildOptions = {
     __AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN,
     __AVE_WINDOWS_OWNER_CLAIM_SHA256__: ownerClaimSha256 === null ? "null" : WINDOWS_OWNER_CLAIM_BUNDLE_PIN,
     __AVE_WINDOWS_JOB_SHA256__: jobSha256 === null ? "null" : WINDOWS_JOB_BUNDLE_PIN,
+    __AVE_MACOS_DIR_OPS_SHA256__: dirOpsSha256 === null ? "null" : MACOS_DIR_OPS_BUNDLE_PIN,
     __AVE_MACOS_HOLDER_SWEEP_SHA256__: holderSweepSha256 === null ? "null" : MACOS_HOLDER_SWEEP_BUNDLE_PIN,
   },
   charset: "utf8",
