@@ -423,9 +423,11 @@ describe("Windows NSIS installer smoke contracts", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const pass = smoke.slice(smoke.indexOf("async function runInstallerPass("), smoke.indexOf("async function main("));
     const removal = smoke.slice(smoke.indexOf("async function uninstallAndVerify("), smoke.indexOf("export function assertLimitedUninstallResult("));
-    expect(smoke.slice(smoke.indexOf("async function main("))).toMatch(/RUNNER_ENVIRONMENT === "github-hosted"[\s\S]*hosted \? \["elevated", "filtered"\]/);
-    expect(pass).toMatch(/await seedOwnedCurrentUserProtocol[\s\S]*launchToastControl = \(expectedExit\) => runCopiedUninstaller\(machineInstall, args, timeoutMs, \{\s*filtered: toastRefusalRoute === "filtered", expectedExit, lifecycle, workerDirectory,[\s\S]*await probeForeignToastUninstall\(state, launchToastControl, timeoutMs,[\s\S]*await uninstallAndVerify\([\s\S]*launchToastControl,/);
-    expect(removal).toMatch(/await launchToastControl\(0\)[\s\S]*await assertRuntimeNotificationArtifactsRemoved\(machineInstall\)[\s\S]*await assertUninstalledSurface\(machineInstall\)/);
+    expect(smoke.slice(smoke.indexOf("async function main("))).toMatch(/RUNNER_ENVIRONMENT === "github-hosted"[\s\S]*for \(const toastRefusalRoute of hosted \? \["elevated", "filtered"\] : \[undefined\]\) \{\s*await runInstallerPass\(installer, options, \{\s*keepAppData: true,\s*launchInstalledApp: true,\s*toastRefusalRoute,\s*\}\);/);
+    expect(pass).toMatch(/await seedOwnedCurrentUserProtocol[\s\S]*launchToastControl = \(expectedExit\) => runCopiedUninstaller\(machineInstall, args, timeoutMs, \{\s*filtered: toastRefusalRoute === "filtered", expectedExit, lifecycle, workerDirectory,[\s\S]*await probeForeignToastUninstall\(state, launchToastControl, timeoutMs,/);
+    expect(pass).toMatch(/await uninstallAndVerify\(\s*state\.machineInstall,\s*keepAppData,\s*options\.uninstallTimeoutMs,\s*state\.foreignProtocolFixture,\s*gui,\s*deleteAppData,\s*hostedProfile\s*\? [^\n]+\s*: launchToastControl,\s*\);/);
+    expect(pass.indexOf("await probeForeignToastUninstall")).toBeLessThan(pass.indexOf("await uninstallAndVerify"));
+    expect(removal).toMatch(/deleteAppData,\s*launchUninstaller,\s*\) \{[\s\S]*if \(launchUninstaller\) \{\s*await launchUninstaller\(0\)[\s\S]*await assertRuntimeNotificationArtifactsRemoved\(machineInstall\)[\s\S]*await assertUninstalledSurface\(machineInstall\)/);
     expect(pass).toMatch(/if \(state.discardRunner\) throw error;[\s\S]*if \(state.workerLifecycle.mayBeRunning\)[\s\S]*const report = await cleanupFailedInstallerPass/);
   });
 
@@ -530,9 +532,14 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(pass).toContain("launchError ??= error");
     expect(pass).toContain("if (launchError) throw launchError");
     expect(pass.indexOf("if (launchError) throw launchError")).toBeGreaterThan(pass.indexOf("await uninstallAndVerify"));
-    expect(pass.indexOf("createUserDataSentinels()")).toBeGreaterThan(pass.indexOf("await assertRuntimeNotificationArtifacts"));
-    expect(pass.indexOf("createUserDataSentinels()")).toBeLessThan(pass.indexOf("await uninstallAndVerify"));
-    expect(smoke.slice(smoke.indexOf("async function main("))).not.toContain("createUserDataSentinels()");
+    const checkNotifications = pass.indexOf("await assertRuntimeNotificationArtifacts(state.machineInstall)");
+    const seedSentinels = pass.indexOf("createUserDataSentinels(dataTargets)");
+    const uninstall = pass.indexOf("await uninstallAndVerify");
+    expect(checkNotifications).toBeGreaterThanOrEqual(0);
+    expect(seedSentinels).toBeGreaterThan(checkNotifications);
+    expect(seedSentinels).toBeLessThan(uninstall);
+    expect(pass.indexOf("assertUserDataTargetsExist(dataTargets)")).toBeGreaterThan(uninstall);
+    expect(smoke.slice(smoke.indexOf("async function main("))).not.toContain("createUserDataSentinels(");
   });
 
   it("extracts quoted and unquoted executable paths from registry commands", () => {
