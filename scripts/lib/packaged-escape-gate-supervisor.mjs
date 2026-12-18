@@ -379,11 +379,8 @@ export function superviseGate(worker, {
         try {
           await verifyJobCleanup(receipt);
         } catch (error) {
-          if (code !== 0 || error.code !== "GATE_FILESYSTEM_TIMEOUT") {
-            finish(new Error(`${error.message}; phase=${phase}; boot logs=${bootLogs}\n${stderr}`));
-            return;
-          }
-          write(`[packaged-escape-gate] warning: ${error.message}\n`);
+          finish(new Error(`${error.message}; phase=${phase}; boot logs=${bootLogs}\n${stderr}`));
+          return;
         }
       }
       finish(code === 0 ? undefined : new Error(`worker failed in ${phase} (exit=${code}, signal=${signal}); boot logs=${bootLogs}\n${stderr}`));

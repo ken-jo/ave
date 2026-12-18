@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -129,6 +130,29 @@ else {
       });
     } finally {
       await runGateFilesystem("remove", directory);
+    }
+  });
+
+  test("the supervisor rejects a zero exit when the empty-job receipt read times out", {
+    timeout: 5_000,
+  }, async (context) => {
+    const reader = Object.assign(fakeWorker(), { stdin: new PassThrough(), kill: context.mock.fn() });
+    const spawnReader = context.mock.method(childProcess, "spawn", () => reader);
+    syncBuiltinESMExports();
+    try {
+      const worker = fakeWorker();
+      const verdict = superviseGate(worker, {
+        stepMs: 1_000, phaseMs: {}, receipt: "fixture-receipt", write: () => {},
+      });
+      worker.exitCode = 0;
+      worker.emit("close", 0);
+      await assert.rejects(verdict, /receipt filesystem operation timed out.*phase=worker setup/);
+      assert.equal(spawnReader.mock.callCount(), 1);
+      assert.deepEqual(spawnReader.mock.calls[0].arguments[1].slice(1), ["receipt", "fixture-receipt"]);
+      assert.equal(reader.kill.mock.calls[0].arguments[0], "SIGKILL");
+    } finally {
+      spawnReader.mock.restore();
+      syncBuiltinESMExports();
     }
   });
 
