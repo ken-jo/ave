@@ -1007,10 +1007,17 @@ async function runToolInvocationAttempt(
       finally { callbacks?.onToolOutput?.(toolUse.name, "", meta, { note: true }); }
       emitToolStart(callbacks, toolUse.name, input, meta);
     };
-    const heldBeforeClassification = isCanonicalPowerShellTool(tool) && toolUse.name === tool.name
-      && isWindowsShellRoutePending() && parseHostShellExecutionInput(defaultedInput) !== undefined;
-    if (heldBeforeClassification) await holdForPendingShellRoute(defaultedInput);
-    const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput) : defaultedInput;
+    const windowsPowerShellInput = process.platform === "win32" && isCanonicalPowerShellTool(tool) && toolUse.name === tool.name
+      ? parseHostShellExecutionInput(defaultedInput)
+      : undefined;
+    if (windowsPowerShellInput && isWindowsShellRoutePending()) await holdForPendingShellRoute(defaultedInput);
+    // Classify and select the plan in the same turn of the event loop. Keep a
+    // pending plan blocked even if confinement settles during hook dispatch.
+    const defaultWindowsPlan = windowsPowerShellInput ? getHostShellExecutionPlan("default") : undefined;
+    const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput, defaultWindowsPlan) : defaultedInput;
+    const windowsPowerShellPlan = windowsPowerShellInput && finalInput.executionMode === "host"
+      ? getHostShellExecutionPlan("host")
+      : defaultWindowsPlan;
     let resolvedPluginOperation: ResolvedPluginOperation | undefined;
     let pluginOperationPrincipal: PluginOperationPrincipal | undefined;
     if (tool.operationPolicy) {
@@ -1228,10 +1235,10 @@ async function runToolInvocationAttempt(
       (process.platform === "darwin" || process.platform === "linux")) {
       conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
     }
-    if (hostShellInput !== undefined && !heldBeforeClassification) await holdForPendingShellRoute(finalInput);
+    if (hostShellInput !== undefined && windowsPowerShellPlan === undefined) await holdForPendingShellRoute(finalInput);
     const hostShellExecutionPlan =
       hostShellInput !== undefined
-        ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
+        ? windowsPowerShellPlan ?? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
             conversationRoute: conversationRouteSelection,
           })
         : undefined;

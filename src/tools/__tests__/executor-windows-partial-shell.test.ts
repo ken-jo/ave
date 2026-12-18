@@ -1,3 +1,4 @@
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -785,7 +786,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const bound = policy.windowsShellRouteSettleWaitMs;
     afterEach(() => { policy.windowsShellRouteSettleWaitMs = bound; });
 
-    const held = (mode: "strict" | "auto" | "allow") => {
+    const held = (mode: "strict" | "auto" | "allow", hooks?: ScriptHookManager) => {
       partialWindowsSandbox();
       publish({ state: "checking" });
       const manager = new PermissionManager(join(testRoot, "permissions.json"));
@@ -796,7 +797,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       registry.register(tool);
       const { gate, send } = gateResolving("allow-once");
       const events: string[] = [];
-      const run = (input: Record<string, unknown>, headless = false, abortSignal?: AbortSignal) => new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+      const run = (input: Record<string, unknown>, headless = false, abortSignal?: AbortSignal) => new ToolExecutor(registry, undefined, manager, undefined, gate, hooks).executeAll(
         [{ id: "held", name: tool.name, input }],
         { sessionId: "held-shell", executionCwd: testRoot, permissionContext: permissionContext(headless ? { headless: true } : {}),
           ...(abortSignal === undefined ? {} : { abortSignal }), callbacks: {
@@ -844,6 +845,26 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(settled?.executionPlan).toMatchObject({ executionRequest: "host", mode: "plain" });
         expect(duringStartup?.executionPlan).toEqual(settled?.executionPlan);
         expect(duringStartup?.is_error).toBe(true);
+        expect(h.cards()).toHaveLength(0);
+      } finally {
+        h.gate.disposeAll();
+      }
+    });
+
+    it("keeps the pending shell refusal when the route settles in PreToolUse", async () => {
+      policy.windowsShellRouteSettleWaitMs = 1;
+      const hooks = new ScriptHookManager();
+      const pre = vi.spyOn(hooks, "runPreToolUse").mockImplementation(async () => {
+        publish({ state: "available" });
+        return { decision: "allow", reason: "continue", results: [] };
+      });
+      const h = held("allow", hooks);
+      try {
+        const [result] = await h.run({ command: "Get-PSDrive" }, true);
+        expect(pre).toHaveBeenCalledOnce();
+        expect(result?.executionPlan).toMatchObject({ executionRequest: "default", mode: "blocked" });
+        expect(result?.is_error).toBe(true);
+        expect(h.execute).not.toHaveBeenCalled();
         expect(h.cards()).toHaveLength(0);
       } finally {
         h.gate.disposeAll();
