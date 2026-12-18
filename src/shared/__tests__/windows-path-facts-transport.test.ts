@@ -310,11 +310,11 @@ describe("Windows path facts transport", () => {
       const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
       child.chunks.push(Buffer.from(`${id}0${JSON.stringify([{ ...DIRECTORY, canonical: executable, directory: false, attributes: 0 }])}\r\n`));
     };
-    replyOnce(Buffer.from(JSON.stringify([DIRECTORY]) + "\r\n"));
+    replyOnce(Buffer.from(`${JSON.stringify([DIRECTORY])}\r\n`));
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     try {
       await expect(spawnMxcBundledHolder({
-        command: executable,
+        label: "holder", command: executable,
         args: [], baseEnv: {}, holderEnv: {}, allowRead: [], allowWrite: [alias], ownedReadRoots: [],
         egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
       })).rejects.toMatchObject({ code: "executable-not-admissible" });
@@ -381,7 +381,7 @@ describe("Windows path facts transport", () => {
       expect(execute).not.toHaveBeenCalled();
     } finally {
       try {
-        await stopWindowsRuntimePathFacts();
+        await stopWindowsRuntimePathFacts(new AbortController().signal);
         expect(() => read(() => pinWindowsPaths([path]))).toThrow("session is closed");
       } finally {
         vi.unstubAllGlobals();

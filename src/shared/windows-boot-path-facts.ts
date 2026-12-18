@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
+import { raceWithAbort } from "./abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import {
   startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles, type WindowsBootPathFactsProcess,
@@ -21,7 +22,8 @@ export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire"
 
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
-  | { readonly kind: "exit" | "native-refusal"; readonly status: number }
+  | { readonly kind: "exit"; readonly status: number }
+  | { readonly kind: "native-refusal"; readonly status: number }
   | { readonly kind: "invalid-reply"; readonly bytes: Uint8Array };
 
 export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly bytes: Uint8Array } | WindowsBootPathFactsFailure;
@@ -219,19 +221,19 @@ class WindowsBootPathFactsSession {
     }
   }
 
-  private stop(deadline: number): boolean {
+  private stop(deadline: number, confirmSynchronously = true): boolean {
     const connection = this.connection;
     if (!connection) return false;
     this.connection = undefined;
     try {
-      return this.stopConnection(connection, deadline);
+      return this.stopConnection(connection, deadline, confirmSynchronously);
     } catch (error) {
       this.recordCleanupFailure(error);
       return false;
     }
   }
 
-  private stopConnection(connection: WindowsBootPathFactsConnection, deadline: number): boolean {
+  private stopConnection(connection: WindowsBootPathFactsConnection, deadline: number, confirmSynchronously: boolean): boolean {
     Atomics.store(connection.state, 0, WindowsBootPathFactsState.closed);
     Atomics.notify(connection.state, 0);
     try {
@@ -257,7 +259,7 @@ class WindowsBootPathFactsSession {
       return true;
     };
     const confirmed = confirmExit(this.cleanupFailed ? 0 : deadline);
-    if (!confirmed && (this.active || this.ownsHelper) && !this.cleanupFailed) {
+    if (!confirmed && confirmSynchronously && (this.active || this.ownsHelper) && !this.cleanupFailed) {
       this.recordCleanupFailure(new Error("Windows path facts helper exit was not confirmed"));
     }
     return confirmed && !this.cleanupFailed;
@@ -268,16 +270,24 @@ class WindowsBootPathFactsSession {
     connection.child.close();
   }
 
-  async close(): Promise<void> {
+  async close(signal?: AbortSignal): Promise<void> {
     if (this.active) {
       this.active = false;
-      this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0);
+      const waitForChild = this.ownsHelper && signal === undefined;
+      this.stop(waitForChild ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0, signal === undefined);
     }
-    if (this.ownsHelper && !this.cleanupFailed) {
-      await Promise.all([...this.retiringWorkers].map(([worker, exited]) => {
-        worker.ref();
-        return exited;
-      }));
+    if (this.ownsHelper && !this.cleanupFailed && this.retiringWorkers.size > 0) {
+      signal?.throwIfAborted();
+      const workers = [...this.retiringWorkers];
+      try {
+        const exits = Promise.all(workers.map(([worker, exited]) => {
+          worker.ref();
+          return exited;
+        }));
+        await raceWithAbort(exits, signal);
+      } finally {
+        for (const [worker] of workers) worker.unref();
+      }
     }
     if (this.ownsHelper && this.cleanupFailed) {
       throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
@@ -312,9 +322,9 @@ export function withWindowsRuntimePathFacts<T>(check: () => T, entry = WINDOWS_P
   }
 }
 
-export async function stopWindowsRuntimePathFacts(): Promise<void> {
+export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
   runtimePathFactsClosed = true;
-  await runtimePathFacts?.close();
+  await runtimePathFacts?.close(signal);
 }
 
 class WindowsPinScope {
