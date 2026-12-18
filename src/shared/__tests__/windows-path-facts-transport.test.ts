@@ -16,10 +16,11 @@ import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-ho
 
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { admitObligations, admitWindowsLookupPaths } from "../../permissions/admitted-obligation.js";
-import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { prepareMxcHolderStart, spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import * as confinementPaths from "../../permissions/confinement-state-paths.js";
 import * as extensionIntegrity from "../../permissions/windows-extension-start-integrity.js";
+import { listAuthorizedWorkspaceProjects } from "../../main/project-root-authorization.js";
 
 let useWarmHolder = true;
 
@@ -28,7 +29,7 @@ vi.mock("../local-path-io.js", async original => ({
   admitLocalPath: vi.fn(),
   admitLocalRoute: (physical: string) => ({ physical, followedLink: false }),
 }));
-vi.mock("../../permissions/workspace-authorized-roots.js", () => ({ listAuthorizedWorkspaceRoots: () => [] }));
+vi.mock("../../main/project-root-authorization.js", () => ({ listAuthorizedWorkspaceProjects: vi.fn(() => []) }));
 vi.mock("../../permissions/confined-child.js", () => ({
   liveMxcHolderWritableRoots: () => [],
   spawnMxcConfinedChild: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("../../permissions/confined-child.js", () => ({
 vi.mock("../../permissions/sandbox-capability.js", async original => ({
   ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   getWindowsHolderBackendPlan: () => planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
+  getExtensionBackendPlan: () => planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
 }));
 vi.mock("../windows-boot-path-facts.js", async original => {
   const actual = await original<typeof import("../windows-boot-path-facts.js")>();
@@ -398,52 +400,117 @@ describe("Windows path facts transport", () => {
   });
 
   // Admission normalizes drive paths before pinning, which requires the host's Windows path implementation.
-  it.runIf(process.platform === "win32").each([false, true])("matches the CLI holder decision with lexical-only guard evidence %s", async lexicalFallback => {
-    const canonical = "C:/host/runtime";
+  it.runIf(process.platform === "win32").each([
+    ["CLI unavailable", "Container filesystem footprint could not be admitted"],
+    ["warm transport and CLI replay unavailable", "Container filesystem footprint could not be admitted"],
+    ["partial rows", "Container filesystem footprint could not be admitted"],
+    ["live-writer lookup unavailable", "Container filesystem footprint could not be admitted"],
+    ["canonical overlap", "executable-not-admissible"],
+    ["canonical disjoint", "staging reached"],
+    ["PATH predecessor unavailable", "executable-not-admissible"],
+    ["authorized share and healthy local facts", "staging reached"],
+    ["authorized share alias enclosing the executable", "Container filesystem footprint could not be admitted"],
+    ["authorized share and local transport failure", "Container filesystem footprint could not be admitted"],
+    ["authorized share enclosing a share write", "confinement-state-write-grant"],
+    ["holder workspace on a share", "Container working directory admission changed or could not be held"],
+    ["holder share workspace and local cwd", "Container working directory admission changed or could not be held"],
+    ["holder share workspace and omitted cwd", "Container working directory admission changed or could not be held"],
+    ["holder write on a share outside authorized projects", "confinement-state-write-grant"],
+  ])("checks holder admission with %s", async (scenario, expected) => {
     const executable = "C:\\host\\runtime\\holder.exe";
     const alias = "C:\\write-alias";
+    const workspace = "C:\\workspace";
+    const predecessor = "C:\\other\\holder.exe";
+    const share = scenario === "authorized share alias enclosing the executable" ? "\\\\localhost\\C$\\host\\runtime" : "\\\\fileserver\\team\\project";
+    const ownShareWorkspace = scenario === "holder workspace on a share";
+    const ownShareWorkspaceOnly = scenario.startsWith("holder share workspace and");
+    const ownShareWrite = scenario === "holder write on a share outside authorized projects";
+    const shareScenario = scenario.startsWith("authorized share") || ownShareWorkspace || ownShareWrite;
+    const cwd = ownShareWorkspace ? share : workspace;
+    const shareWrite = scenario === "authorized share enclosing a share write";
+    const write = ownShareWrite ? "\\\\fileserver\\team\\outside\\output"
+      : shareWrite ? "\\\\FILESERVER\\team\\project\\output" : alias;
     const image = { ...DIRECTORY, canonical: executable, directory: false, attributes: 0 };
-    const guardPassed = new Error("Executable guard passed with the lexical write root");
+    const guardPassed = new Error("staging reached");
     const staging = vi.spyOn(extensionIntegrity, "requireExtensionStagingParent").mockImplementation(() => { throw guardPassed; });
-    const statePaths = vi.spyOn(confinementPaths, "declaredConfinementStatePaths").mockReturnValue([]);
+    const statePaths = vi.spyOn(confinementPaths, "declaredConfinementStatePaths")
+      .mockReturnValue(shareScenario ? [{ path: resolve("."), stateClass: "container-runtime" }] : []);
+    if (shareScenario) {
+      vi.mocked(listAuthorizedWorkspaceProjects).mockReturnValue([
+        { projectRoot: workspace, projectName: "Local", isDefault: true },
+        { projectRoot: share, projectName: "Shared" },
+      ]);
+    }
     const child = new BootChild();
     child.respond = frame => {
       const args = frame.subarray(8).toString("utf16le").split("\0");
-      if (!lexicalFallback) frameReply(child, frame, JSON.stringify([{ ...DIRECTORY, canonical }]));
-      else if (args.includes(executable)) frameReply(child, frame, JSON.stringify([image]));
+      if (args.includes(executable)) frameReply(child, frame, JSON.stringify([image]));
       else child.chunks.push(Buffer.from("bad framing\r\n"));
     };
+    const unavailable = () => Object.assign(new Error("CLI unavailable"), { syscall: "spawn", code: "ENOENT" });
     execute.mockImplementation((_file, args) => {
-      if (args.includes(executable)) return Buffer.from(JSON.stringify([image]));
-      if (lexicalFallback) throw Object.assign(new Error("CLI unavailable"), { syscall: "spawn", code: "ENOENT" });
-      return Buffer.from(JSON.stringify([DIRECTORY]));
-    });
-    const decision = () => spawnMxcBundledHolder({
-      label: "holder", command: executable,
-      args: [], baseEnv: {}, holderEnv: {}, allowRead: [], allowWrite: [alias], ownedReadRoots: [],
-      egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
-    }).then(() => ({ allowed: true }), (error: Error & { code?: string }) =>
-      ({ allowed: error === guardPassed, code: error.code, reason: error.message }));
-    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
-    try {
-      useWarmHolder = false;
-      const cli = await decision();
-      expect(cli).toMatchObject({ allowed: lexicalFallback, code: lexicalFallback ? undefined : "executable-not-admissible" });
-      execute.mockClear();
-      useWarmHolder = true;
-      if (!lexicalFallback) startProcess.mockReturnValueOnce(undefined);
-      startChild(child);
-      expect(await decision()).toEqual(cli);
-      expect(execute.mock.calls[0]?.[1]).toEqual(["--pin", lexicalFallback ? alias : executable]);
-    } finally {
-      if (!lexicalFallback && !child.killed) {
-        child.respond = () => { child.chunks.push(Buffer.from("bad framing\r\n")); };
-        withWindowsRuntimePathFacts(() => pinWindowsPaths([alias]));
+      const paths = args.slice(1);
+      if (scenario === "PATH predecessor unavailable" && paths.includes(predecessor)) {
+        if (paths.length > 1) throw Object.assign(new Error("CLI path refused"), { status: 4 });
+        throw unavailable();
       }
+      if (paths.includes(executable)) return Buffer.from(JSON.stringify([image]));
+      if (scenario === "CLI unavailable" || scenario === "warm transport and CLI replay unavailable") throw unavailable();
+      if (scenario === "authorized share and local transport failure" && paths.includes(alias)) throw unavailable();
+      if (scenario === "partial rows" && paths.includes(alias)) {
+        if (paths.length > 1) throw Object.assign(new Error("CLI path refused"), { status: 4 });
+        throw unavailable();
+      }
+      if (scenario === "live-writer lookup unavailable" && paths.length === 1 && paths.includes(workspace)) throw unavailable();
+      return Buffer.from(JSON.stringify(paths.map(path => ({ ...DIRECTORY,
+        canonical: scenario === "canonical overlap" ? "C:\\host\\runtime" : path,
+      }))));
+    });
+    useWarmHolder = scenario === "warm transport and CLI replay unavailable";
+    if (useWarmHolder) startChild(child);
+    try {
+      const writeRefusal = { code: expected, path: write, reason: "grant-unresolved" };
+      if (ownShareWrite) {
+        expect(() => prepareMxcHolderStart({ label: "holder", executable, baseEnv: {}, allowWrite: [write] }))
+          .toThrow(expect.objectContaining(writeRefusal));
+        expect(staging).not.toHaveBeenCalled();
+      }
+      const decision = spawnMxcBundledHolder({
+        ...(shareScenario || scenario === "holder share workspace and local cwd" ? { cwd } : {}),
+        label: "holder", command: scenario === "PATH predecessor unavailable" ? "holder" : executable,
+        args: [], baseEnv: { PATH: "C:\\other;C:\\host\\runtime" }, holderEnv: {},
+        allowRead: shareScenario || ownShareWorkspaceOnly ? [cwd] : [], allowWrite: [write], ownedReadRoots: [],
+        workspaceRoots: ownShareWorkspaceOnly ? [share]
+          : shareScenario || scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [cwd] : [],
+        egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
+      });
+      if (expected === "staging reached") await expect(decision).rejects.toBe(guardPassed);
+      else if (expected === "executable-not-admissible") await expect(decision).rejects.toMatchObject({ code: expected });
+      else if (shareWrite || ownShareWrite) await expect(decision).rejects.toMatchObject(writeRefusal);
+      else await expect(decision).rejects.toThrow(expected);
+      if (expected === "staging reached") expect(staging).toHaveBeenCalledOnce();
+      else expect(staging).not.toHaveBeenCalled();
+      if (shareScenario) {
+        expect(listAuthorizedWorkspaceProjects).toHaveBeenCalled();
+        expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(share);
+        if (shareWrite || ownShareWrite) expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(write);
+      }
+      if (useWarmHolder) expect(execute.mock.calls.map(([, args]) => args)).toEqual([["--pin", alias]]);
+      if (scenario === "partial rows") {
+        expect(execute.mock.calls.map(([, args]) => args)).toEqual([
+          ["--pin", executable], ["--pin", workspace, alias], ["--pin", workspace], ["--pin", alias],
+        ]);
+      }
+      if (scenario === "live-writer lookup unavailable") {
+        expect(execute.mock.calls.map(([, args]) => args)).toEqual([
+          ["--pin", executable], ["--pin", workspace, alias], ["--pin", workspace],
+        ]);
+      }
+    } finally {
       useWarmHolder = true;
+      vi.mocked(listAuthorizedWorkspaceProjects).mockReset();
       staging.mockRestore();
       statePaths.mockRestore();
-      vi.unstubAllGlobals();
     }
   });
 

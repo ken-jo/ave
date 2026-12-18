@@ -543,6 +543,11 @@ export function admitWindowsLookupPaths(paths: readonly string[], purpose: "prev
   return new Map(consumeObligations(set, purpose).filter(entry => entry.followCapable).map(entry => [entry.origin.row, entry]));
 }
 
+/** A missing observation can shadow later PATH candidates. Only a proven non-file can be skipped. */
+export function canSkipWindowsExecutableCandidate(entry: AdmittedObligation | undefined): boolean {
+  return entry !== undefined && entry.kind !== "file";
+}
+
 /** Observe both the original cd spelling and the logical destination under one locality decision. */
 export function observeWindowsShellDirectories(
   original: string, destination: string, batch?: ReadonlyMap<string, AdmittedObligation>,
