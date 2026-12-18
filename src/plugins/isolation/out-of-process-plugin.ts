@@ -990,9 +990,10 @@ export function createOutOfProcessPluginFactory(
           registration?.dispose();
         },
       });
-      if (workerParent && pluginId === "local-indexer") {
-        log.debug({ stage: "protocol-construct", elapsedMs: Math.round(performance.now() - constructStarted) },
-          "local-indexer confined child startup");
+      const confinement = "confinement" in spawned ? spawned.confinement : spawned.containerConfinement;
+      if (confinement !== "unconfined") {
+        log.debug({ pluginId, stage: "protocol-construct", elapsedMs: Math.round(performance.now() - constructStarted) },
+          "confined plugin child startup");
       }
     } catch (error) {
       // The session starts teardown on a bring-up failure but does not wait for it. A native child's exit
