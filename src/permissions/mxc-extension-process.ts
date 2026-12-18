@@ -25,6 +25,7 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { ManagedPythonUnverifiedError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
+import type { createWindowsPinScope } from "../shared/windows-boot-path-facts.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
@@ -505,6 +506,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   dataHold?: HeldWindowsDirectory;
   approvedReadHolds?: readonly import("./windows-plugin-directory-read-hold.js").HeldPluginDirectoryReadRoot[];
   recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"];
+  supervisorPins?: ReturnType<typeof createWindowsPinScope>;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 } & MxcManagedPythonImagePin): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
@@ -534,11 +536,16 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     }
     for (const hold of holder.approvedReadHolds ?? []) hold.assertCurrent();
   };
-  const beforeSupervisor = () => {
+  const checkSupervisor = () => {
     options.signal?.throwIfAborted();
     if (readRoot() !== root) throw new MxcProcessContractError("Container runtime root changed before supervisor start");
     assertDirectoryHold();
     holder?.beforeSupervisor();
+  };
+  const beforeSupervisor = () => {
+    const pins = holder?.supervisorPins;
+    if (pins) pins.run(checkSupervisor);
+    else checkSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
   const release = commitUnderAdmission(beforeSupervisor, () =>

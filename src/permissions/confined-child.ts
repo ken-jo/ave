@@ -16,7 +16,8 @@ import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
-import { openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
+import { createWindowsPinScope } from "../shared/windows-boot-path-facts.js";
+import { egressInvocationAbortSignal, egressInvocationOwner, openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
   getExtensionBackendPlan,
   getMacHolderCapability,
@@ -324,6 +325,16 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  const pins = createWindowsPinScope(spec.signal);
+  try {
+    return await startMxcConfinedChild(spec, pins);
+  } finally {
+    pins.close();
+  }
+}
+
+async function startMxcConfinedChild(spec: MxcConfinedChildSpec,
+  pins: ReturnType<typeof createWindowsPinScope>): Promise<MxcConfinedChildSpawn> {
   const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
   if (approvedDirectoryReads.length > 0 && process.platform !== "win32") {
     throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
@@ -586,7 +597,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   });
   const dataDirectory = spec.dataOnlyDirectory;
   const dataIdentity = dataDirectory === undefined ? undefined : admitWindowsDataDirectory(dataDirectory);
-  const prepared = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => composeFilesystem(true)));
+  const prepared = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => pins.run(() => composeFilesystem(true))));
   const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
   const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
   // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
@@ -800,9 +811,19 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       lease = await openMxcEgressSocketLease(egress.token, () => withLocalityDecision(assertHolder),
         { holdPortAfterRelease: true, socketPath: linuxStaging.socketPath });
     } else {
-      const portLease = await openMxcEgressLease(egress.token, () => withLocalityDecision(assertHolder), darwin ? { holdPortAfterRelease: true } : {});
-      lease = portLease;
-      proxyUrl = portLease.url;
+      const leasePins = createWindowsPinScope(egressInvocationAbortSignal(egress.token), () => {
+        if (egressInvocationOwner(egress.token) !== egress.owner) {
+          throw new Error("Container egress invocation ended during preparation");
+        }
+      });
+      try {
+        const portLease = await openMxcEgressLease(egress.token, () => leasePins.run(() => withLocalityDecision(assertHolder)),
+          darwin ? { holdPortAfterRelease: true } : {});
+        lease = portLease;
+        proxyUrl = portLease.url;
+      } finally {
+        leasePins.close();
+      }
     }
     const recheck = (when: string): void => {
       assertParent();
@@ -948,6 +969,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             }
           },
           paths: windowsFootprint(),
+          supervisorPins: pins,
           beforeSupervisor: () => withLocalityDecision(() => {
             assertPreparation();
             assertNesting();
@@ -1016,6 +1038,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       assertManagedChildProcessAdmissionOpen(spec.label);
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed during native start");
     });
+    pins.close();
     const descendantAdmission = parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]);
     binding = { plan: backend as object, active: true, descendantAdmission, children: new Set(), footprint: ownRoots };
     const incarnation: MxcHolderIncarnation = windowsProcess !== undefined ? { process: windowsProcess, confinement: "windows-mxc" }

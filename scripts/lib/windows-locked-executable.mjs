@@ -126,7 +126,16 @@ function* holdExecutable(api, executable) {
       }
       entry += "\\";
     }
-    return { path, bytes: yield* readImage(api, handles.at(-1)), close };
+    const image = handles.at(-1);
+    return {
+      path, bytes: yield* readImage(api, image), close,
+      identity() {
+        const id = Buffer.alloc(24);
+        // FileIdInfo includes the volume serial and the entire file ID.
+        if (!api.attributes(image, 18, id, id.length)) throw new WindowsExecutableError("Could not identify the Windows executable");
+        return id.toString("hex");
+      },
+    };
   } catch (error) {
     while (handles.length > 0) yield [api.close, handles.pop()];
     throw error;

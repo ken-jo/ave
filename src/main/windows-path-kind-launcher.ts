@@ -1,6 +1,6 @@
 import { StudioCaptureError } from "../shared/plugin-studio.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { accessSync, readFileSync } from "node:fs";
+import { accessSync, readFileSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../scripts/lib/windows-locked-executable.mjs";
@@ -46,8 +46,14 @@ export function resolveWindowsPathKindHelper(resourcePath = getHostResources().r
 }
 
 /** Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns. */
-export function withWindowsPathKindHelper<T>(launch: (helper: string) => T, resourcePath = getHostResources().resourcePath): T {
-  if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
+export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?: () => string) => T, resourcePath = getHostResources().resourcePath): T {
+  if (!pinned()) {
+    const helper = resolveWindowsPathKindHelper(resourcePath);
+    return launch(helper, () => {
+      const { dev, ino, ctimeNs } = statSync(helper, { bigint: true });
+      return `${dev}:${ino}:${ctimeNs}`;
+    });
+  }
   let executable: ReturnType<typeof lockWindowsExecutable>;
   try {
     executable = lockWindowsExecutable(windowsPathKindHelperIn(resourcePath));
@@ -56,7 +62,7 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string) => T, reso
   }
   try {
     assertBuiltHelper(executable.bytes);
-    return launch(executable.path);
+    return launch(executable.path, () => executable.identity());
   } finally {
     executable.close();
   }
@@ -153,7 +159,7 @@ export async function queryWindowsDocumentsDirectory(signal?: AbortSignal): Prom
 }
 
 // QueryDosDeviceW opens nothing on the drive; no-mapping is a classification, while helper failure is a broken-install error.
-// See multi-source-git-marketplace.md §18.4.1 for the path contract.
+// See multi-source-git-marketplace.md 짠18.4.1 for the path contract.
 export async function queryDosDevice(drive: string): Promise<string | null> {
   if (process.platform !== "win32") throw new Error("the folder classifier requires Windows");
   if (!/^[A-Za-z]:$/u.test(drive)) throw new Error(`not a drive letter: ${drive}`);

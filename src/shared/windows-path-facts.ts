@@ -192,7 +192,7 @@ function windowsPinBatches(helper: string, paths: readonly string[]): string[][]
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
@@ -203,11 +203,11 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
     return parse(execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input }));
   };
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, parse, oneShot) : undefined;
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, parse, oneShot, identify) : undefined;
   return boot ?? oneShot();
 }
 
-function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string) => T): T {
+function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {
   try {
     return runWindowsNative(() => withWindowsPathKindHelper(launch));
   } catch (error) {
@@ -232,10 +232,10 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const input = framed ? encodeParentDaclFrame(paths) : undefined;
-  return withPathFactsHelper(flags, helper => {
+  return withPathFactsHelper(flags, (helper, identify) => {
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
     return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
-      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input));
+      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify));
   });
 }
 

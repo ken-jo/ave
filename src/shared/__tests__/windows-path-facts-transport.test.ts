@@ -7,18 +7,19 @@ import { pinWindowsPaths, readWindowsDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
-import type { WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
+import { createWindowsPinScope, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper, startHost, verifyHelper, startProcess } = vi.hoisted(() => ({
+const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity } = vi.hoisted(() => ({
   execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding; timeout: number }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
   startHost: vi.fn<() => Promise<void>>(),
   verifyHelper: vi.fn(),
+  imageIdentity: vi.fn(() => "verified-image"),
   startProcess: vi.fn(),
 }));
 vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
@@ -47,9 +48,9 @@ vi.mock("../windows-boot-path-facts-job.js", () => ({
 }));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
-  withWindowsPathKindHelper: <T>(launch: (path: string) => T) => {
+  withWindowsPathKindHelper: <T>(launch: (path: string, identify?: () => string) => T) => {
     verifyHelper();
-    return launch(helper);
+    return launch(helper, imageIdentity);
   },
 }));
 vi.mock("../tool-timeout-policy.js", async original => {
@@ -169,6 +170,15 @@ async function runBoot(check: () => void): Promise<void> {
   }
 }
 
+function createPinScope(signal?: AbortSignal, assertOwner?: () => void) {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  try {
+    return createWindowsPinScope(signal, assertOwner, import.meta.filename);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
 function stdoutWithEncoding(bytes: Buffer, encoding: OutputEncoding): string | Buffer {
   return encoding && encoding !== "buffer" ? bytes.toString(encoding) : bytes;
 }
@@ -181,12 +191,95 @@ describe("Windows path facts transport", () => {
   beforeEach(() => {
     execute.mockReset();
     verifyHelper.mockReset();
+    imageIdentity.mockReset();
     startProcess.mockReset();
     startHost.mockReset();
     children.clear();
     workers.length = 0;
     delayWorkerStart = false;
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+  });
+
+  it("reuses lease pins only within synchronous callbacks and stops them on return", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const lease = createPinScope();
+    const path = resolve("lease path");
+    try {
+      for (let index = 0; index < 7; index++) {
+        await Promise.resolve();
+        lease.run(() => pinWindowsPaths([path]));
+      }
+      replyOnce(Buffer.from(JSON.stringify([MISSING])));
+      expect(pinWindowsPaths([path])).toHaveLength(1);
+      expect(child.killed).toBe(false);
+    } finally {
+      lease.close();
+    }
+    expect(child.write).toHaveBeenCalledTimes(7);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(child.closed).toBe(true);
+    expect(() => lease.run(() => pinWindowsPaths([path]))).toThrow("session is closed");
+  });
+
+  it.each(["owner", "abort", "image", "crash", "crossed", "garbled"] as const)(
+    "refuses a scoped pin after %s and never retries the dispatched batch", failure => {
+      const child = new BootChild();
+      startChild(child);
+      const controller = new AbortController();
+      let ownsLease = true;
+      const scope = createPinScope(controller.signal, () => {
+        if (!ownsLease) throw new Error("Invocation ended");
+      });
+      const path = resolve("lease path");
+      let firstBatch!: Buffer;
+      child.respond = frame => {
+        firstBatch = frame;
+        child.send(frame);
+      };
+      try {
+        scope.run(() => pinWindowsPaths([path]));
+        ownsLease = failure !== "owner";
+        if (failure === "image") imageIdentity.mockReturnValueOnce("changed-image");
+        child.respond = frame => {
+          if (failure === "abort") controller.abort(new Error("Lease aborted"));
+          else if (failure === "crossed") child.send(firstBatch);
+          else if (failure === "garbled") child.chunks.push(Buffer.from("broken\r\n"));
+          else if (failure === "crash") child.exitStatus = () => 3;
+          else child.send(frame);
+        };
+        const message = {
+          owner: "Invocation ended", abort: "Lease aborted", image: "helper identity changed",
+          crash: "helper failed (exit 3)", crossed: "Invalid Windows path facts response",
+          garbled: "Invalid Windows path facts response",
+        }[failure];
+        expect(() => scope.run(() => pinWindowsPaths([path]))).toThrow(message);
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        scope.close();
+      }
+      expect(child.closed).toBe(true);
+    },
+  );
+
+  it("refuses lease return when the helper job teardown cannot be verified", () => {
+    const child = new BootChild();
+    child.terminate = () => { throw new Error("Job termination failed"); };
+    let exited = false;
+    child.exited = () => exited;
+    startChild(child);
+    const scope = createPinScope();
+    scope.run(() => pinWindowsPaths([resolve("lease path")]));
+    exited = true;
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(() => scope.close()).toThrow("helper teardown could not be confirmed");
+      expect(() => scope.run(() => pinWindowsPaths([resolve("lease path")]))).toThrow("session is closed");
+      expect(child.signalStop).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("serves all 24 desktop boot observations through one child and stops it when boot closes", async () => {
