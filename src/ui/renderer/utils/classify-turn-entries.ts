@@ -1,10 +1,5 @@
-import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { type ChatEntry, isTurnStartEntry } from "../../../lib/chat-stream-state.js";
 import { CONVERSATION_TITLE_MAX_CHARS, ownWords, truncateCodePoints } from "../../../shared/conversation-title.js";
-
-/** True for entries that start a turn: user messages and imported overlay prompts. */
-export function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
-  return entry?.kind === "user" || entry?.kind === "imported_trigger";
-}
 
 /** The user message whose turn raised an approval created at `requestCreatedAt`, for the card's conversation line. Walks back to
  * that turn's start (`isTurnStartEntry`); an imported prompt, a sub-agent report or an empty row starting it names no message.

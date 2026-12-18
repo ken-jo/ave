@@ -36,7 +36,7 @@ import type { UserKeyboardIntentSnapshot } from "../../shared/chat-origin.js";
 import type { McpPromptEntry } from "./components/slash-picker-data.js";
 import type { AgentPluginTemplatePrompt } from "../../shared/agent-plugin-prompt.js";
 import type { ProjectIdentity } from "../../shared/project-identity.js";
-import { approvalTriggerMessage, isTurnStartEntry } from "./utils/classify-turn-entries.js";
+import { approvalTriggerMessage } from "./utils/classify-turn-entries.js";
 import { collectChatPreviewModel, type ChatPreviewTarget } from "./preview/preview-targets.js";
 import { useWorkspaceChanges } from "./hooks/use-workspace-changes.js";
 import type { FileWorkspaceReveal } from "./preview/workspace-changes.js";
@@ -263,7 +263,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     return model;
   }, [attachments, previewEntries, openedDocuments, currentSessionId, activeProject?.projectRoot]);
   const reviewTurnKey = useMemo(() => previewEntries.reduce((key, entry, index) =>
-    entry.kind === "user" && isTurnStartEntry(entry) ? entry.messageId ?? String(index) : key, ""), [previewEntries]);
+    entry.kind === "user" ? entry.messageId ?? String(index) : key, ""), [previewEntries]);
   const workspaceChanges = useWorkspaceChanges({ api, sessionId: currentSessionId, streaming,
     turnKey: reviewTurnKey, files: previewModel.files, targets: previewModel.targets, workspaceRoot: activeProject?.projectRoot });
   const [fileReveal, setFileReveal] = useState<{ sessionId: string; request: FileWorkspaceReveal } | null>(null);

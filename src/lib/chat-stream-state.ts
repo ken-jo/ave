@@ -346,7 +346,8 @@ export function normalizeSubscriptionUsageList(
   return normalized.length > 0 ? normalized : undefined;
 }
 
-function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
+/** Inline guidance stays within the turn that received it. */
+export function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
   return entry?.kind === "user" || (entry?.kind === "imported_trigger" && !entry.inlineGuidance);
 }
 

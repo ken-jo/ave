@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import { approvalTriggerMessage, classifyTurnEntries, isTurnStartEntry } from "../utils/classify-turn-entries.js";
+import { type ChatEntry, isTurnStartEntry } from "../../../lib/chat-stream-state.js";
+import { approvalTriggerMessage, classifyTurnEntries } from "../utils/classify-turn-entries.js";
 import { userEntry } from "../../../__tests__/test-helpers.js";
 
 const assistant = (text: string, extra: Partial<Extract<ChatEntry, { kind: "assistant" }>> = {}): ChatEntry => ({
