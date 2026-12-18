@@ -768,9 +768,7 @@ describe("saved turn usage", () => {
         },
       },
     };
-    let primaryStamp = "1:500";
     const sessions = {
-      readSessionSnapshot: (id: string) => ({ stamp: id === "primary" ? primaryStamp : "1:300", load: () => sessions.loadSession(id) }),
       listSessions: vi.fn(() => [
         { id: "primary" }, { id: "fork" }, { id: "unreadable" },
       ] as unknown as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),
@@ -793,10 +791,6 @@ describe("saved turn usage", () => {
     expect(range.trend).toHaveLength(1);
     const rolling = await getUsageSummary(sessions, 2, now);
     expect(rolling.thisMonth.totalTokens).toBe(240);
-    expect(sessions.loadSession.mock.calls).toEqual([["primary"], ["fork"], ["unreadable"], ["unreadable"]]);
-    primaryStamp = "2:500";
-    expect(await getUsageSummary(sessions, 2, now)).toEqual(rolling);
-    expect(sessions.loadSession.mock.calls.slice(-2)).toEqual([["primary"], ["unreadable"]]);
   });
 
   it("counts reported zero usage and skips unmeasured summaries with pricing", async () => {

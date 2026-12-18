@@ -28,23 +28,16 @@ vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   return { ...actual, syncExistingFileSync: vi.fn(actual.syncExistingFileSync), writeUtf8FileAtomicSync: vi.fn(actual.writeUtf8FileAtomicSync) };
 });
 
-const journalFault = vi.hoisted(() => ({ path: "", onAccess: vi.fn() }));
+const journalFault = vi.hoisted(() => ({
+  path: "",
+  error: Object.assign(new Error("Cannot read journal"), { code: "EACCES" }),
+}));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const guard = (path: unknown) => {
-    if (journalFault.path && path === journalFault.path) {
-      journalFault.onAccess();
-      throw Object.assign(new Error("Cannot read journal"), { code: "EACCES" });
-    }
-  };
   return {
     ...actual,
-    openSync: (...args: Parameters<typeof actual.openSync>) => {
-      guard(args[0]);
-      return actual.openSync(...args);
-    },
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
-      guard(args[0]);
+      if (journalFault.path && args[0] === journalFault.path) throw journalFault.error;
       return actual.readFileSync(...args);
     },
   };
@@ -97,42 +90,27 @@ describe("SessionRepository", () => {
     expect(usage.today.outputTokens).toBe(90);
   });
 
-  it.each([true, false])("preserves saved usage when the journal is unreadable (live: %s)", async (live) => {
+  it("propagates an unreadable orphaned journal error and leaves the journal intact", async () => {
     const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
-    const now = new Date(2026, 5, 16, 12);
     const sessions = join(dir, "sessions");
-    const rows = [
-      { role: "user", content: "Saved title" },
-      { role: "assistant", content: "Saved reply", meta: { createdAt: now.getTime(),
-        turnSummary: { freshInputTokens: 10, tokensOut: 40 } } },
-    ];
-    writeFileSync(join(sessions, `${sessionId}.jsonl`), rows.map((row) => JSON.stringify(row)).join("\n"));
-    await repository.beginTurnJournal(sessionId, now.getTime());
-    if (!live) repository.endTurnJournal(sessionId);
-    journalFault.path = turnInflightPath(sessions, sessionId);
-    journalFault.onAccess.mockClear();
-
+    writeFileSync(join(sessions, `${sessionId}.jsonl`), JSON.stringify({ role: "user", content: "Saved title" }));
+    await repository.beginTurnJournal(sessionId, Date.now());
+    repository.endTurnJournal(sessionId);
+    const path = turnInflightPath(sessions, sessionId);
+    const savedJournal = readFileSync(path, "utf8");
+    journalFault.path = path;
     try {
-      expect(repository.listSessions()).toEqual([
-        expect.objectContaining({ id: sessionId, title: "Saved title", preview: "Saved reply" }),
-      ]);
-      expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(40);
-      if (live) expect(journalFault.onAccess).not.toHaveBeenCalled();
-      else expect(journalFault.onAccess).toHaveBeenCalled();
+      let thrown: unknown;
+      try {
+        repository.loadSession(sessionId);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBe(journalFault.error);
     } finally {
       journalFault.path = "";
-      if (live) repository.endTurnJournal(sessionId);
     }
-  });
-
-  it("reuses a transcript summary until the file changes", () => {
-    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
-    const path = join(dir, "sessions", `${sessionId}.jsonl`);
-    writeFileSync(path, `${JSON.stringify({ role: "user", content: "First prompt" })}\n`);
-    expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "First prompt", preview: "First prompt" });
-    expect(repository.listSessions()[0]).toMatchObject({ title: "First prompt", preview: "First prompt" });
-    writeFileSync(path, `${JSON.stringify({ role: "user", content: "Changed prompt" })}\n`);
-    expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "Changed prompt", preview: "Changed prompt" });
+    expect(readFileSync(path, "utf8")).toBe(savedJournal);
   });
 
   it.each([

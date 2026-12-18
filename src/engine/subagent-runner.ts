@@ -2119,7 +2119,7 @@ export class SubAgentRunner {
     if (this.deps.workBoardItemIds && (await this.workBoardHeldIds())?.has(itemId) !== false) return [];
     const deleted: string[] = [];
     const origin = workBoardOriginSessionId(itemId);
-    for (const { id } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", originSessionId: origin, includeSummary: false })) {
+    for (const { id } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", originSessionId: origin })) {
       if (this.hasLiveRun(id)) continue;
       if (await this.deleteStageSession(id)) deleted.push(id);
     }
@@ -2132,7 +2132,7 @@ export class SubAgentRunner {
     const held = await this.workBoardHeldIds();
     if (!held) return [];
     const deleted: string[] = [];
-    for (const { id, workBoardItemId } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", workBoardRuns: true, includeSummary: false })) {
+    for (const { id, workBoardItemId } of this.deps.subAgentMemoryManager.sessions.listSessions({ kind: "subagent", workBoardRuns: true })) {
       if (workBoardItemId === undefined || held.has(workBoardItemId) || this.hasLiveRun(id)) continue;
       if (await this.deleteStageSession(id)) deleted.push(id);
     }

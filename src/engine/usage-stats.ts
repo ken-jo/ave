@@ -403,16 +403,16 @@ export interface UsageRangeOptions {
   dateTo: string;
 }
 
-export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">
-  & Partial<Pick<SessionRepository, "readSessionSnapshot">>;
+export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">;
 
 interface SessionUsageRow {
+  key: string;
   createdAt: number;
   messageId: unknown;
   entry: UsageTurnEntry;
 }
 
-const sessionUsageCache = new WeakMap<UsageSessionSource, Map<string, { stamp: string; rows: SessionUsageRow[] }>>();
+const sessionUsageCache = new WeakMap<UsageSessionSource, Map<string, SessionUsageRow[]>>();
 
 function validTokens(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
@@ -447,12 +447,9 @@ function toUsageTurn(sessionId: string, timestamp: string, summary: Record<strin
   };
 }
 
-function readSessionUsage(sessions: UsageSessionSource, id: string, cache: Map<string, { stamp: string; rows: SessionUsageRow[] }>): SessionUsageRow[] {
-  const snapshot = sessions.readSessionSnapshot?.(id);
-  const stamp = snapshot?.stamp;
+function readSessionUsage(sessions: UsageSessionSource, id: string, cache: Map<string, SessionUsageRow[]>): SessionUsageRow[] {
+  const messages = sessions.loadSession(id);
   const cached = cache.get(id);
-  if (stamp !== undefined && cached?.stamp === stamp) return cached.rows;
-  const messages = snapshot ? snapshot.load() : sessions.loadSession(id);
   const rows: SessionUsageRow[] = [];
   for (const message of messages ?? []) {
     if (!isRecord(message) || message.role !== "assistant" || !isRecord(message.meta)) continue;
@@ -460,9 +457,13 @@ function readSessionUsage(sessions: UsageSessionSource, id: string, cache: Map<s
     if (!validTokens(createdAt) || !isRecord(turnSummary)) continue;
     const ts = new Date(createdAt);
     if (!Number.isFinite(ts.getTime())) continue;
-    rows.push({ createdAt, messageId, entry: toUsageTurn(id, ts.toISOString(), turnSummary) });
+    // Reuse normalized rows after load resolves transcript and recovery data.
+    const key = JSON.stringify([createdAt, turnSummary]);
+    const previous = cached?.[rows.length];
+    const entry = previous?.key === key ? previous.entry : toUsageTurn(id, ts.toISOString(), turnSummary);
+    rows.push({ key, createdAt, messageId, entry });
   }
-  if (stamp !== undefined && messages !== null) cache.set(id, { stamp, rows });
+  cache.set(id, rows);
   return rows;
 }
 
@@ -477,7 +478,7 @@ export async function getUsageRange(
   const incomplete = { auditIncomplete: true as const };
   let listed: ReturnType<UsageSessionSource["listSessions"]>;
   try {
-    listed = sessions.listSessions({ kind: "all", includeSummary: false });
+    listed = sessions.listSessions({ kind: "all" });
   } catch {
     return { ...computeUsageSummary(entries, now), ...incomplete };
   }
