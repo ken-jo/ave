@@ -1,11 +1,12 @@
-﻿import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+﻿import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse, resolve, win32 } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { resolveWindowsJobLauncher } from "../../main/windows-job-launcher.js";
 import * as pathHelper from "../../main/windows-path-kind-launcher.js";
 import { getCachedBashInterpreter, prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
@@ -13,7 +14,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { proveLocalShellExecutable } from "../../permissions/rules/windows-shell-executable.js";
 import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
 import { inspectPowerShellPermissionPaths } from "../../permissions/rules/powershell-exfiltration.js";
-import { assertWindowsNativeInvocationCurrent, prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
+import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
 import { disposePreparedShellInvocation, prepareShellInvocation, preparedShellCommand, preparedShellFacts } from "../prepared-shell-invocation.js";
 import { normalizePowerShellAstSummary, powerShellAstParserFor } from "../powershell-ast.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
@@ -46,6 +47,40 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
     ...(bash ? { bashInterpreter: getCachedBashInterpreter() } : {}),
   });
   const source = (name: string, args: string) => `${join(system, name).replaceAll("\\", "/")} ${args}`;
+
+  it.each(["bash", "powershell", "ordinary"] as const)("scopes Windows image sharing at creation for %s", (route) => {
+    const images = mkdtempSync(join(root, "images-"));
+    const target = join(images, "whoami.exe");
+    const interpreter = join(images, "interpreter.exe");
+    writeFileSync(target, "target fixture");
+    copyFileSync(resolveWindowsJobLauncher(), interpreter);
+    const interpreterProof = proveLocalShellExecutable(interpreter, [cwd]);
+    expect(interpreterProof).toBeDefined();
+    const dialect = route === "bash" ? "bash" : "powershell";
+    const command = `${target.replaceAll("\\", "/")} /groups`;
+    const systemDirectory = vi.spyOn(pathHelper, "queryWindowsSystemDirectorySync").mockReturnValue(images);
+    try {
+      const proof = route === "ordinary" ? undefined : prepareWindowsNativeInvocation(command, cwd, dialect, [cwd]);
+      if (route !== "ordinary") expect(proof).toBeDefined();
+      const release = holdWindowsNativeInvocation(proof, command, cwd, dialect, interpreterProof);
+      try {
+        if (route === "ordinary") {
+          expect(release).toBeUndefined();
+          for (const path of [target, interpreter]) writeFileSync(path, "replacement");
+        } else {
+          expect(release).toBeDefined();
+          for (const path of [target, interpreter]) {
+            expect(() => writeFileSync(path, "replacement")).toThrow();
+            expect(() => renameSync(path, `${path}.renamed`)).toThrow();
+          }
+          const child = spawnSync(interpreter, [], { windowsHide: true });
+          expect(child.error).toBeUndefined();
+          expect(child.pid).toBeGreaterThan(0);
+        }
+      } finally { release?.(); }
+      for (const path of [target, interpreter]) renameSync(path, `${path}.renamed`);
+    } finally { systemDirectory.mockRestore(); }
+  });
   const ast = (command: string) => normalizePowerShellAstSummary(JSON.parse(execFileSync(
     join(system, "WindowsPowerShell/v1.0/powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(powerShellAstParserFor(command), "utf16le").toString("base64")],

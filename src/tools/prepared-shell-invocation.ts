@@ -1,4 +1,4 @@
-import { assertWindowsNativeInvocationCurrent, prepareWindowsNativeInvocation, proveWindowsNativeBashInterpreter } from "../permissions/windows-native-invocation.js";
+import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, prepareWindowsNativeInvocation, proveWindowsNativeBashInterpreter } from "../permissions/windows-native-invocation.js";
 import { sameShellExecutable, type ShellExecutableIdentity } from "../permissions/rules/windows-shell-executable.js";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -228,6 +228,11 @@ export function assertPreparedShellAvailable(handle: PreparedShellInvocation): v
     assertWindowsNativeInvocationCurrent(facts.windowsNativeInvocation, command, resolvedCwd, "bash");
   }
   if (verifiedShellCommand !== undefined) assertVerifiedShellExecutableCurrent(verifiedShellCommand, { command, dialect: "bash", cwd: resolvedCwd });
+}
+
+export function holdPreparedWindowsNativeImages(handle: PreparedShellInvocation): (() => void) | undefined {
+  const { identity, facts, nativeBashImage } = stateOf(handle);
+  return holdWindowsNativeInvocation(facts.windowsNativeInvocation, identity.command, identity.resolvedCwd, "bash", nativeBashImage);
 }
 
 /** Call immediately after successful spawn; invoke the returned cleanup only after termination. */

@@ -4,6 +4,7 @@ import { WINDOWS_VERIFIED_BASH_INSTALLATIONS } from "../shared/host-git-executab
 import { queryWindowsSystemDirectorySync } from "../main/windows-path-kind-launcher.js";
 import { isWindowsNativeCommand, windowsNativeOperandRoles } from "../shared/windows-native-command-operands.js";
 import { proveLocalShellExecutable, sameShellExecutable, type ShellExecutableIdentity } from "./rules/windows-shell-executable.js";
+import { holdVerifiedWindowsImage } from "./mxc-supervisor-image-hold.js";
 
 declare const windowsNativeInvocationBrand: unique symbol;
 export interface WindowsNativeInvocation { readonly [windowsNativeInvocationBrand]: true }
@@ -83,4 +84,28 @@ export function assertWindowsNativeInvocationCurrent(
       && sameShellExecutable(proveLocalShellExecutable(expected, proof.writeRoots), proof.image)) return;
   }
   throw new Error("The selected Windows native invocation changed before launch");
+}
+
+export function holdWindowsNativeInvocation(
+  handle: WindowsNativeInvocation | undefined, command: string, cwd: string, dialect: NativeInvocation["dialect"],
+  interpreter: ShellExecutableIdentity | undefined,
+): (() => void) | undefined {
+  if (handle === undefined) return undefined;
+  let releaseInterpreter: (() => void) | undefined;
+  try {
+    const proof = windowsNativeInvocationFor(handle, command, cwd, dialect);
+    if (proof === undefined || interpreter === undefined) throw new Error("Missing image evidence");
+    releaseInterpreter = holdVerifiedWindowsImage(interpreter.path, interpreter.identity, interpreter.sha256);
+    const releaseTarget = holdVerifiedWindowsImage(proof.image.path, proof.image.identity, proof.image.sha256);
+    const release = releaseInterpreter;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      try { releaseTarget(); } finally { release(); }
+    };
+  } catch {
+    releaseInterpreter?.();
+    throw new Error("The selected Windows native invocation changed before launch");
+  }
 }

@@ -1,5 +1,5 @@
 import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/rules/windows-shell-executable.js";
-import { assertWindowsNativeInvocationCurrent, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
+import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { inspectPowerShellPermissionPaths, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../permissions/rules/powershell-exfiltration.js";
@@ -65,7 +65,7 @@ import {
   type ToolExecutionResult,
 } from "./base.js";
 import { buildHostShellChildEnv, buildSafeChildEnv } from "./safe-env.js";
-import { assertPreparedShellAvailable, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
+import { assertPreparedShellAvailable, holdPreparedWindowsNativeImages, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { POWER_SHELL_AST_PARSER, normalizePowerShellAstSummary, powerShellAstParserFor, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
@@ -2809,7 +2809,10 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       observation = startShellObservation(command, cwd);
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       assertNativeRelease?.();
-      const child = process.platform === "win32"
+      const releaseImages = holdPreparedWindowsNativeImages(prepared);
+      let child: ChildProcess;
+      try {
+        child = process.platform === "win32"
         ? spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)
         : spawn(shell.cmd, [...argv], {
           cwd,
@@ -2818,6 +2821,12 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
           shell: false,
           detached: true,
         });
+      } catch (error) {
+        releaseImages?.();
+        throw error;
+      }
+      // A job wrapper's spawn only confirms creation of the wrapper itself.
+      if (releaseImages !== undefined) child.once("close", releaseImages);
       spawned = child;
       const held = hold?.bind(child);
       const cleanup = transferPreparedShellInvocation(prepared);
@@ -2825,7 +2834,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       else void held.verdict.then(cleanup);
       control = prelude === undefined || authorization === undefined ? undefined : attachHostShellControlChannel(
         child, authorization, plan, AbortSignal.any([AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellCeilingGraceMs), ...(signal ? [signal] : [])]),
-        undefined, assertNativeRelease,
+        undefined, assertNativeRelease, releaseImages,
       );
       return backgroundShellManager.register({
         sessionId,
@@ -3613,10 +3622,12 @@ async function spawnWithTimeout(
     assertManagedChildProcessAdmissionOpen("tool:bash");
     const observation = startShellObservation(command, cwd);
     let child: PipedChild;
+    let releaseImages: (() => void) | undefined;
     try {
       const target = launchHold?.command(shell.cmd, argv) ?? { executable: shell.cmd, args: [...argv] };
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       assertPreparedShellAvailable(prepared);
+      releaseImages = holdPreparedWindowsNativeImages(prepared);
       child = spawn(target.executable, target.args, {
         windowsHide: true,
         detached: hostPlatform.spawn.detached,
@@ -3627,10 +3638,16 @@ async function spawnWithTimeout(
         shell: false,
       }) as PipedChild;
     }
-    catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
+    catch (error) { releaseImages?.(); observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
+    if (releaseImages !== undefined) {
+      if (launchHold === undefined && prelude === undefined) releaseImages();
+      else child.once("close", releaseImages);
+    }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal, validateInputs, assertNativeRelease);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(
+      child, spawnAuthorization, plan, signal, validateInputs, assertNativeRelease, releaseImages,
+    );
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
     // Detached from the result, so a failure is logged.
     const releaseAfterClose = async (): Promise<void> => {
@@ -5893,6 +5910,7 @@ async function spawnPowerShellInMxc(
   const assertInterpreter = installation.assertStillValid;
   const interpreterWriteRoots = [requestedCwd, ...writePaths];
   let interpreterImage: ReturnType<typeof proveLocalShellExecutable>;
+  let releaseNativeImages: (() => void) | undefined;
   const nativeImageRefusal = "The selected Windows native invocation changed before launch";
   let nativeImagesChanged = false;
   const assertNativeImages = (): void => {
@@ -5934,7 +5952,7 @@ async function spawnPowerShellInMxc(
   };
   let token: string;
   let launch: MxcShellLaunch;
-  let child: ChildProcessByStdio<Writable, Readable, Readable>;
+  let child: ChildProcessByStdio<Writable, Readable, Readable> | undefined;
   let backendObservation: WindowsBackendObservation;
   let held: HeldWindowsRun | undefined;
   let policyNotices: readonly string[];
@@ -6053,6 +6071,12 @@ async function spawnPowerShellInMxc(
         catch { /* Unavailable image evidence is refused by the release check. */ }
       }
       assertNativeImages();
+      try {
+        releaseNativeImages = holdWindowsNativeInvocation(windowsNativeInvocation, command, requestedCwd, "powershell", interpreterImage);
+      } catch (error) {
+        nativeImagesChanged = true;
+        throw error;
+      }
       child = spawn(target.executable, target.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
@@ -6064,13 +6088,19 @@ async function spawnPowerShellInMxc(
         // The launcher's own environment: the container's is in the request.
         env: launcherEnv,
       });
+      // Inline policy has no delivery acknowledgement. Keep the images held until the wrapper closes.
+      if (releaseNativeImages !== undefined) child.once("close", releaseNativeImages);
       launcherSpawned = child.pid !== undefined;
       const launcher = child;
       held = bindForegroundShellHold(cwdHold, launcher, sessionId, bindHeldPolicy === undefined ? undefined : {
-        bindReader: (pid, onFailure) => bindHeldPolicy(launcher, pid, onFailure),
+        bindReader: releaseNativeImages === undefined ? (pid, onFailure) => bindHeldPolicy(launcher, pid, onFailure) : async (pid, onFailure) => {
+          await bindHeldPolicy(launcher, pid, onFailure);
+          releaseNativeImages?.();
+        },
         onFailure: () => lifecycle.revoke(),
       });
     } catch (error) {
+      if (child === undefined) releaseNativeImages?.();
       if (error instanceof HostShellDirectoryHoldError || error instanceof ConversationShellRouteChangedError) throw error;
       confirmContainerAfterLauncherError(error, backendObservation);
       throw launcherError(error);
