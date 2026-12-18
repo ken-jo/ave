@@ -13,6 +13,19 @@ export const TEST_ONLY_REASON = "test-only diff: changed test files";
 
 const REGULAR_MODES = new Set(["100644", "100755"]);
 const NON_SUITE_DIRECTORIES = new Set(["support", "helpers", "fixtures", "__fixtures__"]);
+const POWERSHELL_UNICODE_HEAD = "src/permissions/__tests__/powershell-encoded-unicode";
+const POWERSHELL_UNICODE_HEAD_CHUNKS = ["first", "second", "third", "fourth", "fifth", "sixth"]
+  .map(chunk => `${POWERSHELL_UNICODE_HEAD}-${chunk}.test.ts`);
+
+export function includeUnicodeHeadChunks(files, inventory) {
+  const selection = new Set(files);
+  if (selection.has(`${POWERSHELL_UNICODE_HEAD}.test.ts`)) {
+    for (const chunk of POWERSHELL_UNICODE_HEAD_CHUNKS) {
+      if (inventory.includes(chunk)) selection.add(chunk);
+    }
+  }
+  return selection;
+}
 
 function isTestFile(path) {
   return isCanonicalGitPath(path) && /^[A-Za-z0-9._+@/-]+$/u.test(path)
@@ -37,9 +50,9 @@ export function testOnlyFilesForDiff(changes) {
   return files.sort();
 }
 
-export function testOnlyLinuxTests(files, guards) {
+export function testOnlyLinuxTests(files, guards, inventory = files) {
   const changed = files.filter(path => isCollectedVitestFile(path) && !NATIVE_TIER_TESTS.includes(path));
-  return [...new Set([...changed, ...guards])].sort();
+  return [...includeUnicodeHeadChunks([...changed, ...guards], inventory)].sort();
 }
 
 const sameFiles = (files, expected) => files.length === expected.length && files.every((file, index) => file === expected[index]);
@@ -64,7 +77,7 @@ export function testOnlyFilesFromPlan(plan, root) {
     const inventory = collectedVitestFiles(root);
     const document = JSON.parse(readFileSync(join(root, MUST_RUN_TESTS_PATH), "utf8"));
     const guards = expandMustRunTests(document, inventory, []);
-    if (!sameFiles(tests, testOnlyLinuxTests(expected, guards))) {
+    if (!sameFiles(tests, testOnlyLinuxTests(expected, guards, inventory))) {
       throw new Error("Invalid test-only CI plan: Linux suite inventory differs");
     }
   }
@@ -80,7 +93,7 @@ export function readTestOnlyFiles(planPath = process.env.AVE_CI_TEST_ONLY_PLAN) 
 
 export function intersectTestOnlyFiles(inventory, selection) {
   if (selection === null) return inventory;
-  const files = new Set(selection);
+  const files = includeUnicodeHeadChunks(selection, inventory);
   return inventory.filter(path => files.has(path));
 }
 

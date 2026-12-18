@@ -9,6 +9,8 @@ import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
 import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
+import { intersectTestOnlyFiles, testOnlyLinuxTests, TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
+import { windowsDefaultSelection } from "../../scripts/lib/windows-test-requirements.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const collected = collectedVitestFiles(root);
@@ -18,6 +20,21 @@ const committedPlan = () => planWindowsTests(collected, windowsTestDurations(tim
 const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native"]);
 
 describe("Windows shard planning", () => {
+  it("runs each moved PowerShell Unicode head chunk once when only its original file changes", () => {
+    const stem = "src/permissions/__tests__/powershell-encoded-unicode";
+    const original = `${stem}.test.ts`;
+    const expected = [original, ...["first", "second", "third", "fourth", "fifth", "sixth"]
+      .map(chunk => `${stem}-${chunk}.test.ts`)].sort();
+    const changed = [original];
+    const tests = testOnlyLinuxTests(changed, [], collected);
+    const impact: CiSuitePlan = { mode: "affected", reason: TEST_ONLY_REASON, tests: changed, testOnlyFiles: changed };
+    const selection = windowsDefaultSelection(root, defaultSuites, "pull_request", impact);
+    const plan = planWindowsTests(collected, windowsTestDurations(times), [], selection);
+    const scheduled = plan.shards.flatMap(shard => shard.batches.flatMap(batch => intersectTestOnlyFiles(batch, changed)));
+    expect(scheduled.sort()).toEqual(expected);
+    expect(tests).toEqual(expected);
+  });
+
   it("keeps recorded suites over 200 seconds on distinct shards", () => {
     const duration = windowsTestDurations(times);
     const heavyFiles = defaultSuites.filter(file => duration(file) > 200_000);
