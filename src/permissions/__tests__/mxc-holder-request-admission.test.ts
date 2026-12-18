@@ -158,6 +158,7 @@ import * as os from "node:os";
 import { join, resolve, win32 } from "node:path";
 import type * as Ffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { gitFixtureEnv } from "../../__tests__/support/git-fixture-env.mjs";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
@@ -300,7 +301,7 @@ beforeEach(async () => {
   configureHostResources({ resourcePath: RESOURCES, isPackaged: false });
   Object.defineProperty(process, "execPath", { value: IMAGE, configurable: true });
   vi.spyOn(os, "homedir").mockReturnValue(PROFILE);
-  vi.stubEnv("HOME", PROFILE);
+  for (const [name, value] of Object.entries(gitFixtureEnv(PROFILE, {}))) vi.stubEnv(name, value);
   vi.stubEnv("USERPROFILE", PROFILE);
   vi.stubEnv("AVE_HOME", AVE_HOME);
   vi.stubEnv("LOCALAPPDATA", win32.join(PROFILE, "AppData", "Local"));
