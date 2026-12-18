@@ -832,6 +832,24 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       }
     });
 
+    it("uses the same host approval route during startup as after settlement", async () => {
+      const h = held("strict");
+      try {
+        const input = { command: "Get-PSDrive" };
+        const pending = h.run(input, true);
+        await vi.waitFor(() => expect(h.events).toContain(`note:${t("shellExecution.sandboxStarting")}`));
+        publish({ state: "available" });
+        const [duringStartup] = await pending;
+        const [settled] = await h.run(input, true);
+        expect(settled?.executionPlan).toMatchObject({ executionRequest: "host", mode: "plain" });
+        expect(duringStartup?.executionPlan).toEqual(settled?.executionPlan);
+        expect(duringStartup?.is_error).toBe(true);
+        expect(h.cards()).toHaveLength(0);
+      } finally {
+        h.gate.disposeAll();
+      }
+    });
+
     it("stops waiting on abort: no spawn, no card, and the note is cleared", async () => {
       const h = held("allow");
       const abort = new AbortController();

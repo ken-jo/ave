@@ -997,6 +997,19 @@ async function runToolInvocationAttempt(
       ? preResult.updatedInput
       : sessionInput;
     const defaultedInput = withPathFieldDefaults(tool, normalizeMcpResourceReadInput(tool, rewrittenInput));
+    // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
+    // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
+    const holdForPendingShellRoute = async (input: Record<string, unknown>): Promise<void> => {
+      if (!isWindowsShellRoutePending()) return;
+      emitToolStart(callbacks, toolUse.name, input, meta);
+      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta, { note: true });
+      try { await waitForShellRouteSettled(abortSignal); }
+      finally { callbacks?.onToolOutput?.(toolUse.name, "", meta, { note: true }); }
+      emitToolStart(callbacks, toolUse.name, input, meta);
+    };
+    const heldBeforeClassification = isCanonicalPowerShellTool(tool) && toolUse.name === tool.name
+      && isWindowsShellRoutePending() && parseHostShellExecutionInput(defaultedInput) !== undefined;
+    if (heldBeforeClassification) await holdForPendingShellRoute(defaultedInput);
     const finalInput = isCanonicalPowerShellTool(tool) ? withHostRouteRequirement(defaultedInput) : defaultedInput;
     let resolvedPluginOperation: ResolvedPluginOperation | undefined;
     let pluginOperationPrincipal: PluginOperationPrincipal | undefined;
@@ -1215,17 +1228,7 @@ async function runToolInvocationAttempt(
       (process.platform === "darwin" || process.platform === "linux")) {
       conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
     }
-    // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
-    // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
-    const holdForPendingShellRoute = async (): Promise<void> => {
-      if (!isWindowsShellRoutePending()) return;
-      emitToolStart(callbacks, toolUse.name, finalInput, meta);
-      callbacks?.onToolOutput?.(toolUse.name, t("shellExecution.sandboxStarting"), meta, { note: true });
-      try { await waitForShellRouteSettled(abortSignal); }
-      finally { callbacks?.onToolOutput?.(toolUse.name, "", meta, { note: true }); }
-      emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    };
-    if (hostShellInput !== undefined) await holdForPendingShellRoute();
+    if (hostShellInput !== undefined && !heldBeforeClassification) await holdForPendingShellRoute(finalInput);
     const hostShellExecutionPlan =
       hostShellInput !== undefined
         ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
