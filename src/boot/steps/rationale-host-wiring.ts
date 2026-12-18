@@ -55,15 +55,27 @@ async function checkDirectory(path: string): Promise<void> {
 
 async function openExecutionState(
   encryption: BootContext["host"]["encryption"],
+  admitLifecycleWrite: () => void,
 ): Promise<DurableHostInvocationStartCasStoreOptions> {
   await checkDirectory(namespace.dir);
   await checkDirectory(join(namespace.dir, "keys"));
   const keyDir = await namespace.childDir("keys");
   await checkDirectory(keyDir);
   const filePath = join(namespace.dir, "invocations.json");
-  const admit = process.platform === "win32" ? bindAveHomeAuthority(filePath) : undefined;
+  const admitAuthorityWrite = process.platform === "win32" ? bindAveHomeAuthority(filePath) : undefined;
+  const admitWrite = () => {
+    admitLifecycleWrite();
+    admitAuthorityWrite?.();
+  };
   return withAveHomeAuthorityLock(filePath, async () => {
-    const checkpointStore = await SafeStorageSecretStore.open(encryption, keyDir, "reject", undefined, undefined, admit);
+    const checkpointStore = await SafeStorageSecretStore.open(
+      encryption,
+      keyDir,
+      "reject",
+      undefined,
+      undefined,
+      admitWrite,
+    );
     let executionKey = checkpointStore.read(EXECUTION_KEY_NAME, 128);
     if (executionKey === null) {
       const existing = await lstat(filePath).catch((error: unknown) => {
@@ -75,7 +87,12 @@ async function openExecutionState(
       checkpointStore.write(EXECUTION_KEY_NAME, executionKey);
     }
     if (!/^[0-9a-f]{64}$/.test(executionKey)) throw new Error("Invalid invocation execution key");
-    return { filePath, executionKey, checkpointStore, ...(admit ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}) };
+    return {
+      filePath,
+      executionKey,
+      checkpointStore,
+      ...(admitAuthorityWrite ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}),
+    };
   }, { createTarget: false });
 }
 
@@ -89,10 +106,13 @@ export function wireRationaleHost(
     overrides.productionEnabled ?? FOREGROUND_RATIONALE_PRODUCTION_ENABLED;
   let stopped = false;
   let publishedService: RationaleHostService | undefined;
+  const admitLifecycleWrite = () => {
+    if (stopped) throw new Error("Rationale host wiring is stopped");
+  };
 
   const settled = (async () => {
     try {
-      const journalOptions = await openExecutionState(ctx.host.encryption);
+      const journalOptions = await openExecutionState(ctx.host.encryption, admitLifecycleWrite);
       if (stopped) return;
       const invocationStartCas =
         overrides.createInvocationJournal?.(journalOptions) ??

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTempDirs } from "../../../__tests__/test-helpers.js";
@@ -142,9 +142,14 @@ describe("wireRationaleHost", () => {
   });
 
   it("does not recover or start after shutdown wins a pending open", async () => {
-    const { ctx } = makeContext(temp());
+    const { ctx, home } = makeContext(temp());
     const availability = deferred<boolean>();
+    const encryption = deferred<void>();
     ctx.host.encryption.isAsyncEncryptionAvailable = vi.fn(() => availability.promise);
+    ctx.host.encryption.encryptStringAsync = vi.fn(async (value: string) => {
+      await encryption.promise;
+      return Buffer.from(value);
+    });
     const recoverAfterCrash = vi.fn(async () => ({ recovered: 0 }));
     const createHostService = vi.fn();
     const wiring = wireRationaleHost(ctx, {
@@ -156,10 +161,17 @@ describe("wireRationaleHost", () => {
       createHostService,
     });
 
+    await vi.waitFor(() => expect(ctx.host.encryption.isAsyncEncryptionAvailable).toHaveBeenCalledOnce());
     wiring.stop();
     availability.resolve(true);
+    await vi.waitFor(() => expect(ctx.host.encryption.encryptStringAsync).toHaveBeenCalledOnce());
+    encryption.resolve();
     await wiring.settled;
 
+    const keyDir = join(home, "rationale-execution", "keys");
+    expect(readdirSync(keyDir)).toEqual([]);
+    expect(existsSync(join(keyDir, "store-data.safe-storage-key"))).toBe(false);
+    expect(existsSync(join(keyDir, "invocation-execution.key.safe-storage"))).toBe(false);
     expect(recoverAfterCrash).not.toHaveBeenCalled();
     expect(createHostService).not.toHaveBeenCalled();
     expect(ctx.rationaleHostService).toBeUndefined();
