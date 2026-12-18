@@ -96,7 +96,7 @@ class WindowsBootPathFactsSession {
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsProcess | undefined;
     try {
-      child = startWindowsBootPathFactsProcess(executable, deadline, error => this.recordCleanupFailure(error));
+      child = startWindowsBootPathFactsProcess(executable, deadline, error => this.recordCleanupFailure(error), !this.runtime);
     } catch (error) {
       port1.close();
       port2.close();

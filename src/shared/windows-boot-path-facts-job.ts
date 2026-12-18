@@ -110,7 +110,7 @@ export interface WindowsBootPathFactsProcess {
 
 /** The host creates the verified helper inside its unnamed job and retains all parent handles. */
 export function startWindowsBootPathFactsProcess(executable: string, deadline: number,
-  onCleanupFailure: (error: Error) => void): WindowsBootPathFactsProcess | undefined {
+  onCleanupFailure: (error: Error) => void, confirmExit = true): WindowsBootPathFactsProcess | undefined {
   let api: ReturnType<typeof getNative>;
   try {
     api = getNative();
@@ -231,7 +231,9 @@ export function startWindowsBootPathFactsProcess(executable: string, deadline: n
     };
   } catch {
     const closed = api.close(job);
-    if (!closed || !exited(deadline)) {
+    // The kill-on-close job owns all started processes. With no worker
+    // borrowing handles, runtime replay can proceed without an exit wait.
+    if (!closed || (confirmExit && !exited(deadline))) {
       const failure = windowsPathKindHelperUnavailable("Windows path facts helper startup teardown could not be confirmed");
       onCleanupFailure(failure);
       throw failure;

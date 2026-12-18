@@ -1,5 +1,6 @@
 import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
 import { resolve, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
@@ -503,6 +504,58 @@ describe("Windows path facts transport", () => {
     }
   });
 
+  it("replays a failed runtime pipe staging without waiting for the staging process to exit", async () => {
+    const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
+    const native = await vi.importActual<typeof import("../windows-boot-path-facts-job.js")>("../windows-boot-path-facts-job.js");
+    const path = resolve("partial startup");
+    const read = () => pinWindowsPaths([path]);
+    execute.mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
+    const cli = read();
+    const cliTimeout = execute.mock.calls[0]?.[2].timeout;
+    execute.mockClear();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const wait = vi.fn((_process: bigint, timeout: number) => { now += timeout + 1; return 258; });
+    const close = vi.fn(() => 1);
+    const createJob = () => 100;
+    const createProcess = (...args: unknown[]) => {
+      const info = args[9] as Buffer;
+      info.writeBigInt64LE(200n);
+      info.writeBigInt64LE(201n, 8);
+      return 1;
+    };
+    const duplicateHandle = () => 0;
+    const kernel: Record<string, (...args: never[]) => number> = {
+      CloseHandle: close,
+      CreateJobObjectW: createJob,
+      GetNamedPipeClientProcessId: (_pipe: number, pid: Buffer) => { pid.writeUInt32LE(process.pid); return 1; },
+      InitializeProcThreadAttributeList: (_storage: Buffer | null, _count: number, _flags: number, size: Buffer) => {
+        size.writeBigUInt64LE(128n);
+        return 1;
+      },
+      CreateProcessW: createProcess,
+      DuplicateHandle: duplicateHandle,
+      WaitForSingleObject: wait,
+    };
+    const load = vi.spyOn(koffi, "load").mockReturnValue({
+      func: (signature: string) => kernel[signature.split(" ")[2]?.split("(")[0] ?? ""] ?? (() => 1),
+    } as ReturnType<typeof koffi.load>);
+    startProcess.mockImplementationOnce(native.startWindowsBootPathFactsProcess);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      expect(withWindowsRuntimePathFacts(read, import.meta.filename)).toEqual(cli);
+      expect(close).toHaveBeenCalledWith(100);
+      expect(close).toHaveBeenCalledWith(200n);
+      expect(wait).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[2].timeout).toBe(cliTimeout);
+    } finally {
+      vi.unstubAllGlobals();
+      load.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("maps a runtime timeout within the original budget when the child is slow to exit", async () => {
     const child = new BootChild();
     const requestBudget = 300;
@@ -746,7 +799,7 @@ describe("Windows path facts transport", () => {
       }
       expect(child.killed).toBe(false);
     });
-    expect(startProcess).toHaveBeenCalledExactlyOnceWith(helper, 300, expect.any(Function));
+    expect(startProcess).toHaveBeenCalledExactlyOnceWith(helper, 300, expect.any(Function), true);
     expect(child.write).toHaveBeenCalledTimes(24);
     expect(child.killed).toBe(true);
     expect(workers[0]?.retired).toBe(true);
