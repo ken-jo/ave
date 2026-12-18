@@ -331,13 +331,14 @@ export function waitForLinuxLauncher(child: ChildProcess): Promise<number | null
   return new Promise((resolve, reject) => {
     let childError: Error | undefined;
     let exited = false;
+    let finished = false;
     let deadline: NodeJS.Timeout | undefined;
 
     const finish = (code: number | null, destroyStdio: boolean, exitUnverified = false) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(deadline);
       child.off("exit", onExit);
-      child.off("close", onClose);
-      child.off("error", onError);
       if (childError === undefined) {
         resolve(code);
         return;
@@ -353,7 +354,10 @@ export function waitForLinuxLauncher(child: ChildProcess): Promise<number | null
       exited = true;
       if (childError !== undefined) finish(null, true);
     };
-    const onClose = (code: number | null) => finish(code, false);
+    const onClose = (code: number | null) => {
+      child.off("error", onError);
+      finish(code, false);
+    };
     const onError = (error: Error) => {
       if (childError !== undefined) return;
       childError = error;

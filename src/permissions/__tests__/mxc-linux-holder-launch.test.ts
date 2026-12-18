@@ -258,7 +258,7 @@ describe("Linux holder launcher cancellation", () => {
     }
   });
 
-  it("destroys both pipes and rejects with the original abort when exit and close never arrive", async () => {
+  it("rejects by the deadline and handles a late launcher error until close", async () => {
     vi.useFakeTimers();
     try {
       const { child, stderr, capture } = fakeLauncher();
@@ -277,6 +277,9 @@ describe("Linux holder launcher cancellation", () => {
       expect(stderr.destroyed).toBe(true);
       expect(capture.destroyed).toBe(true);
       expect(isLinuxLauncherExitUnverified(error)).toBe(true);
+      expect(() => child.emit("error", new Error("late launcher timeout"))).not.toThrow();
+      child.emit("close", null);
+      expect(child.listenerCount("error")).toBe(0);
     } finally {
       vi.useRealTimers();
     }
