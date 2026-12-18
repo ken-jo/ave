@@ -29,7 +29,7 @@ import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbelt
 import { newHolderLabels } from "../permissions/holder-label-sweep.js";
 import { provenSeatbeltHolderRoute } from "../permissions/seatbelt-holder-boot.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
-import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
+import { classifyWindowsSpelling, isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
 import { getExtensionBackendPlan, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
@@ -253,6 +253,9 @@ function pathForms(paths: readonly string[]): string[] {
   const local = admitWindowsLookupPaths(paths, "mxc-launch");
   return paths.flatMap(path => {
     const lexical = winPath.normalize(path);
+    // Lookup excludes share spellings before probing. Compare them in the UNC
+    // namespace, which is disjoint from admitted local drive paths.
+    if (classifyWindowsSpelling(path).kind === "share") return [lexical];
     const target = local.get(path)?.target;
     if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
     return target.toLowerCase() === lexical.toLowerCase() ? [lexical] : [lexical, target];

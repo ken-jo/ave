@@ -20,6 +20,7 @@ import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import * as confinementPaths from "../../permissions/confinement-state-paths.js";
 import * as extensionIntegrity from "../../permissions/windows-extension-start-integrity.js";
+import { listAuthorizedWorkspaceProjects } from "../../main/project-root-authorization.js";
 
 let useWarmHolder = true;
 
@@ -28,7 +29,7 @@ vi.mock("../local-path-io.js", async original => ({
   admitLocalPath: vi.fn(),
   admitLocalRoute: (physical: string) => ({ physical, followedLink: false }),
 }));
-vi.mock("../../permissions/workspace-authorized-roots.js", () => ({ listAuthorizedWorkspaceRoots: () => [] }));
+vi.mock("../../main/project-root-authorization.js", () => ({ listAuthorizedWorkspaceProjects: vi.fn(() => []) }));
 vi.mock("../../permissions/confined-child.js", () => ({
   liveMxcHolderWritableRoots: () => [],
   spawnMxcConfinedChild: vi.fn(),
@@ -406,15 +407,29 @@ describe("Windows path facts transport", () => {
     ["canonical overlap", "executable-not-admissible"],
     ["canonical disjoint", "staging reached"],
     ["PATH predecessor unavailable", "executable-not-admissible"],
+    ["authorized share and healthy local facts", "staging reached"],
+    ["authorized share and local transport failure", "Container filesystem footprint could not be admitted"],
+    ["authorized share enclosing a share write", "confinement-state-write-grant"],
   ])("checks holder admission with %s", async (scenario, expected) => {
     const executable = "C:\\host\\runtime\\holder.exe";
     const alias = "C:\\write-alias";
     const workspace = "C:\\workspace";
     const predecessor = "C:\\other\\holder.exe";
+    const share = "\\\\fileserver\\team\\project";
+    const shareScenario = scenario.startsWith("authorized share");
+    const shareWrite = scenario === "authorized share enclosing a share write";
+    const write = shareWrite ? "\\\\FILESERVER\\team\\project\\output" : alias;
     const image = { ...DIRECTORY, canonical: executable, directory: false, attributes: 0 };
     const guardPassed = new Error("staging reached");
     const staging = vi.spyOn(extensionIntegrity, "requireExtensionStagingParent").mockImplementation(() => { throw guardPassed; });
-    const statePaths = vi.spyOn(confinementPaths, "declaredConfinementStatePaths").mockReturnValue([]);
+    const statePaths = vi.spyOn(confinementPaths, "declaredConfinementStatePaths")
+      .mockReturnValue(shareWrite ? [{ path: resolve("."), stateClass: "container-runtime" }] : []);
+    if (shareScenario) {
+      vi.mocked(listAuthorizedWorkspaceProjects).mockReturnValue([
+        { projectRoot: workspace, projectName: "Local", isDefault: true },
+        { projectRoot: share, projectName: "Shared" },
+      ]);
+    }
     const child = new BootChild();
     child.respond = frame => {
       const args = frame.subarray(8).toString("utf16le").split("\0");
@@ -430,6 +445,7 @@ describe("Windows path facts transport", () => {
       }
       if (paths.includes(executable)) return Buffer.from(JSON.stringify([image]));
       if (scenario === "CLI unavailable" || scenario === "warm transport and CLI replay unavailable") throw unavailable();
+      if (scenario === "authorized share and local transport failure" && paths.includes(alias)) throw unavailable();
       if (scenario === "partial rows" && paths.includes(alias)) {
         if (paths.length > 1) throw Object.assign(new Error("CLI path refused"), { status: 4 });
         throw unavailable();
@@ -445,14 +461,19 @@ describe("Windows path facts transport", () => {
       const decision = spawnMxcBundledHolder({
         label: "holder", command: scenario === "PATH predecessor unavailable" ? "holder" : executable,
         args: [], baseEnv: { PATH: "C:\\other;C:\\host\\runtime" }, holderEnv: {},
-        allowRead: [], allowWrite: [alias], ownedReadRoots: [],
-        workspaceRoots: scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [workspace] : [],
+        allowRead: [], allowWrite: [write], ownedReadRoots: [],
+        workspaceRoots: shareScenario || scenario === "partial rows" || scenario === "live-writer lookup unavailable" ? [workspace] : [],
         egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
       });
       if (expected === "executable-not-admissible") await expect(decision).rejects.toMatchObject({ code: expected });
+      else if (shareWrite) await expect(decision).rejects.toMatchObject({ code: expected, path: write, reason: "grant-unresolved" });
       else await expect(decision).rejects.toThrow(expected);
-      if (scenario === "canonical disjoint") expect(staging).toHaveBeenCalledOnce();
+      if (expected === "staging reached") expect(staging).toHaveBeenCalledOnce();
       else expect(staging).not.toHaveBeenCalled();
+      if (shareScenario) {
+        expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(share);
+        if (shareWrite) expect(execute.mock.calls.flatMap(([, args]) => args)).not.toContain(write);
+      }
       if (useWarmHolder) expect(execute.mock.calls.map(([, args]) => args)).toEqual([["--pin", alias]]);
       if (scenario === "partial rows") {
         expect(execute.mock.calls.map(([, args]) => args)).toEqual([
@@ -466,6 +487,7 @@ describe("Windows path facts transport", () => {
       }
     } finally {
       useWarmHolder = true;
+      vi.mocked(listAuthorizedWorkspaceProjects).mockReset();
       staging.mockRestore();
       statePaths.mockRestore();
     }
