@@ -125,12 +125,24 @@ function indexHash(input: IndexedSessionInput): string {
 }
 
 function deleteSessionRows(db: BetterSqlite3.Database, sessionId: string): void {
-  db.prepare("DELETE FROM sessions_fts WHERE rowid IN (SELECT rowid FROM session_search_rows WHERE sessionId = ?)").run(sessionId);
-  db.prepare("DELETE FROM session_search_rows WHERE sessionId = ?").run(sessionId);
+  const mapped = db.prepare("DELETE FROM session_search_rows WHERE sessionId = ? RETURNING rowid").all(sessionId) as { rowid: number }[];
+  const deleteMapped = db.prepare("DELETE FROM sessions_fts WHERE rowid = ? AND sessionId = ?");
+  let removed = 0;
+  for (const { rowid } of mapped) removed += deleteMapped.run(rowid, sessionId).changes;
+  // A writer without mapping support can move or recreate a row at another ID.
+  if (removed === 0 || removed !== mapped.length) {
+    db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+  }
 }
 
 // Keep each database instance bound to its owning manager's namespace.
 export class SessionSearchIndex {
+  private static readonly openIndexes = new Set<SessionSearchIndex>();
+
+  static closeAll(): void {
+    for (const index of SessionSearchIndex.openIndexes) index.close();
+  }
+
   private readonly dbPath: string;
   private readonly dir: string;
   private db: BetterSqlite3.Database | null = null;
@@ -181,6 +193,7 @@ export class SessionSearchIndex {
         `);
       }).immediate();
       this.db = db;
+      SessionSearchIndex.openIndexes.add(this);
       try {
         chmodSync(this.dbPath, PRIVATE_FILE_MODE);
       } catch (chmodErr) {
@@ -229,6 +242,7 @@ export class SessionSearchIndex {
         | undefined;
       return row?.c ?? 0;
     } catch {
+      this.close();
       return -1;
     }
   }
@@ -309,18 +323,20 @@ export class SessionSearchIndex {
         sessionKind: row.sessionKind,
       }));
     } catch (err) {
+      this.close();
       log.warn("query failed: %s", (err as Error).message);
       return [];
     }
   }
 
   close(): void {
-    if (!this.db) return;
+    const db = this.db;
+    this.db = null;
+    SessionSearchIndex.openIndexes.delete(this);
     try {
-      this.db.close();
+      db?.close();
     } catch {
     }
-    this.db = null;
   }
 
   // Delete corrupt storage so the next open creates a clean database.
@@ -336,18 +352,23 @@ export class SessionSearchIndex {
   writeRebuiltSessions(inputs: Iterable<IndexedSessionInput>): void {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
-    db.transaction(() => {
-      db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_rows");
-      let expectedRows = 0;
-      for (const input of inputs) {
-        insertSessionRow(db, input, indexHash(input));
-        expectedRows += 1;
-      }
-      const actualRows = this.rowCount();
-      if (actualRows !== expectedRows) {
-        throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
-      }
-    })();
+    try {
+      db.transaction(() => {
+        db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_rows");
+        let expectedRows = 0;
+        for (const input of inputs) {
+          insertSessionRow(db, input, indexHash(input));
+          expectedRows += 1;
+        }
+        const { count } = db.prepare("SELECT COUNT(*) AS count FROM sessions_fts").get() as { count: number };
+        if (count !== expectedRows) {
+          throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${count})`);
+        }
+      })();
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   upsertSessionAdmitted(input: IndexedSessionInput): boolean {
@@ -356,13 +377,20 @@ export class SessionSearchIndex {
     try {
       const hash = indexHash(input);
       db.transaction(() => {
-        const rows = db.prepare("SELECT hash FROM session_search_rows WHERE sessionId = ?").all(input.sessionId) as { hash: string | null }[];
-        if (rows.length === 1 && rows[0]?.hash === hash) return;
+        const rows = db.prepare("SELECT rowid, hash FROM session_search_rows WHERE sessionId = ?").all(input.sessionId) as { rowid: number; hash: string | null }[];
+        const mapped = rows[0];
+        // The same row ID can also be reused for an older writer's changed projection.
+        if (rows.length === 1 && mapped?.hash === hash && db.prepare(`
+          SELECT 1 FROM sessions_fts WHERE rowid = ? AND sessionId = ? AND content = ?
+            AND timestamp = ? AND sessionKind = ? AND routineId = ? AND projectRoot = ? AND title = ?
+        `).get(mapped.rowid, input.sessionId, input.content, input.timestamp, input.sessionKind,
+          input.routineId ?? "", input.projectRoot ?? "", input.title ?? "")) return;
         deleteSessionRows(db, input.sessionId);
         insertSessionRow(db, input, hash);
       }).immediate();
       return true;
     } catch (err) {
+      this.close();
       log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
       return false;
     }
@@ -375,6 +403,7 @@ export class SessionSearchIndex {
       db.transaction(() => deleteSessionRows(db, sessionId)).immediate();
       return true;
     } catch (err) {
+      this.close();
       log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
       return false;
     }
