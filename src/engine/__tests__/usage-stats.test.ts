@@ -727,7 +727,7 @@ describe("computeMonthlyProjection", () => {
 describe("saved turn usage", () => {
   it.each([false, true])("counts both saved turns with deeply nested extra data (cache key throws: %s)", async (keyThrows) => {
     const now = new Date(2026, 5, 16, 12);
-    const extra: unknown = JSON.parse("[".repeat(12_000) + "0" + "]".repeat(12_000));
+    const extra: unknown = JSON.parse(`${"[".repeat(12_000)}0${"]".repeat(12_000)}`);
     const sessions = {
       listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
       loadSession: () => [20, 30].map((tokensOut) => ({
