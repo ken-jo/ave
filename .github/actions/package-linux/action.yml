@@ -1,0 +1,88 @@
+name: Build and verify the Linux package
+description: Build x64 installers, audit their architecture, and run packaged launch checks.
+inputs:
+  allow-cross-build:
+    description: Allow release packaging and architecture verification on an ARM64 runner.
+    default: 'false'
+  skip-code-sign:
+    description: Build unsigned installers. Manual builds can set this to false.
+    default: 'true'
+  dev-version:
+    description: Package an unsigned dev build with this prerelease version.
+    default: ''
+runs:
+  using: composite
+  steps:
+    # Packaging needs fakeroot/rpmbuild; the arch audit needs file, dpkg-deb,
+    # rpm2cpio, cpio and unsquashfs (AppImage payload); node-gyp needs
+    # python3 and make; an ARM64 host also needs the x86_64-linux-gnu cross
+    # compiler for node-pty, and an x64 host the launch gates' X/D-Bus/keyring.
+    # The hosted runner installs exactly the named packages it lacks: no
+    # upgrade, no recommends, no meta-package.
+    - name: Install Linux packaging tools
+      id: host
+      shell: bash
+      env:
+        ALLOW_CROSS_BUILD: ${{ inputs.allow-cross-build }}
+      run: |
+        set -euo pipefail
+        tools=(fakeroot:fakeroot rpmbuild:rpm file:file dpkg-deb:dpkg rpm2cpio:rpm2cpio cpio:cpio unsquashfs:squashfs-tools python3:python3 make:make)
+        host="$(uname -m)"
+        if [ "$host" != x86_64 ] && [ "$ALLOW_CROSS_BUILD" != true ]; then
+          echo "::error::Packaged Linux launch checks require an x64 runner (found $host)"
+          exit 1
+        fi
+        echo "arch=$host" >> "$GITHUB_OUTPUT"
+        case "$host" in
+          aarch64) tools+=(x86_64-linux-gnu-gcc:gcc-x86-64-linux-gnu x86_64-linux-gnu-g++:g++-x86-64-linux-gnu x86_64-linux-gnu-ar:binutils-x86-64-linux-gnu) ;;
+          x86_64) tools+=(xvfb-run:xvfb dbus-run-session:dbus dbus-launch:dbus-x11 gnome-keyring-daemon:gnome-keyring) ;;
+          *) echo "unsupported Linux installer host: $(uname -m)" >&2; exit 1 ;;
+        esac
+        missing=()
+        for entry in "${tools[@]}"; do
+          command -v "${entry%%:*}" >/dev/null 2>&1 || missing+=("${entry#*:}")
+        done
+        if [ "${#missing[@]}" -gt 0 ]; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends --no-upgrade "${missing[@]}"
+        fi
+        if [ "$host" = aarch64 ]; then
+          test "$(x86_64-linux-gnu-gcc -dumpmachine)" = x86_64-linux-gnu
+        fi
+        dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' "${tools[@]#*:}" 2>/dev/null | sort -u || true
+    - name: Install dependencies
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: bun install --frozen-lockfile
+    - name: Build Linux installers
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        SKIP_CODE_SIGN: ${{ inputs.skip-code-sign }}
+        DEV_VERSION: ${{ inputs.dev-version }}
+      run: |
+        args=(--linux --skip-native-rebuild --arch x64 --publish never)
+        if [ -n "${DEV_VERSION:-}" ]; then
+          args+=(--skip-code-sign --dev-version "$DEV_VERSION")
+        elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$SKIP_CODE_SIGN" != false ]; then
+          args+=(--skip-code-sign)
+        fi
+        node scripts/build-installers.mjs "${args[@]}"
+    - name: Verify Linux installers are x64
+      shell: bash
+      run: node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers
+    - name: Report cross-build launch coverage
+      if: steps.host.outputs.arch == 'aarch64'
+      shell: bash
+      run: echo "::warning::Linux x64 installers built on ARM64 passed the architecture audit. Launch checks require an x64 host."
+    - name: Run packaged smoke and escape gate
+      if: steps.host.outputs.arch == 'x86_64'
+      shell: bash
+      run: |
+        for check in smoke-packaged-app packaged-escape-gate; do
+          dbus-run-session -- bash -euo pipefail -c '
+            eval "$(printf %s "$1" | gnome-keyring-daemon --unlock --components=secrets)"
+            xvfb-run -a node "scripts/$1.mjs" --target linux
+          ' bash "$check"
+        done

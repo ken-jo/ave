@@ -19,6 +19,7 @@ import {
 } from "../../plugins/install-lifecycle.js";
 import { foreignFrameEvent, useTempDirs } from "../../__tests__/test-helpers.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 
 function fakeWindow() {
   const sent: Array<{ channel: string; payload: unknown }> = [];
@@ -606,7 +607,7 @@ describe("auto-updater", () => {
     const prerelease = { version: "9.0.0-dev.20261218.g0123456789", files: [{ url: "dev.exe" }] };
     const offers = vi.fn().mockResolvedValueOnce(stable).mockResolvedValueOnce(prerelease);
     const downloadedVersions: string[] = [];
-    const failedDownload = Promise.withResolvers<never>();
+    const failedDownload = deferred<Error>();
     Object.assign(updater, {
       checkForUpdates: () => updater.doCheckForUpdates(),
       getUpdateInfoAndProvider: async () => ({ info: await offers(), provider: {} }),
@@ -615,7 +616,7 @@ describe("auto-updater", () => {
       doDownloadUpdate: async ({ updateInfoAndProvider }: { updateInfoAndProvider: { info: typeof stable } }) => {
         const { info } = updateInfoAndProvider;
         downloadedVersions.push(info.version);
-        if (info === stable) return failedDownload.promise;
+        if (info === stable) throw await failedDownload.promise;
         updater.dispatchUpdateDownloaded(info);
         return { updateFile: "dev.exe" };
       },
@@ -631,7 +632,7 @@ describe("auto-updater", () => {
     const download = service._testOnly.downloadNow();
     expect(downloadedVersions).toEqual([stable.version]);
     await service.triggerCheck();
-    failedDownload.reject(new Error("stable download failed"));
+    failedDownload.resolve(new Error("stable download failed"));
     await expect(download).resolves.toMatchObject({ ok: false });
     await expect(service._testOnly.downloadNow()).resolves.toMatchObject({ ok: false });
     expect(acceptedOffer).toHaveBeenCalledExactlyOnceWith(stable);
@@ -645,13 +646,13 @@ describe("auto-updater", () => {
     const updater = fakeUpdater();
     const service = createTestAutoUpdater(fakeWindow().win, updater, { getRunningVersion: () => "1.0.0" });
     onTestFinished(service.stop);
-    const failedDownload = Promise.withResolvers<never>();
-    updater.downloadUpdate = () => failedDownload.promise;
+    const failedDownload = deferred<Error>();
+    updater.downloadUpdate = async () => { throw await failedDownload.promise; };
     await service.triggerCheck();
     updater.emit("update-available", { version: "2.0.0" });
     const download = service._testOnly.downloadNow();
     updater.emit("update-available", { version: "3.0.0" });
-    failedDownload.reject(new Error("stable download failed"));
+    failedDownload.resolve(new Error("stable download failed"));
     await expect(download).resolves.toMatchObject({ ok: false });
     expect(service._testOnly.getState()).toEqual({ kind: "available", version: "3.0.0" });
   });

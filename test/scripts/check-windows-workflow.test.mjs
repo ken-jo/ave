@@ -12,6 +12,9 @@ import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
 
+// GitHub expression text as it appears in workflow YAML.
+const ghExpr = (expression) => `\${{ ${expression} }}`;
+
 const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 const WINDOWS_VALIDATION_JOBS = {
   "windows-payload-packaging": { output: "windows_payload_packaging", selection: "WINDOWS_PACKAGING", result: "WINDOWS_PACKAGING_RESULT" },
@@ -22,7 +25,7 @@ const WINDOWS_VALIDATION_RESULTS = Object.fromEntries(
   Object.entries(WINDOWS_VALIDATION_JOBS).map(([id, spec]) => [id, spec.result]),
 );
 const BASE_AGGREGATE_JOBS = [
-  "build", "compile", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
+  "build", "compile", "packaged-smoke-linux", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
 ];
 const SHARD_JOB_EVIDENCE = JSON.stringify([{
@@ -38,6 +41,8 @@ function runAggregate(step, env) {
   return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
     COMPILE_RESULT: "success",
+    PACKAGED_SMOKE_LINUX: "false",
+    PACKAGED_SMOKE_LINUX_RESULT: "skipped",
     BACKGROUND_UI: defaultBackground,
     BACKGROUND_UI_RESULT: defaultBackground === "true" ? "success" : "skipped",
     WINDOWS_PACKAGING: defaultPrep,
@@ -94,6 +99,72 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     assert.ifError(result.error);
     assert.equal(result.status, expectedError ? 1 : 0, result.stderr);
     if (expectedError) assert.match(result.stderr, expectedError);
+  }
+});
+
+it("runs Linux packaged smoke alongside tests and requires the planned result", () => {
+  const { jobs, on } = parse(workflow);
+  const job = jobs["packaged-smoke-linux"];
+  const step = jobs["build-and-test"].steps[0];
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.equal(job.needs, "build");
+  assert.equal(job.if, "needs.build.outputs.packaged_smoke_linux == 'true'");
+  assert.ok(!jobs.vitest.needs.includes("packaged-smoke-linux"));
+  assert.ok(on.pull_request && on.push.branches.includes("main") && on.schedule.length > 0);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'pull_request' && steps\.docs-impact\.outputs\.docs_only != 'true' && steps\.jobs\.outputs\.packaged_smoke_linux != 'false'/u);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| github\.event_name == 'schedule'/u);
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX, ghExpr("needs.build.outputs.packaged_smoke_linux"));
+  assert.equal(step.env.PACKAGED_SMOKE_LINUX_RESULT, ghExpr("needs.packaged-smoke-linux.result"));
+  for (const [docs, selected, result, status] of [
+    ["false", "true", "success", 0], ["true", "true", "success", 0],
+    ["true", "false", "skipped", 0], ["false", "false", "skipped", 0],
+    ["false", "true", "skipped", 1], ["false", "true", "failure", 1], ["false", "true", "cancelled", 1],
+    ["false", "false", "failure", 1], ["false", "false", "cancelled", 1], ["false", "", "skipped", 1],
+  ]) {
+    const run = runAggregate(step, {
+      GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+      DOCS_ONLY: docs, VITEST_RESULT: docs === "true" ? "skipped" : "success", PLATFORM_CHECKS: "false",
+      WINDOWS_PREPARATION_RESULT: "skipped", WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+      WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+      VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
+      ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(key => [key, "skipped"])),
+      PACKAGED_SMOKE_LINUX: selected, PACKAGED_SMOKE_LINUX_RESULT: result,
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, status, JSON.stringify({ docs, selected, result, output: run.stdout + run.stderr }));
+    if (status) assert.match(run.stdout, /Linux packaged smoke selection=/u);
+  }
+});
+
+it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
+  const actionPath = "./.github/actions/package-linux";
+  const release = parse(readFileSync(new URL("../../.github/workflows/build-installers.yml", import.meta.url), "utf8"));
+  const action = parse(readFileSync(new URL("../../.github/actions/package-linux/action.yml", import.meta.url), "utf8"));
+  const releaseStep = release.jobs.installers.steps.find(step => step.uses === actionPath);
+  const ciStep = parse(workflow).jobs["packaged-smoke-linux"].steps.find(step => step.uses === actionPath);
+  const build = action.runs.steps.find(step => step.name === "Build Linux installers");
+  assert.equal(releaseStep.with["skip-code-sign"], ghExpr("inputs.skip_code_sign"));
+  assert.equal(release.on.workflow_dispatch.inputs.skip_code_sign.default, "true");
+  assert.equal(ciStep.with?.["skip-code-sign"], undefined);
+  assert.equal(action.inputs["skip-code-sign"].default, "true");
+  assert.equal(build.env.SKIP_CODE_SIGN, ghExpr("inputs.skip-code-sign"));
+
+  for (const [event, input, skipSigning] of [
+    ["workflow_dispatch", "false", false],
+    ["workflow_dispatch", "true", true],
+    ["push", "", true],
+    ["pull_request", action.inputs["skip-code-sign"].default, true],
+  ]) {
+    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+      "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
+      ...(skipSigning ? ["--skip-code-sign"] : []),
+    ], `${event} with skip-code-sign=${input}`);
   }
 });
 

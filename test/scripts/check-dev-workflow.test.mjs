@@ -36,51 +36,57 @@ test("the daily schedule and main-only dispatch run the same matrix and gate", (
   assert.equal(jobs["dev-installers"].if, "needs.dev-plan.outputs.build == 'true'");
   assert.deepEqual(jobs["dev-installers"].strategy.matrix.include.map(({ target }) => target).sort(), ["linux", "mac", "win"]);
   assert.equal(jobs["dev-installers"].strategy.matrix.include.find(({ target }) => target === "linux").os, "ubuntu-24.04");
-  assert.deepEqual(jobs["dev-installers"].steps, jobs.installers.steps);
   assert.match(jobs["publish-r2"].if, /needs\.dev-installers\.result == 'success'/);
-  assert.match(step("installers", "Build installer").run, /--skip-code-sign" "--publish" "never" "--dev-version"/);
-  assert.match(step("installers", "Smoke launch packaged app").if, /needs\.dev-plan\.outputs\.build == 'true'/);
+  assert.match(step("dev-installers", "Build installer").run, /--skip-code-sign --publish never/);
+  assert.match(step("dev-installers", "Build installer").run, /--dev-version "\$\{DEV_VERSION:\?missing dev version\}"/);
+  for (const name of ["Smoke launch packaged app", "Packaged escape gate"]) {
+    assert.equal(step("dev-installers", name).if, "matrix.target != 'linux'");
+  }
   assert.match(jobs["publish-release"].if, /&& github\.event_name == 'push'/);
   assert.equal(step("publish-r2", "Recheck the annotated tag object").if, "github.event_name == 'push'");
   for (const name of ["Plan the R2 upload", "Upload to R2"]) {
-    assert.match(step("publish-r2", name).run, /if \[ "\$GITHUB_EVENT_NAME" = "push" \]; then\n  args=\(--tag [^\n]+\nelse\n  args=\(--dev-date /);
+    assert.match(step("publish-r2", name).run, /if \[ "\$GITHUB_EVENT_NAME" = "push" \]; then\n {2}args=\(--tag [^\n]+\nelse\n {2}args=\(--dev-date /);
   }
   assert.equal(step("publish-r2", "Prune older dev builds").if, "github.event_name != 'push'");
   assert.deepEqual(jobs["installer-gate"].needs.sort(), Object.keys(jobs).filter((id) => id !== "installer-gate").sort());
 });
 
-test("tag installer matrix and effective step definitions match the release baseline", () => {
-  const installers = WORKFLOW.jobs.installers;
-  assert.equal(installers["runs-on"], "${{ matrix.os }}");
-  assert.deepEqual(installers.strategy, {
-    "fail-fast": false,
-    matrix: {
-      include: [
-        { name: "macOS installer", os: "macos-15", target: "mac" },
-        { name: "Linux installer", os: "ubuntu-24.04-arm", target: "linux" },
-        { name: "Windows installer", os: "windows-2025", target: "win" },
-      ],
-    },
+test("dev Linux uses the native shared action and packages the prerelease unsigned", () => {
+  const linux = step("dev-installers", "Build and verify Linux installers");
+  assert.deepEqual(linux, {
+    name: "Build and verify Linux installers",
+    if: "matrix.target == 'linux'",
+    uses: "./.github/actions/package-linux",
+    with: { "dev-version": `\${{ needs.dev-plan.outputs.version }}` },
   });
-  assert.match(installers.if, /needs\.dev-plan\.result == 'skipped'/);
-  const steps = structuredClone(installers.steps);
-  const build = steps.find(({ id }) => id === "build");
-  delete build.env.DEV_VERSION;
-  // A tag takes the earlier push branch. Remove only the unreachable dev arm.
-  build.run = build.run.replace(
-    'elif [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$INSTALLER_SCOPE" = "dev" ]; then\n'
-    + '  args+=("--skip-code-sign" "--publish" "never" "--dev-version" "${DEV_VERSION:?missing dev version}")\n'
-    + '  echo "skip_sign=true" >> "$GITHUB_OUTPUT"\n',
-    "",
-  );
-  for (const name of ["Smoke launch packaged app", "Packaged escape gate"]) {
-    const gate = steps.find((entry) => entry.name === name);
-    gate.if = gate.if.replace(" || needs.dev-plan.outputs.build == 'true'", "");
+  const action = parse(readFileSync(".github/actions/package-linux/action.yml", "utf8"));
+  assert.equal(action.inputs["allow-cross-build"].default, "false");
+  const build = action.runs.steps.find(({ name }) => name === "Build Linux installers");
+  assert.equal(build.env.DEV_VERSION, `\${{ inputs.dev-version }}`);
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+      "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
+      "--skip-code-sign", "--dev-version", BUILD.version,
+    ]);
   }
-  // Fingerprint of the parsed baseline steps, including their order, shell
-  // bodies, conditions, and action pins. This also works in shallow checkouts.
-  assert.equal(createHash("sha256").update(JSON.stringify(steps)).digest("hex"),
-    "a2dbbaa08d22c8ab6614ef6321cd4518437a50e136b298df746e3f3314a660db");
+});
+
+test("the tag installer job matches main's Linux packaging baseline", () => {
+  const { if: condition, ...installers } = WORKFLOW.jobs.installers;
+  assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
+  assert.equal(condition, "!cancelled() && needs.release-profile.result == 'success' "
+    + "&& needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'");
+  // Remove the dev routing to compare the parsed job against main at 8748385f8c.
+  // Pin its fingerprint so the check also runs in shallow checkouts.
+  installers.needs = "release-profile";
+  assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
+    "2008b4b077689d4f2b3b37893dae2c75112d9f3211581f3ca4fb603ba8a5788d");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {
@@ -209,7 +215,7 @@ test("retention deletes only exact old dev build keys and preserves the pointer 
     `${old}../latest.yml`, `${old}/latest.yml`, `${BUILD.prefix}Ave.exe`,
   ];
   const recent = Array.from({ length: 6 }, (_, day) => `dev/2026120${day + 2}-aaaaaaaaaa/Ave.exe`);
-  const oldKeys = [old + "Ave.exe", old + "Ave.exe.blockmap"];
+  const oldKeys = [`${old}Ave.exe`, `${old}Ave.exe.blockmap`];
   const listed = [...untouched, ...oldKeys, ...recent].map((Key, index) => ({
     Key, LastModified: String(index).padStart(2, "0"),
   }));
