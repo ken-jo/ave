@@ -1,63 +1,9 @@
-// Bundled modules may run from main/chunks; locate dist/src by entry and preload markers instead of assuming module depth.
-import { existsSync } from "node:fs";
-import { dirname, join, parse, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { PRELOAD_BUNDLES } from "../shared/preload-bundles.js";
+import { resolve } from "node:path";
+import { getRuntimePaths } from "./runtime-paths.js";
 
-export type RuntimePaths = {
-  // `dist/src` in a build; `src` as the source-tree fallback used by tests.
-  distSrcDir: string;
-  // Directory containing the main entry (`dist/src/main`).
-  mainDir: string;
-  // `dist` root in a build; project root in the source-tree fallback.
-  distRoot: string;
-  // App/project root (the asar root when packaged).
-  projectRoot: string;
-};
+export { resolveRuntimePathsFromModuleUrl } from "./runtime-paths.js";
 
-// Resolve runtime roots from any main-process module URL. Exported for a regression test that models a code-split `chunks/*.js` module. `exists` is
-// injectable so the test does not need a real build tree.
-export function resolveRuntimePathsFromModuleUrl(
-  moduleUrl: string,
-  exists: (path: string) => boolean = existsSync,
-): RuntimePaths {
-  const moduleDir = dirname(fileURLToPath(moduleUrl));
-  const fsRoot = parse(moduleDir).root;
-  let candidate = moduleDir;
-
-  for (;;) {
-    // These two files are emitted together in the only authoritative runtime asset directory. Checking both avoids accepting an unrelated `src/` ancestor in a source checkout.
-    if (
-      exists(join(candidate, "main", "main.js")) &&
-      (exists(join(candidate, PRELOAD_BUNDLES.preload.file)) ||
-        exists(join(candidate, "main", "headless-manifest.json")))
-    ) {
-      const distSrcDir = candidate;
-      const distRoot = resolve(distSrcDir, "..");
-      return {
-        distSrcDir,
-        mainDir: join(distSrcDir, "main"),
-        distRoot,
-        projectRoot: resolve(distRoot, ".."),
-      };
-    }
-    if (candidate === fsRoot) break;
-    candidate = dirname(candidate);
-  }
-
-  // Source-tree / isolated-unit-test fallback. Runtime Electron launches only happen after `dist/src` has been built, so this deliberately retains the
-  // prior source-module semantics instead of guessing from cwd or app path.
-  const mainDir = moduleDir;
-  const distRoot = resolve(mainDir, "..", "..");
-  return {
-    distSrcDir: resolve(mainDir, ".."),
-    mainDir,
-    distRoot,
-    projectRoot: distRoot,
-  };
-}
-
-const runtimePaths = resolveRuntimePathsFromModuleUrl(import.meta.url);
+const runtimePaths = getRuntimePaths();
 
 const distSrcDir = runtimePaths.distSrcDir;
 export const mainDir = runtimePaths.mainDir;

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { mainDir } from "../main/main-paths.js";
+import { getRuntimePaths } from "../main/runtime-paths.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
@@ -297,9 +297,11 @@ class WindowsBootPathFactsSession {
 }
 
 declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
-export const WINDOWS_PATH_FACTS_WORKER_ENTRY = typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string"
-  ? join(mainDir, "windows-boot-path-facts-worker.js")
-  : undefined;
+export function getWindowsPathFactsWorkerEntry(): string | undefined {
+  return typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string"
+    ? join(getRuntimePaths().mainDir, "windows-boot-path-facts-worker.js")
+    : undefined;
+}
 
 const bootPathFacts = new AsyncLocalStorage<WindowsBootPathFactsSession>();
 let scopedPins: WindowsBootPathFactsSession | undefined;
@@ -308,7 +310,7 @@ let runtimePathFactsScope: { recoverTransport: boolean } | undefined;
 let runtimePathFactsClosed = false;
 
 /** Keep the worker and job across synchronous holder observations. The check still owns every read. */
-export function withWindowsRuntimePathFacts<T>(check: () => T, entry = WINDOWS_PATH_FACTS_WORKER_ENTRY, options?: { recoverTransport: boolean }): T {
+export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry(), options?: { recoverTransport: boolean }): T {
   if (process.platform !== "win32" || entry === undefined) return check();
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
     runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);

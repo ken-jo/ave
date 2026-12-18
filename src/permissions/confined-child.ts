@@ -16,7 +16,7 @@ import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
-import { createWindowsPinScope, WINDOWS_PATH_FACTS_WORKER_ENTRY, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
+import { createWindowsPinScope, getWindowsPathFactsWorkerEntry, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { egressInvocationAbortSignal, egressInvocationOwner, openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
   getExtensionBackendPlan,
@@ -600,7 +600,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   // same scope is handed to the supervisor checks and retired before publication.
   const boundary = {
     run<T extends object>(compose: () => T) {
-      const pins = createWindowsPinScope(spec.signal, undefined, WINDOWS_PATH_FACTS_WORKER_ENTRY);
+      const pins = createWindowsPinScope(spec.signal, undefined, getWindowsPathFactsWorkerEntry());
       try {
         return { ...homeBoundary.run(() => pins.run(compose)), pins };
       } catch (refusal) {
@@ -828,7 +828,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           if (egressInvocationOwner(egress.token) !== egress.owner) {
             throw new Error("Container egress invocation ended during preparation");
           }
-        }, WINDOWS_PATH_FACTS_WORKER_ENTRY);
+        }, getWindowsPathFactsWorkerEntry());
         let pinsRetired = false;
         const checkHolder = () => withLocalityDecision(assertHolder);
         try {
