@@ -634,6 +634,15 @@ export interface AveHomePrivacyRuntime {
   readDacls(paths: readonly string[], protect?: boolean): WindowsDirectoryDacl[];
 }
 
+type HomeProtectionTiming = (step: string, durationMs: number) => void;
+
+function timeHomeProtection<T>(timing: HomeProtectionTiming | undefined, step: string, run: () => T): T {
+  if (!timing) return run();
+  const started = performance.now();
+  try { return run(); }
+  finally { timing(step, performance.now() - started); }
+}
+
 const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
   platform: process.platform,
   readDacls: (paths, protect) => readWindowsDirectoryDacls(paths, protect, undefined, true),
@@ -641,7 +650,8 @@ const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
 
 /** ACL input stays in environment JSON; the bootstrap reads the script from stdin. */
 /** Standalone inspection uses the shared native facts; protection retains same-handle checks. */
-export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string, bootRepair = false): WindowsDirectoryDacl[] {
+export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string,
+  bootRepair = false, timing?: HomeProtectionTiming): WindowsDirectoryDacl[] {
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
@@ -653,7 +663,9 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
       return paths.map(path => ({ path, category, error: "Home protection was refused before writing" }));
     }
   }
-  const writes: WindowsDirectoryDacl[] = protect ? protectWindowsDirectories(paths, claimableRuntimeRoot, bootRepair) : paths.map(path => ({ path }));
+  const writes: WindowsDirectoryDacl[] = protect
+    ? timeHomeProtection(timing, "protect", () => protectWindowsDirectories(paths, claimableRuntimeRoot, bootRepair, timing))
+    : paths.map(path => ({ path }));
   const protectedRows = new Map<number, WindowsDaclFacts>();
   let protectedReadError: unknown;
   if (protect) {
@@ -662,7 +674,10 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
       try {
         const [first, ...remaining] = pending;
         const rows = bootRepair && first?.index === 0
-          ? [...readWindowsDacls([resolve(first.path)], { access: true }), ...readWindowsDacls(remaining.map(({ path }) => resolve(path)))]
+          ? [
+            ...timeHomeProtection(timing, "read-root", () => readWindowsDacls([resolve(first.path)], { access: true, onSpawnTiming: timing })),
+            ...timeHomeProtection(timing, "read-boundaries", () => readWindowsDacls(remaining.map(({ path }) => resolve(path)), { onSpawnTiming: timing })),
+          ]
           : readWindowsDacls(pending.map(({ path }) => resolve(path)));
         pending.forEach(({ index }, position) => {
           const row = rows[position];
@@ -687,7 +702,9 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
         return { path, category: "read-back-failed", error: "Home root protection changed during verification" };
       }
       const descriptor = { ...write, ...directoryDescriptor(path, row) };
-      return protect && index === 0 && !write.rootRefused && !("error" in descriptor) ? { ...descriptor, ...workspaceFacts(path) } : descriptor;
+      return protect && index === 0 && !write.rootRefused && !("error" in descriptor)
+        ? { ...descriptor, ...timeHomeProtection(timing, "read-workspace", () => workspaceFacts(path, timing)) }
+        : descriptor;
     } catch (error) {
       return { path, category: readFailureCategory(error), error: (error as Error).message };
     }
@@ -739,15 +756,17 @@ export function homeInheritanceDiagnostics(result: string | undefined): string[]
   return diagnostics;
 }
 
-export function windowsDirectoryProtectionRequest(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false) {
+export function windowsDirectoryProtectionRequest(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false, measure = false) {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
     $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
     $sid = $identity.User.Value;
     $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
+    ${measure ? "$compiler = [System.Diagnostics.Stopwatch]::StartNew();" : ""}
     Add-Type -TypeDefinition @'
 ${WINDOWS_HOME_BOUNDARY_SOURCE}
 '@;
+    ${measure ? "$compiler.Stop(); $aclWork = [System.Diagnostics.Stopwatch]::StartNew();" : ""}
     $refused = $false;
     $homeHandle = $null;
     $workspaceState = 'skipped';
@@ -810,7 +829,9 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
           if ($null -ne $handle -and $handle -ne $homeHandle) { $handle.Dispose() }
         }
       });
-      ConvertTo-Json -InputObject @($results) -Depth 5 -Compress
+      ${measure ? `$aclWork.Stop();
+      ConvertTo-Json -InputObject @{ rows = @($results); compilerMs = $compiler.ElapsedMilliseconds; aclWorkMs = $aclWork.ElapsedMilliseconds } -Depth 6 -Compress`
+      : "ConvertTo-Json -InputObject @($results) -Depth 5 -Compress"}
     } finally { if ($null -ne $homeHandle) { $homeHandle.Dispose() } }`;
   const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
   return { file: win32SystemBinary("WindowsPowerShell/v1.0/powershell"), args: [
@@ -821,15 +842,21 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     inheritanceBudgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS, staleScanBudgetMs: WINDOWS_HOME_STALE_SCAN_BUDGET_MS, staleScanStart: randomInt(0, 0x40000000) }) }) } };
 }
 
-function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false): WindowsDirectoryDacl[] {
+function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false, timing?: HomeProtectionTiming): WindowsDirectoryDacl[] {
   if (!(process.env.SystemRoot ?? process.env.windir)?.trim()) {
     return paths.map((path) => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
   const output = runWindowsNative(() => {
-    const { file, args, options } = windowsDirectoryProtectionRequest(paths, claimableRuntimeRoot, repairRoot);
-    return execFileSync(file, args, options);
+    const { file, args, options } = windowsDirectoryProtectionRequest(paths, claimableRuntimeRoot, repairRoot, timing !== undefined);
+    return timeHomeProtection(timing, "spawn-powershell", () => execFileSync(file, args, options));
   });
-  const results: unknown = JSON.parse(output);
+  let results: unknown = JSON.parse(output);
+  if (timing) {
+    const measured = results as { rows?: unknown; compilerMs?: unknown; aclWorkMs?: unknown } | null;
+    if (typeof measured?.compilerMs === "number") timing("powershell-compile", measured.compilerMs);
+    if (typeof measured?.aclWorkMs === "number") timing("protect-dacl", measured.aclWorkMs);
+    results = measured?.rows;
+  }
   if (!Array.isArray(results) || results.length !== paths.length) {
     throw new Error("Directory DACL read-back returned an invalid result set");
   }
@@ -838,8 +865,8 @@ function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoo
 
 
 /** The workspace (cwd, default workspace root, in-project write scope) is read, not protected: its entries are checked at boot. */
-function workspaceFacts(home: string): Pick<WindowsDirectoryDacl, "workspaceRules" | "workspaceLink"> {
-  const row = readWindowsDacls([join(resolve(home), "workspace")])[0]!;
+function workspaceFacts(home: string, timing?: HomeProtectionTiming): Pick<WindowsDirectoryDacl, "workspaceRules" | "workspaceLink"> {
+  const row = readWindowsDacls([join(resolve(home), "workspace")], { onSpawnTiming: timing })[0]!;
   if (!row.exists) return {};
   if (!admitWindowsReparse(row, "evidence")) return { workspaceLink: true };
   if (!row.directory || !row.dacl) throw new Error("Workspace DACL read-back is invalid");
@@ -1263,6 +1290,7 @@ function directoriesResolving(path: string): string[] {
 export function ensureAveHomePrivate(
   home = aveHome(),
   runtime: AveHomePrivacyRuntime = DEFAULT_PRIVACY_RUNTIME,
+  timing?: HomeProtectionTiming,
 ): AveHomePrivacy {
   if (runtime.platform !== "win32") {
     mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -1300,11 +1328,15 @@ export function ensureAveHomePrivate(
   let category: AveHomePrivacyFailureCategory = "directory-failed";
   const repairs: string[] = [];
   const diagnostics: string[] = [];
+  let verificationStarted: number | undefined;
   try {
     category = "read-back-failed";
     path = home;
     const paths = [home, ...AVE_HOME_PROTECTED_DIRECTORIES.map((name) => join(home, name))];
-    const descriptors = runtime.readDacls(paths, true);
+    const descriptors = runtime === DEFAULT_PRIVACY_RUNTIME && timing
+      ? readWindowsDirectoryDacls(paths, true, undefined, true, timing)
+      : runtime.readDacls(paths, true);
+    if (timing) verificationStarted = performance.now();
     const sid = descriptors[0]?.currentUserSid;
     for (const target of paths) {
       if (!descriptors.some((entry) => entry.path === target)) {
@@ -1380,5 +1412,7 @@ export function ensureAveHomePrivate(
   } catch (err) {
     return { enforcement: "none", home, failedPath: path, category: category === "read-back-failed" ? readFailureCategory(err) : category, reason: (err as Error).message,
       ...(repairs.length ? { repairs } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
+  } finally {
+    if (verificationStarted !== undefined) timing?.("verify", performance.now() - verificationStarted);
   }
 }
