@@ -1,3 +1,4 @@
+# CI-only differential. The environment checks prevent accidental runs and do not constrain a hostile administrator.
 param(
   [Parameter(Mandatory = $true)][string]$FactsHelper,
   [Parameter(Mandatory = $true)][string]$ClaimHelper
