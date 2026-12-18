@@ -17,7 +17,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 // A private output directory: another build cannot replace the helper or fixture this run executes.
 const output = mkdtempSync(join(tmpdir(), "ave-path-kind-test-"));
 process.on("exit", () => rmSync(output, { recursive: true, force: true }));
-const { helper, binarySha256, fixture: pinFixture, fixtureSha256 } = buildWindowsPathKind({ root, fixture: true, outDir: output });
+const { helper, binarySha256, fixture: pinFixture, fixtureSha256, ownerClaimBinarySha256 } =
+  buildWindowsPathKind({ root, fixture: true, outDir: output });
 const withHelper = (launch) => withVerifiedWindowsExecutable(helper, binarySha256, launch);
 const withPinFixture = (launch) => withVerifiedWindowsExecutable(pinFixture, fixtureSha256, launch);
 const spawnHelper = (args, options) => withHelper(path => spawn(path, args, options));
@@ -34,6 +35,33 @@ function runWithInput(args, input) {
 
 function run(...args) {
   return runWithInput(args);
+}
+
+{
+  const path = join(output, "acl-fixture");
+  writeFileSync(path, "");
+  const operand = (value) => Buffer.from(value, "utf16le").toString("hex");
+  const readback = `2 descriptor ${operand(path)}\n`;
+  const before = runWithInput(["--executable-acl-facts"],
+    `1 package ${operand("AveFixture_pzs8sxrjxfjjc")}\n${readback}`);
+  assert.equal(before.code, 0, before.stderr);
+  const [ready, sid, firstEnd, descriptor, secondEnd] = before.stdout.trimEnd().split(/\r?\n/u);
+  assert.deepEqual([ready, firstEnd, secondEnd], ["READY", "END 1", "END 2"]);
+  assert.match(JSON.parse(sid).value, /^S-1-15-2(?:-\d+){7}$/u);
+  assert.equal(Buffer.from(JSON.parse(descriptor).value, "base64")[0], 1);
+
+  const claim = withVerifiedWindowsExecutable(join(output, "ave-owner-claim.exe"), ownerClaimBinarySha256,
+    (helperPath) => spawnSync(helperPath, [], {
+      input: `1 claim ${operand(path)}\n${readback}`, encoding: "utf8", windowsHide: true, timeout: 10_000,
+    }));
+  assert.equal(claim.status, 0, claim.stderr);
+  const [claimReady, outcome, claimEnd, after, readEnd] = claim.stdout.trimEnd().split(/\r?\n/u);
+  assert.deepEqual([claimReady, claimEnd, readEnd], ["READY", "END 1", "END 2"]);
+  const [record] = JSON.parse(outcome).value;
+  assert.ok(["kept", "set"].includes(record.outcome));
+  assert.match(record.previousOwner, /^S-1-/u);
+  assert.equal(Buffer.from(JSON.parse(after).value, "base64")[0], 1);
+  if (record.outcome === "kept") assert.equal(after, descriptor);
 }
 
 function held(path) {

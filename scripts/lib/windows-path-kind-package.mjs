@@ -10,15 +10,20 @@ const builds = new Map();
 const BUNDLE_FILE = /^(?:chunks\/)?[a-z0-9_-]+\.js$/iu;
 const SHA256 = /^[a-f0-9]{64}$/u;
 export const WINDOWS_PATH_KIND_BUNDLE_PIN = "__aveWindowsPathKindPin";
+export const WINDOWS_OWNER_CLAIM_BUNDLE_PIN = "__aveWindowsOwnerClaimPin";
 
 export function windowsPathKindBundlePinDeclaration(imageSha256) {
   return `const ${WINDOWS_PATH_KIND_BUNDLE_PIN} = ${JSON.stringify(imageSha256)};`;
 }
 
+export function windowsOwnerClaimBundlePinDeclaration(imageSha256) {
+  return `const ${WINDOWS_OWNER_CLAIM_BUNDLE_PIN} = ${JSON.stringify(imageSha256)};`;
+}
+
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
-function packagedHelper(appOutDir, arch) {
-  return join(appOutDir, "resources", "windows-path-kind", arch, "ave-path-kind.exe");
+function packagedHelper(appOutDir, arch, name = "ave-path-kind.exe") {
+  return join(appOutDir, "resources", "windows-path-kind", arch, name);
 }
 
 function recordedBuild(appOutDir, arch) {
@@ -41,12 +46,13 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
     throw new Error("The Windows main bundle receipt must be outside the staging directory");
   }
   const pin = JSON.parse(readFileSync(receipt, "utf8"));
-  if (pin?.arch !== arch || pin.imageSha256 !== build.imageSha256) {
+  if (pin?.arch !== arch || pin.imageSha256 !== build.imageSha256
+    || !SHA256.test(build.ownerClaimImageSha256 ?? "") || pin.ownerClaimImageSha256 !== build.ownerClaimImageSha256) {
     throw new Error(`The main bundle does not pin this ${arch} Windows path helper build. Rebuild the bundle for ${arch}.`);
   }
   const bundle = Object.entries(pin.bundleSha256 ?? {});
   if (!bundle.some(([file]) => file === "main.js")) throw new Error("Missing Windows main bundle build digests");
-  const declaration = `${windowsPathKindBundlePinDeclaration(build.imageSha256)}\n`;
+  const declaration = `${windowsPathKindBundlePinDeclaration(build.imageSha256)}\n${windowsOwnerClaimBundlePinDeclaration(build.ownerClaimImageSha256)}\n`;
   if (jobRoot && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
     throw new Error("Missing Windows job helper main bundle pin");
   }
@@ -65,14 +71,17 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
   if (jobRoot) {
     recordWindowsJobPackageBuild({ appOutDir, arch, root: jobRoot, sha256: pin.jobSha256, sourceSha256: pin.jobSourceSha256 });
   }
-  builds.set(appOutDir, { arch, binarySha256: build.binarySha256, imageSha256: build.imageSha256, bundle });
+  builds.set(appOutDir, { ...build, arch, bundle });
 }
 
 /** after-pack: the packaged copy must be the before-pack build byte for byte. */
 export function assertPackagedWindowsPathKind(appOutDir, arch) {
-  const { binarySha256, bundle } = recordedBuild(appOutDir, arch);
+  const { binarySha256, ownerClaimBinarySha256, bundle } = recordedBuild(appOutDir, arch);
   if (sha256(readFileSync(packagedHelper(appOutDir, arch))) !== binarySha256) {
     throw new Error("The packaged Windows path helper is not the before-pack build");
+  }
+  if (sha256(readFileSync(packagedHelper(appOutDir, arch, "ave-owner-claim.exe"))) !== ownerClaimBinarySha256) {
+    throw new Error("The packaged Windows owner claim helper is not the before-pack build");
   }
   const archive = join(appOutDir, "resources", "app.asar");
   const previousNoAsar = process.noAsar;
@@ -103,8 +112,11 @@ export function assertPackagedWindowsPathKind(appOutDir, arch) {
 
 /** after-sign: signing may change only the fields the image digest leaves out. */
 export function assertSignedWindowsPathKind(appOutDir, arch) {
-  const { imageSha256 } = recordedBuild(appOutDir, arch);
+  const { imageSha256, ownerClaimImageSha256 } = recordedBuild(appOutDir, arch);
   if (windowsPeImageDigest(readFileSync(packagedHelper(appOutDir, arch))) !== imageSha256) {
     throw new Error("The signed Windows path helper is not the before-pack build");
+  }
+  if (windowsPeImageDigest(readFileSync(packagedHelper(appOutDir, arch, "ave-owner-claim.exe"))) !== ownerClaimImageSha256) {
+    throw new Error("The signed Windows owner claim helper is not the before-pack build");
   }
 }

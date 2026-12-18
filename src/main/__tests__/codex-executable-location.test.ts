@@ -21,10 +21,11 @@ import {
   _resetDesktopPackageCacheForTest,
   _resetWindowsAclHostForTest,
 } from "../codex-executable-location.js";
-import { getManagedChildProcessCount } from "../managed-child-processes.js";
+import { getManagedChildProcessCount, spawnManaged } from "../managed-child-processes.js";
 import * as pathKindLauncher from "../windows-path-kind-launcher.js";
 import {
   WINDOWS_ACL_HOST_IDLE_MS,
+  WindowsAclHost,
   WindowsAclHostError,
   _setWindowsAclTransportForTest,
   type WindowsAclHostLaunch,
@@ -62,10 +63,10 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-// The host script up to its native type: preferences, autoloading off and the module imports. Scripts that run a slice of the host run it under the same
+// The host preferences, autoloading off and the module imports. Scripts that run a slice of the host run it under the same
 // module rules, so they find the same cmdlets without a module-path search.
 function hostModulePreamble(script: string): string {
-  return script.slice(0, script.indexOf("Add-Type -TypeDefinition @'"));
+  return script.slice(0, script.indexOf("function Read-ExecutableFact"));
 }
 
 function withMetadata(stat: Stats, metadata: Partial<Stats>): Stats {
@@ -693,7 +694,7 @@ describe("native access-rule admission", () => {
       "$fixture = ConvertFrom-Json -InputObject $env:AVE_DESKTOP_PACKAGE_FIXTURE",
       // The decoded request line, as the host reads it.
       "$request = ConvertFrom-Json -InputObject $env:AVE_ACL_REQUEST_FIXTURE",
-      `Add-Type 'public static class ExecutablePathSecurity { public static string DerivePackageSid(string name) { return "${PACKAGE_SID}"; } }'`,
+      `function Read-ExecutableFact($id, $kind) { if ($kind -cne 'package') { throw 'Unexpected fact' }; "${PACKAGE_SID}" }`,
       "function Get-ChildItem { param($LiteralPath, $ErrorAction); if ($fixture.failMapping) { throw 'Fixture failure' }; $fixture.mappings }",
       "function Get-ItemProperty { param($LiteralPath, $Name, $ErrorAction); if ($fixture.failMoniker) { throw 'Fixture failure' }; $fixture.mappings | Where-Object { $_.PSPath -eq $LiteralPath } | Select-Object -First 1 }",
       "function Get-AppxPackage { param($Name, $ErrorAction); if ($Name -cne 'Claude' -or $fixture.failPackage) { throw 'Fixture failure' }; $fixture.packages }",
@@ -923,7 +924,7 @@ describe("native access-rule admission", () => {
     const script = decodeWindowsAclScript(args);
     expect(request.paths).toContain(fixture.candidate);
     expect(script).toContain("ConvertFrom-Json");
-    expect(script).toContain("[ExecutablePathSecurity]::Read($target)");
+    expect(script).toContain("Read-ExecutableFact $request.id 'descriptor'");
     expect(script).not.toContain(fixture.candidate);
   });
 
@@ -979,8 +980,7 @@ describe("native access-rule admission", () => {
     const script = decodeWindowsAclScript(args);
     // `exit` in the private runspace would not end the host; failures stay terminating errors, which exit 1.
     expect(script).not.toMatch(/\bexit\b/i);
-    expect(script).toContain("CreateFile(path, 0x00020000, 7, IntPtr.Zero, 3, 0x02200000");
-    expect(script).toContain("GetSecurityInfo");
+    expect(script).toContain("[System.Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String((Read-ExecutableFact $request.id 'descriptor')), 0)");
     expect(script).toContain("HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings");
     expect(script).toContain("Get-AppxPackage -Name 'Claude' -ErrorAction Stop");
     // No module-path search: autoloading is off before any cmdlet runs, and each module comes from the pinned PowerShell's own directory.
@@ -1009,12 +1009,12 @@ describe("native access-rule admission", () => {
     const cmdlets = new Set(powershell.match(/\b[A-Z][A-Za-z]+-[A-Z][A-Za-z]+\b/g));
     const moduleOf: Record<string, string> = {
       "Import-Module": "Core", "ForEach-Object": "Core", "Where-Object": "Core",
-      "ConvertFrom-Json": "Utility", "ConvertTo-Json": "Utility", "Select-Object": "Utility", "Add-Type": "Utility", "Add-Member": "Utility",
+      "ConvertFrom-Json": "Utility", "ConvertTo-Json": "Utility", "Select-Object": "Utility", "Add-Member": "Utility",
       "Get-ChildItem": "Management", "Get-ItemProperty": "Management",
       "Get-LocalUser": "LocalAccounts", "Get-LocalGroup": "LocalAccounts", "Get-LocalGroupMember": "LocalAccounts",
       "Get-AppxPackage": "Appx",
     };
-    expect([...cmdlets].sort()).toEqual(Object.keys(moduleOf).sort());
+    expect([...cmdlets].sort()).toEqual([...Object.keys(moduleOf), "Read-ExecutableFact"].sort());
     expect(script).not.toMatch(/Set-Acl|Get-Acl|Set-ItemProperty|New-LocalUser|Start-Process|-AllUsers/);
     expect(script).not.toContain(fixture.candidate);
     // The bounds that were execFile options now bound each host request.
@@ -1323,9 +1323,14 @@ interface FakeAclHost {
   answer: (request: WindowsAclRequest) => void;
 }
 
-// Host children that read request lines and answer through `answer`. Only the product's own ACL host talks to them; the transport seam stays empty.
+// Simulate the adapter's outer request and reply framing independently of native pipes.
 function aclHostFixture(fixture: ReturnType<typeof windowsFixture>, configureFirst?: (host: FakeAclHost) => void): FakeAclHost[] {
-  _setWindowsAclTransportForTest(undefined);
+  const transport = new WindowsAclHost((command, args, options) =>
+    spawnManaged(command, args, options, { label: "windows-acl-host" }));
+  _setWindowsAclTransportForTest({
+    request: (request, launch, limits) => transport.request(request, { ...launch, spawnFacts: undefined, spawnClaim: undefined }, limits),
+    discard: () => transport.discard(),
+  });
   const hosts: FakeAclHost[] = [];
   vi.mocked(spawn).mockImplementation((() => {
     const stdin = new PassThrough();

@@ -11,7 +11,7 @@ struct SidAndAttributes {
 }
 
 #[repr(C)]
-struct Acl {
+pub(crate) struct Acl {
     revision: u8,
     reserved: u8,
     size: u16,
@@ -21,7 +21,7 @@ struct Acl {
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
-    fn GetSecurityInfo(
+    pub(crate) fn GetSecurityInfo(
         handle: Raw,
         kind: i32,
         info: u32,
@@ -315,6 +315,11 @@ fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
         GetTokenInformation(token, 1, storage.as_mut_ptr().cast(), needed, &mut needed)
     })?;
     sid_text(unsafe { (*storage.as_ptr().cast::<SidAndAttributes>()).sid })
+}
+
+#[allow(dead_code)]
+pub fn current_user_sid() -> Result<Vec<u16>, u32> {
+    user_sid(token()?.raw())
 }
 
 pub fn private_descriptor(rights: &str) -> Result<Local, u32> {

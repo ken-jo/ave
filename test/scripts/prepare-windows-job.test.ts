@@ -29,6 +29,8 @@ const LAUNCHER = windowsJobLauncherPath("x64");
 const POLICY_READER_FIXTURE = join(dirname(LAUNCHER), "ave-job-policy-reader-test.exe");
 const PATH_KIND = join("resources", "windows-path-kind", "x64", "ave-path-kind.exe");
 const HOLD_FIXTURE = join("resources", "windows-path-kind", "x64", "ave-path-kind-hold-fixture.exe");
+const OWNER_CLAIM = join(dirname(HOLD_FIXTURE), "ave-owner-claim.exe");
+const OWNER_CLAIM_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-owner-claim-fixture.exe");
 const RECEIPT = windowsPathKindReceiptPath("x64");
 const PIN = 'channel = "1.92.0"\n';
 const RUST_INPUTS = ["native/windows-path-kind/src/main.rs", "native/windows-path-kind/Cargo.toml",
@@ -83,8 +85,12 @@ function stagePathKind(root: string, machine = 0x8664): void {
   binary.writeUInt16LE(machine, 68);
   mkdirSync(dirname(join(root, PATH_KIND)), { recursive: true });
   writeFileSync(join(root, PATH_KIND), binary);
-  writeFileSync(join(root, RECEIPT), JSON.stringify(receipt));
+  const claimInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", "ave-owner-claim");
+  const ownerClaim = windowsPathKindReceipt(root, "x64", { identity, invocation: claimInvocation, targetDir }, pathKindPe(), "ave-owner-claim");
+  writeFileSync(join(root, RECEIPT), JSON.stringify({ ...receipt, ownerClaim, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")) }));
   writeFileSync(join(root, HOLD_FIXTURE), "hold fixture");
+  writeFileSync(join(root, OWNER_CLAIM), pathKindPe());
+  writeFileSync(join(root, OWNER_CLAIM_FIXTURE), "claim fixture");
 }
 
 function write(root: string, relative: string, time: Date): void {
@@ -152,7 +158,7 @@ describe("Windows path helper build", () => {
       const binary = pathKindPe(dll, delayed);
       const receipt = windowsPathKindReceipt(root, "x64", build, binary);
       writeFileSync(join(root, PATH_KIND), binary);
-      writeFileSync(join(root, RECEIPT), JSON.stringify(receipt));
+      writeFileSync(join(root, RECEIPT), JSON.stringify({ ...build, ...receipt }));
       verifyWindowsPathKindReceipt(root, "x64");
     },
   );
@@ -376,7 +382,9 @@ describe("Windows path helper packaging", () => {
     "const packaging = await import(lib);",
     "const { windowsPeImageDigest } = await import(digest);",
     "const bytes = readFileSync(join(root, 'build.exe'));",
-    "const build = { binarySha256: createHash('sha256').update(bytes).digest('hex'), imageSha256: windowsPeImageDigest(bytes) };",
+    "const claim = readFileSync(join(root, 'claim.exe'));",
+    "const build = { binarySha256: createHash('sha256').update(bytes).digest('hex'), imageSha256: windowsPeImageDigest(bytes), " +
+      "ownerClaimBinarySha256: createHash('sha256').update(claim).digest('hex'), ownerClaimImageSha256: windowsPeImageDigest(claim) };",
     "const sha256 = text => createHash('sha256').update(text).digest('hex');",
     "const jobBytes = 'job helper fixture'; const jobSha256 = sha256(jobBytes);",
     "const jobSources = { 'native/windows-job/launcher.cpp': 'fixture source', 'scripts/build-windows-job.ps1': 'fixture compiler' };",
@@ -393,13 +401,14 @@ describe("Windows path helper packaging", () => {
     "writeFileSync(join(root, 'resources/windows-job/x64/ave-job.exe.build.json'), JSON.stringify({ arch: 'x64', sha256: jobSha256, sources: sourceHashes }));",
     "const compile = pin => transformSync('export const runtimePin = __AVE_WINDOWS_PATH_KIND_SHA256__;', { " +
       "format: 'esm', minify: true, define: { __AVE_WINDOWS_PATH_KIND_SHA256__: '__aveWindowsPathKindPin' }, " +
-      "banner: 'const __aveWindowsPathKindPin = ' + JSON.stringify(pin) + ';\\nconst __aveWindowsJobPin = ' + JSON.stringify(jobSha256) + ';' }).code;",
+      "banner: [packaging.windowsPathKindBundlePinDeclaration(pin), packaging.windowsOwnerClaimBundlePinDeclaration(build.ownerClaimImageSha256), " +
+      "'const __aveWindowsJobPin = ' + JSON.stringify(jobSha256) + ';'].join('\\n') }).code;",
     "const bundleDir = join(root, 'dist/src/main');",
     "const bundled = compile(bundlePin); const chunk = compile(bundlePin);",
     "const changeBytes = text => change === 'alter-staging' ? text + '\\nexport const fixture = true;\\n' : text;",
     "const inventory = main => ({ 'main.js': sha256(main), " +
       "...(change === 'omit-chunk' ? {} : { 'chunks/chunk-ABC.js': sha256(chunk) }) });",
-    "const pin = { arch: 'x64', imageSha256: windowsPeImageDigest(readFileSync(join(root, 'pin.exe'))) };",
+    "const pin = { arch: 'x64', imageSha256: windowsPeImageDigest(readFileSync(join(root, 'pin.exe'))), ownerClaimImageSha256: build.ownerClaimImageSha256 };",
     "const receiptPath = join(root, 'receipt.json');",
     "writeFileSync(receiptPath, JSON.stringify({ ...pin, jobSha256, jobSourceSha256, bundleSha256: inventory(bundled) }));",
     "mkdirSync(join(bundleDir, 'chunks'), { recursive: true });",
@@ -417,6 +426,10 @@ describe("Windows path helper packaging", () => {
     "process.noAsar = true;",
     "await createPackage(archiveInput, join(appOutDir, 'resources', 'app.asar'));",
     "const context = { electronPlatformName: 'win32', arch: 1, appOutDir, packager: { appInfo: { productFilename: 'Ave' } } };",
+    "if (change === 'alter-claim') {",
+    "  const different = Buffer.from(claim); different[0x300] ^= 1;",
+    "  writeFileSync(join(appOutDir, 'resources/windows-path-kind/x64/ave-owner-claim.exe'), different);",
+    "}",
     "if (step === 'pack') packaging.assertPackagedWindowsPathKind(appOutDir, 'x64');",
     "else if (step === 'sign') packaging.assertSignedWindowsPathKind(appOutDir, 'x64');",
     "else await createRequire(hooks)('./electron-' + step + '.cjs')(context);",
@@ -439,6 +452,9 @@ describe("Windows path helper packaging", () => {
     const helper = join(appOutDir, "resources", "windows-path-kind", "x64", "ave-path-kind.exe");
     mkdirSync(dirname(helper), { recursive: true });
     writeFileSync(helper, packaged);
+    const claim = pathKindPe();
+    writeFileSync(join(dirname(helper), "ave-owner-claim.exe"), claim);
+    writeFileSync(join(root, "claim.exe"), claim);
     writeFileSync(join(root, "build.exe"), built);
     writeFileSync(join(root, "pin.exe"), pin);
     return spawnSync(process.execPath, [
@@ -472,6 +488,12 @@ describe("Windows path helper packaging", () => {
     const result = packaging("after-sign", { packaged: signed(substituted()) });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("The signed Windows path helper is not the before-pack build");
+  });
+
+  it.each(["pack", "sign"])("refuses a substituted owner claim helper during %s verification", (step) => {
+    const result = packaging(step, { packaged: pathKindPe(), change: "alter-claim" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Windows owner claim helper is not the before-pack build");
   });
 
   it("refuses a fresh build the main bundle does not pin, and a package without a recorded build", () => {
@@ -523,7 +545,8 @@ describe("Windows path helper packaging", () => {
     expect(beforePack).toContain("const pathKind = buildWindowsPathKind({ root: context.packager.projectDir, arch });");
     expect(beforePack).toContain("receiptPath: process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT");
     const mainBuild = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
-    expect(mainBuild).toContain("imageSha256: pathKindSha256, jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256");
+    expect(mainBuild).toContain("imageSha256: pathKindSha256, ownerClaimImageSha256: ownerClaimSha256");
+    expect(mainBuild).toContain("jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256");
     expect(mainBuild).toContain('{ flag: "wx", mode: 0o600 }');
   });
 });
@@ -540,10 +563,11 @@ describe("Windows CI path helper restore", () => {
     const helper = readFileSync(join(root, PATH_KIND));
     const receipt = readFileSync(join(root, RECEIPT));
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
-    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE]) {
+    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE]) {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture : "fixture");
+      writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture
+        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE].includes(file) ? readFileSync(join(root, file)) : "fixture");
     }
     rmSync(join(root, PATH_KIND));
     rmSync(join(root, RECEIPT));

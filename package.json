@@ -584,6 +584,7 @@
       "signExts": [
         "!ave-job.exe",
         "!ave-path-kind.exe",
+        "!ave-owner-claim.exe",
         "!wxc-exec.exe",
         "!mxc_ffi.dll",
         "!wslcsdk.dll",
@@ -611,6 +612,15 @@
         {
           "from": "resources/windows-path-kind/${arch}/ave-path-kind.exe",
           "to": "windows-path-kind/${arch}/ave-path-kind.exe"
+        },
+        {
+          "from": "resources/windows-path-kind/${arch}/ave-owner-claim.exe",
+          "to": "windows-path-kind/${arch}/ave-owner-claim.exe"
+        },
+        {
+          "from": "resources/licenses/macos-holder-sweep",
+          "to": "licenses/windows-path-kind",
+          "filter": ["APACHE-2.0.txt", "MIT.txt", "rust-library-COPYRIGHT.html"]
         },
         {
           "from": "resources/mxc/${arch}/wxc-exec.exe",

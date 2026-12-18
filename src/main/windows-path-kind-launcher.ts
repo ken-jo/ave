@@ -12,6 +12,7 @@ import { getHostResources } from "./host-resources.js";
 
 // The signing-stable image digest of the helper built with this bundle; packaging requires the shipped helper to match.
 declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
+declare const __AVE_WINDOWS_OWNER_CLAIM_SHA256__: string | null;
 
 // The helper's one answer about a drive: the OS has no mapping for it (native/windows-path-kind/README.md).
 const EXIT_NO_MAPPING = 1;
@@ -48,14 +49,24 @@ export function resolveWindowsPathKindHelper(resourcePath = getHostResources().r
 /** Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns. */
 export function withWindowsPathKindHelper<T>(launch: (helper: string) => T, resourcePath = getHostResources().resourcePath): T {
   if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
+  return withPinnedWindowsHelper(windowsPathKindHelperIn(resourcePath), __AVE_WINDOWS_PATH_KIND_SHA256__, launch);
+}
+
+export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T {
+  const binary = join(getHostResources().resourcePath, "windows-path-kind", process.arch, "ave-owner-claim.exe");
+  if (typeof __AVE_WINDOWS_OWNER_CLAIM_SHA256__ === "undefined") return launch(binary);
+  return withPinnedWindowsHelper(binary, __AVE_WINDOWS_OWNER_CLAIM_SHA256__, launch);
+}
+
+function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string) => T): T {
   let executable: ReturnType<typeof lockWindowsExecutable>;
   try {
-    executable = lockWindowsExecutable(windowsPathKindHelperIn(resourcePath));
+    executable = lockWindowsExecutable(binary);
   } catch (error) {
     throw helperOpenFailure(error);
   }
   try {
-    assertBuiltHelper(executable.bytes);
+    assertBuiltHelper(executable.bytes, digest);
     return launch(executable.path);
   } finally {
     executable.close();
@@ -65,14 +76,14 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string) => T, reso
 // Unbundled source modules under unit tests carry no pin.
 const pinned = (): boolean => typeof __AVE_WINDOWS_PATH_KIND_SHA256__ !== "undefined";
 
-function assertBuiltHelper(bytes: Buffer): void {
+function assertBuiltHelper(bytes: Buffer, expected = __AVE_WINDOWS_PATH_KIND_SHA256__): void {
   let digest: string | undefined;
   try {
     digest = windowsPeImageDigest(bytes);
   } catch {
     digest = undefined;
   }
-  if (digest === undefined || digest !== __AVE_WINDOWS_PATH_KIND_SHA256__) {
+  if (digest === undefined || digest !== expected) {
     throw windowsPathKindHelperUnavailable(`Windows folder classifier does not match this build of Ave. ${REPAIR}`);
   }
 }

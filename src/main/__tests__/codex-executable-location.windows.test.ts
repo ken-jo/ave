@@ -84,7 +84,7 @@ function realHostFixture() {
     await assertCodexExecutableLocation(join(process.env.SystemRoot!, "System32", "cmd.exe"), "native",
       { capSidPath: join(tmpdir(), "absent-cap-fixture") });
     // Every real-host scenario starts with a complete response frame, so its later reuse or recovery cannot accidentally rely on early settlement.
-    const lines = streams[0]!.stdout.trim().split(/\r?\n/);
+    const lines = streams[0]!.stdout.trim().split(/\r?\n/).filter((line) => !line.startsWith("FACT "));
     expect(lines).toHaveLength(3);
     expect(lines[0]).toBe("READY");
     expect(lines[2]).toBe(`END ${JSON.parse(lines[1]!).id}`);
@@ -137,12 +137,13 @@ it.runIf(process.platform === "win32")("fails closed on a real native exception 
   });
   child.stdin.end([
     { id: 200, paths: [join(tmpdir(), "absent-acl-exception", "missing.exe")], capSids: [], skipPackage: true },
+    { error: 3 },
     { id: 201, paths: [], capSids: [], skipPackage: true },
   ].map((value) => JSON.stringify(value)).join("\n") + "\n");
   const exitCode = await exited;
   expect(exitCode).toBe(1);
-  expect(stdout).toBe("READY\r\n");
-  expect(stderr).toContain("MethodInvocationException");
+  expect(stdout).toBe("READY\r\nFACT 200 descriptor\r\n");
+  expect(stderr).toContain("Win32Exception");
   process.stdout.write(`ACL host exception evidence ${JSON.stringify({ previousPid, nextPid: host.pid, failedClosed: true, naturalExitCode: exitCode, followingRequestAnswered: false })}\n`);
 }, 45_000);
 
@@ -152,7 +153,7 @@ it.runIf(process.platform === "win32")("keeps real first-call module streams fre
   await prime();
   const output = streams[0]!;
   expect(output.stderr).toBe("");
-  const lines = output.stdout.trim().split(/\r?\n/);
+  const lines = output.stdout.trim().split(/\r?\n/).filter((line) => !line.startsWith("FACT "));
   expect(lines).toHaveLength(3);
   expect(lines[0]).toBe("READY");
   const reply = JSON.parse(lines[1]!);

@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
-import { WINDOWS_OWNER_CLAIM_SOURCE } from "../shared/windows-owner-claim.js";
 import { constants, promises as fs, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { posix, sep, win32 } from "node:path";
@@ -8,7 +7,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRecord } from "../shared/is-record.js";
 import { createLogger } from "../lib/logger.js";
 import { spawnManaged } from "./managed-child-processes.js";
-import { queryWindowsSystemDirectory } from "./windows-path-kind-launcher.js";
+import { queryWindowsSystemDirectory, withWindowsPathKindHelper, withWindowsOwnerClaimHelper } from "./windows-path-kind-launcher.js";
 import {
   WindowsAclHost,
   WindowsAclHostError,
@@ -157,37 +156,15 @@ const WINDOWS_ACL_SCRIPT = [
   "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
   "Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1')",
   "Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1')",
-  "Add-Type -TypeDefinition @'",
-  WINDOWS_OWNER_CLAIM_SOURCE,
-  "public static class ExecutablePathSecurity {",
-  "  [DllImport(\"advapi32.dll\")]",
-  "  private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);",
-  "  [DllImport(\"userenv.dll\", CharSet = CharSet.Unicode, ExactSpelling = true)]",
-  "  private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);",
-  "  [DllImport(\"advapi32.dll\", ExactSpelling = true)]",
-  "  private static extern IntPtr FreeSid(IntPtr sid);",
-  "  public static string DerivePackageSid(string name) {",
-  "    IntPtr sid;",
-  "    int result = DeriveAppContainerSidFromAppContainerName(name, out sid);",
-  "    if (result != 0) Marshal.ThrowExceptionForHR(result);",
-  "    try { return new System.Security.Principal.SecurityIdentifier(sid).Value; }",
-  "    finally { FreeSid(sid); }",
-  "  }",
-  "  public static byte[] Read(string path) {",
-  "    using (SafeFileHandle handle = WindowsOwnerClaim.CreateFile(path, 0x00020000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {",
-  "      if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());",
-  "      IntPtr owner, group, dacl, sacl, descriptor;",
-  "      uint result = WindowsOwnerClaim.GetSecurityInfo(handle, 1, 5, out owner, out group, out dacl, out sacl, out descriptor);",
-  "      if (result != 0) throw new Win32Exception((int)result);",
-  "      try {",
-  "        byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)];",
-  "        Marshal.Copy(descriptor, bytes, 0, bytes.Length);",
-  "        return bytes;",
-  "      } finally { WindowsOwnerClaim.LocalFree(descriptor); }",
-  "    }",
-  "  }",
+  "function Read-ExecutableFact($id, $kind) {",
+  "  [Console]::Out.WriteLine(('FACT ' + [string]$id + ' ' + $kind))",
+  "  [Console]::Out.Flush()",
+  "  $reply = ConvertFrom-Json -InputObject ([Console]::In.ReadLine())",
+  "  if ($null -ne $reply.error) { throw [System.ComponentModel.Win32Exception]::new([int]$reply.error) }",
+  "  if ($reply.ownerChanged -eq $true) { throw 'Owner changed during the claim' }",
+  "  if ($null -eq $reply.value) { throw 'Windows executable fact is unavailable' }",
+  "  return ,$reply.value",
   "}",
-  "'@",
   // Initialize pinned modules and account providers before READY; discard these reads and collect fresh evidence in every request.
   "$localAccountsReady = $false",
   "try { Import-Module -Name ($PSHOME + '\\Modules\\Microsoft.PowerShell.LocalAccounts\\Microsoft.PowerShell.LocalAccounts.psd1') -ErrorAction Stop; $localAccountsReady = $true } catch {}",
@@ -207,23 +184,15 @@ const WINDOWS_ACL_SCRIPT = [
   // Read all owners before mutation; keep token-owned paths, claim administrator-owned paths, and reject any foreign owner without changing the batch.
   "$claims = $null",
   "if ($request.setOwner -is [bool] -and $request.setOwner) {",
-  "  $claimant = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
-  "  $claimTargets = @($targets)",
-  "  $previous = @(foreach ($target in $claimTargets) { [WindowsOwnerClaim]::Owner([string]$target) })",
-  "  $refused = @($previous | Where-Object { $_ -ne $claimant.Value -and $_ -ne 'S-1-5-32-544' }).Count -ne 0",
-  "  $claims = @(for ($index = 0; $index -lt $claimTargets.Count; $index++) {",
-  "    $target = [string]$claimTargets[$index]",
-  "    $owner = $previous[$index]",
-  "    if ($owner -eq $claimant.Value) { $outcome = 'kept' }",
-  "    elseif ($owner -ne 'S-1-5-32-544') { $outcome = 'refused' }",
-  "    elseif ($refused) { $outcome = 'unclaimed' }",
-  "    else { [WindowsOwnerClaim]::ClaimFromAdministrators($target, $claimant, $false); $outcome = 'set' }",
-  "    [PSCustomObject]@{ path = $target; previousOwner = $owner; outcome = $outcome }",
+  "  $outcomes = Read-ExecutableFact $request.id 'claim'",
+  "  if ($outcomes.Count -ne $targets.Count) { throw 'Windows ownership claim reply is invalid' }",
+  "  $claims = @(for ($index = 0; $index -lt $targets.Count; $index++) {",
+  "    [PSCustomObject]@{ path = [string]$targets[$index]; previousOwner = $outcomes[$index].previousOwner; outcome = $outcomes[$index].outcome }",
   "  })",
   "}",
   "$paths = @($targets | ForEach-Object {",
   "  $target = [string]$_",
-  "  $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new([ExecutablePathSecurity]::Read($target), 0)",
+  "  $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new([Convert]::FromBase64String((Read-ExecutableFact $request.id 'descriptor')), 0)",
   "  $entries = @(if ($null -ne $descriptor.DiscretionaryAcl) { $descriptor.DiscretionaryAcl | ForEach-Object {",
   "    if ($_ -isnot [System.Security.AccessControl.CommonAce]) { throw 'Unsupported access entry' }",
   "    [PSCustomObject]@{ sid = $_.SecurityIdentifier.Value; mask = [int64]$_.AccessMask; flags = [int]$_.AceFlags; type = [int]$_.AceType }",
@@ -292,7 +261,7 @@ const WINDOWS_ACL_SCRIPT = [
   "      $packageSid = [string]$mappings[0].PSChildName",
   "      if ($packageSid -cnotmatch '^S-1-15-2(-\\d+){7}$') { $desktopPackage.reason = 'malformed-sid' }",
   "      else {",
-  "        $derivedSid = [ExecutablePathSecurity]::DerivePackageSid($desktopPackageIdentity.familyName)",
+  "        $derivedSid = (Read-ExecutableFact $request.id 'package')",
   "        if ($packageSid -cne $derivedSid) { $desktopPackage.reason = 'sid-mismatch' }",
   "        else { $desktopPackage = @{ status = 'resolved'; packageSid = $derivedSid; capabilitySid = 'S-1-15-3-' + $derivedSid.Substring(9) } }",
   "      }",
@@ -593,10 +562,14 @@ async function windowsAclLaunch(): Promise<WindowsAclHostLaunch> {
   const systemRoot = win32.dirname(system32);
   const command = win32.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
   // The host process stays as fixed as the per-probe process was. Inputs that travelled in its environment travel in each request line instead.
+  const options = { windowsHide: true as const, env: windowsPowerShellEnv({ SystemRoot: systemRoot, WINDIR: systemRoot, PATH: `${system32};${systemRoot}` }) };
   return {
     command,
     args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ACL_COMMAND],
-    options: { windowsHide: true, env: windowsPowerShellEnv({ SystemRoot: systemRoot, WINDIR: systemRoot, PATH: `${system32};${systemRoot}` }) },
+    packageFamily: CLAUDE_DESKTOP_PACKAGE.familyName,
+    spawnFacts: (spawn) => withWindowsPathKindHelper((helper) => spawn(helper, ["--executable-acl-facts"], options)),
+    spawnClaim: (spawn) => withWindowsOwnerClaimHelper((helper) => spawn(helper, [], options)),
+    options,
   };
 }
 
