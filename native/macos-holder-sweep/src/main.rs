@@ -337,8 +337,8 @@ fn sweep(label: &CString, control: &CString) -> i32 {
     3
 }
 
-// The kernel must refuse a token whose pid version is stale, for the check and for the signal alike, and the process
-// must still be a member afterwards.
+// The kernel must refuse a token whose pid version is stale: the check denies or errors (never allows), the signal
+// fails with ESRCH, and the process is still a member afterwards.
 fn prove(label: &CString, control: &CString) -> i32 {
     let Some(pass) = members(label, control, &HashSet::new()) else {
         say("result failed");
@@ -350,7 +350,7 @@ fn prove(label: &CString, control: &CString) -> i32 {
     };
     let mut stale = *member;
     stale.val[7] = stale.val[7].wrapping_add(1);
-    let check_refused = check(&stale, label) == -1;
+    let check_refused = check(&stale, label) != 0;
     let signal_refused = unsafe { proc_signal_with_audittoken(&stale, SIGKILL) } != 0
         && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH);
     let still_member = token(*pid).is_some_and(|again| again.val == member.val && matches!(membership(*pid, &again, label, control), Membership::Member));
