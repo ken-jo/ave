@@ -3,12 +3,16 @@ import { userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+function escapeRegExp(value) {
+  return value.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
+}
+
 export function redactNsisLog(log, accounts) {
   // Drop the rest of a line once a path starts. Paths may contain spaces,
   // escaped separators, or diagnostic suffixes without a clear delimiter.
   const absolutePath = /(?:[a-z]:[\\/]|[\\/]{2}|\/(?:[a-z]|[Uu]sers|tmp|home|runner|mnt|cygdrive)\/).*$/iu;
   const names = accounts.filter(Boolean).sort((a, b) => b.length - a.length);
-  const accountPattern = names.length ? new RegExp(names.map(RegExp.escape).join("|"), "giu") : null;
+  const accountPattern = names.length ? new RegExp(names.map(escapeRegExp).join("|"), "giu") : null;
   return log.split(/\r\n|[\r\n\u2028\u2029]/u).map(line => {
     const pathRedacted = line.replace(absolutePath, "[path]");
     return accountPattern ? pathRedacted.replace(accountPattern, "[account]") : pathRedacted;
