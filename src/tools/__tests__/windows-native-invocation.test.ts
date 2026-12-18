@@ -1,7 +1,7 @@
 ﻿import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, parse, resolve, win32 } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
@@ -142,6 +142,39 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
     mkdirSync(groups);
     const command = `Get-Item ${groups.replaceAll("\\", "/")}`;
     expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], true, command)).toMatchObject({ kind: "sandbox-boundary", path: groups });
+  });
+
+  it("preserves a slash switch in the native child's argv only for the owned launch", () => {
+    const fixtureSystem = join(root, "fixture-system");
+    mkdirSync(fixtureSystem);
+    const probe = join(fixtureSystem, "whoami.exe");
+    const program = 'public static class Argv { public static void Main(string[] args) { System.Console.WriteLine(args[0]); } }';
+    const compiler = `Add-Type -TypeDefinition '${program}' -OutputType ConsoleApplication -OutputAssembly '${probe.replaceAll("'", "''")}'`;
+    execFileSync(join(system, "WindowsPowerShell/v1.0/powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(compiler, "utf16le").toString("base64")],
+      { cwd, stdio: "pipe" });
+    const query = vi.spyOn(pathHelper, "queryWindowsSystemDirectorySync").mockReturnValue(fixtureSystem);
+    const target = probe.replaceAll("\\", "/");
+    const observed = (command: string, owned: boolean) => {
+      const handle = prepareShellInvocation({ command, executionCwd: cwd, resolvedCwd: cwd, plan: plan(true) });
+      try {
+        expect(preparedShellFacts(handle).windowsNativeInvocation !== undefined).toBe(owned);
+        const launch = preparedShellCommand(handle);
+        return execFileSync(launch.shell.cmd, [...launch.argv], { cwd, env: launch.environment, encoding: "utf8" }).trim();
+      } finally { disposePreparedShellInvocation(handle); }
+    };
+    try {
+      expect(observed(`${target} /groups`, true)).toBe("/groups");
+      const ordinary = observed(`${target} '/groups'`, false).replaceAll("\\", "/");
+      expect(win32.isAbsolute(ordinary)).toBe(true);
+      expect(ordinary).toMatch(/^[A-Z]:\/.+\/groups$/iu);
+    } finally { query.mockRestore(); }
+  });
+
+  it("checks slash groups against the current drive root", () => {
+    const command = "Get-Item /groups";
+    expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], true, command))
+      .toMatchObject({ kind: "sandbox-boundary", path: join(parse(cwd).root, "groups") });
   });
 
   it("rejects an interpreter that would have a redirected system directory", () => {
