@@ -10,8 +10,11 @@ import {
   getWindowsHolderBackendPlan,
   getWindowsSandboxSubstrate,
   isSandboxGateUndecidedAtBoot,
+  isWindowsShellRoutePending,
   markSandboxHomesUnavailable,
+  waitForShellRouteSettled,
 } from "./sandbox-capability.js";
+import { pendingWindowsBootConfinement } from "./windows-boot-confinement.js";
 import {
   getWindowsContainerBackendLossEpoch,
   refreshWindowsBackendEvidence,
@@ -80,6 +83,9 @@ function admissionOver(stateOf: (owner: WindowsBackendEvidenceOwner) => WindowsB
 export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches" | "holder" | WindowsBackend = "all"): Promise<WindowsBackgroundAdmission> {
   if (process.platform !== "win32") return { ...INACTIVE_ADMISSION, searchIndexPolicy: () => "enabled" };
   if (isSandboxGateUndecidedAtBoot()) return INACTIVE_ADMISSION;
+  const startup = pendingWindowsBootConfinement();
+  if (startup !== undefined) await startup;
+  if (scope !== "holder" && isWindowsShellRoutePending()) await waitForShellRouteSettled();
   if (scope === "holder") {
     const plan = getWindowsHolderBackendPlan();
     const epoch = getWindowsContainerBackendLossEpoch();

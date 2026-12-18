@@ -8,6 +8,7 @@ import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
+import { pendingWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
 import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
@@ -15,7 +16,7 @@ import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
 import { createCompactLogger } from "../../lib/logger.js";
-import { raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { raceWithAbort, raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { assertMxcHolderReplacementScopeAvailable } from "../../permissions/mxc-holder-lifetime.js";
 import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
@@ -361,6 +362,11 @@ async function spawnCodeSandboxChild(
     throw new BrowserCodeSandboxProcessError("sandbox-entry-missing", "The code sandbox child entry is missing");
   }
   if (process.platform === "win32") {
+    const startup = pendingWindowsBootConfinement();
+    if (startup !== undefined) {
+      await raceWithAbort(startup, signal);
+      signal.throwIfAborted();
+    }
     const winPlan = getWindowsHolderBackendPlan();
     if (!winPlan) throw new BrowserCodeHolderAdmissionError("holder-plan-missing");
     if (winPlan.selectedBackend !== "mxc" || winPlan.readiness !== "ready") {

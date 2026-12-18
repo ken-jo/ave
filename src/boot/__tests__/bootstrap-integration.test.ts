@@ -221,7 +221,7 @@ vi.mock("../steps/plugin-runtime.js", () => ({
       setBundleLifecycleHandler: vi.fn(() => h.rec("lifecycleBound")),
       startPlugins: vi.fn(async () => {
         h.rec("startPlugins");
-        await (h.captured["pluginStartBarrier"] as Promise<void> | undefined);
+        await (h.captured.pluginStartBarrier as Promise<void> | undefined);
       }),
       admitPreStartOperation: vi.fn(async (operation) => operation()),
     };
@@ -1188,7 +1188,7 @@ describe("bootstrap() headless launch opens no discretionary service connection"
 
 it("returns interactive services while plugin startup is still pending", async () => {
     const pluginStart = deferred<void>();
-    h.captured["pluginStartBarrier"] = pluginStart.promise;
+    h.captured.pluginStartBarrier = pluginStart.promise;
     const window = fakeWindow();
     try {
       const services = await bootstrap(`${h.root}/project`, window, () => window, "interactive", createIntegrationHost(), undefined, true);
@@ -1203,6 +1203,6 @@ it("returns interactive services while plugin startup is still pending", async (
       expect(started).toHaveBeenCalledOnce();
     } finally {
       pluginStart.resolve();
-      delete h.captured["pluginStartBarrier"];
+      delete h.captured.pluginStartBarrier;
     }
   });

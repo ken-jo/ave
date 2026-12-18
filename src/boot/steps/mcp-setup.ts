@@ -9,10 +9,11 @@ import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-reso
 import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
+import { pendingWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 
 const log = createLogger("ave");
 
-export async function setupMcp(ctx: BootContext): Promise<void> {
+export async function setupMcp(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
   const { approvalGate, toolRegistry } = ctx;
 
   const mcpGovernance = new McpGovernance();
@@ -51,8 +52,14 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
   try {
     const configs = await mcpManager.loadFromConfig(process.platform === "win32" ? { boot: true } : undefined);
     if (configs.length > 0 || process.platform === "win32") {
-      await mcpManager.connectAll();
-      log.info("boot: MCP servers connected");
+      const connect = async (): Promise<void> => {
+        if (startupSignal?.aborted) return;
+        await mcpManager.connectAll();
+        log.info("boot: MCP servers connected");
+      };
+      const startup = pendingWindowsBootConfinement();
+      if (startup === undefined) await connect();
+      else void startup.then(connect).catch((err: unknown) => log.warn({ err }, "boot: MCP initialization failed (non-fatal)"));
     }
   } catch (err) {
     log.warn("boot: MCP initialization failed (non-fatal): %s", (err as Error).message);

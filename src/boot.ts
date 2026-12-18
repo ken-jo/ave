@@ -812,7 +812,7 @@ export async function bootstrap(
   // startPluginsOnce refreshes it (same builder, safe global live-swap) after
   // load() and before startAll().
   recordBootPhase("conversation-wiring");
-  await initSandboxGate(ctx, startupSignal);
+  await initSandboxGate(ctx, startupSignal, deferPluginStartup && !headless);
   recordBootPhase("sandbox-gate");
   if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.
@@ -820,7 +820,7 @@ export async function bootstrap(
   }
 
   // §9.5: MCP servers + signed marketplace artifact stores.
-  await setupMcp(ctx);
+  await setupMcp(ctx, startupSignal);
   // An interrupted bootstrap disconnects MCP before it stops the plugin
   // runtime, as the normal shutdown does (see runIncompleteBootShutdown).
   registerBootMcpDisconnect(() => ctx.mcpManager.disconnectAll());
@@ -861,7 +861,7 @@ export async function bootstrap(
 
   startupSignal?.throwIfAborted();
   const pluginStartTime = performance.now();
-  const pluginsStarted = startPlugins();
+  const pluginsStarted = startPlugins(deferPluginStartup && !headless);
   if (deferPluginStartup && !headless) {
     void pluginsStarted.then(() => {
       const now = performance.now();

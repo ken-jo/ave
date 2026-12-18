@@ -18,6 +18,8 @@ import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./o
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { pendingWindowsBootConfinement } from "./windows-boot-confinement.js";
+import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
@@ -259,6 +261,11 @@ export async function startWindowsExtension<T>(
   input: WindowsExtensionRequest | undefined,
   adapter: WindowsExtensionAdapter<T>,
 ): Promise<T> {
+  const startup = pendingWindowsBootConfinement();
+  if (startup !== undefined) {
+    await raceWithAbort(startup, input?.signal);
+    input?.signal?.throwIfAborted();
+  }
   const eligible = trustedWindowsEligibility(input);
   const retry = getTrustedWindowsRetry(input?.waitingKey);
   const mxcSelected = () => adapter.mxcSelected() || (retry !== undefined && adapter.retryMxc === true && windowsExtensionContainerReady());

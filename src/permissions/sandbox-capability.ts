@@ -267,7 +267,7 @@ export function setWindowsSandboxSubstrate(
   info: SandboxWindowsSubstrateInfo,
   mxcShellCapability?: SandboxCapability,
   measurement?: WindowsMxcShellEgressMeasurement,
-  /** Boot's bounded extension check is pending and settles the plan before boot completes. */
+  /** Boot owns a bounded check that will settle this extension plan. */
   extensionCheckPending?: true,
   holderReady = info.extensionPlan?.selectedBackend === "mxc",
 ): void {

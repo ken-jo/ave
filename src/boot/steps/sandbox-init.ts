@@ -30,6 +30,7 @@ import type { EgressProtocolCoverage, SandboxContainerShellSupport, SandboxStart
 import type { WindowsMxcShellEgressMeasurement } from "../../permissions/sandbox-capability.js";
 import { denyUnenforceableKind, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { pendingWindowsBootConfinement, publishWindowsBootConfinement } from "../../permissions/windows-boot-confinement.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
 import { checkSandboxSweepRoot } from "../../shared/ave-home-test-guard.js";
 import { removeOwnedPluginTree } from "../../plugins/installed-entry-fs.js";
@@ -86,7 +87,7 @@ export async function recoverBackgroundShellTranscripts(
   }
 }
 
-export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
+export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal, deferWindowsProbe = false): Promise<void> {
   startupSignal?.throwIfAborted();
   const { settingsService, buildWorkerEgressAllowlists } = ctx;
   // Sandbox HOMEs are made whether or not the gate activates, so their parent is established here, on every Windows start,
@@ -234,7 +235,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       let isWindowsRelayCurrent: (() => boolean) | undefined;
       let windowsRelayFailure: Error | undefined;
       // Extension holders also depend on the shared substrate: a verified holder route stays
-      // checking until that probe settles it, before boot completes and so before any extension start.
+      // checking until that probe settles it.
       let windowsExtensionMxc = windowsInputs?.extensionMxc;
       let extensionCheck: Promise<void> | undefined;
       let extensionPending = false;
@@ -522,7 +523,30 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             isWindowsRelayCurrent = initialized.isCurrent;
             recordWindows(windowsStart, false);
             if (windowsStart !== "none") {
-              await settleWindowsExtensionCheck(windowsStart);
+              const check = settleWindowsExtensionCheck(windowsStart);
+              if (deferWindowsProbe && extensionPending) {
+                publishWindowsBootConfinement(check.then(() => {
+                  if (windowsRelayFailure !== undefined) {
+                    recordGate("degrade", "degrade-windows-init-failed", [windowsRelayFailure.message], ["init-failed"]);
+                  }
+                  const substrate = getWindowsSandboxSubstrate();
+                  if (substrate === null) return;
+                  const warning = workerRequested ? windowsExtensionBootWarning(substrate) : undefined;
+                  if (warning !== undefined) log.warn(warning);
+                  sandboxActive = substrate.extensions === "mxc";
+                  warnHostClassifyInterlock();
+                }).catch((error: unknown) => {
+                  if (getWindowsSandboxSubstrate() === lastPublished) {
+                    extensionPending = false;
+                    recordWindows("none", true);
+                    setActiveSandboxCapability({ kind: "none", confidence: "verified", platform: "win32", reason: "Windows confinement check failed" });
+                    recordGate("degrade", "degrade-windows-init-failed", ["Windows confinement check failed"], ["init-failed"]);
+                  }
+                  log.error({ error }, "boot: Windows confinement check failed");
+                }));
+              } else {
+                await check;
+              }
               if (windowsRelayFailure === undefined) canSettleWindowsRoute();
               if (windowsRelayFailure !== undefined) throw windowsRelayFailure;
             }
@@ -625,7 +649,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       recordGate("skip", "gate-off");
     }
 
-    warnHostClassifyInterlock();
+    if (pendingWindowsBootConfinement() === undefined) warnHostClassifyInterlock();
   }
 }
 
