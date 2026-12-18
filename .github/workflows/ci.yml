@@ -1090,6 +1090,14 @@ jobs:
         shell: powershell
         run: |
           node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs
+      - name: Compare Windows owner claim implementations
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        timeout-minutes: 10
+        working-directory: ave
+        shell: powershell
+        env:
+          AVE_CI_OWNER_CLAIM_DIFFERENTIAL: "1"
+        run: node .github/scripts/run-in-job.mjs powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/test-windows-owner-claim-differential.ps1 -FactsHelper resources/windows-path-kind/x64/ave-path-kind.exe -ClaimHelper resources/windows-path-kind/x64/ave-owner-claim.exe -HostedRunner
       # The tag build runs `bun run build` on Windows, and this check is part of
       # it: there the generator finds its sources through Windows path spellings
       # (drive letters, `\` separators), and must still produce the same bytes.
