@@ -1,5 +1,6 @@
 const driveFixture = vi.hoisted(() => ({
   enabled: false, backing: "", nativeHost: process.platform,
+  caseFile: undefined as { host: string; native: string } | undefined,
   toHost: (path: string): string => path,
   toNative: (path: string): string => path,
 }));
@@ -31,6 +32,7 @@ vi.mock("node:fs", async original => {
   };
   const toHost = (path: unknown): unknown => {
     if (!driveFixture.enabled || driveFixture.nativeHost === "win32" || typeof path !== "string") return path;
+    if (path === driveFixture.caseFile?.native) return driveFixture.caseFile.host;
     if (/^[Dd]:[\\/]/u.test(path)) return existingCase(paths.join(driveFixture.backing, ...path.slice(3).split(/[\\/]/u)));
     if (/^[A-Za-z]:[\\/]/u.test(path)) {
       const drive = path[0];
@@ -41,6 +43,7 @@ vi.mock("node:fs", async original => {
     return path;
   };
   const toNative = (path: string): string => {
+    if (path === driveFixture.caseFile?.host) return driveFixture.caseFile.native;
     const otherDrive = paths.join(driveFixture.backing, "other-drives") + paths.sep;
     if (path.startsWith(otherDrive)) return paths.win32.join(`${path[otherDrive.length]}:\\`, path.slice(otherDrive.length + 2));
     return path.startsWith(driveFixture.backing) ? paths.win32.join("D:\\", paths.relative(driveFixture.backing, path)) : path;
@@ -122,6 +125,7 @@ import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { localFs } from "../../shared/local-path-io.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { rankMxcFilesystem } from "../mxc-windows.js";
 import { admitMxcExtensionFilesystem, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { resetWatchedRows } from "../windows-watched-rows.js";
@@ -144,6 +148,7 @@ describe("hosted write policy spellings", () => {
     await resetOsSandbox();
     resetWatchedRows();
     driveFixture.enabled = false;
+    driveFixture.caseFile = undefined;
     setProcessPlatform(hostPlatform);
     Object.defineProperty(process, "execPath", { value: hostExecPath, configurable: true });
     vi.restoreAllMocks();
@@ -235,6 +240,33 @@ describe("hosted write policy spellings", () => {
     lister.mockClear();
     expect(() => rank([native(system)])).toThrow(`Windows sandbox policy cannot hold pattern deny: ${deny} (more than 20000 entries to check under ${native(system)})`);
     expect(lister.mock.calls.some(([verdict]) => verdict.path === native(system))).toBe(true);
+  });
+
+  it.skipIf(hostPlatform === "win32")("walks a case-distinct directory beside an admitted file grant", () => {
+    const root = realpathSync(mkdtempSync(join(os.tmpdir(), "case-distinct-grant-")));
+    driveFixture.backing = root;
+    const parent = join(root, "project");
+    const sibling = join(parent, "payload");
+    const file = join(parent, "backing-file");
+    mkdirSync(sibling, { recursive: true });
+    writeFileSync(file, "");
+    writeFileSync(join(sibling, "fixture.pem"), "");
+    const nativeSibling = driveFixture.toNative(sibling);
+    const nativeFile = win32.join(win32.dirname(nativeSibling), "PAYLOAD");
+    // Model distinct objects even on a case-insensitive host filesystem.
+    driveFixture.caseFile = { host: file, native: nativeFile };
+    driveFixture.enabled = true;
+    useNativeCheckout("win32");
+    setProcessPlatform("win32");
+
+    const lister = vi.spyOn(localFs, "opendir");
+    const grants = rankMxcFilesystem(shellPolicyModel({
+      allowRead: [nativeFile, driveFixture.toNative(parent)], allowWrite: [], denyRead: ["*.pem"], denyWrite: [], protectedFloor: [],
+    }));
+
+    expect(grants.readonly).toContain(nativeFile);
+    expect(lister.mock.calls.map(([verdict]) => verdict.path)).toContain(nativeSibling);
+    expect(grants.denied).toContain(win32.join(nativeSibling, "fixture.pem"));
   });
 
   it.each(["darwin", "linux"] as const)("keeps native drive paths absolute while composing %s policy", async platform => {
