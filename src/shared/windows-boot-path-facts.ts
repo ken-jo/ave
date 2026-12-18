@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { mainDir } from "../main/main-paths.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
 import { toUSVString } from "node:util";
@@ -66,7 +68,17 @@ class WindowsBootPathFactsSession {
   private refused = false;
   private workerFailed = false;
 
-  constructor(private readonly entry: string, private readonly assertCurrent?: () => void) {}
+  constructor(private readonly entry: string, private readonly assertCurrent?: () => void,
+    private readonly runtime = false) {}
+
+  private get ownsHelper(): boolean {
+    return this.runtime || this.assertCurrent !== undefined;
+  }
+
+  get canReplace(): boolean {
+    return (this.refused || this.workerFailed) && !this.cleanupFailed
+      && this.connection === undefined && this.retiringWorkers.size === 0;
+  }
 
   private recordCleanupFailure(error: unknown): void {
     this.cleanupFailed = true;
@@ -105,13 +117,13 @@ class WindowsBootPathFactsSession {
     }
     const stopped = () => {
       if (this.connection !== connection) return;
-      if (this.assertCurrent) this.workerFailed = true;
+      if (this.ownsHelper) this.workerFailed = true;
       this.stop(0);
     };
     this.retiringWorkers.set(worker, new Promise(resolve => {
       worker.once("exit", code => {
         connection.workerExited = true;
-        if (this.assertCurrent && code !== 0) this.workerFailed = true;
+        if (this.ownsHelper && code !== 0) this.workerFailed = true;
         if (connection.childExited) this.release(connection);
         else stopped();
         this.retiringWorkers.delete(worker);
@@ -119,7 +131,7 @@ class WindowsBootPathFactsSession {
       });
     }));
     worker.on("error", () => {
-      if (this.assertCurrent && !connection.workerExited) this.workerFailed = true;
+      if (this.ownsHelper && !connection.workerExited) this.workerFailed = true;
       stopped();
     });
     worker.unref();
@@ -147,7 +159,7 @@ class WindowsBootPathFactsSession {
     frame.writeUInt32LE(id, 4);
     argv.copy(frame, 8);
     try {
-      if (this.assertCurrent) {
+      if (this.ownsHelper) {
         const identity = identify?.();
         if (identity === undefined || (this.identity !== undefined
           && (identity !== this.identity || executable !== this.executable))) {
@@ -157,7 +169,10 @@ class WindowsBootPathFactsSession {
         this.executable = executable;
       }
       const connection = this.connection ?? this.start(executable, deadline);
-      if (!connection) return recover();
+      if (!connection) {
+        if (this.runtime) throw requestFailure({ kind: "startup" });
+        return recover();
+      }
       const { port, state } = connection;
       const { waiting, replied, closed } = WindowsBootPathFactsState;
       if (Atomics.compareExchange(state, 0, replied, waiting) === closed) throw requestFailure({ kind: "framing" });
@@ -171,19 +186,19 @@ class WindowsBootPathFactsSession {
       this.assertCurrent?.();
       const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
       if (reply?.id !== id) throw requestFailure({ kind: "framing" });
-      if (reply.kind === "startup" && this.stop(deadline)) return recover();
+      if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
       if (reply.kind === "invalid-reply") {
         if (decodeInvalidFrameAsOneShot) decode(reply.bytes);
         throw requestFailure({ kind: "framing" });
       }
       if (reply.kind !== "facts") throw requestFailure(reply);
-      if (Atomics.load(state, 0) !== replied || (this.assertCurrent && connection.child.exited(0))) throw requestFailure({ kind: "framing" });
+      if (Atomics.load(state, 0) !== replied || (this.ownsHelper && connection.child.exited(0))) throw requestFailure({ kind: "framing" });
       const result = decode(reply.bytes);
       this.assertCurrent?.();
       return result;
     } catch (error) {
-      if (this.assertCurrent) this.refused = true;
-      this.stop(this.assertCurrent ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
+      if (this.ownsHelper) this.refused = true;
+      this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
       throw error;
     }
   }
@@ -226,7 +241,7 @@ class WindowsBootPathFactsSession {
       return true;
     };
     const confirmed = confirmExit(this.cleanupFailed ? 0 : deadline);
-    if (!confirmed && (this.active || this.assertCurrent) && !this.cleanupFailed) {
+    if (!confirmed && (this.active || this.ownsHelper) && !this.cleanupFailed) {
       this.recordCleanupFailure(new Error("Windows path facts helper exit was not confirmed"));
     }
     return confirmed && !this.cleanupFailed;
@@ -240,23 +255,51 @@ class WindowsBootPathFactsSession {
   async close(): Promise<void> {
     if (this.active) {
       this.active = false;
-      this.stop(this.assertCurrent ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0);
+      this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0);
     }
-    if (this.assertCurrent && !this.cleanupFailed) {
+    if (this.ownsHelper && !this.cleanupFailed) {
       await Promise.all([...this.retiringWorkers].map(([worker, exited]) => {
         worker.ref();
         return exited;
       }));
     }
-    if (this.assertCurrent && this.cleanupFailed) {
+    if (this.ownsHelper && this.cleanupFailed) {
       throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
     }
     if (this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
   }
 }
 
+declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
+export const WINDOWS_PATH_FACTS_WORKER_ENTRY = typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string"
+  ? join(mainDir, "windows-boot-path-facts-worker.js")
+  : undefined;
+
 const bootPathFacts = new AsyncLocalStorage<WindowsBootPathFactsSession>();
 let scopedPins: WindowsBootPathFactsSession | undefined;
+let runtimePathFacts: WindowsBootPathFactsSession | undefined;
+let inRuntimePathFacts = false;
+let runtimePathFactsClosed = false;
+
+/** Keep the worker and job across synchronous holder observations. The check still owns every read. */
+export function withWindowsRuntimePathFacts<T>(check: () => T, entry = WINDOWS_PATH_FACTS_WORKER_ENTRY): T {
+  if (process.platform !== "win32" || entry === undefined) return check();
+  if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
+    runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);
+  }
+  const previous = inRuntimePathFacts;
+  inRuntimePathFacts = true;
+  try {
+    return check();
+  } finally {
+    inRuntimePathFacts = previous;
+  }
+}
+
+export async function stopWindowsRuntimePathFacts(): Promise<void> {
+  runtimePathFactsClosed = true;
+  await runtimePathFacts?.close();
+}
 
 class WindowsPinScope {
   private readonly session: WindowsBootPathFactsSession | undefined;
@@ -325,14 +368,18 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   const [verb, ...operands] = args;
   const boot = bootPathFacts.getStore();
   const scope = verb === "--pin" ? scopedPins : undefined;
-  const session = scope ?? boot;
+  const runtime = scope === undefined && !boot?.active && inRuntimePathFacts;
+  const session = scope ?? (runtime ? runtimePathFacts : boot);
   if (scope && !scope.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
-  if (!session?.active) return undefined;
   if (verb !== "--pin" && !(verb === "--dacl" && operands.every(arg => arg === "--access" || !arg.startsWith("--")))) return undefined;
   // The one-shot spawn converts ill-formed argv to scalar values and owns its NUL refusal.
   if (operands.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
-  // Without an active boot session, a scoped pin replaces a one-shot read.
-  return session.read(executable, args, maxBytes, decode, oneShot, scope !== undefined && !boot?.active, identify);
+  if (runtime && !session?.active) {
+    throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
+  }
+  if (!session?.active) return undefined;
+  // Runtime reads use the same decoder as the one-shot request.
+  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify);
 }

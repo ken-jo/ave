@@ -36,6 +36,7 @@ import {
   markAppUpdateInstallPrepared,
 } from "./app-update-install-intent.js";
 import { errorMessage } from "../shared/error-message.js";
+import { stopWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { stopWindowsHomeBoundaryRuns } from "../shared/ave-home.js";
 import { interruptRunningTurnsForExit } from "../engine/turn/turn-journal.js";
 import { disposeBrowserUploads } from "./browser/browser-upload.js";
@@ -151,7 +152,11 @@ export function createAppBeforeQuitHandler(options: {
 // Release sandbox state after confined children exit.
 async function releaseOsSandboxForExit(): Promise<void> {
   const { releaseSandboxForExit } = await import("../permissions/os-sandbox.js");
-  await releaseSandboxForExit();
+  try {
+    await stopWindowsRuntimePathFacts();
+  } finally {
+    await releaseSandboxForExit();
+  }
 }
 
 // Report release failures so startup can recover leftover state.

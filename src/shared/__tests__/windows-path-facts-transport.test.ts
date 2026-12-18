@@ -8,7 +8,7 @@ import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../wind
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
-import { createWindowsPinScope, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
+import { createWindowsPinScope, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
@@ -264,6 +264,40 @@ describe("Windows path facts transport", () => {
       expect(child.write).toHaveBeenCalledOnce();
       expect(execute).not.toHaveBeenCalled();
     });
+  });
+
+  it("shares the holder transport across checks and retires it without replaying a failed request", async () => {
+    const child = new BootChild();
+    startChild(child);
+    const path = resolve("holder path");
+    const read = <T>(check: () => T) => withWindowsRuntimePathFacts(check, import.meta.filename);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      expect(read(() => pinWindowsPaths([path]))).toHaveLength(1);
+      expect(read(() => readWindowsDacls([path], { access: true }))).toHaveLength(1);
+      expect(read(() => pinWindowsPaths([path]))).toHaveLength(1);
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(verifyHelper).toHaveBeenCalledTimes(3);
+      expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0"))).toEqual([
+        ["--pin", path], ["--dacl", "--access", path], ["--pin", path],
+      ]);
+
+      child.respond = () => { child.chunks.push(Buffer.from("000000040[]\r\n")); };
+      expect(() => read(() => pinWindowsPaths([path]))).toThrow("Invalid Windows path facts response");
+      expect(child.signalStop).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+
+      startProcess.mockReturnValueOnce(undefined);
+      expect(() => read(() => pinWindowsPaths([path]))).toThrow("did not complete startup");
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      try {
+        await stopWindowsRuntimePathFacts();
+        expect(() => read(() => pinWindowsPaths([path]))).toThrow("session is closed");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
   });
 
   it("reuses lease pins only within synchronous callbacks and stops them on return", async () => {

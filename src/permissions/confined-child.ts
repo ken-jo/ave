@@ -16,7 +16,7 @@ import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
-import { createWindowsPinScope } from "../shared/windows-boot-path-facts.js";
+import { createWindowsPinScope, WINDOWS_PATH_FACTS_WORKER_ENTRY, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { egressInvocationAbortSignal, egressInvocationOwner, openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
   getExtensionBackendPlan,
@@ -76,11 +76,6 @@ import { errorMessage } from "../shared/error-message.js";
 import { mainDir } from "../main/main-paths.js";
 
 const log = createLogger("confined-child");
-
-declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
-const WINDOWS_PATH_FACTS_WORKER_ENTRY = typeof __AVE_WINDOWS_PATH_KIND_SHA256__ === "string"
-  ? join(mainDir, "windows-boot-path-facts-worker.js")
-  : undefined;
 
 // Where the confined child runtime's entry lives: the reference runtime a plugin child runs, and the stdio relay a Windows sandboxed process runs through. Resolved from `mainDir`, NOT from this module's own `import.meta.url`: the main process is an esbuild bundle with code splitting, so this file executes from `main.js` or from a hashed `chunks/*.js` and has no fixed relationship to any emitted sibling. `main-paths.ts` is the one place that answers "where are the runtime assets", and `plugin-child-main` is registered as its own esbuild entry point so an actual file exists there to run.
 export function resolvePluginChildEntryPath(): string {
@@ -440,7 +435,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const cwdRefusal = () => new MxcProcessContractError("Container working directory admission changed or could not be held");
   // Windows: the admitted cwd's identity, held through native creation. A macOS holder's profile is composed from the
   // cwd at its launch pass and its gate rechecks the footprint, so it takes no handle.
-  const cwdIdentity: ShellWorkingDirectoryIdentity | undefined = withLocalityDecision(() => {
+  const cwdIdentity: ShellWorkingDirectoryIdentity | undefined = withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
     assertHomeOutsideState();
     // No working directory inside the runtime root except the launch's own issued HOME itself, by identity.
     if (posixHolder) {
@@ -458,7 +453,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       throw new MxcProcessContractError("Container working directory is inside the sandbox runtime root");
     }
     return identity;
-  });
+  }));
   const windowsCwd = (): ShellWorkingDirectoryIdentity => {
     if (cwdIdentity === undefined) throw cwdRefusal();
     return cwdIdentity;
@@ -659,7 +654,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
     // See the PR description's F-admission refusal enumeration.
     const admitWindowsRequest = (launch: ReturnType<typeof prepareWindowsLaunch> | undefined, proxyUrl: string,
-      signal: AbortSignal | undefined, checkProtectedName = false) => withLocalityDecision(() => {
+      signal: AbortSignal | undefined, checkProtectedName = false) => withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
       const bootPlan = isMacExtensionPlan(plan) ? undefined : plan;
       if (bootPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
       signal?.throwIfAborted();
@@ -691,7 +686,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         if (grants.watched !== undefined) assertMxcWatchedRowsCurrent(grants.watched);
       }
       return { request, admissionInput, admission, cwd, images };
-    });
+    }));
     const isExternalImage = () => {
       if (!spec.allowExternalImageLimitation || spec.parent !== undefined
         || process.platform !== "win32" || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1") return false;
@@ -700,7 +695,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         && !isWindowsPathAtOrUnder(spec.command, winPath.dirname(resources.resourcePath));
     };
     const externalImage = isExternalImage();
-    const windowsLaunch = posixHolder ? undefined : withLocalityDecision(prepareWindowsLaunch);
+    const windowsLaunch = posixHolder ? undefined : withWindowsRuntimePathFacts(() => withLocalityDecision(prepareWindowsLaunch));
     if (protectedNameLimitation !== undefined || externalImage) {
       // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
       admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal, true);
@@ -1018,8 +1013,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
                   });
                 } else create();
               };
-              if (watchedClaim === undefined) withLocalityDecision(assertBeforeSpawn);
-              else watchedClaim.start(assertBeforeSpawn);
+              withWindowsRuntimePathFacts(() => {
+                if (watchedClaim === undefined) withLocalityDecision(assertBeforeSpawn);
+                else watchedClaim.start(assertBeforeSpawn);
+              });
               spent = true;
             },
             watchRelease: revoke => {
@@ -1054,7 +1051,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }
       native = child;
       await pins.close();
-      withLocalityDecision(() => {
+      withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
         spec.assertStillValid?.();
         spec.assertDirectoryReadAuthorityCurrent?.();
         if (signal.aborted) throw new MxcProcessContractError("Extension start was cancelled");
@@ -1062,7 +1059,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         admitted.assertStillValid();
         assertManagedChildProcessAdmissionOpen(spec.label);
         if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed during native start");
-      });
+      }));
       const descendantAdmission = parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]);
       binding = { plan: backend as object, active: true, descendantAdmission, children: new Set(), footprint: ownRoots };
       const incarnation: MxcHolderIncarnation = windowsProcess !== undefined ? { process: windowsProcess, confinement: "windows-mxc" }
