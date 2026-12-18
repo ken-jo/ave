@@ -1035,6 +1035,51 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       expect(supervisor).toHaveBeenCalledTimes(4);
       expect(runSupervisorPathChecks).toHaveBeenCalledTimes(6);
       expect(beforeSupervisor).toHaveBeenCalledTimes(6);
+
+      const transport = transportFixture(request);
+      supervisor.mockImplementation((file, [entry, modules, generation]) =>
+        transport.spawnSupervisor(entry ?? file, modules ?? "", generation ?? ""));
+      const asyncAdmission = spawnMxcExtensionProcess(request, {
+        beforeSpawn: async () => {},
+        beforeSupervisor, supervisorPins, paths: [], watchRelease: () => () => {},
+        cwdHold,
+      }).then(async child => {
+        await child.dispose();
+      });
+      await expect(asyncAdmission).rejects.toMatchObject({
+        message: "Extension admission revalidation failed",
+        cause: { message: "Extension admission check must be synchronous" },
+      });
+      expect(transport.spawn).not.toHaveBeenCalled();
+      await transport.service;
+
+      const failedWorker = transportFixture(request);
+      supervisor.mockImplementation((file, [entry, modules, generation]) =>
+        failedWorker.spawnSupervisor(entry ?? file, modules ?? "", generation ?? ""));
+      const create = vi.fn();
+      const refused = new Error("Windows path facts helper session was refused");
+      const failedPins = createWindowsPinScope();
+      const closePins = vi.spyOn(failedPins, "close");
+      try {
+        const launchAfterWorkerFailure = spawnMxcExtensionProcess(request, {
+          onLifecycle: event => {
+            if (event.type === "creating") closePins.mockImplementationOnce(() => { throw refused; });
+          },
+          beforeSpawn: create, beforeSupervisor: () => {}, supervisorPins: failedPins, paths: [],
+          watchRelease: () => () => {}, cwdHold,
+        }).then(async child => {
+          await child.dispose();
+        });
+        await expect(launchAfterWorkerFailure).rejects.toMatchObject({
+          message: "Extension admission revalidation failed", cause: refused,
+        });
+        expect(create).not.toHaveBeenCalled();
+        expect(failedWorker.spawn).not.toHaveBeenCalled();
+        await failedWorker.service;
+      } finally {
+        closePins.mockRestore();
+        failedPins.close();
+      }
     } finally {
       supervisorPins.close();
       supervisor.mockReset();

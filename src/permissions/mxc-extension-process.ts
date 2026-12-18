@@ -555,7 +555,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     const beforeSpawn = holder && (() => {
       holder.supervisorPins?.close();
-      holder.beforeSpawn();
+      return holder.beforeSpawn();
     });
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
       env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
