@@ -352,6 +352,13 @@ async function spawnCodeSandboxChild(
   signal: AbortSignal,
   windowsStartup: { launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
 ): Promise<SpawnedCodeSandboxChild> {
+  if (process.platform === "win32") {
+    const startup = pendingWindowsBootConfinement();
+    if (startup !== undefined) {
+      await raceWithAbort(startup, signal);
+      signal.throwIfAborted();
+    }
+  }
   let isFile: boolean;
   try {
     isFile = statSync(entryPath).isFile();
@@ -362,11 +369,6 @@ async function spawnCodeSandboxChild(
     throw new BrowserCodeSandboxProcessError("sandbox-entry-missing", "The code sandbox child entry is missing");
   }
   if (process.platform === "win32") {
-    const startup = pendingWindowsBootConfinement();
-    if (startup !== undefined) {
-      await raceWithAbort(startup, signal);
-      signal.throwIfAborted();
-    }
     const winPlan = getWindowsHolderBackendPlan();
     if (!winPlan) throw new BrowserCodeHolderAdmissionError("holder-plan-missing");
     if (winPlan.selectedBackend !== "mxc" || winPlan.readiness !== "ready") {
