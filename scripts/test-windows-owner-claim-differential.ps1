@@ -6,15 +6,28 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:AVE_CI_OWNER_CLAIM_DIFFERENTIAL -cne '1' -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
-  Write-Output 'Owner claim differential skipped outside hosted CI'
-  exit 0
+  throw 'Owner claim differential requires the dedicated hosted CI step'
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  Write-Output 'Owner claim differential skipped without an administrator token'
-  exit 0
+  throw 'Owner claim differential requires an administrator token'
 }
+
+function Resolve-FixturePath([string]$path) {
+  $resolved = & node -e "console.log(require('node:fs').realpathSync.native(process.argv[1]))" $path
+  if ($LASTEXITCODE -ne 0 -or !$resolved) { throw 'Unable to resolve the fixture path' }
+  return $resolved
+}
+
+if ($env:RUNNER_TEMP -notmatch '^[a-z]:[\\/]') { throw 'RUNNER_TEMP must be an absolute drive path' }
+$tempPath = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+$tempRoot = Resolve-FixturePath $tempPath
+$profileDirectory = '^[a-z]:[\\/]Users(?:[\\/]|$)'
+if ($tempPath -match $profileDirectory -or $tempRoot -match $profileDirectory) {
+  throw 'RUNNER_TEMP must be outside user profile directories'
+}
+if (![IO.Directory]::Exists($tempRoot)) { throw 'RUNNER_TEMP must be a directory' }
 
 # Load the baseline from history so the comparison executes its actual batch and handle checks.
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -36,7 +49,6 @@ $oldBatch = [scriptblock]::Create((ConvertFrom-Json ('[' + ($lines -join ',') + 
 $administrator = 'S-1-5-32-544'
 $foreign = 'S-1-5-18'
 $user = $identity.User.Value
-$root = Join-Path $env:RUNNER_TEMP ('ave-owner-claim-' + [guid]::NewGuid().ToString('N'))
 $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
 
 function Set-FixtureOwner($path, $owner) {
@@ -131,8 +143,13 @@ function Invoke-Scenario($scenario, $implementation) {
   return [pscustomobject]@{ After = $after; Outcomes = $outcomes; OwnerChanged = $ownerChanged }
 }
 
+$root = Join-Path $tempRoot ('ave-owner-claim-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $root
+$resolvedRoot = Resolve-FixturePath $root
+if ($resolvedRoot -ine $root -or [IO.Path]::GetDirectoryName($resolvedRoot) -ine $tempRoot) {
+  throw 'Fixture root must resolve to its original location directly under RUNNER_TEMP'
+}
 try {
-  $null = New-Item -ItemType Directory -Path $root
   foreach ($scenario in @('foreign', 'repeated', 'directory')) {
     $old = Invoke-Scenario $scenario 'old'
     $new = Invoke-Scenario $scenario 'new'
