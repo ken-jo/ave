@@ -1453,7 +1453,7 @@ async function runToolInvocationAttempt(
       && approvalMemory.scope.kind === "terminal-command" && typeof finalInput.command === "string"
       ? { command: finalInput.command, cwd: approvalMemory.scope.physicalCwd } : undefined;
     // The agent's command is a host shell under the boot privacy floor: the permission check gets the host plan only when it carries that floor.
-    if (hostTerminalCommand !== undefined) await holdForPendingShellRoute();
+    if (hostTerminalCommand !== undefined) await holdForPendingShellRoute(finalInput);
     const hostTerminalPlan = hostTerminalCommand === undefined ? undefined : getHostShellExecutionPlan("host");
     const hostTerminalFloorPlan = hostTerminalPlan !== undefined
       && (blockedShellPlanDenial(hostTerminalPlan) !== undefined || requiresUnsandboxedShellAsk(hostTerminalPlan)) ? hostTerminalPlan : undefined;
