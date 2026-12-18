@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -86,6 +86,58 @@ it("requires the hosted NSIS result exactly when selected", () => {
     });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr);
+  }
+});
+
+it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-nsis-acl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = [
+    "Ave.exe", "Uninstall.exe", ".ave-nsis-per-machine-v1", "resources/app.asar",
+    "resources/mxc/x64/wxc-exec.exe", "resources/native.dll", "resources/native.node",
+  ];
+  mkdirSync(join(root, "resources/mxc/x64"), { recursive: true });
+  for (const file of files) writeFileSync(join(root, file), "");
+
+  // Supply a known descriptor in memory so the fixture needs no ACL changes
+  // and works under an ordinary account. File enumeration uses the real tree.
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+      throw 'Expected Windows PowerShell 5.1'
+    }
+    function Get-Acl([string]$LiteralPath) {
+      $acl = [System.Security.AccessControl.FileSecurity]::new()
+      $acl.SetSecurityDescriptorSddlForm('O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)')
+      return $acl
+    }
+    $params = @{
+      InstallDirectory = $env:AVE_ACL_FIXTURE_ROOT
+      Uninstaller = Join-Path $env:AVE_ACL_FIXTURE_ROOT 'Uninstall.exe'
+      Architecture = 'x64'
+    }
+    try {
+      & $env:AVE_ACL_FIXTURE_SCRIPT @params
+    } catch {
+      [Console]::Error.WriteLine($_.ScriptStackTrace)
+      throw
+    }
+  `;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(command, "utf16le").toString("base64")], {
+    encoding: "utf8", windowsHide: true, env: {
+      ...process.env,
+      AVE_ACL_FIXTURE_ROOT: root,
+      AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const lines = result.stdout.trim().split(/\r?\n/u);
+  assert.equal(lines.pop(), "[windows-installer-smoke] protected install ACLs verified");
+  const visited = new Set(lines.map(line => JSON.parse(line).relativePath.replaceAll("\\", "/")));
+  for (const path of [".", "resources", "resources/mxc", "resources/mxc/x64", ...files]) {
+    assert.ok(visited.has(path), `Missing ACL check for ${path}`);
   }
 });
 

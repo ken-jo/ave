@@ -12,7 +12,7 @@ $trustedSids = @(
 )
 # File/directory mutation, delete, write DACL/owner, generic all and generic write.
 $writeMask = 0x500D0156
-$installRoot = (Get-Item -LiteralPath $InstallDirectory -Force).FullName.TrimEnd('', '/')
+$installRoot = (Get-Item -LiteralPath $InstallDirectory -Force).FullName.TrimEnd('\', '/')
 $requiredPaths = @(
   (Join-Path $InstallDirectory 'Ave.exe'),
   $Uninstaller,
@@ -53,7 +53,7 @@ function Assert-InstalledPathAcl([System.IO.FileSystemInfo]$item) {
       throw "Unsupported installed DACL entry: $path"
     }
     if ($ace.AceQualifier -eq 'AccessAllowed' -and
-        -not ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::InheritOnly) -and
+        -not ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -and
         ($ace.AccessMask -band $writeMask) -and $ace.SecurityIdentifier.Value -notin $trustedSids) {
       throw "Installed path grants mutation rights to $($ace.SecurityIdentifier.Value): $path"
     }
