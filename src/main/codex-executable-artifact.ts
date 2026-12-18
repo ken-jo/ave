@@ -16,6 +16,7 @@ import { sameFileIdentity } from "../lib/file-identity.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { hostPlatform } from "../shared/platform.js";
 
+const HASH_BUFFER_BYTES = 1024 * 1024;
 const COPY_BUFFER_BYTES = 64 * 1024;
 
 interface ExecutableArtifactFile {
@@ -64,7 +65,7 @@ export async function openExecutableFile(path: string): Promise<FileHandle> {
 export async function hashExecutableFile(handle: FileHandle): Promise<string> {
   const before = await handle.stat({ bigint: true });
   const hash = createHash("sha256");
-  const buffer = Buffer.alloc(COPY_BUFFER_BYTES);
+  const buffer = Buffer.alloc(HASH_BUFFER_BYTES);
   let position = 0;
   for (;;) {
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
