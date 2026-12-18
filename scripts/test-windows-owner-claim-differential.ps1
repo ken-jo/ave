@@ -73,19 +73,39 @@ function Get-PrincipalLabel($sid) {
 function Get-ClaimFixtureObservation($descriptor) {
   $flags = $descriptor.ControlFlags
   $acl = $descriptor.DiscretionaryAcl
+  $daclState = if (!($flags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) {
+    'absent'
+  } elseif ($null -eq $acl) {
+    'null'
+  } elseif ($acl.Count -eq 0) {
+    'empty'
+  } else {
+    'present'
+  }
   $aces = @(for ($i = 0; $null -ne $acl -and $i -lt $acl.Count; $i++) {
     $ace = $acl[$i]
-    $mask = if ($ace -is [Security.AccessControl.KnownAce]) { $ace.AccessMask }
+    $mask = $null
+    $trustee = $null
+    $trusteeLabel = 'none'
+    if ($ace -is [Security.AccessControl.KnownAce]) {
+      $mask = $ace.AccessMask
+      $sid = $ace.SecurityIdentifier.Value
+      $trusteeLabel = Get-PrincipalLabel $sid
+      # Both fixtures share the inheritance source. Only the claimant is run-specific.
+      $trustee = if ($trusteeLabel -ceq 'claimant') { $trusteeLabel } else { $sid }
+    }
     [pscustomobject]@{
       type = [string]$ace.AceType
       flags = [int]$ace.AceFlags
       mask = $mask
       inherited = $ace.IsInherited
+      trustee = $trustee
+      trusteeLabel = $trusteeLabel
     }
   })
   return [pscustomobject]@{
     owner = Get-PrincipalLabel $descriptor.Owner.Value
-    present = [bool]($flags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)
+    daclState = $daclState
     protected = [bool]($flags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)
     autoInherited = [bool]($flags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited)
     aces = $aces
@@ -121,7 +141,7 @@ function Compare-ClaimObservations($scenario, $old, $new) {
   foreach ($kind in $old.Objects.Keys) {
     $left = $old.Objects[$kind]
     $right = $new.Objects[$kind]
-    foreach ($field in @('owner', 'present', 'protected', 'autoInherited')) {
+    foreach ($field in @('owner', 'daclState', 'protected', 'autoInherited')) {
       if ($left.$field -cne $right.$field) {
         "$prefix object=$kind field=$field index=$objectIndex"
       }
@@ -131,10 +151,15 @@ function Compare-ClaimObservations($scenario, $old, $new) {
       "$prefix object=$kind field=aceCount index=$aceCount"
     }
     for ($i = 0; $i -lt $aceCount; $i++) {
+      $leftAce = $left.aces[$i]
+      $rightAce = $right.aces[$i]
       foreach ($field in @('type', 'flags', 'mask', 'inherited')) {
-        if ($left.aces[$i].$field -cne $right.aces[$i].$field) {
+        if ($leftAce.$field -cne $rightAce.$field) {
           "$prefix object=$kind field=$field index=$i"
         }
+      }
+      if ($leftAce.trustee -cne $rightAce.trustee) {
+        "$prefix object=$kind field=trustee index=$i old=$($leftAce.trusteeLabel) new=$($rightAce.trusteeLabel)"
       }
     }
     $objectIndex++
