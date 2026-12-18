@@ -2,14 +2,21 @@
 import type { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildMacosDirOps, MACOS_DIR_OPS_TEST_BUILDS, macosDirOpsOutput } from "../../scripts/build-macos-dir-ops.mjs";
-import { assertPackagedMacosDirOps, assertSignedMacosDirOps, macosDirOpsBundlePinDeclaration, recordMacosDirOpsPackageBuild } from "../../scripts/lib/macos-dir-ops-package.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
+import { representPosixExecutables } from "../../src/__tests__/support/posix-executable-fixture.mjs";
 import { machoFixture } from "./fixtures/macho-fixture.js";
 import { checkReceiptVerifier, runParity } from "./probes/macos-dir-ops-parity.mjs";
+
+// Load the scripts through Node so the Windows fixture can update their live fs bindings.
+const require = createRequire(import.meta.url);
+const { buildMacosDirOps, MACOS_DIR_OPS_TEST_BUILDS, macosDirOpsOutput } =
+  require("../../scripts/build-macos-dir-ops.mjs") as typeof import("../../scripts/build-macos-dir-ops.mjs");
+const { assertPackagedMacosDirOps, assertSignedMacosDirOps, macosDirOpsBundlePinDeclaration, recordMacosDirOpsPackageBuild } =
+  require("../../scripts/lib/macos-dir-ops-package.mjs") as typeof import("../../scripts/lib/macos-dir-ops-package.mjs");
 
 const roots: string[] = [];
 const TARGET = "aarch64-apple-darwin";
@@ -88,7 +95,7 @@ describe("buildMacosDirOps", () => {
       env: { RUSTC: rustc, RUSTUP_AUTO_INSTALL: "0", SDKROOT: sdk, CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: linker, MACOSX_DEPLOYMENT_TARGET: "15.0" },
     });
     expect(calls[0]?.args.slice(0, 6)).toEqual(["build", "--locked", "--offline", "--release", "--target", TARGET]);
-    expect(calls[0]?.env.CARGO_HOME).toMatch(/ave-dir-ops-cargo-.*\/cargo-home$/u);
+    expect(calls[0]?.env.CARGO_HOME).toMatch(/ave-dir-ops-cargo-[^/\\]+[/\\]cargo-home$/u);
     expect(calls[0]?.env.CARGO_ENCODED_RUSTFLAGS).toContain("=/ave/native/macos-dir-ops");
   });
 
@@ -100,14 +107,21 @@ describe("buildMacosDirOps", () => {
       .toEqual([null, ...MACOS_DIR_OPS_TEST_BUILDS.map(({ feature }) => feature)]);
     expect(MACOS_DIR_OPS_TEST_BUILDS).toHaveLength(13);
     calls.length = 0;
-    build();
-    expect(calls).toEqual([]);
-    writeFileSync(macosDirOpsOutput(root, "arm64"), "mismatched helper");
-    build();
-    expect(calls).toHaveLength(1);
-    write(root, "native/macos-dir-ops/src/added.rs", "mod added;");
-    build();
-    expect(calls).toHaveLength(15);
+    const helper = macosDirOpsOutput(root, "arm64");
+    const variants = MACOS_DIR_OPS_TEST_BUILDS.map(({ executable }) => macosDirOpsOutput(root, "arm64", executable));
+    const restore = representPosixExecutables([helper, ...variants], "statSync");
+    try {
+      build();
+      expect(calls).toEqual([]);
+      writeFileSync(helper, "mismatched helper");
+      build();
+      expect(calls).toHaveLength(1);
+      write(root, "native/macos-dir-ops/src/added.rs", "mod added;");
+      build();
+      expect(calls).toHaveLength(15);
+    } finally {
+      restore();
+    }
   });
 
   it("rejects mixed build and package bytes and requires executable mode", () => {
@@ -126,21 +140,26 @@ describe("buildMacosDirOps", () => {
     record();
     const helper = write(resources, "macos-dir-ops/arm64/ave-dir-ops", "wrong");
     expect(() => assertPackagedMacosDirOps(appOutDir, resources)).toThrow("not executable");
-    chmodSync(helper, 0o755);
-    expect(() => assertPackagedMacosDirOps(appOutDir, resources)).toThrow("not the before-pack build");
-    writeFileSync(helper, bytes);
-    expect(() => assertPackagedMacosDirOps(appOutDir, resources)).not.toThrow();
-    const signed = machoFixture({ signature: Buffer.alloc(200, 0x42) });
-    writeFileSync(helper, signed);
-    const app = join(appOutDir, "Ave.app");
-    const codesign = (validSeal: boolean) => ((_command: string, args: string[]) => ({
-      status: args[0] === "--verify" && args.at(-1) === app && !validSeal ? 1 : 0,
-      stdout: "",
-      stderr: "",
-    })) as typeof spawnSync;
-    expect(() => assertSignedMacosDirOps(appOutDir, resources, app, { run: codesign(true) })).not.toThrow();
-    expect(() => assertSignedMacosDirOps(appOutDir, resources, app, { run: codesign(false) })).toThrow("application seal");
-    expect(() => assertSignedMacosDirOps(appOutDir, resources, app, { verifyAppSeal: false, run: codesign(false) })).not.toThrow();
+    if (process.platform !== "win32") chmodSync(helper, 0o755);
+    const restore = representPosixExecutables([helper], "lstatSync");
+    try {
+      expect(() => assertPackagedMacosDirOps(appOutDir, resources)).toThrow("not the before-pack build");
+      writeFileSync(helper, bytes);
+      expect(() => assertPackagedMacosDirOps(appOutDir, resources)).not.toThrow();
+      const signed = machoFixture({ signature: Buffer.alloc(200, 0x42) });
+      writeFileSync(helper, signed);
+      const app = join(appOutDir, "Ave.app");
+      const codesign = (validSeal: boolean) => ((_command: string, args: string[]) => ({
+        status: args[0] === "--verify" && args.at(-1) === app && !validSeal ? 1 : 0,
+        stdout: "",
+        stderr: "",
+      })) as typeof spawnSync;
+      expect(() => assertSignedMacosDirOps(appOutDir, resources, app, { run: codesign(true) })).not.toThrow();
+      expect(() => assertSignedMacosDirOps(appOutDir, resources, app, { run: codesign(false) })).toThrow("application seal");
+      expect(() => assertSignedMacosDirOps(appOutDir, resources, app, { verifyAppSeal: false, run: codesign(false) })).not.toThrow();
+    } finally {
+      restore();
+    }
   });
 });
 

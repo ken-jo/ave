@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire, syncBuiltinESMExports } from "node:module";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeImageRuntimePackage } from "../../src/__tests__/support/image-runtime-package.js";
 import { writeCanvasRuntimePackage, writePageRuntimeResources } from "../../src/__tests__/support/page-runtime-package.js";
+import { representPosixExecutables } from "../../src/__tests__/support/posix-executable-fixture.mjs";
 import { writeMxcMacRuntimePackage, writeMxcRuntimePackage } from "../../src/__tests__/support/mxc-runtime-package.js";
 import PINS from "../../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 
@@ -57,35 +58,27 @@ const substitutedMacPins = new Map<string, string>();
 
 async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["context"], copy?: { mapping: "file" | "directory"; substitute: boolean }): Promise<void> {
   const macPins = substitutedMacPins.get(context.appOutDir);
-  if (context.electronPlatformName === "darwin") recordMacHelpers(context.appOutDir);
-  if (context.electronPlatformName === "darwin" && macPins === undefined) return packageHook(context);
+  const mac = context.electronPlatformName === "darwin";
+  if (mac && macPins === undefined && process.platform !== "win32") {
+    recordMacHelpers(context.appOutDir);
+    return packageHook(context);
+  }
   if (context.electronPlatformName === "linux") {
     if (process.platform !== "win32") return packageHook(context);
     // Simulated POSIX packages on Windows need their POSIX file mode represented in the fixture: the launcher and the
     // shell filter are the package's two executables.
     const executables = [linuxLauncher(context.appOutDir).packaged,
       join(context.appOutDir, "resources", "linux-shell-seccomp", "x64", "apply-seccomp")];
-    const fs = require("node:fs") as typeof import("node:fs");
-    const lstat = fs.lstatSync;
-    fs.lstatSync = ((file: Parameters<typeof lstat>[0], options: Parameters<typeof lstat>[1]) => {
-      const entry = lstat(file, options);
-      if (executables.includes(String(file)) && typeof entry?.mode === "number") entry.mode |= 0o111;
-      return entry;
-    }) as typeof lstat;
-    syncBuiltinESMExports();
+    const restore = representPosixExecutables(executables, "lstatSync");
     try { return await packageHook(context); }
-    finally {
-      fs.lstatSync = lstat;
-      syncBuiltinESMExports();
-    }
+    finally { restore(); }
   }
-  // The real hook and all verifiers run against this owned unit payload. Only
-  // the fixture's architecture-dependent pins are substituted, never checks.
+  // Run the real hook and verifiers against the fixture's pins and executable modes.
   const script = `
     import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { createHash } from 'node:crypto';
     import { dirname, join } from 'node:path';
-    import { registerHooks, createRequire, syncBuiltinESMExports } from 'node:module';
+    import { registerHooks, createRequire } from 'node:module';
     const context = JSON.parse(process.argv[1]);
     const pins = readFileSync(process.argv[2], 'utf8');
     registerHooks({ load(url, options, nextLoad) {
@@ -116,6 +109,9 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
         appOutDir: context.appOutDir, arch, bundleDir, build, receiptPath,
       });
       if (context.electronPlatformName === 'darwin') {
+        const { representPosixExecutables } = await import(process.argv[13]);
+        const resources = join(context.appOutDir, context.packager.appInfo.productFilename + '.app', 'Contents', 'Resources');
+        representPosixExecutables([join(resources, 'macos-dir-ops', arch, 'ave-dir-ops')], 'lstatSync');
         const holder = await import(process.argv[8]);
         const holderSha256 = createHash('sha256').update(process.argv[9]).digest('hex');
         const holderBundle = join(context.appOutDir, 'holder-staging');
@@ -161,10 +157,12 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
       process.exitCode = 1;
     }
   `;
+  const resources = mac ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources") : join(context.appOutDir, "resources");
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(context),
-    macPins ?? join(context.appOutDir, "resources", "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
+    macPins ?? join(resources, "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
     pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER,
-    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href, DIR_OPS_PACKAGE, DIR_OPS_HELPER], {
+    new URL("../../src/__tests__/support/windows-job-package-fixture.mjs", import.meta.url).href, DIR_OPS_PACKAGE, DIR_OPS_HELPER,
+    new URL("../../src/__tests__/support/posix-executable-fixture.mjs", import.meta.url).href], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;
