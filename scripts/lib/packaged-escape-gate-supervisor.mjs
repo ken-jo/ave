@@ -1,35 +1,50 @@
-import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { fork, spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const OUTPUT_LIMIT = 4_000;
 
-async function stopOwnedProcesses(worker, browserPid) {
-  if (process.platform === "win32") {
-    if (worker.exitCode === null && worker.signalCode === null && worker.pid) {
-      const killer = spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"),
-        ["/PID", String(worker.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-      try {
-        await new Promise((resolve, reject) => {
-          const deadline = setTimeout(() => {
-            killer.kill("SIGKILL");
-            killer.unref();
-            reject(new Error("taskkill exceeded its 5s deadline"));
-          }, 5_000);
-          killer.once("error", (error) => {
-            clearTimeout(deadline);
-            reject(error);
-          });
-          killer.once("exit", (code) => {
-            clearTimeout(deadline);
-            if (code === 0) resolve();
-            else reject(new Error(`taskkill exited with code ${code}`));
-          });
+const PHASE_PREFIX = "[gate phase] ";
+const JOB_STOP_MS = 6_000;
+
+export function reportGatePhase(message) {
+  process.stderr.write(`${PHASE_PREFIX}${JSON.stringify(message)}\n`);
+}
+
+export function startGateWorker(script, args, { env, jobLauncher, receipt }) {
+  if (jobLauncher) {
+    writeFileSync(receipt, "", { flag: "wx" });
+    const worker = spawn(jobLauncher, ["--receipt", receipt, process.execPath, script, ...args], {
+      env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    });
+    worker.stdin.on("error", () => {});
+    return worker;
+  }
+  return fork(script, args, { detached: true, env, silent: true });
+}
+
+function verifyJobCleanup(receipt) {
+  if (readFileSync(receipt, "utf8") !== "0") {
+    throw new Error(`Windows job cleanup unconfirmed (no empty-job receipt at ${receipt})`);
+  }
+}
+
+async function stopOwnedProcesses(worker, browserPid, receipt) {
+  if (receipt) {
+    // Owner EOF requests termination and an empty-job receipt even after the command exits.
+    if (worker.exitCode === null && worker.signalCode === null) {
+      await new Promise((resolve, reject) => {
+        const deadline = setTimeout(() => {
+          worker.kill("SIGKILL");
+          reject(new Error("Windows job cleanup unconfirmed (launcher exceeded its deadline)"));
+        }, JOB_STOP_MS);
+        worker.once("exit", () => {
+          clearTimeout(deadline);
+          resolve();
         });
-      } catch (error) {
-        if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
-        throw error;
-      }
+        worker.stdin.end();
+      });
     }
+    verifyJobCleanup(receipt);
     return;
   }
   if (browserPid) {
@@ -46,7 +61,7 @@ async function stopOwnedProcesses(worker, browserPid) {
   }
 }
 
-export function superviseGate(worker, { stepMs, phaseMs, stop = stopOwnedProcesses, write = (chunk) => process.stdout.write(chunk) }) {
+export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child, controlPid) => stopOwnedProcesses(child, controlPid, receipt), write = (chunk) => process.stdout.write(chunk) }) {
   return new Promise((resolve, reject) => {
     let phase = "worker setup";
     let bootLogs = "(none yet)";
@@ -92,7 +107,7 @@ export function superviseGate(worker, { stepMs, phaseMs, stop = stopOwnedProcess
     }
 
     const stepTimer = setTimeout(() => expire("gate", stepMs), stepMs);
-    worker.on("message", (message) => {
+    function updatePhase(message) {
       if (expiring) return;
       phase = message.phase;
       bootLogs = message.bootLogs ?? bootLogs;
@@ -103,7 +118,7 @@ export function superviseGate(worker, { stepMs, phaseMs, stop = stopOwnedProcess
         const ms = phaseMs[message.budget];
         if (ms) phaseTimer = setTimeout(() => expire(message.budget, ms), ms);
       }
-    });
+    }
     worker.stdout.on("data", (chunk) => {
       stdout = (stdout + chunk).slice(-OUTPUT_LIMIT);
       write(chunk);
@@ -114,6 +129,14 @@ export function superviseGate(worker, { stepMs, phaseMs, stop = stopOwnedProcess
       const lines = (partialLine + chunk).split("\n");
       partialLine = lines.pop().slice(-OUTPUT_LIMIT);
       for (const line of lines) {
+        if (line.startsWith(PHASE_PREFIX)) {
+          try {
+            updatePhase(JSON.parse(line.slice(PHASE_PREFIX.length)));
+          } catch {
+            // A partial or malformed record is retained in the stderr diagnostics.
+          }
+          continue;
+        }
         const launched = line.match(/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z pw:browser <launched> pid=(\d+)\s*$/);
         const exited = line.match(/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z pw:browser \[pid=(\d+)\] <process did exit:/);
         if (launched) browserPid = Number(launched[1]);
@@ -125,6 +148,14 @@ export function superviseGate(worker, { stepMs, phaseMs, stop = stopOwnedProcess
     });
     worker.once("close", (code, signal) => {
       if (expiring) return;
+      if (receipt) {
+        try {
+          verifyJobCleanup(receipt);
+        } catch (error) {
+          finish(new Error(`${error.message}; phase=${phase}; boot logs=${bootLogs}\n${stderr}`));
+          return;
+        }
+      }
       finish(code === 0 ? undefined : new Error(`worker failed in ${phase} (exit=${code}, signal=${signal}); boot logs=${bootLogs}\n${stderr}`));
     });
   });

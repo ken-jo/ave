@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Measure escape probes against the packaged executable and compare the packaged main-process control.
 // Use isolated scratch profiles and no checkout module resolution.
-import { fork, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
+import { reportGatePhase, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
 import { bootReadinessTimestamp, readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
 import {
   prepareElectronLaunchArgs,
@@ -16,6 +16,8 @@ import {
 import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
 import { packagedEscapeGateEnvironment } from "./lib/packaged-escape-gate-environment.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
+
+import { windowsJobLauncherPath } from "./prepare-windows-job.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(root, "src", "plugins", "isolation", "__tests__", "fixtures", "adversarial");
@@ -74,12 +76,12 @@ function run(executable, args, env) {
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
     });
-    process.send({ phase: "probe exit and output drain", probePid: child.pid });
+    reportGatePhase({ phase: "probe exit and output drain", probePid: child.pid });
     child.once("error", (error) => {
       reject(error);
     });
     child.once("close", (code, signal) => {
-      process.send({ phase: "probe report", probePid: null });
+      reportGatePhase({ phase: "probe report", probePid: null });
       resolvePromise({ code, signal, stdout, stderr });
     });
   });
@@ -148,19 +150,19 @@ async function measureControl(executable, scratch) {
   const { _electron: electron } = await import("playwright");
   const launchedAt = Date.now();
   const bootLogs = join(env.AVE_HOME, "logs");
-  process.send({ phase: "control inspector handshake", budget: "control", bootLogs, launchedAt });
+  reportGatePhase({ phase: "control inspector handshake", budget: "control", bootLogs, launchedAt });
   process.stdout.write(`[packaged-escape-gate] control boot start: ${launchedAt}; boot logs=${bootLogs}\n`);
   let app;
   try {
     app = await electron.launch({ executablePath: executable, args, env, timeout: CONTROL_TIMEOUT_MS });
-    process.send({ phase: "control main-process evaluation" });
+    reportGatePhase({ phase: "control main-process evaluation" });
     const reported = await app.evaluate(({ BrowserWindow, ipcMain, session }) => ({
       BrowserWindow: typeof BrowserWindow,
       defaultSession: typeof session.defaultSession,
       ipcMain: typeof ipcMain,
     }));
     expectEqual(reported, { BrowserWindow: "function", defaultSession: "object", ipcMain: "object" }, "the packaged main process");
-    process.send({ phase: "control Ave boot readiness", launchedAt });
+    reportGatePhase({ phase: "control Ave boot readiness", launchedAt });
     const child = app.process();
     const logSnapshot = new Map();
     let readyAt = bootReadinessTimestamp(readProductionLogsSince(env.AVE_HOME, logSnapshot));
@@ -173,24 +175,24 @@ async function measureControl(executable, scratch) {
     return reported;
   } finally {
     if (app) {
-      process.send({ phase: "control close and output drain" });
+      reportGatePhase({ phase: "control close and output drain" });
       await app.close();
     }
-    process.send({ phase: "protocol verification", budget: "step only" });
+    reportGatePhase({ phase: "protocol verification", budget: "step only" });
     // Isolated launches must not claim the user's protocol handler; verify and undo any owned claim.
     assertNoWindowsProtocolClaim(executable);
   }
 }
 
 async function main() {
-  const { target, releaseDir } = parseArgs(process.argv.slice(2));
+  const { target, releaseDir } = parseArgs(process.argv.slice(3));
   const executable = findPackagedExecutable(target, releaseDir);
   if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
   const scratch = mkdtempSync(join(tmpdir(), "ave-packaged-escape-gate-"));
   try {
     const control = await measureControl(executable, scratch);
     process.stdout.write(`[packaged-escape-gate] control ${JSON.stringify(control)}\n`);
-    process.send({ phase: "probe setup", budget: "probe" });
+    reportGatePhase({ phase: "probe setup", budget: "probe" });
     const probes = await measureProbes(executable, scratch);
     process.stdout.write(
       `[packaged-escape-gate] probes ${JSON.stringify({
@@ -204,31 +206,48 @@ async function main() {
     );
     process.stdout.write(`[packaged-escape-gate] passed for ${executable}\n`);
   } finally {
-    process.send({ phase: "scratch cleanup", budget: "step only" });
+    reportGatePhase({ phase: "scratch cleanup", budget: "step only" });
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
 async function supervise() {
-  const worker = fork(fileURLToPath(import.meta.url), process.argv.slice(2), {
-    detached: process.platform !== "win32",
-    env: { ...process.env, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
-    silent: true,
-  });
-  await superviseGate(worker, {
-    stepMs: 210_000,
-    phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
-  });
+  const args = process.argv.slice(2);
+  const windows = process.platform === "win32";
+  let jobLauncher;
+  let jobScratch;
+  if (windows) {
+    const { target, releaseDir } = parseArgs(args);
+    const executable = findPackagedExecutable(target, releaseDir);
+    if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
+    jobLauncher = join(dirname(executable), windowsJobLauncherPath());
+    jobScratch = mkdtempSync(join(tmpdir(), "ave-escape-job-"));
+  }
+  const receipt = jobScratch && join(jobScratch, "job-receipt");
+  try {
+    const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
+      env: { ...process.env, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
+      jobLauncher,
+      receipt,
+    });
+    await superviseGate(worker, {
+      stepMs: 210_000,
+      phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
+      receipt,
+    });
+  } finally {
+    if (jobScratch) rmSync(jobScratch, { recursive: true, force: true });
+  }
 }
 
-if (process.send) {
+if (process.argv[2] === "--gate-worker") {
   try {
     await main();
   } catch (error) {
     process.stderr.write(`[packaged-escape-gate] ${error.message}\n`);
     process.exitCode = 1;
   } finally {
-    process.disconnect();
+    process.disconnect?.();
   }
 } else {
   try {

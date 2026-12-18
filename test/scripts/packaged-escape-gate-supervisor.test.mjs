@@ -26,7 +26,7 @@ test("the control deadline rejects when the child never reports readiness", { ti
     stop: (...args) => requests.push(args),
     write: () => {},
   });
-  worker.emit("message", { phase: "control inspector handshake", budget: "control", bootLogs: "profile/logs" });
+  worker.stderr.write('[gate phase] {"phase":"control inspector handshake","budget":"control","bootLogs":"profile/logs"}\n');
   worker.stdout.write("boot began\n");
   worker.stderr.write("2026-01-01T00:00:00Z pw:browser <laun");
   worker.stderr.write("ched> pid=456\nlast control stderr\n");
@@ -45,7 +45,7 @@ test("the step deadline rejects if output stays open after worker exit", { timeo
     stop: (...args) => requests.push(args),
     write: () => {},
   });
-  worker.emit("message", { phase: "scratch cleanup" });
+  worker.stderr.write('[gate phase] {"phase":"scratch cleanup"}\n');
   worker.exitCode = 0;
   worker.emit("exit", 0);
   await assert.rejects(result, /gate timed out after 20ms; phase=scratch cleanup;.*worker=none/);
