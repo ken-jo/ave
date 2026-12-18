@@ -270,8 +270,9 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     const dev = readFileSync(resolve("scripts/run-electron-dev.mjs"), "utf8");
     const bundle = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
     assert.ok(dev.includes('spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"])'));
-    assert.ok(bundle.includes("pathKindSha256 = buildWindowsPathKind({ root: repoRoot })"));
+    assert.ok(bundle.includes('process.platform === "win32" ? buildWindowsPathKind({ root: repoRoot })'));
     assert.ok(bundle.includes('__AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration }'));
+    assert.ok(bundle.includes('{ platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration }'));
   });
 });

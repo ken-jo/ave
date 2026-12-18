@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import {
   assertWindowsPathKindInputDigests, assertWindowsPathKindInvocation, assertWindowsPathKindLinkInputs,
   assertWindowsPathKindMachine, windowsPathKindCompiler,
-  windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
+  windowsOwnerClaimFixturePath, windowsOwnerClaimPath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
 } from "./lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./lib/windows-path-kind-image-digest.mjs";
@@ -54,6 +54,7 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
       TMPDIR: buildDir,
       CARGO_HOME: cargoHome,
       RUSTC: identity.rustc,
+      RUSTUP_AUTO_INSTALL: "0",
       CARGO_ENCODED_RUSTFLAGS: identity.rustflags.join("\x1f"),
     };
     const profile = Object.entries(identity.profileSettings).flatMap(([key, value]) =>
@@ -63,7 +64,7 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
       assertNoCargoConfig(buildDir);
       const result = spawnSync(identity.cargo, [
         "build", "-v", "--color", "never", "--locked", "--offline",
-        "--profile", identity.profile, ...profile, "--target", identity.target, "--target-dir", targetDir,
+        "--release", ...profile, "--target", identity.target, "--target-dir", targetDir,
         "--manifest-path", join(buildDir, "native/windows-path-kind/Cargo.toml"), "--bin", name, ...features,
       ], { cwd: buildDir, env, encoding: "utf8", windowsHide: true });
       if (result.stderr) process.stderr.write(result.stderr);
@@ -81,8 +82,15 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     const build = cargo("ave-path-kind");
     const binary = readFileSync(output("ave-path-kind"));
     const receipt = windowsPathKindReceipt(root, arch, build, binary);
+    const claimBuild = cargo("ave-owner-claim");
+    const claimBinary = readFileSync(output("ave-owner-claim"));
+    const claimReceipt = windowsPathKindReceipt(root, arch, claimBuild, claimBinary, "ave-owner-claim");
+    receipt.ownerClaim = {
+      invocation: claimReceipt.invocation, sourceSha256: claimReceipt.sourceSha256, binarySha256: claimReceipt.binarySha256,
+    };
     let fixtureBytes;
     let holdFixtureBytes;
+    let claimFixtureBytes;
     if (fixture) {
       cargo("ave-path-pin-test", ["--features", "fixture"]);
       fixtureBytes = readFileSync(output("ave-path-pin-test"));
@@ -91,6 +99,10 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
         cargo("ave-path-kind-hold-fixture", ["--features", "fixture"]);
         holdFixtureBytes = readFileSync(output("ave-path-kind-hold-fixture"));
         assertWindowsPathKindMachine(holdFixtureBytes, arch);
+        cargo("ave-owner-claim-fixture", ["--features", "fixture"]);
+        claimFixtureBytes = readFileSync(output("ave-owner-claim-fixture"));
+        assertWindowsPathKindMachine(claimFixtureBytes, arch);
+        receipt.ownerClaimFixtureSha256 = createHash("sha256").update(claimFixtureBytes).digest("hex");
       }
     }
     if (receipt.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
@@ -99,11 +111,14 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     const evidence = {
       binarySha256: receipt.binarySha256,
       imageSha256: windowsPeImageDigest(binary),
+      ownerClaimImageSha256: windowsPeImageDigest(claimBinary),
+      ownerClaimBinarySha256: claimReceipt.binarySha256,
       receiptSha256: createHash("sha256").update(receiptText).digest("hex"),
     };
     if (outDir) {
       const helper = join(outDir, "ave-path-kind.exe");
       writeFileSync(helper, binary, { flag: "wx" });
+      writeFileSync(join(outDir, "ave-owner-claim.exe"), claimBinary, { flag: "wx" });
       if (!fixtureBytes) return { ...evidence, helper };
       const pinFixture = join(outDir, "ave-path-pin-test.exe");
       const fixtureSha256 = createHash("sha256").update(fixtureBytes).digest("hex");
@@ -114,8 +129,9 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     const manifest = join(root, windowsPathKindReceiptPath(arch));
     const holdFixture = join(root, windowsPathKindHoldFixturePath(arch));
     mkdirSync(dirname(exe), { recursive: true });
-    const outputs = [[exe, binary], [manifest, receiptText]];
+    const outputs = [[exe, binary], [join(root, windowsOwnerClaimPath(arch)), claimBinary], [manifest, receiptText]];
     if (holdFixtureBytes) outputs.push([holdFixture, holdFixtureBytes]);
+    if (claimFixtureBytes) outputs.push([join(root, windowsOwnerClaimFixturePath(arch)), claimFixtureBytes]);
     const staged = outputs.map(([file, bytes]) => ({ file, bytes, temp: `${file}.${process.pid}.tmp` }));
     try {
       for (const { temp, bytes } of staged) writeFileSync(temp, bytes, { flag: "wx" });

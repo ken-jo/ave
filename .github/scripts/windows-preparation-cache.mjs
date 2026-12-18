@@ -63,7 +63,7 @@ async function main(operation, root, env) {
     appendFileSync(outputs, `key=${windowsPreparationKey(manifest)}\n`);
     return;
   }
-  if (key && !/^ave-windows-native-helpers-v4-[a-f0-9]{64}$/u.test(key)) throw new Error("Invalid Windows preparation key");
+  if (key && !/^ave-windows-native-helpers-v5-[a-f0-9]{64}$/u.test(key)) throw new Error("Invalid Windows preparation key");
   const native = nativeFiles(process.arch);
   const destinations = Object.fromEntries(native.map(file => [`native/${file}`, join(root, file)]));
   const required = Object.keys(destinations);

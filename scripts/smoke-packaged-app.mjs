@@ -13,6 +13,7 @@ import {
 } from "./lib/electron-launch-options.mjs";
 import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
+import { assertWindowsPathKindForSmoke } from "./lib/windows-path-kind-package.mjs";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import { TOAST_PROBE_OVERHEAD_MS } from "./smoke-windows-nsis-installer.mjs";
 import {
@@ -117,6 +118,7 @@ function resourcesDirForExecutable(target, executable) {
 
 function assertPackagedFootprint(target, executable) {
   if (target === "win") {
+    assertWindowsPathKindForSmoke(dirname(executable), process.arch, root);
     assertPackagedMxcSdk(resourcesDirForExecutable(target, executable), process.arch);
     verifyMxcSupervisorRuntime(executable, resourcesDirForExecutable(target, executable), process.arch);
   }

@@ -933,7 +933,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ave
-          fetch-depth: 2
+          fetch-depth: 0 # The owner-claim differential reads the migration baseline.
           persist-credentials: false
       # Pin Node 24 rather than whichever Node the runner image ships. The
       # docs classifier below runs on it.
@@ -951,6 +951,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          # The event base can predate the first parent of the shallow merge checkout.
+          if [[ "$EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" || echo "::warning::Could not fetch the pull request documentation base"
+          fi
           if ! node scripts/hooks/classify-docs-diff.mjs "$BASE_SHA" HEAD "$EVENT_NAME" >> "$GITHUB_OUTPUT"; then
             echo 'docs_only=false' >> "$GITHUB_OUTPUT"
           fi
@@ -1096,6 +1100,14 @@ jobs:
         shell: powershell
         run: |
           node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs
+      - name: Compare Windows owner claim implementations
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        timeout-minutes: 10
+        working-directory: ave
+        shell: powershell
+        env:
+          AVE_CI_OWNER_CLAIM_DIFFERENTIAL: "1"
+        run: node .github/scripts/run-in-job.mjs powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/test-windows-owner-claim-differential.ps1 -FactsHelper resources/windows-path-kind/x64/ave-path-kind.exe -ClaimHelper resources/windows-path-kind/x64/ave-owner-claim.exe -HostedRunner
       # The tag build runs `bun run build` on Windows, and this check is part of
       # it: there the generator finds its sources through Windows path spellings
       # (drive letters, `\` separators), and must still produce the same bytes.
@@ -1129,6 +1141,8 @@ jobs:
             ave/resources/windows-job/x64/ave-job-query-failure.exe
             ave/resources/windows-job/x64/ave-job-policy-reader-test.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe
+            ave/resources/windows-path-kind/x64/ave-owner-claim.exe
+            ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json
             ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe
           if-no-files-found: error
