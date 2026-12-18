@@ -89,6 +89,20 @@ describe("Windows timing refresh", () => {
     });
   });
 
+  it.each([
+    ["\u2713", "25 tests | 1 todo"],
+    ["\u2713", "25 tests | 1 skipped | 2 todo"],
+    ["\u2713", "25 tests | 2 todo | 1 skipped"],
+    ["\u00d7", "25 tests | 1 failed | 1 skipped | 2 todo"],
+    ["\u00d7", "25 tests | 2 todo | 1 failed | 1 skipped"],
+  ])("reads a Vitest result with counts (%s %s)", (mark, counts) => {
+    const log = fullLog().replace("\u2713 node test/scripts/timing-1.test.ts (1 test)", `${mark} node test/scripts/timing-1.test.ts (${counts})`);
+    collectTimings(log, (result, output) => {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(25);
+    });
+  });
+
   it.each(["999999999", "0", "NaN", "Infinity"])("rejects an invalid duration of %s ms", duration => {
     collectTimings(fullLog().replace("25ms", `${duration}ms`), (result, output) => {
       expect(result.status).toBe(1);
