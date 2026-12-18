@@ -279,9 +279,6 @@ describe("installer smoke and packaging discipline", () => {
 
     expect(workflow).toContain("Smoke launch packaged app");
     expect(workflow).toContain("scripts/smoke-packaged-app.mjs --target");
-    // An unanswered Keychain prompt on the isolated macOS home held boot
-    // readiness in the first unsigned dev smoke; both launchers use the test keychain.
-    expect(smokeScript).toMatch(/platform === "darwin"\) \{[^}]*"--use-mock-keychain"/);
     expect(readRepoFile("scripts/packaged-escape-gate.mjs")).toContain('if (process.platform === "darwin") args.push("--use-mock-keychain");');
     expect(linux).toContain('xvfb-run -a node "scripts/$1.mjs" --target linux');
     expect(linux).toContain("x86_64) tools+=(xvfb-run:xvfb dbus-run-session:dbus dbus-launch:dbus-x11 gnome-keyring-daemon:gnome-keyring) ;;");
@@ -317,8 +314,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(smokeScript).toContain("snapshotProductionLogs(env.AVE_HOME)");
     expect(smokeScript).toContain("readProductionLogsSince(env.AVE_HOME, logSnapshot)");
     expect(smokeScript).toContain("launchSucceeded({ ready, timedOut, code, signal })");
-    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "first launch")');
-    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe")');
+    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo)');
+    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo)');
     expect(smokeScript).toContain("assertPackagedFirstLaunchSeed");
     expect(smokeScript).toContain("assertUpgradeProbe");
     expect(smokeScript).toContain("expectedSeededMarkdownFiles");

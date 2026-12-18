@@ -12,6 +12,10 @@ import {
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
 import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
+import {
+  macKeychainArgs,
+  readMacAppSignatureInfo,
+} from "./lib/macos-keychain-args.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
 import { assertWindowsPathKindForSmoke } from "./lib/windows-path-kind-package.mjs";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
@@ -140,18 +144,14 @@ function assertPackagedFootprint(target, executable) {
   process.stdout.write(`[packaged-smoke] app.asar footprint passed: ${asarPath}\n`);
 }
 
-function smokeArgs(platform, env) {
+function smokeArgs(platform, env, macSignatureInfo) {
   const args = [`--user-data-dir=${env.AVE_USER_DATA_DIR}`];
   if (platform === "linux") {
     // Use a deterministic virtual display on Linux; this smoke measures startup rather than display isolation.
     args.push("--disable-gpu", "--no-sandbox", "--password-store=gnome-libsecret");
   }
   if (platform === "darwin") {
-    // The smoke runs on an isolated home with nobody to answer a Keychain
-    // prompt. Unsigned builds prompt on first secure-storage access, which
-    // would hold boot readiness until the kill. Match the escape gate's
-    // test keychain so the smoke measures startup, not a pending dialog.
-    args.push("--use-mock-keychain");
+    args.push(...macKeychainArgs(macSignatureInfo));
   }
   if (platform === "win32") {
     return prepareElectronLaunchArgs(args, env, {
@@ -265,8 +265,8 @@ function assertUpgradeProbe(probe) {
   }
 }
 
-async function runPackagedAppOnce(executable, timeoutMs, env, label) {
-  const args = smokeArgs(process.platform, env);
+async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo) {
+  const args = smokeArgs(process.platform, env, macSignatureInfo);
   const logSnapshot = snapshotProductionLogs(env.AVE_HOME);
   const launchedAt = Date.now();
   process.stdout.write(`[packaged-smoke] launching ${label}: ${executable} ${args.join(" ")}\n`);
@@ -356,13 +356,20 @@ async function launchSmoke(executable, timeoutMs) {
     AVE_USER_DATA_DIR: userDataDir,
     AVE_HOME: aveHomeDir,
   });
+  const macSignatureInfo = process.platform === "darwin"
+    ? readMacAppSignatureInfo(resolve(dirname(executable), "..", ".."))
+    : "";
+  if (process.platform === "darwin") {
+    const keychainMode = macKeychainArgs(macSignatureInfo).length === 0 ? "real" : "mock";
+    process.stdout.write(`[packaged-smoke] secure-storage keychain mode: ${keychainMode}\n`);
+  }
 
   try {
-    await runPackagedAppOnce(executable, timeoutMs, env, "first launch");
+    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo);
     assertPackagedFirstLaunchSeed(aveHomeDir);
     assertProductionLogFile(aveHomeDir);
     const probe = prepareUpgradeProbe(aveHomeDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe");
+    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo);
     assertUpgradeProbe(probe);
     process.stdout.write("[packaged-smoke] first-launch seed and upgrade .new smoke passed\n");
   } finally {
