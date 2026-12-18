@@ -102,8 +102,17 @@ fn package_sid(name: &[u16]) -> Result<String, u32> {
         return Err(result as u32);
     }
     let sid = PackageSid(raw);
-    let text = crate::security::sid_text(sid.0)?;
-    String::from_utf16(&text).map_err(|_| 1337)
+    let text = crate::security::sid_text(sid.0).map_err(hresult_from_win32)?;
+    String::from_utf16(&text).map_err(|_| hresult_from_win32(1337))
+}
+
+// Encode Win32 errors as HRESULTs so the receiver can distinguish them from
+// successful HRESULTs. Preserve zero so the receiver rejects it.
+fn hresult_from_win32(code: u32) -> u32 {
+    if code == 0 || code >= 0x8000_0000 {
+        return code;
+    }
+    0x8007_0000 | (code & 0xffff)
 }
 
 // Each request carries one hex-encoded UTF-16LE operand. No ACL state survives the reply.

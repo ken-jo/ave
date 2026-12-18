@@ -1420,7 +1420,8 @@ function corruptReply(fixture: ReturnType<typeof windowsFixture>, request: Windo
 describe("Windows ACL host", () => {
   it.each([
     undefined, "{}", '{"value":"S-1---"}', '{"value":"S-1-15-2-4294967296-2-3-4-5-6-7"}',
-    '{"error":4294967296}', JSON.stringify({ value: PACKAGE_SID, extra: true }), '{"error":5,"extra":true}',
+    '{"error":0}', '{"error":1}', '{"error":262656}', '{"error":-1}', '{"error":1.5}', '{"error":"5"}', '{"error":4294967296}',
+    JSON.stringify({ value: PACKAGE_SID, extra: true }), '{"error":2147942405,"extra":true}',
   ])("retries package evidence on a later executable after a native transport failure (%s)", async (reply) => {
     const fixture = desktopPackageFixture();
     const replies = [reply, JSON.stringify({ value: PACKAGE_SID })];
@@ -1432,7 +1433,7 @@ describe("Windows ACL host", () => {
     await expect(assertCodexExecutableLocation(String.raw`C:\Tools\later.exe`)).resolves.toBeUndefined();
     expect(replies).toHaveLength(0);
   });
-  it.each([JSON.stringify({ value: PACKAGE_SID }), '{"error":4294967295}'])(
+  it.each([JSON.stringify({ value: PACKAGE_SID }), '{"error":2147943737}', '{"error":4294967295}'])(
     "caches a completed native package reply (%s)", async (reply) => {
       const fixture = desktopPackageFixture();
       const replies = [reply, "{}"];
