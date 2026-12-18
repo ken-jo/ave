@@ -145,6 +145,7 @@ export interface InitPluginRuntimeInput {
   getAlertsService: () => import("../../alerts/service.js").AlertsService | undefined;
   /** Production defers activation until Skill/Hook/MCP lifecycle wiring exists. */
   deferStart?: boolean;
+  startupSignal?: AbortSignal;
   /** Refresh manifest domains after load and before startAll can spawn confined children. */
   refreshSandboxUnionDomains?: () => Promise<void>;
   /** Renderer authority revocation hook owned by the IPC layer. */
@@ -363,6 +364,7 @@ export async function initPluginRuntime(
   const startPluginsOnce = async (publishStartupUpdates: boolean): Promise<void> => {
     const startup = pendingWindowsBootConfinement();
     if (startup !== undefined) await startup;
+    input.startupSignal?.throwIfAborted();
     // After plugin processes may start, delete plugin trees only during boot.
     noteConfinedProcessesMayRun();
     // Refresh the final durable registry before HostApi creation and trust decisions.
@@ -372,6 +374,7 @@ export async function initPluginRuntime(
     await pruneBackgroundEffectApprovals();
     // Refresh confinement domains from loaded manifests before any child can spawn.
     await input.refreshSandboxUnionDomains?.();
+    input.startupSignal?.throwIfAborted();
     await pluginRuntime.startAll();
     if (publishStartupUpdates) {
       for (const { id } of pluginRuntime.listPluginCards()) onRuntimeUpdated?.(id);

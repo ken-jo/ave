@@ -120,6 +120,7 @@ export function createAppBeforeQuitHandler(options: {
 }): (event: { preventDefault(): void }) => void {
   return (event) => {
     setAppQuitRequested(true);
+    options.cancelResourceStartup();
     runShutdownHooks();
     const appUpdateInstallRequested = isAppUpdateInstallRequested();
     if (isAppUpdateInstallPrepared()) return;
@@ -135,7 +136,7 @@ export function createAppBeforeQuitHandler(options: {
       const outcome = await runAppShutdownCleanup({
         reason: appUpdateInstallRequested ? "app-update-install" : "before-quit",
         exitOnTimeout: !appUpdateInstallRequested,
-        resourceStartup: resourceStartup ? { settled: resourceStartup, cancel: options.cancelResourceStartup } : undefined,
+        resourceStartup: resourceStartup ?? undefined,
       });
       const incomplete = !getServices();
       if (appUpdateInstallRequested) {
@@ -238,13 +239,15 @@ const FORCED_INVOCATION_COMMIT_RESERVE_MS = 2_000;
 export async function runAppShutdownCleanup(options: {
   reason: "before-quit" | "app-update-install";
   exitOnTimeout: boolean;
-  resourceStartup?: { settled: Promise<void>; cancel(): void };
+  resourceStartup?: Promise<void>;
   invocationCommitReserveMs?: number;
 }): Promise<AppShutdownCleanupOutcome> {
   let svc = getServices();
   if ((!svc && !options.resourceStartup) || isAppShutdownCompleted()) return "skipped";
   if (appShutdownCleanupPromise) return appShutdownCleanupPromise;
 
+  if (svc) svc.pluginRuntime.beginShutdown();
+  else bootPluginShutdown?.closeAdmission();
   setAppShutdownStarted(true);
   beginToolInvocationShutdown();
   sealMxcHolderLifetimeAdmission(options.reason);
@@ -262,9 +265,8 @@ export async function runAppShutdownCleanup(options: {
   appShutdownCleanupPromise = (async () => {
     const result = await runCleanupWithHardTimeout(async (signal) => {
       if (options.resourceStartup) {
-        // Cancellation stops subsequent boot phases; retain in-flight resource ownership until settlement or the same hard deadline.
-        options.resourceStartup.cancel();
-        await options.resourceStartup.settled.catch(() => {});
+        // Retain in-flight boot resources until settlement or the same hard deadline.
+        await options.resourceStartup.catch(() => {});
         if (signal.aborted) return;
         svc = getServices();
       }
@@ -272,6 +274,9 @@ export async function runAppShutdownCleanup(options: {
         await cleanupIncompleteBoot(shutdownHost, signal, heldCleanup);
         return;
       }
+      const pluginsReady = svc.pluginsStarted === undefined
+        || await raceWithAbort(svc.pluginsStarted, signal).then(() => true, () => false);
+      if (signal.aborted) return;
       // Keep runtime children through normal plugin teardown, but stop them on earlier failure or timeout without masking the original error.
       let subscriptionRuntimesStopped = false;
       let holderDrainAttempted = false;
@@ -322,9 +327,6 @@ export async function runAppShutdownCleanup(options: {
       await stopRemoteA2AReceiverServer();
       if (signal.aborted) return;
       // v2 shutdown routines — fire all active shutdown-trigger routines with a 5s timeout so a hung LLM call cannot block app.quit() indefinitely.
-      const pluginsReady = svc.pluginsStarted === undefined
-        || await raceWithAbort(svc.pluginsStarted, signal).then(() => true, () => false);
-      if (signal.aborted) return;
       if (pluginsReady) await runShutdownRoutines(svc);
       if (signal.aborted) return;
       // Shutdown-trigger routines may make normal host LLM calls. Keep the subscription runtime live for them, then stop it
@@ -332,9 +334,6 @@ export async function runAppShutdownCleanup(options: {
       await stopSubscriptionRuntimes();
       subscriptionRuntimesStopped = true;
       if (signal.aborted) return;
-      // Plugin admission closes before services shut down — MCP disconnects there — so no post-commit MCP publication or new plugin dispatch can open after
-      // it. Service shutdown cancels and joins admitted tool invocations before the runtime stops.
-      svc.pluginRuntime.beginShutdown();
       await svc.shutdown?.();
       if (signal.aborted) return;
       // After service shutdown, admit no broker shells and await terminal ownership evidence for every remote handle.

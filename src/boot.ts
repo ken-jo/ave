@@ -652,6 +652,7 @@ export async function bootstrap(
     // setupAlerts() runs below this call, before plugins start.
     getAlertsService: () => ctx.alertsService,
     deferStart: true,
+    startupSignal,
     // Lazily reads ctx: setupMarketplace() installs the closure AFTER this
     // call, but startPluginsOnce only fires at startPlugins() further below.
     refreshSandboxUnionDomains: () => ctx.refreshSandboxNetworkConfig(),

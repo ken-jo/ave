@@ -274,8 +274,10 @@ describe("quit during resource startup", () => {
     const unrelated = deferred<void>();
     const quit = vi.fn();
     state.setServices(services());
-    const handler = shutdown.createAppBeforeQuitHandler({ getResourceStartup: () => unrelated.promise, cancelResourceStartup: vi.fn(), quit });
+    const cancelResourceStartup = vi.fn();
+    const handler = shutdown.createAppBeforeQuitHandler({ getResourceStartup: () => unrelated.promise, cancelResourceStartup, quit });
     handler({ preventDefault: vi.fn() });
+    expect(cancelResourceStartup).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce());
     expect(releaseSandbox).toHaveBeenCalledOnce();
     unrelated.resolve();
