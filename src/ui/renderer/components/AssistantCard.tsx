@@ -1,14 +1,14 @@
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import { Fragment, memo, useMemo } from "react";
+import { memo, useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import { clampDanglingMarkdownLink, splitStreamingMarkdown } from "../utils/streaming-markdown.js";
+import { clampDanglingMarkdownLink } from "../utils/streaming-markdown.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
 import { MARKDOWN_SAFE_COMPONENTS, markdownUrlTransform } from "../utils/markdown-safe.js";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock.js";
@@ -33,18 +33,6 @@ function splitLegacyInterruptTail(text: string): { text: string; hadMarker: bool
 
 /** Safe overrides plus a fenced-code header (language + copy). */
 const ASSISTANT_MARKDOWN_COMPONENTS = { ...MARKDOWN_SAFE_COMPONENTS, pre: MarkdownCodeBlock };
-
-const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { text: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-      urlTransform={markdownUrlTransform}
-      components={ASSISTANT_MARKDOWN_COMPONENTS}
-    >
-      {text}
-    </ReactMarkdown>
-  );
-});
 
 function AssistantCardImpl({
   entry,
@@ -93,13 +81,6 @@ function AssistantCardImpl({
     : entry.route === "command" ? preserveCommandLineBreaks(renderedText) : renderedText;
   const hasRenderableText = markdownText.trim().length > 0;
   const hasHeaderTitle = title.trim().length > 0;
-  let markdownOffset = 0;
-  const markdownBlocks = entry.streaming ? splitStreamingMarkdown(clampDanglingMarkdownLink(markdownText))
-    .map((text) => {
-      const block = { text, offset: markdownOffset };
-      markdownOffset += text.length;
-      return block;
-    }) : [];
   const showHeader = actions !== undefined || isSystemNotice || wasInterrupted || (entry.streaming && hasHeaderTitle);
 
   if (entry.streaming && !isSystemNotice && !hasRenderableText) {
@@ -203,14 +184,13 @@ function AssistantCardImpl({
         data-testid="assistant-message-body"
       >
         {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
-        {entry.streaming
-          ? markdownBlocks.map(({ text, offset }, index) => (
-            <Fragment key={offset}>
-              {index > 0 ? "\n" : null}
-              <AssistantMarkdown text={text} />
-            </Fragment>
-          ))
-          : <AssistantMarkdown text={markdownText} />}
+        <ReactMarkdown
+          remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+          urlTransform={markdownUrlTransform}
+          components={ASSISTANT_MARKDOWN_COMPONENTS}
+        >
+          {entry.streaming ? clampDanglingMarkdownLink(markdownText) : markdownText}
+        </ReactMarkdown>
       </div>
 
       {noticePane ? (
