@@ -50,7 +50,7 @@ fn fixture_output(args: &[Vec<u16>]) -> admission::Result<String> {
         r#""sid":"{}","administrator":{},"elevated":{}"#,
         String::from_utf16_lossy(&user.sid_text),
         user.administrator,
-        user.elevated
+        user.elevation().map_or_else(|_| "null".into(), |value| value.to_string())
     );
     if matches!(args, [mode] if eq(mode, "identity")) {
         return Ok(format!("{{{token}}}"));
