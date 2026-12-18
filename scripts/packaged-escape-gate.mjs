@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { reportGatePhase, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
+import { reportGatePhase, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
 import { bootReadinessTimestamp, readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
 import {
   prepareElectronLaunchArgs,
@@ -40,10 +40,7 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--target") target = argv[++index] ?? null;
     else if (arg === "--release-dir") releaseDir = resolve(argv[++index] ?? "");
-    else if (arg === "--help" || arg === "-h") {
-      process.stdout.write(`${usage()}\n`);
-      process.exit(0);
-    } else throw new Error(`unknown argument: ${arg}\n${usage()}`);
+    else throw new Error(`unknown argument: ${arg}\n${usage()}`);
   }
   if (target === "current") {
     target = Object.entries(TARGET_PLATFORM).find(([, platform]) => platform === process.platform)?.[0] ?? null;
@@ -211,8 +208,12 @@ async function main() {
   }
 }
 
-async function supervise() {
+async function supervise(write) {
   const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    write(`${usage()}\n`);
+    return;
+  }
   const windows = process.platform === "win32";
   let jobLauncher;
   let jobScratch;
@@ -234,6 +235,7 @@ async function supervise() {
       stepMs: 210_000,
       phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
       receipt,
+      write,
     });
   } finally {
     if (jobScratch) rmSync(jobScratch, { recursive: true, force: true });
@@ -248,10 +250,5 @@ if (process.argv[2] === "--gate-worker") {
     process.exitCode = 1;
   }
 } else {
-  try {
-    await supervise();
-  } catch (error) {
-    process.exitCode = 1;
-    process.stderr.write(`[packaged-escape-gate] FAILED: ${error.message}\n`);
-  }
+  process.exitCode = await runWithGateLog(supervise);
 }

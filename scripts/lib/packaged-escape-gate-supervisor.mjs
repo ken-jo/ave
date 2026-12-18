@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const OUTPUT_LIMIT = 4_000;
 
@@ -58,7 +61,54 @@ async function stopOwnedProcesses(worker, receipt) {
   }
 }
 
-export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child) => stopOwnedProcesses(child, receipt), write = (chunk) => process.stdout.write(chunk) }) {
+// The runner's output sink may block synchronous writes on Windows. Give it
+// a separate process and never wait indefinitely for that process to drain.
+export async function runWithGateLog(run) {
+  const relay = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+    stdio: ["pipe", "inherit", "ignore"], windowsHide: true,
+  });
+  relay.on("error", () => {});
+  relay.stdin.on("error", () => {});
+  let closed = false;
+  relay.once("close", () => { closed = true; });
+  const write = (chunk) => {
+    if (!relay.stdin.destroyed && relay.stdin.writableLength < 64 * 1024) relay.stdin.write(chunk);
+  };
+  let code = 0;
+  let diagnostic = "";
+  try {
+    await run(write);
+  } catch (error) {
+    code = 1;
+    diagnostic = `[packaged-escape-gate] FAILED: ${error.message}\n`;
+    try {
+      const directory = await mkdtemp(join(tmpdir(), "ave-escape-diagnostic-"));
+      const file = join(directory, "failure.log");
+      await writeFile(file, diagnostic);
+      diagnostic += `[packaged-escape-gate] saved diagnostic: ${file}\n`;
+    } catch (writeError) {
+      diagnostic += `[packaged-escape-gate] diagnostic file write failed: ${writeError.message}\n`;
+    }
+  }
+  if (!closed) {
+    await new Promise((resolve) => {
+      const deadline = setTimeout(() => {
+        relay.kill("SIGKILL");
+        relay.stdin.destroy();
+        relay.unref();
+        resolve();
+      }, 1_000);
+      relay.once("close", () => {
+        clearTimeout(deadline);
+        resolve();
+      });
+      relay.stdin.end(diagnostic);
+    });
+  }
+  return code;
+}
+
+export function superviseGate(worker, { stepMs, phaseMs, receipt, stop = (child) => stopOwnedProcesses(child, receipt), write }) {
   return new Promise((resolve, reject) => {
     let phase = "worker setup";
     let bootLogs = "(none yet)";
