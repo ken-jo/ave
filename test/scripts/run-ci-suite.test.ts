@@ -267,7 +267,7 @@ describe("CI test selection fallbacks", () => {
     expect(ciSuiteArguments(affected, false)).toEqual([join("scripts", "run-vitest-under-electron.mjs"), "run", "--silent=true", "./src/a.test.ts"]);
   });
 
-  it("shards only a full run without coverage, and passes the shard to Vitest", () => {
+  it("keeps coverage and tiny affected plans whole, and passes the shard to Vitest", () => {
     const fullPlan = { mode: "full" as const, reason: "push runs the full suite", tests: [] };
     const affected = { mode: "affected" as const, reason: "traced", tests: ["src/a.test.ts"] };
     expect(FULL_RUN_SHARDS).toBe(4);
@@ -287,6 +287,11 @@ describe("CI test selection fallbacks", () => {
       join("scripts", "run-vitest-under-electron.mjs"), "run", "--silent=true", "--shard=1/2", "./src/a.test.ts",
     ]);
     expect(() => ciSuiteArguments(fullPlan, true, "1/4")).toThrow("a coverage run cannot be sharded");
+  });
+
+  it.each([[250, 1], [251, 2], [500, 2], [751, 4], [1200, 4]])("plans %i affected files in %i shards", (files, count) => {
+    const tests = Array.from({ length: files }, (_, index) => `test/affected-${index}.test.ts`);
+    expect(ciShardCount({ mode: "affected", reason: "traced", tests }, false)).toBe(count);
   });
 
   it.each([
