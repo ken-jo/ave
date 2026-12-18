@@ -10,7 +10,12 @@ const ARCH = "$" + "{arch}";
 /** Written by the after-pack step beside the launcher; binds the supervisor executable and its DLLs. */
 const SUPERVISOR_RUNTIME_PINS = "supervisor-runtime-pins.json";
 const SDK_TREES = ["@microsoft/mxc-sdk", "koffi", `@koromix/koffi-win32-${ARCH}`];
-const NATIVE_FILES = [`mxc/${ARCH}/wxc-exec.exe`, `windows-job/${ARCH}/ave-job.exe`, `windows-path-kind/${ARCH}/ave-path-kind.exe`];
+const NATIVE_FILES = [
+  `mxc/${ARCH}/wxc-exec.exe`,
+  `windows-job/${ARCH}/ave-job.exe`,
+  `windows-path-kind/${ARCH}/ave-path-kind.exe`,
+  `windows-path-kind/${ARCH}/ave-owner-claim.exe`,
+];
 
 function assertArch(arch) {
   if (!ARCHES.includes(arch)) throw new Error(`Unsupported release payload architecture: ${arch}`);
