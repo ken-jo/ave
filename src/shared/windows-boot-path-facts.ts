@@ -117,7 +117,7 @@ class WindowsBootPathFactsSession {
       port2.close();
       connection.workerExited = true;
       this.connection = connection;
-      if (this.stop(deadline)) return undefined;
+      if (this.stop(deadline, !this.runtime)) return undefined;
       throw requestFailure({ kind: "startup" });
     }
     const stopped = () => {
@@ -199,7 +199,7 @@ class WindowsBootPathFactsSession {
       const { waiting, replied, closed } = WindowsBootPathFactsState;
       if (Atomics.compareExchange(state, 0, replied, waiting) === closed) failTransport(requestFailure({ kind: "framing" }));
       const request: WindowsBootPathFactsRequest = { id, frame, maxBytes, deadline };
-      if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+      if (performance.now() >= deadline) return failTransport(requestFailure({ kind: "timeout" }));
       try {
         port.postMessage(request);
       } catch (error) {
@@ -207,12 +207,11 @@ class WindowsBootPathFactsSession {
         throw error;
       }
       const remaining = deadline - performance.now();
-      if (remaining <= 0) throw requestFailure({ kind: "timeout" });
+      if (remaining <= 0) return failTransport(requestFailure({ kind: "timeout" }));
       const wait = Atomics.wait(state, 0, waiting, remaining);
-      if (performance.now() >= deadline) {
-        throw requestFailure({ kind: "timeout" });
+      if (wait === "timed-out" || performance.now() >= deadline) {
+        return failTransport(requestFailure({ kind: "timeout" }));
       }
-      if (wait === "timed-out") failTransport(requestFailure({ kind: "timeout" }));
       this.assertCurrent?.();
       const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
       if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
@@ -240,9 +239,9 @@ class WindowsBootPathFactsSession {
     } catch (error) {
       if (completeRuntimeReply || (error === nativeRefusal && nativeRefusal !== undefined)) throw error;
       if (this.ownsHelper) this.refused = true;
-      this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
-      // Preserve the original CLI observation when transport failed before producing native facts.
-      if (this.runtime && error === transportFault) return recover();
+      const replay = this.runtime && error === transportFault;
+      this.stop(deadline, !replay);
+      if (replay) return recover();
       throw error;
     }
   }
@@ -287,7 +286,7 @@ class WindowsBootPathFactsSession {
       else connection.port.postMessage("retire" satisfies WindowsBootPathFactsCommand);
       return true;
     };
-    const confirmed = confirmExit(this.cleanupFailed ? 0 : deadline);
+    const confirmed = confirmExit(confirmSynchronously && !this.cleanupFailed && performance.now() < deadline ? deadline : 0);
     if (!confirmed && confirmSynchronously && (this.active || this.ownsHelper) && !this.cleanupFailed) {
       this.recordCleanupFailure(new Error("Windows path facts helper exit was not confirmed"));
     }

@@ -475,6 +475,42 @@ describe("Windows path facts transport", () => {
     }
   });
 
+  it("maps a runtime timeout within the original budget when the child is slow to exit", async () => {
+    const child = new BootChild();
+    const requestBudget = 300;
+    const cell = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    let canExit = false;
+    child.exited = vi.fn((until = 0) => {
+      if (until > performance.now()) Atomics.wait(cell, 0, 0, until - performance.now());
+      return canExit;
+    });
+    child.respond = () => { Atomics.wait(cell, 0, 0, requestBudget); };
+    startChild(child);
+    const path = resolve("slow helper exit");
+    const read = () => pinWindowsPaths([path]);
+    execute.mockImplementationOnce(() => {
+      throw Object.assign(new Error("CLI timeout"), { code: "ETIMEDOUT" });
+    });
+    const cli = thrown(read);
+    execute.mockClear();
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const start = performance.now();
+      const warm = thrown(() => withWindowsRuntimePathFacts(read, import.meta.filename));
+      expect(performance.now() - start).toBeLessThan(requestBudget + 50);
+      expect(warm).toMatchObject({ message: cli.message, code: cli.code });
+      expect(child.killed).toBe(true);
+      expect(child.exited).toHaveBeenCalledExactlyOnceWith(0);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      canExit = true;
+      await vi.advanceTimersByTimeAsync(10);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shares the holder transport, preserves failures and stops polling at the shutdown deadline", async () => {
     const child = new BootChild();
     startChild(child);
