@@ -40,7 +40,7 @@ unsafe extern "system" {
         defaulted: *mut i32,
     ) -> i32;
     fn IsValidAcl(acl: *const Acl) -> i32;
-    fn GetAce(acl: *const Acl, index: u32, ace: *mut Raw) -> i32;
+    pub(crate) fn GetAce(acl: *const Acl, index: u32, ace: *mut Raw) -> i32;
     fn IsValidSid(sid: Raw) -> i32;
     pub fn EqualSid(first: Raw, second: Raw) -> i32;
     fn ConvertSidToStringSidW(sid: Raw, text: *mut *mut u16) -> i32;

@@ -54,6 +54,31 @@ fn owner(handle: &Handle) -> Result<Vec<u16>, u32> {
     security::sid_text(owner)
 }
 
+fn directory_claim_dacl(claimant: &[u16]) -> Result<(Local, Raw), u32> {
+    let text = c_wide(&ascii(&format!(
+        "D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)",
+        String::from_utf16_lossy(claimant)
+    )));
+    let mut descriptor = Local(null_mut());
+    let (mut present, mut defaulted) = (0, 0);
+    let mut dacl = null_mut();
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            1,
+            &mut descriptor.0,
+            null_mut(),
+        )
+    })?;
+    check(unsafe {
+        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
+    })?;
+    if present == 0 || dacl.is_null() {
+        return Err(1336);
+    }
+    Ok((descriptor, dacl))
+}
+
 fn claim(
     path: &[u16],
     claimant: &[u16],
@@ -76,29 +101,11 @@ fn claim(
     }
     let info = checked_claim_info(&owner(&handle)?, administrators, directory)?;
     let user = security::parse_sid(claimant).ok_or_else(last_error)?;
-    let mut descriptor = Local(null_mut());
-    let mut dacl = null_mut();
-    if info == OWNER_PROTECTED_DACL_SECURITY_INFORMATION {
-        let text = c_wide(&ascii(&format!(
-            "D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)",
-            String::from_utf16_lossy(claimant)
-        )));
-        let (mut present, mut defaulted) = (0, 0);
-        check(unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                text.as_ptr(),
-                1,
-                &mut descriptor.0,
-                null_mut(),
-            )
-        })?;
-        check(unsafe {
-            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
-        })?;
-        if present == 0 || dacl.is_null() {
-            return Err(ClaimError::Windows(1336));
-        }
-    }
+    let (_descriptor, dacl) = if info == OWNER_PROTECTED_DACL_SECURITY_INFORMATION {
+        directory_claim_dacl(claimant)?
+    } else {
+        (Local(null_mut()), null_mut())
+    };
     let result =
         unsafe { SetSecurityInfo(handle.raw(), 1, info, user.0, null_mut(), dacl, null_mut()) };
     if result == 0 {
@@ -199,6 +206,26 @@ fn decimal_sid(sid: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claim_dacl_builds_explicit_inheritable_full_control_aces_in_order() {
+        let claimant = ascii("S-1-5-21-1-2-3-1001");
+        let (_descriptor, dacl) = directory_claim_dacl(&claimant).unwrap();
+        for (index, sid) in [claimant, ascii("S-1-5-18")].iter().enumerate() {
+            let mut ace: Raw = null_mut();
+            // An access-allowed ACE starts with a four-byte header, a mask, and then the SID.
+            unsafe {
+                assert_ne!(security::GetAce(dacl.cast(), index as u32, &mut ace), 0);
+                let ace = ace.cast::<u8>();
+                assert_eq!(*ace, 0);
+                assert_eq!(*ace.add(1), 0x03);
+                assert_eq!(ace.add(4).cast::<u32>().read_unaligned(), 0x001f01ff);
+                assert_eq!(&security::sid_text(ace.add(8).cast()).unwrap(), sid);
+            }
+        }
+        let mut extra = null_mut();
+        assert_eq!(unsafe { security::GetAce(dacl.cast(), 2, &mut extra) }, 0);
+    }
     use std::cell::RefCell;
 
     #[test]
