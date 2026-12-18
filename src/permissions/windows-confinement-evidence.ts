@@ -136,10 +136,10 @@ export class WindowsBackendEvidenceOwner {
   }
 }
 
-async function probeContainerPowerShellStart(mode?: "start-only") {
+async function probeContainerPowerShellStart() {
   const launcher = getHostWxcExecIdentity();
   await resolveHostWxcExecPath(launcher);
-  return await probeHostMxcPowerShellStart(launcher, mode);
+  return await probeHostMxcPowerShellStart(launcher);
 }
 
 const containerEvidenceListeners = new Set<() => void>();
@@ -159,7 +159,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
-  probeRoute: async () => (await probeContainerPowerShellStart("start-only")).state === "available",
+  probeRoute: async () => (await probeContainerPowerShellStart()).state === "available",
   probeAbsence: async () => {
     const support = await detectHostMxcPrerequisites();
     if (support.state !== "unavailable" || support.reason !== "container-unavailable"

@@ -18,28 +18,6 @@ describe("container loss recheck after a shell failure", () => {
     h.probe.mockReset();
   });
 
-  it("shares an in-flight start-only refresh and probes again for the next operation", async () => {
-    const available = { state: "available" } as const;
-    const first = deferred<typeof available>();
-    h.probe.mockReturnValueOnce(first.promise).mockResolvedValueOnce(available);
-    const { mxcShellCapability, windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
-    const { setWindowsSandboxSubstrate } = await import("../sandbox-capability.js");
-    const { WINDOWS_BACKEND_EVIDENCE } = await import("../windows-confinement-evidence.js");
-    setWindowsSandboxSubstrate(windowsSubstrateFor({
-      shellRequested: true, workerRequested: true, mxc: available, extensionMxc: available, windowsBuild: null,
-    }, "proxy-only"), mxcShellCapability(), undefined, undefined, true);
-    const owner = WINDOWS_BACKEND_EVIDENCE.container;
-    const refresh = owner.refresh();
-    expect(owner.refresh()).toBe(refresh);
-    await vi.waitFor(() => expect(h.probe).toHaveBeenCalledOnce());
-    expect(h.probe).toHaveBeenCalledWith("launcher-identity", "start-only");
-    first.resolve(available);
-    const receipt = await refresh;
-    expect(receipt?.state).toBe("operational");
-    expect(await owner.refresh()).not.toBe(receipt);
-    expect(h.probe).toHaveBeenCalledTimes(2);
-  });
-
   it.each([
     ["the base container failed to start", failure("powershell-start-failed", "base-container-start-failed"), true],
     ["the session cannot start a container", failure("unverified-session", "STATUS_DLL_INIT_FAILED"), true],

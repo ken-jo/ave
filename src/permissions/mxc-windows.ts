@@ -2173,16 +2173,14 @@ export async function detectHostMxcPrerequisites(expectedLauncherIdentity?: stri
 }
 
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
-export async function probeHostMxcPowerShellStart(
-  expectedLauncherIdentity?: string, mode: "measure-egress" | "start-only" = "measure-egress",
-): Promise<MxcStartSupport> {
+export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string): Promise<MxcStartSupport> {
   // The probe starts a container too: a runtime root that was not proved private refuses it, under its own reason.
   const { MxcRuntimeRootError, requireMxcContainerStartRoot } = await import("./mxc-runtime-root.js");
   try {
     const root = requireMxcContainerStartRoot();
     const launcherIdentity = expectedLauncherIdentity ?? getHostWxcExecIdentity();
     await resolveHostWxcExecPath(launcherIdentity);
-    const openListener = process.platform === "win32" && mode === "measure-egress"
+    const openListener = process.platform === "win32"
       ? (await import("./egress-invocation-listener.js")).openInvocationProxyListener : undefined;
     return await withHostMxcDeps(deps => probeMxcPowerShellStart(deps, openListener), launcherIdentity, () => {
       if (requireMxcContainerStartRoot() !== root) throw new MxcRuntimeRootError("Container runtime root changed before the start probe");
