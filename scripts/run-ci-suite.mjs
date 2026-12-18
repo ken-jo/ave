@@ -20,7 +20,7 @@ import {
   selectTriggeredLockSuites,
 } from "./hooks/pre-push-source-policy.mjs";
 import { expandMustRunTests, MUST_RUN_TESTS_PATH } from "./lib/ci-must-run-tests.mjs";
-import { TEST_ONLY_REASON, testOnlyFilesForDiff, testOnlyLinuxTests } from "./lib/ci-test-only-selection.mjs";
+import { includeUnicodeHeadChunks, TEST_ONLY_REASON, testOnlyFilesForDiff, testOnlyLinuxTests } from "./lib/ci-test-only-selection.mjs";
 import { ciShardCount, readPlanFile, runsCoverage } from "./verify-ci-shard-count.mjs";
 
 export { expandMustRunTests, MUST_RUN_TESTS_PATH, readPlanFile, testOnlyFilesForDiff };
@@ -253,6 +253,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
   if (scoped && (mustRunTests.length === 0 || mustRunTests.some((test) => !tests.includes(test)))) {
     throw new Error(`${testOnly ? "test-only diff" : "integration base"} requires a nonempty collected must-run set`);
   }
+  tests = [...includeUnicodeHeadChunks(tests, trackedTests)].sort();
   const warnings = [...new Set(fullReasons)].map((reason) => `${reason}; `).join("");
   const selectionRule = testOnly ? "test-only diff: affected tests on every base; " : integrationBase
     ? "integration base: traced selection, strict fallback at the main boundary; " : "";
@@ -354,7 +355,7 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
     return {
       mode: "affected",
       reason: TEST_ONLY_REASON,
-      tests: testOnlyLinuxTests(testOnlyFiles, guards),
+      tests: testOnlyLinuxTests(testOnlyFiles, guards, trackedTests),
       testOnlyFiles,
       testOnlyChanges: changes.entries,
     };
@@ -429,7 +430,7 @@ function runPlan(plan, coverage, shard) {
   // This plan already includes the unconditional guards, alongside the changed suites.
   return spawnSync(process.execPath, ciSuiteArguments(plan, coverage, shard), {
     stdio: "inherit",
-    env: { ...process.env, AVE_CI_TEST_ONLY_PLAN: "" },
+    env: { ...process.env, AVE_CI_TEST_ONLY_PLAN: "", AVE_CI_WEIGHTED_SHARDS: shard && process.platform === "linux" ? "1" : "" },
   });
 }
 
