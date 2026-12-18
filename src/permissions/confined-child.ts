@@ -322,6 +322,30 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
   }
 }
 
+/** Rank the Windows filesystem request before any native launch. */
+function admitWindowsHolderFilesystem(
+  spec: Pick<MxcConfinedChildSpec, "allowRead" | "allowWrite" | "stagingRoot" | "floorPierces" | "filesystemOwnership" | "allowProtectedNameLimitation" | "parent">,
+  bootstrap: string,
+  approvedDirectoryReads: readonly PluginDirectoryReadGrant[],
+  onRanked: (policy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] }) => void,
+) {
+  const windows = admitMxcExtensionFilesystem({
+    allowRead: [...(spec.allowRead ?? []), bootstrap], allowWrite: [...(spec.allowWrite ?? [])],
+    ...(approvedDirectoryReads.length === 0 ? {} : {
+      approvedDirectoryReads: approvedDirectoryReads.map(grant => grant.canonicalPath),
+    }),
+    // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
+    denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
+    floorPierces: spec.floorPierces,
+  }, spec.filesystemOwnership, spec.stagingRoot);
+  const grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
+    && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
+    ? paths => onRanked({ paths, configuredWriteDenies: windows.configuredWriteDenies }) : undefined);
+  return { grants, assertStillValid: windows.assertStillValid };
+}
+
+export { admitWindowsHolderFilesystem as _admitWindowsHolderFilesystemForTest };
+
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
   const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
@@ -518,18 +542,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       } };
     } else {
       if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
-      const windows = admitMxcExtensionFilesystem({
-        allowRead: [...(spec.allowRead ?? []), bootstrap.path], allowWrite: [...(spec.allowWrite ?? [])],
-        ...(approvedDirectoryReads.length === 0 ? {} : {
-          approvedDirectoryReads: approvedDirectoryReads.map(grant => grant.canonicalPath),
-        }),
-        // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
-        denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
-        floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot);
-      grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
-        && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
-        ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
+      const windows = admitWindowsHolderFilesystem(spec, bootstrap.path, approvedDirectoryReads, policy => { rankedPolicy = policy; });
+      grants = windows.grants;
       assertWindowsPolicy = windows.assertStillValid;
       const ranked = grants;
       for (const { canonicalPath } of approvedDirectoryReads) {

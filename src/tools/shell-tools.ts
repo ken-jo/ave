@@ -5823,6 +5823,8 @@ function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: Retu
   };
 }
 
+export { powerShellMxcFilesystem as _powerShellMxcFilesystemForTest };
+
 async function spawnPowerShellInMxc(
   command: string,
   requestedCwd: string,
