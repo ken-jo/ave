@@ -592,6 +592,49 @@ describe("Windows path facts transport", () => {
     }
   });
 
+  it("replays a runtime read through the verified replacement after the helper file ID changes", () => {
+    const child = new BootChild();
+    const path = resolve("replaced helper");
+    const read = () => pinWindowsPaths([path]);
+    const warmRead = () => withWindowsRuntimePathFacts(read, import.meta.filename);
+    const reply = Buffer.from(JSON.stringify([MISSING]));
+    execute.mockReturnValueOnce(reply);
+    const cli = read();
+    execute.mockClear();
+    const replacementIdentity = "verified-image:file-id-2";
+    imageIdentity.mockReturnValue("verified-image:file-id-1");
+    startChild(child);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      expect(warmRead()).toHaveLength(1);
+      const replacementVerified = vi.fn();
+      verifyHelper.mockImplementationOnce(replacementVerified);
+      imageIdentity.mockReturnValue(replacementIdentity);
+      execute.mockImplementationOnce((file, args) => {
+        expect(replacementVerified).toHaveBeenCalledOnce();
+        expect(child.killed).toBe(true);
+        expect(file).toBe(helper);
+        expect(args).toEqual(["--pin", path]);
+        return reply;
+      });
+      expect(warmRead()).toEqual(cli);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(startProcess).toHaveBeenCalledOnce();
+
+      const fresh = new BootChild();
+      startChild(fresh);
+      expect(warmRead()).toHaveLength(1);
+      expect(fresh.write).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+      fresh.respond = () => { fresh.chunks.push(Buffer.from("invalid frame\r\n")); };
+      execute.mockReturnValueOnce(reply);
+      expect(warmRead()).toEqual(cli);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shares the holder transport, preserves failures and stops polling at the shutdown deadline", async () => {
     const child = new BootChild();
     startChild(child);

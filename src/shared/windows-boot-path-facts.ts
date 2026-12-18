@@ -178,7 +178,9 @@ class WindowsBootPathFactsSession {
         const identity = identify?.();
         if (identity === undefined || (this.identity !== undefined
           && (identity !== this.identity || executable !== this.executable))) {
-          throw windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
+          const error = windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
+          if (this.runtime && identity !== undefined) return failTransport(error);
+          throw error;
         }
         this.identity = identity;
         this.executable = executable;
