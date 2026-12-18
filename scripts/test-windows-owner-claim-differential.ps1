@@ -37,14 +37,23 @@ if ($LASTEXITCODE -ne 0 -or $managed -notmatch '(?s)WINDOWS_OWNER_CLAIM_SOURCE =
   throw 'Baseline owner claim source is unavailable'
 }
 Add-Type -TypeDefinition $Matches[1]
-$source = (& git -C $repo show "${baseline}:src/main/codex-executable-location.ts") -join "`n"
+$oldSource = (& git -C $repo show "${baseline}:src/main/codex-executable-location.ts") -join "`n"
 if ($LASTEXITCODE -ne 0) { throw 'Baseline owner claim batch is unavailable' }
-$start = $source.IndexOf('  "$claims = $null",')
-$end = $source.IndexOf('  "$paths = @(', $start)
-if ($start -lt 0 -or $end -le $start) { throw 'Baseline owner claim batch is invalid' }
-$lines = @([regex]::Matches($source.Substring($start, $end - $start), '(?m)^  (".*"),$') |
-  ForEach-Object { $_.Groups[1].Value })
-$oldBatch = [scriptblock]::Create((ConvertFrom-Json ('[' + ($lines -join ',') + ']')) -join "`n")
+$newSource = Get-Content -Raw -LiteralPath (Join-Path $repo 'src/main/codex-executable-location.ts')
+
+function Read-AdapterSection($source, $first, $next) {
+  $start = $source.IndexOf($first, [StringComparison]::Ordinal)
+  if ($start -lt 0) { throw "Adapter section is missing: $first" }
+  $end = $source.IndexOf($next, $start, [StringComparison]::Ordinal)
+  if ($end -le $start) { throw "Adapter section is incomplete: $next" }
+  $lines = @(($source.Substring($start, $end - $start).TrimEnd() -split '\r?\n') | ForEach-Object {
+    if ($_ -cnotmatch '^  (".*"),$') { throw "Unexpected adapter line: $_" }
+    $Matches[1]
+  })
+  return [scriptblock]::Create((ConvertFrom-Json ('[' + ($lines -join ',') + ']')) -join "`n")
+}
+
+$oldBatch = Read-AdapterSection $oldSource '  "$claims = $null",' '  "$paths = @('
 
 $administrator = 'S-1-5-32-544'
 $foreign = 'S-1-5-18'
@@ -75,6 +84,57 @@ function Read-Fixtures($paths) {
       Owner = $descriptor.Owner.Value
       Access = $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
     }
+  }
+}
+
+function Read-PackageEvidence($source) {
+  if ($source -cnotmatch 'familyName: "([A-Za-z0-9]+_([A-Za-z0-9]+))", publisherId: "([A-Za-z0-9]+)"') {
+    throw 'Adapter package identity is unavailable'
+  }
+  $desktopPackageIdentity = @{ familyName = $Matches[1]; publisherId = $Matches[3] }
+  $packageName = $desktopPackageIdentity.familyName.Split('_')[0]
+  if (@(Get-AppxPackage -Name $packageName -ErrorAction Stop |
+      Where-Object { $_.PackageFamilyName -ieq $desktopPackageIdentity.familyName }).Count -ne 0) {
+    throw 'The absent-package fixture requires the package to be absent'
+  }
+  $appxReady = $true
+  $request = @{ skipPackage = $false }
+  $resolver = Read-AdapterSection $source '  "if ($request.skipPackage' '  "$result = '
+  . $resolver
+  return $desktopPackage
+}
+
+function Read-GroupEvidence($source) {
+  $localAccountsReady = $true
+  $resolver = Read-AdapterSection $source '  "$sandboxGroup = $null",' '  "$capCandidates = '
+  . $resolver
+  return $sandboxGroup
+}
+
+function Compare-DiscoveryEvidence {
+  Import-Module -Name (Join-Path $PSHOME 'Modules\Appx\Appx.psd1')
+  $oldPackage = Read-PackageEvidence $oldSource
+  $newPackage = Read-PackageEvidence $newSource
+  if ($oldPackage.status -cne 'unavailable' -or $newPackage.status -cne $oldPackage.status -or
+      $oldPackage.reason -cnotin @('mapping-not-found', 'package-not-installed', 'resolution-failed') -or
+      $newPackage.reason -cne $oldPackage.reason) {
+    throw 'Package evidence differs for the absent package'
+  }
+  Write-Output "Executable evidence differential passed for absent package ($($newPackage.reason))"
+
+  Import-Module -Name (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.LocalAccounts\Microsoft.PowerShell.LocalAccounts.psd1')
+  $name = 'CodexSandboxUsers'
+  if (Get-LocalGroup | Where-Object Name -EQ $name) { throw 'The invalid-group fixture requires an unused group name' }
+  $fixture = New-LocalGroup -Name $name -Description 'Untrusted fixture group'
+  try {
+    $group = [ADSI]"WinNT://./$name,group"
+    if ([string]$group.psbase.InvokeGet('Description') -cne $fixture.Description) { throw 'Invalid group fixture is unavailable' }
+    $oldGroup = Read-GroupEvidence $oldSource
+    $newGroup = Read-GroupEvidence $newSource
+    if ($null -ne $oldGroup -or $null -ne $newGroup) { throw 'Invalid group was accepted as evidence' }
+    Write-Output 'Executable evidence differential passed for invalid group metadata'
+  } finally {
+    Remove-LocalGroup -SID $fixture.SID
   }
 }
 
@@ -150,6 +210,7 @@ if ($resolvedRoot -ine $root -or [IO.Path]::GetDirectoryName($resolvedRoot) -ine
   throw 'Fixture root must resolve to its original location directly under RUNNER_TEMP'
 }
 try {
+  Compare-DiscoveryEvidence
   foreach ($scenario in @('foreign', 'repeated', 'directory')) {
     $old = Invoke-Scenario $scenario 'old'
     $new = Invoke-Scenario $scenario 'new'
