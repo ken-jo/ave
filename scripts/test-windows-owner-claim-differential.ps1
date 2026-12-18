@@ -6,45 +6,30 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $HostedRunner) {
-  throw 'Owner claim differential runs only from the hosted CI step, which passes -HostedRunner'
+function Stop-NativeOperation($operation, $exitCode) {
+  $errorDetail = [InvalidOperationException]::new('Native operation failed')
+  $errorDetail.Data["operation"] = $operation
+  $errorDetail.Data["exitCode"] = $exitCode
+  throw $errorDetail
 }
-if ($env:AVE_CI_OWNER_CLAIM_DIFFERENTIAL -cne '1' -or
-    $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
-  throw 'Owner claim differential requires the dedicated hosted CI step'
-}
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  throw 'Owner claim differential requires an administrator token'
+
+function Invoke-CapturedNative($operationLabel, [scriptblock]$command) {
+  # Windows PowerShell can treat redirected native stderr as a nonterminating error.
+  $ErrorActionPreference = 'Continue'
+  $PSNativeCommandUseErrorActionPreference = $false
+  $global:LASTEXITCODE = $null
+  $output = & $command 2>&1
+  if ($null -eq $LASTEXITCODE -or $LASTEXITCODE -ne 0) { Stop-NativeOperation $operationLabel $LASTEXITCODE }
+  $output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }
 }
 
 function Resolve-FixturePath([string]$path) {
-  $resolved = & node -e "console.log(require('node:fs').realpathSync.native(process.argv[1]))" $path
-  if ($LASTEXITCODE -ne 0 -or !$resolved) { throw 'Unable to resolve the fixture path' }
+  $resolved = Invoke-CapturedNative "node-realpath" {
+    & node -e "console.log(require('node:fs').realpathSync.native(process.argv[1]))" $path
+  }
+  if (!$resolved) { Stop-NativeOperation "node-realpath" 0 }
   return $resolved
 }
-
-if ($env:RUNNER_TEMP -notmatch '^[a-z]:[\\/]') { throw 'RUNNER_TEMP must be an absolute drive path' }
-$tempPath = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
-$tempRoot = Resolve-FixturePath $tempPath
-$profileDirectory = '^[a-z]:[\\/]Users(?:[\\/]|$)'
-if ($tempPath -match $profileDirectory -or $tempRoot -match $profileDirectory) {
-  throw 'RUNNER_TEMP must be outside user profile directories'
-}
-if (![IO.Directory]::Exists($tempRoot)) { throw 'RUNNER_TEMP must be a directory' }
-
-# Load the baseline from history so the comparison executes its actual batch and handle checks.
-$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$baseline = '53fd6d7eef091dcdeb2e089d0f7d93837aa3efb8'
-$managed = (& git -C $repo show "${baseline}:src/shared/windows-owner-claim.ts") -join "`n"
-if ($LASTEXITCODE -ne 0 -or $managed -notmatch '(?s)WINDOWS_OWNER_CLAIM_SOURCE = `([^`]+)`;') {
-  throw 'Baseline owner claim source is unavailable'
-}
-Add-Type -TypeDefinition $Matches[1]
-$oldSource = (& git -C $repo show "${baseline}:src/main/codex-executable-location.ts") -join "`n"
-if ($LASTEXITCODE -ne 0) { throw 'Baseline owner claim batch is unavailable' }
-$newSource = Get-Content -Raw -LiteralPath (Join-Path $repo 'src/main/codex-executable-location.ts')
 
 function Read-AdapterSection($source, $first, $next) {
   $start = $source.IndexOf($first, [StringComparison]::Ordinal)
@@ -58,52 +43,24 @@ function Read-AdapterSection($source, $first, $next) {
   return [scriptblock]::Create((ConvertFrom-Json ('[' + ($lines -join ',') + ']')) -join "`n")
 }
 
-$oldBatch = Read-AdapterSection $oldSource '  "$claims = $null",' '  "$paths = @('
-
-$administrator = 'S-1-5-32-544'
-$foreign = 'S-1-5-18'
-$user = $identity.User.Value
-$icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
-
 function Set-FixtureOwner($path, $owner) {
-  & $icacls $path /setowner "*$owner" /L /Q | Out-Null
-  if ($LASTEXITCODE -ne 0 -or [WindowsOwnerClaim]::Owner($path) -cne $owner) {
-    throw 'Failed to set the fixture owner'
-  }
-}
-
-function Write-NativeFrameDiagnostic($operation, $exitCode, $frame) {
-  $encoding = [Console]::OutputEncoding
-  Write-Host ("Native frame operation={0} exit={1} lines={2} helperStdinRedirected=True consoleStdinRedirected={3} Console.OutputEncoding={4}/{5} Console.InputEncoding={6}/{7} OutputEncoding={8}/{9}" -f
-    $operation, $exitCode, $frame.Count, [Console]::IsInputRedirected,
-    $encoding.WebName, $encoding.CodePage, [Console]::InputEncoding.WebName, [Console]::InputEncoding.CodePage,
-    $OutputEncoding.WebName, $OutputEncoding.CodePage)
-  for ($i = 0; $i -lt $frame.Count; $i++) {
-    $line = [string]$frame[$i]
-    Write-Host ("Native frame line={0} length={1} bytes={2}" -f $i, $line.Length, $encoding.GetByteCount($line))
-  }
-  # Probe the same native pipeline with a literal containing no fixture data.
-  try {
-    $probe = "1 $operation 4100" | & node -e "const c=[];process.stdin.on('data',b=>c.push(b));process.stdin.on('end',()=>console.log(Buffer.concat(c).toString('hex')))"
-    if ($LASTEXITCODE -eq 0 -and $probe -cmatch '^[0-9a-f]+$') {
-      Write-Host "Native stdin probe hex=$probe"
-    } else {
-      Write-Host 'Native stdin probe unavailable'
-    }
-  } catch {
-    Write-Host 'Native stdin probe unavailable'
+  $null = Invoke-CapturedNative "icacls" { & $icacls $path /setowner "*$owner" /L /Q }
+  if ([WindowsOwnerClaim]::Owner($path) -cne $owner) {
+    Stop-NativeOperation "icacls" 0
   }
 }
 
 function Invoke-NativeRequest($helper, $arguments, $operation, $operand) {
   $hex = [BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($operand)).Replace('-', '')
-  $frame = @("1 $operation $hex" | & $helper @arguments)
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0 -or $frame.Count -ne 3 -or $frame[0] -cne 'READY' -or $frame[2] -cne 'END 1') {
-    Write-NativeFrameDiagnostic $operation $exitCode $frame
-    throw 'Invalid native helper response frame'
+  $frame = @(Invoke-CapturedNative "native-$operation" { "1 $operation $hex" | & $helper @arguments })
+  if ($frame.Count -ne 3 -or $frame[0] -cne 'READY' -or $frame[2] -cne 'END 1') {
+    Stop-NativeOperation "native-$operation" 0
   }
-  return ConvertFrom-Json $frame[1]
+  try {
+    return ConvertFrom-Json $frame[1]
+  } catch {
+    Stop-NativeOperation "native-$operation" 0
+  }
 }
 
 function Find-ClaimDirectoryAccessFailures($descriptor) {
@@ -204,7 +161,7 @@ function Format-ClaimEvidence($outcomes, $ownerChanged, $before, $after) {
 function Stop-ClaimAssertion([string]$message) {
   # Avoid the source path that PowerShell includes when it renders an uncaught throw.
   Write-Host $message
-  exit 1
+  throw 'Claim assertion failed'
 }
 
 function Read-PackageEvidence($source) {
@@ -243,10 +200,10 @@ function Compare-DiscoveryEvidence {
   $newPackage = Read-PackageEvidence $newSource
   foreach ($package in @($oldPackage, $newPackage)) {
     if ($package.status -cne 'unavailable' -or $package.reason -cne 'package-not-installed') {
-      throw "Expected package-not-installed for the absent package. Got $($package.status) / $($package.reason)"
+      throw 'Unexpected package status'
     }
   }
-  Write-Output "Executable evidence differential passed for absent package ($($newPackage.reason))"
+  Write-Output 'Executable evidence differential passed for absent package (package-not-installed)'
 }
 
 function Invoke-Scenario($scenario, $implementation) {
@@ -328,16 +285,62 @@ function Invoke-Scenario($scenario, $implementation) {
   return [pscustomobject]@{ After = $after; Outcomes = $outcomes; OwnerChanged = $ownerChanged }
 }
 
-$root = Join-Path $tempRoot ('ave-owner-claim-' + [guid]::NewGuid().ToString('N'))
-$null = New-Item -ItemType Directory -Path $root
-$resolvedRoot = Resolve-FixturePath $root
-if ($resolvedRoot -ine $root -or [IO.Path]::GetDirectoryName($resolvedRoot) -ine $tempRoot) {
-  throw 'Fixture root must resolve to its original location directly under RUNNER_TEMP'
-}
+$operation = 'setup'
+$scenario = 'none'
+$implementation = 'none'
 try {
-  Compare-DiscoveryEvidence
-  foreach ($scenario in @('foreign', 'repeated', 'directory')) {
-    try {
+  if (-not $HostedRunner) {
+    throw 'Owner claim differential runs only from the hosted CI step, which passes -HostedRunner'
+  }
+  if ($env:AVE_CI_OWNER_CLAIM_DIFFERENTIAL -cne '1' -or
+      $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+    throw 'Owner claim differential requires the dedicated hosted CI step'
+  }
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Owner claim differential requires an administrator token'
+  }
+
+  if ($env:RUNNER_TEMP -notmatch '^[a-z]:[\\/]') { throw 'RUNNER_TEMP must be an absolute drive path' }
+  $tempPath = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+  $tempRoot = Resolve-FixturePath $tempPath
+  $profileDirectory = '^[a-z]:[\\/]Users(?:[\\/]|$)'
+  if ($tempPath -match $profileDirectory -or $tempRoot -match $profileDirectory) {
+    throw 'RUNNER_TEMP must be outside user profile directories'
+  }
+  if (![IO.Directory]::Exists($tempRoot)) { throw 'RUNNER_TEMP must be a directory' }
+
+  # Load the baseline from history so the comparison executes its actual batch and handle checks.
+  $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+  $baseline = '53fd6d7eef091dcdeb2e089d0f7d93837aa3efb8'
+  $managed = (Invoke-CapturedNative "baseline-source" { & git -C $repo show "${baseline}:src/shared/windows-owner-claim.ts" }) -join "`n"
+  if ($managed -notmatch '(?s)WINDOWS_OWNER_CLAIM_SOURCE = `([^`]+)`;') {
+    throw 'Baseline owner claim source is unavailable'
+  }
+  Add-Type -TypeDefinition $Matches[1]
+  $oldSource = (Invoke-CapturedNative "baseline-batch" { & git -C $repo show "${baseline}:src/main/codex-executable-location.ts" }) -join "`n"
+  $newSource = Get-Content -Raw -LiteralPath (Join-Path $repo 'src/main/codex-executable-location.ts')
+
+  $oldBatch = Read-AdapterSection $oldSource '  "$claims = $null",' '  "$paths = @('
+
+  $administrator = 'S-1-5-32-544'
+  $foreign = 'S-1-5-18'
+  $user = $identity.User.Value
+  $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+
+  $operation = 'new-item'
+  $root = Join-Path $tempRoot ('ave-owner-claim-' + [guid]::NewGuid().ToString('N'))
+  $null = New-Item -ItemType Directory -Path $root
+  $resolvedRoot = Resolve-FixturePath $root
+  if ($resolvedRoot -ine $root -or [IO.Path]::GetDirectoryName($resolvedRoot) -ine $tempRoot) {
+    throw 'Fixture root must resolve to its original location directly under RUNNER_TEMP'
+  }
+  try {
+    $operation = 'discovery-package-status'
+    Compare-DiscoveryEvidence
+    $operation = 'scenario'
+    foreach ($scenario in @('foreign', 'repeated', 'directory')) {
       $implementation = 'old'
       $old = Invoke-Scenario $scenario $implementation
       $implementation = 'new'
@@ -348,22 +351,32 @@ try {
         $newEvidence = Format-ClaimEvidence $new.Outcomes $new.OwnerChanged @() $new.After
         Stop-ClaimAssertion "Owner claim implementations differ for $scenario. old: $oldEvidence new: $newEvidence"
       }
-    } catch {
-      # Emit only the frame names and line numbers from ScriptStackTrace.
-      $stack = @(foreach ($frame in ($_.ScriptStackTrace -split '\r?\n')) {
-        if ($frame -cmatch '^at ([A-Za-z-]+|<ScriptBlock>), .*: line ([0-9]+)$') {
-          "at $($Matches[1]): line $($Matches[2])"
-        }
-      })
-      Stop-ClaimAssertion "Owner claim ($implementation) threw $($_.Exception.GetType().Name) for $scenario.`n$($stack -join "`n")"
+      Write-Output "Owner claim differential passed for $scenario"
     }
-    Write-Output "Owner claim differential passed for $scenario"
+  } finally {
+    $previousOperation = $operation
+    $operation = 'cleanup'
+    # Unlink junctions before recursively removing their fixture roots.
+    Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
+      $junction = Join-Path $_.FullName 'junction'
+      if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction) }
+    }
+    $operation = 'remove-item'
+    Remove-Item -LiteralPath $root -Recurse -Force
+    $operation = $previousOperation
   }
-} finally {
-  # Unlink junctions before recursively removing their fixture roots.
-  Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
-    $junction = Join-Path $_.FullName 'junction'
-    if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction) }
+} catch {
+  $exitCode = 1
+  if ($_.Exception.Data.Contains("operation")) {
+    $operation = $_.Exception.Data["operation"]
+    $exitCode = $_.Exception.Data["exitCode"]
+    if ($null -eq $exitCode) { $exitCode = 'unavailable' }
   }
-  Remove-Item -LiteralPath $root -Recurse -Force
+  Write-Host "Owner claim failed operation=$operation scenario=$scenario implementation=$implementation exit=$exitCode"
+  foreach ($frame in ($_.ScriptStackTrace -split '\r?\n')) {
+    if ($frame -cmatch '^at ([A-Za-z-]+|<ScriptBlock>), .*: line ([0-9]+)$') {
+      Write-Host "at $($Matches[1]): line $($Matches[2])"
+    }
+  }
+  exit 1
 }
