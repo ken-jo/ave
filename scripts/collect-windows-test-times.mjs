@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { vitestLogTimes } from "./lib/vitest-log-times.mjs";
+import { vitestLogResults } from "./lib/vitest-log-times.mjs";
 import { WINDOWS_TEST_SHARDS } from "./run-windows-test-list.mjs";
 
 const [output] = process.argv.slice(2);
@@ -10,9 +10,42 @@ for (const [, shard, line] of log.matchAll(/^Windows tests \((\d+)\)\tRun Window
 }
 
 const files = new Map();
+const seen = new Set();
 for (const [shard, lines] of shardLogs) {
-  const timings = vitestLogTimes(lines.join("\n"));
-  if (timings.size === 0) throw new Error(`Missing Windows timings for shard ${shard}`);
-  for (const [file, ms] of timings) files.set(file, Math.max(files.get(file) ?? 0, ms));
+  const shardLog = lines.join("\n");
+  const headers = [...shardLog.matchAll(/Windows default shard (\d+): (\d+) suite\(s\), \d+ logical CPU\(s\)$/gm)];
+  if (headers.length !== 1 || Number(headers[0][1]) !== shard) {
+    throw new Error(`Missing Windows timings for shard ${shard}: expected one suite count`);
+  }
+  const expected = Number(headers[0][2]);
+  const batches = [...shardLog.matchAll(/\[windows-tests\] batch (\d+)\/(\d+): (\d+) files, (\d+) ms$/gm)];
+  let batchFiles = 0;
+  let wallMs = 0;
+  for (const [index, [, batch, total, count, ms]] of batches.entries()) {
+    if (Number(batch) !== index + 1 || Number(total) !== batches.length) {
+      throw new Error(`Incomplete Windows timings for shard ${shard}: missing or repeated batch`);
+    }
+    batchFiles += Number(count);
+    wallMs += Number(ms);
+  }
+  if (expected <= 0 || batchFiles !== expected || !Number.isFinite(wallMs) || wallMs <= 0) {
+    throw new Error(`Incomplete Windows timings for shard ${shard}: missing batch totals`);
+  }
+
+  let reported = 0;
+  for (const { file, ms } of vitestLogResults(shardLog)) {
+    if (seen.has(file)) throw new Error(`Repeated Windows result for ${file} in shard ${shard}`);
+    seen.add(file);
+    reported += 1;
+    if (ms === null) continue; // Fully skipped suites count toward coverage.
+    if (!Number.isFinite(ms) || ms <= 0 || ms > wallMs) {
+      throw new Error(`Invalid Windows duration for ${file} in shard ${shard}: ${ms} ms (shard wall time ${wallMs} ms)`);
+    }
+    files.set(file, ms);
+  }
+  if (reported !== expected) {
+    throw new Error(`Incomplete Windows timings for shard ${shard}: expected ${expected} suites, found ${reported}`);
+  }
 }
+if (files.size === 0) throw new Error("No timed Windows suites");
 writeFileSync(output, JSON.stringify(Object.fromEntries(files)));
