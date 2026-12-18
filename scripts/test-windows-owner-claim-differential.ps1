@@ -1,10 +1,14 @@
 # CI-only differential. The environment checks prevent accidental runs and do not constrain a hostile administrator.
 param(
   [Parameter(Mandatory = $true)][string]$FactsHelper,
-  [Parameter(Mandatory = $true)][string]$ClaimHelper
+  [Parameter(Mandatory = $true)][string]$ClaimHelper,
+  [switch]$HostedRunner
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $HostedRunner) {
+  throw 'Owner claim differential runs only from the hosted CI step, which passes -HostedRunner'
+}
 if ($env:AVE_CI_OWNER_CLAIM_DIFFERENTIAL -cne '1' -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
   throw 'Owner claim differential requires the dedicated hosted CI step'
