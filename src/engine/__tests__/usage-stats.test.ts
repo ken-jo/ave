@@ -725,6 +725,41 @@ describe("computeMonthlyProjection", () => {
 });
 
 describe("saved turn usage", () => {
+  it.each([false, true])("counts both saved turns with deeply nested extra data (cache key throws: %s)", async (keyThrows) => {
+    const now = new Date(2026, 5, 16, 12);
+    const extra: unknown = JSON.parse(`${"[".repeat(12_000)}0${"]".repeat(12_000)}`);
+    const sessions = {
+      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      loadSession: () => [20, 30].map((tokensOut) => ({
+        role: "assistant",
+        meta: {
+          createdAt: now.getTime(),
+          turnSummary: { freshInputTokens: 100, tokensOut, ...(tokensOut === 30 ? { extra, toJSON: 0 } : {}) },
+        },
+      })),
+    };
+
+    const stringify = JSON.stringify;
+    const keyError = new Error("Unable to serialize usage cache key");
+    let keyFailures = 0;
+    const spy = vi.spyOn(JSON, "stringify").mockImplementation((value, ...args) => {
+      if (keyThrows && Array.isArray(value) && value[0] === now.getTime()) {
+        keyFailures += 1;
+        throw keyError;
+      }
+      return Reflect.apply(stringify, JSON, [value, ...args]);
+    });
+    try {
+      const summary = await getUsageSummary(sessions, 1, now);
+      expect(summary.today).toMatchObject({ inputTokens: 200, outputTokens: 50, totalTokens: 250 });
+      expect(summary.topConversationsByTokens).toMatchObject([{ sessionId: "saved", turns: 2 }]);
+      if (keyThrows) expect(keyFailures).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+
   it("splits saved request input for usage totals and pricing", async () => {
     const now = new Date(2026, 5, 16, 12);
     const sessions = {

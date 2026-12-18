@@ -383,14 +383,12 @@ function mergedOperation(
   return FILE_OPERATION_RANK[incoming] >= FILE_OPERATION_RANK[existing] ? incoming : existing;
 }
 
-function addOrMergeFile(items: WorkspaceFileItem[], item: WorkspaceFileItem, seen: Set<string>): void {
-  const existingIndex = items.findIndex((existing) => existing.id === item.id);
-  if (existingIndex < 0) {
-    seen.add(item.id);
-    items.push(item);
+function addOrMergeFile(items: Map<string, WorkspaceFileItem>, item: WorkspaceFileItem): void {
+  const existing = items.get(item.id);
+  if (!existing) {
+    items.set(item.id, item);
     return;
   }
-  const existing = items[existingIndex];
   const operation = mergedOperation(existing.operation, item.operation);
   const stronger = operation === item.operation ? item : existing;
   const merged: WorkspaceFileItem = {
@@ -403,12 +401,8 @@ function addOrMergeFile(items: WorkspaceFileItem[], item: WorkspaceFileItem, see
   };
   // A change is what the list is ordered by: a file changed again moves to the end, so "most recent first" reads the list
   // backwards and is right.
-  if (CHANGE_OPERATIONS.has(item.operation)) {
-    items.splice(existingIndex, 1);
-    items.push(merged);
-  } else {
-    items[existingIndex] = merged;
-  }
+  if (CHANGE_OPERATIONS.has(item.operation)) items.delete(item.id);
+  items.set(item.id, merged);
 }
 
 export function collectChatPreviewModel({
@@ -419,9 +413,8 @@ export function collectChatPreviewModel({
   attachments: Attachment[];
 }): ChatPreviewModel {
   const targets: ChatPreviewTarget[] = [];
-  const files: WorkspaceFileItem[] = [];
+  const files = new Map<string, WorkspaceFileItem>();
   const targetIds = new Set<string>();
-  const fileIds = new Set<string>();
   // A fetched page is ONE artifact no matter how many calls surfaced it: a
   // search that returns a link and the fetch that follows it are the same
   // document. Decided up front — the winning call is the only one that emits
@@ -456,7 +449,7 @@ export function collectChatPreviewModel({
         operation: "attachment",
         previewTargetId: targetId,
         canOpenExternal: true,
-      }, fileIds);
+      });
     } else if (attachment.kind === "file") {
       const targetId = `attachment:file:${attachment.id}`;
       addUnique(targets, {
@@ -478,7 +471,7 @@ export function collectChatPreviewModel({
         operation: "attachment",
         previewTargetId: targetId,
         canOpenExternal: true,
-      }, fileIds);
+      });
     } else if (attachment.kind === "resource") {
       // Preview shows the renderer-held fence VERBATIM, framing included. Main may redact the provider-bound copy when the
       // privacy setting is enabled, but stripping framing here would preview a message the host never sends.
@@ -525,7 +518,7 @@ export function collectChatPreviewModel({
             operation: "attachment",
             previewTargetId: target.id,
             canOpenExternal: false,
-          }, fileIds);
+          });
         }
       } catch {
         // Invalid persisted markers remain ordinary transcript text.
@@ -581,7 +574,7 @@ export function collectChatPreviewModel({
           previewTargetId: targetId,
           canOpenExternal: false,
           status: tool.status,
-        }, fileIds);
+        });
       }
 
       // A file change names its paths through the shared classifier so the file tab and the activity lists agree on which paths
@@ -606,7 +599,7 @@ export function collectChatPreviewModel({
           previewTargetId,
           canOpenExternal: false,
           status: tool.status,
-        }, fileIds);
+        });
         if (!diff || diff.path !== path) {
           addUnique(targets, {
             id: `file:${tool.toolUseId}:${path}`,
@@ -695,7 +688,7 @@ export function collectChatPreviewModel({
           previewTargetId: targetId,
           canOpenExternal: false,
           status: tool.status,
-        }, fileIds);
+        });
       }
 
       // Glob/list result matches (diagnosis ③): the pattern itself is not a
@@ -728,7 +721,7 @@ export function collectChatPreviewModel({
           previewTargetId: targetId,
           canOpenExternal: false,
           status: tool.status,
-        }, fileIds);
+        });
       }
 
       if (typeof tool.result === "string" && tool.result.length > 0) {
@@ -768,5 +761,5 @@ export function collectChatPreviewModel({
     }
   }
 
-  return { targets, files };
+  return { targets, files: [...files.values()] };
 }

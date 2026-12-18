@@ -373,7 +373,7 @@ export function ChatGroupSession({
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editingEntryIdx, setEditingEntryIdx, editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
-    resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
+    flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
     insertImportedTriggerEntry,
@@ -724,6 +724,7 @@ export function ChatGroupSession({
   }), [api, turnSignalTracker]);
 
   const handleAbort = useCallback(async () => {
+    flushStreamingText();
     turnSignalTracker.noteUserStop();
     // The owned completion frame marks the interrupted draft.
     try {
@@ -733,7 +734,7 @@ export function ChatGroupSession({
       // The abort never reached the turn, so it is still running and its end is the agent's again.
       turnSignalTracker.clearUserStop();
     }
-  }, [api, turnSignalTracker]);
+  }, [api, flushStreamingText, turnSignalTracker]);
 
   const handleGuide = useCallback(async (
     text: string,
@@ -1054,7 +1055,7 @@ export function ChatGroupSession({
   // Which of the pane's two slots draws them: over the composer while the conversation is what the pane shows, the frame's
   // settle slot while a view covers it. Never both — one card, one place.
   const routed = hidden && !paneHidden;
-  const pendingApprovals = routed ? [] : drawnApprovals;
+  const pendingApprovals = useMemo(() => routed ? [] : drawnApprovals, [routed, drawnApprovals]);
   const composerAskQuestions = routed ? [] : drawnAskQuestions;
   const settleApprovalHead = routed ? drawnApprovals[0] ?? null : null;
   // Both cards sit at the same z-index, so DOM order is the stacking order: the question first, the approval after it — the

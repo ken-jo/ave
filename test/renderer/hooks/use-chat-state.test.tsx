@@ -16,6 +16,47 @@ import type { ChatEntry } from "../../../src/lib/chat-stream-state.js";
 
 
 describe("useChatState", () => {
+  it.each(["addImportedTriggerEntry", "insertImportedTriggerEntry"] as const)("flushes text before %s", (insert) => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      act(() => {
+        result.current.appendUserEntry("question");
+        emitChatStream({ type: "text_delta", streamId: 1, text: "answer" });
+        result.current[insert]({
+          sessionId: "session", source: "app:guide", prompt: "guide", summary: "guide",
+          toolCallCount: 0, importedAt: "2026-01-01T00:00:00Z",
+        });
+        vi.advanceTimersByTime(32);
+      });
+      expect(result.current.entries.map(({ kind }) => kind)).toEqual(["user", "assistant", "imported_trigger"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the new session its own text publishing window", () => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      act(() => {
+        emitChatStream({ type: "text_delta", streamId: 1, text: "old text" });
+        vi.advanceTimersByTime(31);
+        result.current.applyLoadedSession([{ kind: "user", text: "new session" }]);
+        emitChatStream({ type: "text_delta", streamId: 2, text: "new text" });
+        emitChatStream({ type: "done", streamId: 1 });
+        vi.advanceTimersByTime(1);
+      });
+      expect(result.current.entries).toEqual([{ kind: "user", text: "new session" }]);
+      act(() => vi.advanceTimersByTime(31));
+      expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "new text" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the Continue bubble while resuming an interrupted turn", async () => {
     const { api } = makeMockAveApi();
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
@@ -61,7 +102,7 @@ describe("useChatState", () => {
     });
   });
 
-  it.each(["", "Accepted"])("settles a stopped retry with accepted text %j", (prefill) => {
+  it.each(["", "Accepted"])("settles a stopped retry with accepted text %j", async (prefill) => {
     const { api, emitChatStream } = makeMockAveApi();
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
     const streamId = 1;
@@ -72,7 +113,7 @@ describe("useChatState", () => {
       result.current.appendUserEntry("Try again");
       emitChatStream({ type: "text_delta", text: draft, streamId });
     });
-    expect(result.current.entries.at(-1)).toMatchObject({ text: draft, streaming: true });
+    await waitFor(() => expect(result.current.entries.at(-1)).toMatchObject({ text: draft, streaming: true }));
     act(() => emitChatStream({ type: "text_replaced", text: prefill, streamId }));
     if (prefill) {
       expect(result.current.entries.at(-1)).toMatchObject({ text: prefill, streaming: true });
@@ -80,7 +121,7 @@ describe("useChatState", () => {
       expect(result.current.entries.at(-1)?.kind).toBe("user");
     }
     act(() => emitChatStream({ type: "text_delta", text: `${separator}Final`, streamId }));
-    expect(result.current.entries.at(-1)).toMatchObject({ text: finalText, streaming: true });
+    await waitFor(() => expect(result.current.entries.at(-1)).toMatchObject({ text: finalText, streaming: true }));
 
     act(() => emitChatStream({ type: "done", interrupted: true, streamId }));
     const settled = { kind: "assistant", text: finalText, interrupted: true };
@@ -1197,13 +1238,13 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries[1]).toMatchObject({ kind: "assistant", text: "partial answer", interrupted: true, streaming: false });
   });
 
-  it("keeps the interrupted marker through deltas that were still in flight", () => {
+  it("keeps the interrupted marker through deltas that were still in flight", async () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "text_delta", streamId: 1, text: "part" });
     act(() => result.current.markLastAssistantInterrupted());
     dispatch({ type: "text_delta", streamId: 1, text: "ial" });
-    expect(result.current.entries[1]).toMatchObject({ text: "partial", interrupted: true, streaming: true });
+    await waitFor(() => expect(result.current.entries[1]).toMatchObject({ text: "partial", interrupted: true, streaming: true }));
     dispatch({ type: "done", streamId: 1 });
     expect(result.current.entries[1]).toMatchObject({ text: "partial", interrupted: true, streaming: false });
   });
@@ -1269,14 +1310,14 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries[1]).not.toHaveProperty("interrupted");
   });
 
-  it("supersedes a tool-only turn without leaving a stray entry, and lets the retired stream close its tool card", () => {
+  it("supersedes a tool-only turn without leaving a stray entry, and lets the retired stream close its tool card", async () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "tool_start", streamId: 1, name: "slow_tool", groupId: "g1", toolUseId: "t1" });
     act(() => result.current.markLastAssistantInterrupted());
     act(() => result.current.appendUserEntry("second"));
     dispatch({ type: "text_delta", streamId: 2, text: "fresh" });
-    expect(result.current.entries.map((e) => e.kind)).toEqual(["user", "tool_group", "user", "assistant"]);
+    await waitFor(() => expect(result.current.entries.map((e) => e.kind)).toEqual(["user", "tool_group", "user", "assistant"]));
     expect(result.current.entries[3]).toMatchObject({ text: "fresh", streaming: true });
 
     dispatch({ type: "tool_end", streamId: 1, name: "slow_tool", groupId: "g1", toolUseId: "t1", result: "aborted" });
@@ -1324,7 +1365,7 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries[1]).not.toHaveProperty("interrupted");
   });
 
-  it("does not let an older stream's straggler take the active slot while an interrupt is armed", () => {
+  it("does not let an older stream's straggler take the active slot while an interrupt is armed", async () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "text_delta", streamId: 1, text: "old answer" });
@@ -1339,10 +1380,10 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries[3]).toMatchObject({ text: "current", interrupted: true, streaming: false });
     act(() => result.current.appendUserEntry("third"));
     dispatch({ type: "text_delta", streamId: 3, text: "next" });
-    expect(result.current.entries[5]).toMatchObject({ text: "next", streaming: true });
+    await waitFor(() => expect(result.current.entries[5]).toMatchObject({ text: "next", streaming: true }));
   });
 
-  it("retains the retired stream high-watermark across a fresh send", () => {
+  it("retains the retired stream high-watermark across a fresh send", async () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "text_delta", streamId: 1, text: "first answer" });
@@ -1353,6 +1394,7 @@ describe("useChatState — a turn interrupted by the next send", () => {
     act(() => result.current.appendUserEntry("second"));
     dispatch({ type: "text_delta", streamId: 1, text: " late" });
     dispatch({ type: "text_delta", streamId: 2, text: "fresh answer" });
+    await waitFor(() => expect(result.current.entries[3]).toMatchObject({ text: "fresh answer", streaming: true }));
 
     expect(result.current.entries.map((entry) => entry.kind)).toEqual([
       "user", "assistant", "user", "assistant",
@@ -1361,7 +1403,7 @@ describe("useChatState — a turn interrupted by the next send", () => {
     expect(result.current.entries[3]).toMatchObject({ text: "fresh answer", streaming: true });
   });
 
-  it("retains stream ownership when a new chat replaces the transcript", () => {
+  it("retains stream ownership when a new chat replaces the transcript", async () => {
     const { result, dispatch } = mount();
     act(() => result.current.appendUserEntry("first"));
     dispatch({ type: "text_delta", streamId: 1, text: "partial" });
@@ -1372,7 +1414,7 @@ describe("useChatState — a turn interrupted by the next send", () => {
     act(() => result.current.appendUserEntry("again"));
     dispatch({ type: "text_delta", streamId: 1, text: "retired stream" });
     dispatch({ type: "text_delta", streamId: 3, text: "fresh stream" });
-    expect(result.current.entries.map((e) => e.kind)).toEqual(["user", "assistant"]);
+    await waitFor(() => expect(result.current.entries.map((e) => e.kind)).toEqual(["user", "assistant"]));
     expect(result.current.entries[1]).toMatchObject({ text: "fresh stream", streaming: true });
   });
 });
