@@ -166,20 +166,20 @@ jobs:
         run: |
           # Historical weights are optional. Only complete main-push matrices
           # provide samples. The committed weights cover misses and new suites.
-          timing_dir="$RUNNER_TEMP/windows-timings"
-          mkdir -p "$timing_dir"
           if ! runs=$(timeout 8s gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --status success --limit 2 --json databaseId --jq '.[].databaseId'); then
-            echo "Could not list Windows timing sources"
+            echo "::warning::Could not list Windows timing sources. Using committed Windows timings."
             exit 0
           fi
           for run in $runs; do
-            if timeout 15s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/logs" > "$timing_dir/logs.zip" &&
-               unzip -oq "$timing_dir/logs.zip" 'Windows tests (*)/*_Run Windows regressions.txt' -d "$timing_dir/$run" &&
-               node scripts/collect-windows-test-times.mjs "$timing_dir/$run" "$RUNNER_TEMP/windows-test-times.json"; then
+            if timeout 30s gh run view "$run" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/windows-timing-source.log" &&
+               node scripts/collect-windows-test-times.mjs "$RUNNER_TEMP/windows-timing-candidate.json" < "$RUNNER_TEMP/windows-timing-source.log" &&
+               mv "$RUNNER_TEMP/windows-timing-candidate.json" "$RUNNER_TEMP/windows-test-times.json"; then
               echo "Read Windows timing weights from main run $run"
-              break
+              exit 0
             fi
+            echo "::warning::Could not collect complete Windows timings from main run $run."
           done
+          echo "::warning::No usable main run timings. Using committed Windows timings."
       - name: Plan Windows regressions
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1232,6 +1232,9 @@ jobs:
       - name: Restore native interpreter archives
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          # A stalled transfer can fall back to fetching from the interpreter mirror.
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
         with:
           path: ${{ runner.temp }}/python-archives
           key: ${{ steps.python-archive.outputs.key }}
@@ -1349,6 +1352,8 @@ jobs:
       - name: Restore native interpreter archives
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
         with:
           path: ${{ runner.temp }}/python-archives
           key: ${{ steps.python-archive.outputs.key }}

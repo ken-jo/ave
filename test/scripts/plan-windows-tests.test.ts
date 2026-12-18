@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -18,6 +20,113 @@ const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8")
 const defaultSuites = collected.filter(file => !NATIVE_TIER_TESTS.includes(file));
 const committedPlan = () => planWindowsTests(collected, windowsTestDurations(times));
 const tieredPlan = () => planWindowsTests(collected, windowsTestDurations(times), ["native"]);
+
+describe("Windows timing refresh", () => {
+  // Recorded file results with synthetic batch metadata and additional suites.
+  const lines: string[] = JSON.parse(readFileSync(resolve(import.meta.dirname, "fixtures/windows-timing-job-log.json"), "utf8"));
+  const fullLog = (truncatedShards: readonly number[] = []) => lines.flatMap((line, index) => {
+    const shard = index + 1;
+    const prefix = `Windows tests (${shard})\tRun Windows regressions\t2026-12-18T09:34:00.0000000Z `;
+    const recordedFile = line.match(/(?:src|test)\/\S+\.(?:test|spec)\.tsx?/u)?.[0];
+    const timedFile = `test/scripts/timing-${shard}.test.ts`;
+    const skippedFile = `test/scripts/skipped-${shard}.test.ts`;
+    const results = [
+      line,
+      `${prefix}\u2713 node ${timedFile} (1 test) 25ms`,
+      `${prefix}\u2193 node ${skippedFile} (2 tests | 2 skipped)`,
+    ];
+    return [
+      `${prefix}Windows default shard ${shard}: 3 suite(s), 4 logical CPU(s)`,
+      `${prefix}[windows-tests] planned files: ${JSON.stringify([recordedFile, timedFile, skippedFile])}`,
+      ...results.slice(0, truncatedShards.includes(shard) ? 1 : results.length),
+      `${prefix}[windows-tests] batch 1/1: 3 files, 120000 ms`,
+    ];
+  }).join("\r\n");
+
+  function collectTimings(log: string, verify: (result: SpawnSyncReturns<string>, output: string) => void) {
+    const directory = mkdtempSync(resolve(tmpdir(), "ave-windows-timings-"));
+    const output = resolve(directory, "timings.json");
+    try {
+      const result = spawnSync(process.execPath, [resolve(root, "scripts/collect-windows-test-times.mjs"), output], {
+        input: log,
+        encoding: "utf8",
+      });
+      verify(result, output);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  it("collects timings from the Windows regression step in the recorded job logs", () => {
+    collectTimings(fullLog(), (result, output) => {
+      expect(result.status, result.stderr).toBe(0);
+      const timings = JSON.parse(readFileSync(output, "utf8"));
+      expect(timings["src/ui/renderer/__tests__/ApprovalDock.test.tsx"]).toBe(6411);
+      expect(timings["src/ui/renderer/__tests__/settings-search.test.ts"]).toBe(40);
+      expect(timings["test/scripts/timing-1.test.ts"]).toBe(25);
+      expect(timings["test/scripts/skipped-1.test.ts"]).toBeUndefined();
+      expect(Object.keys(timings)).toHaveLength(WINDOWS_TEST_SHARDS.length * 2);
+    });
+  });
+
+  it.each([
+    { label: "every shard", shards: WINDOWS_TEST_SHARDS },
+    { label: "one shard", shards: [24] },
+  ])("rejects truncated file results from $label", ({ shards }) => {
+    collectTimings(fullLog(shards), (result, output) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`Incomplete Windows timings for shard ${shards[0]}`);
+      expect(existsSync(output)).toBe(false);
+    });
+  });
+
+  it("rejects a same-count result substitution in a shard", () => {
+    const log = fullLog().replace("node test/scripts/timing-1.test.ts", `node ${NATIVE_TIER_TESTS[0]}`);
+    collectTimings(log, (result, output) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Unexpected Windows result");
+      expect(existsSync(output)).toBe(false);
+    });
+  });
+
+  it.each([
+    ["\u2713", "25 tests | 1 todo"],
+    ["\u2713", "25 tests | 1 skipped | 2 todo"],
+    ["\u2713", "25 tests | 2 todo | 1 skipped"],
+    ["\u00d7", "25 tests | 1 failed | 1 skipped | 2 todo"],
+    ["\u00d7", "25 tests | 2 todo | 1 failed | 1 skipped"],
+  ])("reads a Vitest result with counts (%s %s)", (mark, counts) => {
+    const log = fullLog().replace("\u2713 node test/scripts/timing-1.test.ts (1 test)", `${mark} node test/scripts/timing-1.test.ts (${counts})`);
+    collectTimings(log, (result, output) => {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(25);
+    });
+  });
+
+  it.each([0, 120000])("accepts a result of %s ms within the shard wall time", duration => {
+    collectTimings(fullLog().replace("25ms", `${duration}ms`), (result, output) => {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8"))["test/scripts/timing-1.test.ts"]).toBe(duration);
+    });
+  });
+
+  it.each(["120001", "-1", "NaN", "Infinity"])("rejects an invalid duration of %s ms", duration => {
+    collectTimings(fullLog().replace("25ms", `${duration}ms`), (result, output) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Invalid Windows duration for test/scripts/timing-1.test.ts");
+      expect(existsSync(output)).toBe(false);
+    });
+  });
+
+  it("reports a missing regression step and leaves the timing override absent", () => {
+    const log = fullLog().replaceAll("Windows tests (24)\tRun Windows regressions", "Windows tests (24)\tUNKNOWN STEP");
+    collectTimings(log, (result, output) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Missing Windows timings for shard 24");
+      expect(existsSync(output)).toBe(false);
+    });
+  });
+});
 
 describe("Windows shard planning", () => {
   it("runs each moved PowerShell Unicode head chunk once when only its original file changes", () => {
