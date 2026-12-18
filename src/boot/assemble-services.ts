@@ -143,7 +143,7 @@ export function assembleAppServices(
         for (const paneLoop of ctx.paneChatLoops.all()) {
           attempt(() => paneLoop.abortCurrentTurn(new HostExitAbortError()));
         }
-        attempt(() => ctx.rationaleHostService?.shutdown());
+        attempt(() => ctx.rationaleHostWiring.stop());
 
         attempt(sealToolInvocations);
         attempt(abortRunningTurnsForExit);

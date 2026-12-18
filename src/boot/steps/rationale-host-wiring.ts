@@ -37,6 +37,11 @@ export interface RationaleHostWiringOverrides {
   ) => RationaleHostService;
 }
 
+export interface RationaleHostWiring {
+  readonly settled: Promise<void>;
+  stop(): void;
+}
+
 async function checkDirectory(path: string): Promise<void> {
   try {
     const entry = await lstat(path);
@@ -75,37 +80,62 @@ async function openExecutionState(
 }
 
 /** Publish execution authority after recovery and resolve the reviewer at invocation. */
-export async function wireRationaleHost(
+export function wireRationaleHost(
   ctx: BootContext,
   overrides: RationaleHostWiringOverrides = {},
-): Promise<void> {
+): RationaleHostWiring {
   ctx.rationaleHostService = undefined;
   const productionEnabled =
     overrides.productionEnabled ?? FOREGROUND_RATIONALE_PRODUCTION_ENABLED;
+  let stopped = false;
+  let publishedService: RationaleHostService | undefined;
 
-  try {
-    const journalOptions = await openExecutionState(ctx.host.encryption);
-    const invocationStartCas =
-      overrides.createInvocationJournal?.(journalOptions) ??
-      new DurableHostInvocationStartCasStore(journalOptions);
+  const settled = (async () => {
+    try {
+      const journalOptions = await openExecutionState(ctx.host.encryption);
+      if (stopped) return;
+      const invocationStartCas =
+        overrides.createInvocationJournal?.(journalOptions) ??
+        new DurableHostInvocationStartCasStore(journalOptions);
 
-    if (productionEnabled) await invocationStartCas.recoverAfterCrash();
+      if (productionEnabled) await invocationStartCas.recoverAfterCrash();
+      if (stopped) return;
 
-    const serviceOptions: RationaleHostServiceOptions = {
-      approvalGate: ctx.approvalGate,
-      onReviewerChoiceResolved: (sessionId, requestId, decision) =>
-        ctx.permissionManager.resolveReviewerChoice(sessionId, requestId, decision),
-      getRationaleScopeReviewer: () => ctx.rationaleScopeReviewer,
-      getRegistryGeneration: () => ctx.toolRegistry.getGeneration(),
-      getSandboxGeneration,
-      invocationStartCas,
-    };
-    bindAveHomeAuthority()();
-    ctx.rationaleHostService =
-      overrides.createHostService?.(serviceOptions) ??
-      new RationaleHostService(serviceOptions);
-  } catch {
-    ctx.rationaleHostService = undefined;
-    logPermissionEvent("rationale_unavailable", { reasonCode: "execution-state-unavailable" }, "warn");
-  }
+      const serviceOptions: RationaleHostServiceOptions = {
+        approvalGate: ctx.approvalGate,
+        onReviewerChoiceResolved: (sessionId, requestId, decision) =>
+          ctx.permissionManager.resolveReviewerChoice(sessionId, requestId, decision),
+        getRationaleScopeReviewer: () => ctx.rationaleScopeReviewer,
+        getRegistryGeneration: () => ctx.toolRegistry.getGeneration(),
+        getSandboxGeneration,
+        invocationStartCas,
+      };
+      bindAveHomeAuthority()();
+      const service =
+        overrides.createHostService?.(serviceOptions) ??
+        new RationaleHostService(serviceOptions);
+      if (stopped) {
+        service.shutdown();
+        return;
+      }
+      publishedService = service;
+      ctx.rationaleHostService = service;
+    } catch {
+      if (stopped) return;
+      ctx.rationaleHostService = undefined;
+      logPermissionEvent("rationale_unavailable", { reasonCode: "execution-state-unavailable" }, "warn");
+    }
+  })();
+
+  return {
+    settled,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      const service = publishedService;
+      publishedService = undefined;
+      if (ctx.rationaleHostService === service) ctx.rationaleHostService = undefined;
+      service?.shutdown();
+    },
+  };
 }
