@@ -27,13 +27,17 @@ describe("Windows timing refresh", () => {
   const fullLog = (truncatedShards: readonly number[] = []) => lines.flatMap((line, index) => {
     const shard = index + 1;
     const prefix = `Windows tests (${shard})\tRun Windows regressions\t2026-12-18T09:34:00.0000000Z `;
+    const recordedFile = line.match(/(?:src|test)\/\S+\.(?:test|spec)\.tsx?/u)?.[0];
+    const timedFile = `test/scripts/timing-${shard}.test.ts`;
+    const skippedFile = `test/scripts/skipped-${shard}.test.ts`;
     const results = [
       line,
-      `${prefix}\u2713 node test/scripts/timing-${shard}.test.ts (1 test) 25ms`,
-      `${prefix}\u2193 node test/scripts/skipped-${shard}.test.ts (2 tests | 2 skipped)`,
+      `${prefix}\u2713 node ${timedFile} (1 test) 25ms`,
+      `${prefix}\u2193 node ${skippedFile} (2 tests | 2 skipped)`,
     ];
     return [
       `${prefix}Windows default shard ${shard}: 3 suite(s), 4 logical CPU(s)`,
+      `${prefix}[windows-tests] planned files: ${JSON.stringify([recordedFile, timedFile, skippedFile])}`,
       ...results.slice(0, truncatedShards.includes(shard) ? 1 : results.length),
       `${prefix}[windows-tests] batch 1/1: 3 files, 120000 ms`,
     ];
@@ -72,6 +76,15 @@ describe("Windows timing refresh", () => {
     collectTimings(fullLog(shards), (result, output) => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain(`Incomplete Windows timings for shard ${shards[0]}`);
+      expect(existsSync(output)).toBe(false);
+    });
+  });
+
+  it("rejects a same-count result substitution in a shard", () => {
+    const log = fullLog().replace("node test/scripts/timing-1.test.ts", `node ${NATIVE_TIER_TESTS[0]}`);
+    collectTimings(log, (result, output) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Unexpected Windows result");
       expect(existsSync(output)).toBe(false);
     });
   });

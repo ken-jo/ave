@@ -18,6 +18,16 @@ for (const [shard, lines] of shardLogs) {
     throw new Error(`Missing Windows timings for shard ${shard}: expected one suite count`);
   }
   const expected = Number(headers[0][2]);
+  const inventories = [...shardLog.matchAll(/\[windows-tests\] planned files: ([^\r\n]+)$/gm)];
+  if (inventories.length !== 1) {
+    throw new Error(`Missing Windows timings for shard ${shard}: expected one planned file inventory`);
+  }
+  const inventory = JSON.parse(inventories[0][1]);
+  if (!Array.isArray(inventory) || inventory.length !== expected
+    || inventory.some(file => typeof file !== "string") || new Set(inventory).size !== expected) {
+    throw new Error(`Invalid Windows planned file inventory for shard ${shard}`);
+  }
+  const missing = new Set(inventory);
   const batches = [...shardLog.matchAll(/\[windows-tests\] batch (\d+)\/(\d+): (\d+) files, (\d+) ms$/gm)];
   let batchFiles = 0;
   let wallMs = 0;
@@ -32,19 +42,18 @@ for (const [shard, lines] of shardLogs) {
     throw new Error(`Incomplete Windows timings for shard ${shard}: missing batch totals`);
   }
 
-  let reported = 0;
   for (const { file, ms } of vitestLogResults(shardLog)) {
     if (seen.has(file)) throw new Error(`Repeated Windows result for ${file} in shard ${shard}`);
+    if (!missing.delete(file)) throw new Error(`Unexpected Windows result for ${file} in shard ${shard}`);
     seen.add(file);
-    reported += 1;
     if (ms === null) continue; // Fully skipped suites count toward coverage.
     if (!Number.isFinite(ms) || ms <= 0 || ms > wallMs) {
       throw new Error(`Invalid Windows duration for ${file} in shard ${shard}: ${ms} ms (shard wall time ${wallMs} ms)`);
     }
     files.set(file, ms);
   }
-  if (reported !== expected) {
-    throw new Error(`Incomplete Windows timings for shard ${shard}: expected ${expected} suites, found ${reported}`);
+  if (missing.size > 0) {
+    throw new Error(`Incomplete Windows timings for shard ${shard}: missing ${missing.size} planned suites, including ${missing.values().next().value}`);
   }
 }
 if (files.size === 0) throw new Error("No timed Windows suites");
