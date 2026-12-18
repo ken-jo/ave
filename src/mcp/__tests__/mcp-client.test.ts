@@ -793,9 +793,10 @@ describe("HttpTransport — SSE streaming", () => {
           const head = initPayload.slice(0, midpoint);
           const tail = initPayload.slice(midpoint);
           return sseResponse([
-            "event: message\ndata: ",
-            head,
-            tail + "\n\n",
+            "event: ignored\ndata: invalid\n\n: comment\r\nid: 17\r\nretry: 1000\r\n",
+            `event: message\r\ndata: \r\ndata: ${head}`,
+            tail + "\r\n\r",
+            "\n",
           ]);
         }
         if (method === "notifications/initialized") {
@@ -1056,6 +1057,7 @@ describe("StdioTransport — regression", () => {
       result: { tools: [{ name: "read", description: "파일 읽기", inputSchema: { type: "object", properties: {} } }] },
     })}\r\n`);
     const cut = bytes.indexOf(Buffer.from("파")) + 1;
+    fake.stdout.write(Buffer.from("{malformed}\n"));
     fake.stdout.write(bytes.subarray(0, cut));
     fake.stdout.write(bytes.subarray(cut));
 
