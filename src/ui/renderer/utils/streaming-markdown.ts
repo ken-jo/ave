@@ -11,7 +11,9 @@ export function clampDanglingMarkdownLink(text: string): string {
 export function splitStreamingMarkdown(text: string): string[] {
   const blocks: string[] = [];
   let start = 0;
-  // A completed simple paragraph or an unindented fence can precede a complex tail.
+  // A letter-led line without link or HTML syntax is closed by a blank line.
+  // An unindented fence is closed only by a matching fence on its own line.
+  // Neither detached block contains definitions or references visible to other blocks.
   const block = /(?:[\p{L}][^\r\n[<]*(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)|(\x60{3,}|~{3,})[^\r\n]*(?:\r\n|\r|\n))/uy;
   while (start < text.length) {
     block.lastIndex = start;
@@ -30,6 +32,11 @@ export function splitStreamingMarkdown(text: string): string[] {
     start = block.lastIndex;
   }
   const tail = text.slice(start);
-  if (tail.trim() || blocks.length === 0) blocks.push(tail);
+  if (blocks.length === 0) return [text];
+  if (/^[ \t\r\n]*$/.test(tail)) return blocks;
+  // The tail must emit a node before we can insert a separator. These starts
+  // also avoid treating an interior BOM as a document BOM.
+  if (!/^(?:\p{L}|\x60{3,}|~{3,})/u.test(tail)) return [text];
+  blocks.push(tail);
   return blocks;
 }
