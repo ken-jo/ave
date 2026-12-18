@@ -32,6 +32,7 @@ import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
+import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
@@ -1064,6 +1065,28 @@ describe("native confined holder admission", () => {
     expect(changed).toMatchObject({ name: "MxcProtectedNameLimitationError" });
     expect(changed.scope).not.toEqual(first.scope);
     expect(state.lease).not.toHaveBeenCalled();
+  });
+
+  it("keeps a lease admission refusal primary when pin teardown also fails", async () => {
+    const refusal = new Error("Holder path changed during lease admission");
+    const teardown = new Error("Windows path facts helper teardown could not be confirmed");
+    const closePins = vi.spyOn(Object.getPrototypeOf(createWindowsPinScope()) as ReturnType<typeof createWindowsPinScope>, "close")
+      .mockRejectedValueOnce(teardown);
+    state.lease.mockImplementationOnce(async (_token: string, check: () => void) => {
+      state.validate.mockImplementationOnce(() => { throw refusal; });
+      check();
+      throw new Error("Lease admission unexpectedly succeeded");
+    });
+    try {
+      await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({
+        message: refusal.message,
+        cause: refusal,
+        errors: [refusal, teardown],
+      });
+      expect(state.spawn).not.toHaveBeenCalled();
+    } finally {
+      closePins.mockRestore();
+    }
   });
 
   it("keeps a direct child denied if it becomes occupied before native start", async () => {

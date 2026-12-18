@@ -323,13 +323,22 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
   }
 }
 
+async function closePinsAfterRefusal(pins: ReturnType<typeof createWindowsPinScope>, refusal: unknown): Promise<never> {
+  try {
+    await pins.close();
+  } catch (teardown) {
+    if (teardown !== refusal) throw new AggregateError([refusal, teardown], errorMessage(refusal), { cause: refusal });
+  }
+  throw refusal;
+}
+
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
   const pins = createWindowsPinScope(spec.signal);
   try {
     return await startMxcConfinedChild(spec, pins);
-  } finally {
-    await pins.close();
+  } catch (refusal) {
+    return closePinsAfterRefusal(pins, refusal);
   }
 }
 
@@ -826,8 +835,9 @@ async function startMxcConfinedChild(spec: MxcConfinedChildSpec,
           } });
         lease = portLease;
         proxyUrl = portLease.url;
-      } finally {
         await leasePins.close();
+      } catch (refusal) {
+        await closePinsAfterRefusal(leasePins, refusal);
       }
     }
     const recheck = (when: string): void => {
