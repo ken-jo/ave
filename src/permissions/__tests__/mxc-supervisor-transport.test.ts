@@ -997,14 +997,19 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       release: async () => {},
     };
     let scopeActive = false;
-    const supervisorPins = createWindowsPinScope();
-    const run = supervisorPins.run.bind(supervisorPins);
-    const runSupervisorPathChecks = vi.spyOn(supervisorPins, "run").mockImplementation(<T>(check: () => T): T => {
-      expect(scopeActive).toBe(false);
-      scopeActive = true;
-      try { return run(check); } finally { scopeActive = false; }
-    });
-    const beforeSupervisor = vi.fn(() => { expect(scopeActive).toBe(true); });
+    const scopedCheck = vi.fn();
+    const newSupervisorPins = () => {
+      const pins = createWindowsPinScope();
+      const run = pins.run.bind(pins);
+      vi.spyOn(pins, "run").mockImplementation(<T>(check: () => T): T => {
+        expect(scopeActive).toBe(false);
+        scopeActive = true;
+        scopedCheck();
+        try { return run(check); } finally { scopeActive = false; }
+      });
+      return pins;
+    };
+    const beforeSupervisor = vi.fn(() => scopeActive);
     const supervisor = vi.mocked(spawnManaged);
     const stoppedAtSpawn = new Error("Reached the mocked supervisor start");
     supervisor.mockImplementation(() => {
@@ -1015,7 +1020,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const onLifecycle = vi.fn();
     const launch = [
       () => spawnMxcExtensionProcess(request, {
-        onLifecycle, beforeSpawn: () => {}, beforeSupervisor, supervisorPins, paths: [], watchRelease: () => () => {},
+        onLifecycle, beforeSpawn: () => {}, beforeSupervisor, supervisorPins: newSupervisorPins(), paths: [], watchRelease: () => () => {},
         cwdHold,
       }),
       () => spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle }),
@@ -1026,22 +1031,22 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         await expect(start()).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant });
       }
       expect(supervisor).not.toHaveBeenCalled();
-      expect(runSupervisorPathChecks).not.toHaveBeenCalled();
+      expect(scopedCheck).not.toHaveBeenCalled();
       expect(onLifecycle).not.toHaveBeenCalled();
       for (const admittedDeny of [directDeny, "C:\\Ave\\private"]) {
         filesystem.deniedPaths = [admittedDeny];
         for (const start of launch) await expect(start()).rejects.toBe(stoppedAtSpawn);
       }
       expect(supervisor).toHaveBeenCalledTimes(4);
-      expect(runSupervisorPathChecks).toHaveBeenCalledTimes(6);
-      expect(beforeSupervisor).toHaveBeenCalledTimes(6);
+      expect(scopedCheck).toHaveBeenCalledTimes(6);
+      expect(beforeSupervisor.mock.results.map(result => result.value)).toEqual([true, true, true, false, true, true, true, false]);
 
       const transport = transportFixture(request);
       supervisor.mockImplementation((file, [entry, modules, generation]) =>
         transport.spawnSupervisor(entry ?? file, modules ?? "", generation ?? ""));
       const asyncAdmission = spawnMxcExtensionProcess(request, {
         beforeSpawn: async () => {},
-        beforeSupervisor, supervisorPins, paths: [], watchRelease: () => () => {},
+        beforeSupervisor, supervisorPins: newSupervisorPins(), paths: [], watchRelease: () => () => {},
         cwdHold,
       }).then(async child => {
         await child.dispose();
@@ -1053,35 +1058,18 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       expect(transport.spawn).not.toHaveBeenCalled();
       await transport.service;
 
-      const failedWorker = transportFixture(request);
-      supervisor.mockImplementation((file, [entry, modules, generation]) =>
-        failedWorker.spawnSupervisor(entry ?? file, modules ?? "", generation ?? ""));
+      supervisor.mockClear();
       const create = vi.fn();
       const refused = new Error("Windows path facts helper session was refused");
       const failedPins = createWindowsPinScope();
-      const closePins = vi.spyOn(failedPins, "close");
-      try {
-        const launchAfterWorkerFailure = spawnMxcExtensionProcess(request, {
-          onLifecycle: event => {
-            if (event.type === "creating") closePins.mockImplementationOnce(() => { throw refused; });
-          },
-          beforeSpawn: create, beforeSupervisor: () => {}, supervisorPins: failedPins, paths: [],
-          watchRelease: () => () => {}, cwdHold,
-        }).then(async child => {
-          await child.dispose();
-        });
-        await expect(launchAfterWorkerFailure).rejects.toMatchObject({
-          message: "Extension admission revalidation failed", cause: refused,
-        });
-        expect(create).not.toHaveBeenCalled();
-        expect(failedWorker.spawn).not.toHaveBeenCalled();
-        await failedWorker.service;
-      } finally {
-        closePins.mockRestore();
-        failedPins.close();
-      }
+      vi.spyOn(failedPins, "close").mockRejectedValueOnce(refused);
+      await expect(spawnMxcExtensionProcess(request, {
+        beforeSpawn: create, beforeSupervisor: () => {}, supervisorPins: failedPins, paths: [],
+        watchRelease: () => () => {}, cwdHold,
+      })).rejects.toBe(refused);
+      expect(supervisor).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
     } finally {
-      supervisorPins.close();
       supervisor.mockReset();
       vi.mocked(getHostResources).mockReturnValue({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       root.mockRestore(); staging.mockRestore(); lookup.mockRestore(); proof.mockRestore();

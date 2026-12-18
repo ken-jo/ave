@@ -329,7 +329,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   try {
     return await startMxcConfinedChild(spec, pins);
   } finally {
-    pins.close();
+    await pins.close();
   }
 }
 
@@ -816,13 +816,18 @@ async function startMxcConfinedChild(spec: MxcConfinedChildSpec,
           throw new Error("Container egress invocation ended during preparation");
         }
       });
+      let pinsRetired = false;
+      const checkHolder = () => withLocalityDecision(assertHolder);
       try {
-        const portLease = await openMxcEgressLease(egress.token, () => leasePins.run(() => withLocalityDecision(assertHolder)),
-          darwin ? { holdPortAfterRelease: true } : { beforePublish: () => leasePins.close() });
+        const portLease = await openMxcEgressLease(egress.token, () => pinsRetired ? checkHolder() : leasePins.run(checkHolder),
+          darwin ? { holdPortAfterRelease: true } : { beforePublish: async () => {
+            await leasePins.close();
+            pinsRetired = true;
+          } });
         lease = portLease;
         proxyUrl = portLease.url;
       } finally {
-        leasePins.close();
+        await leasePins.close();
       }
     }
     const recheck = (when: string): void => {
@@ -1029,6 +1034,7 @@ async function startMxcConfinedChild(spec: MxcConfinedChildSpec,
       windowsProcess = owned;
     }
     native = child;
+    await pins.close();
     withLocalityDecision(() => {
       spec.assertStillValid?.();
       spec.assertDirectoryReadAuthorityCurrent?.();
@@ -1038,7 +1044,6 @@ async function startMxcConfinedChild(spec: MxcConfinedChildSpec,
       assertManagedChildProcessAdmissionOpen(spec.label);
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed during native start");
     });
-    pins.close();
     const descendantAdmission = parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]);
     binding = { plan: backend as object, active: true, descendantAdmission, children: new Set(), footprint: ownRoots };
     const incarnation: MxcHolderIncarnation = windowsProcess !== undefined ? { process: windowsProcess, confinement: "windows-mxc" }

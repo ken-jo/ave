@@ -85,6 +85,7 @@ class BootPort extends EventEmitter {
 class BootWorker extends EventEmitter {
   readonly start: () => void;
   retired = false;
+  deferExit = false;
 
   constructor(_entry: string, { workerData }: { workerData: WindowsBootPathFactsWorkerData }) {
     super();
@@ -92,7 +93,7 @@ class BootWorker extends EventEmitter {
     const port = workerData.port as unknown as BootPort;
     port.on("close", () => {
       this.retired = true;
-      this.emit("exit", 0);
+      if (!this.deferExit) this.emit("exit", 0);
     });
     this.start = () => {
       serveWindowsBootPathFacts(workerData);
@@ -101,6 +102,7 @@ class BootWorker extends EventEmitter {
     if (!delayWorkerStart) this.start();
   }
 
+  ref() {}
   unref() {}
 }
 
@@ -214,7 +216,7 @@ describe("Windows path facts transport", () => {
       expect(pinWindowsPaths([path])).toHaveLength(1);
       expect(child.killed).toBe(false);
     } finally {
-      lease.close();
+      await lease.close();
     }
     expect(child.write).toHaveBeenCalledTimes(7);
     expect(execute).toHaveBeenCalledOnce();
@@ -223,7 +225,7 @@ describe("Windows path facts transport", () => {
   });
 
   it.each(["owner", "abort", "image", "crash", "crossed", "garbled"] as const)(
-    "refuses a scoped pin after %s and never retries the dispatched batch", failure => {
+    "refuses a scoped pin after %s and never retries the dispatched batch", async failure => {
       const child = new BootChild();
       startChild(child);
       const controller = new AbortController();
@@ -256,13 +258,13 @@ describe("Windows path facts transport", () => {
         expect(() => scope.run(() => pinWindowsPaths([path]))).toThrow(message);
         expect(execute).not.toHaveBeenCalled();
       } finally {
-        scope.close();
+        await scope.close();
       }
       expect(child.closed).toBe(true);
     },
   );
 
-  it("refuses lease return when the helper job teardown cannot be verified", () => {
+  it("refuses lease return when the helper job teardown cannot be verified", async () => {
     const child = new BootChild();
     child.terminate = () => { throw new Error("Job termination failed"); };
     let exited = false;
@@ -273,7 +275,7 @@ describe("Windows path facts transport", () => {
     exited = true;
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      expect(() => scope.close()).toThrow("helper teardown could not be confirmed");
+      await expect(scope.close()).rejects.toThrow("helper teardown could not be confirmed");
       expect(() => scope.run(() => pinWindowsPaths([resolve("lease path")]))).toThrow("session is closed");
       expect(child.signalStop).toHaveBeenCalledOnce();
       expect(execute).not.toHaveBeenCalled();
@@ -282,7 +284,7 @@ describe("Windows path facts transport", () => {
     }
   });
 
-  it("blocks the next effect when termination succeeds without confirming exit", () => {
+  it("blocks the next effect when termination succeeds without confirming exit", async () => {
     const child = new BootChild();
     let exited = false;
     child.exited = () => exited;
@@ -292,10 +294,10 @@ describe("Windows path facts transport", () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       scope.run(() => pinWindowsPaths([resolve("lease path")]));
-      expect(() => {
-        scope.close();
+      await expect(async () => {
+        await scope.close();
         publish();
-      }).toThrow("helper teardown could not be confirmed");
+      }).rejects.toThrow("helper teardown could not be confirmed");
       expect(child.killed).toBe(true);
       expect(publish).not.toHaveBeenCalled();
     } finally {
@@ -310,12 +312,18 @@ describe("Windows path facts transport", () => {
     const scope = createPinScope();
     const launch = vi.fn();
     scope.run(() => pinWindowsPaths([resolve("holder path")]));
-    await Promise.resolve();
-    workers[0]?.emit("error", new Error("worker failed during handshake"));
-    expect(() => {
-      scope.close();
+    const [worker] = workers;
+    if (!worker) throw new Error("Expected a worker to serve the final reply");
+    worker.deferExit = true;
+    const closing = (async () => {
+      await scope.close();
       launch();
-    }).toThrow("helper session was refused");
+    })();
+    const outcome = closing.catch(error => error);
+    await Promise.resolve();
+    worker.emit("error", new Error("worker failed after reply"));
+    worker.emit("exit", 1);
+    expect(await outcome).toMatchObject({ message: expect.stringContaining("helper session was refused") });
     expect(child.closed).toBe(true);
     expect(launch).not.toHaveBeenCalled();
   });

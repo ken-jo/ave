@@ -625,7 +625,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         expect(start).toHaveBeenCalledOnce();
         expect(start.mock.results[0]?.value).toBeDefined();
       } finally {
-        try { scope.close(); } finally { start.mockRestore(); }
+        try { await scope.close(); } finally { start.mockRestore(); }
       }
     } finally {
       rmSync(root, { force: true, recursive: true });

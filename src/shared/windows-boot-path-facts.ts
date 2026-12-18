@@ -56,6 +56,7 @@ interface WindowsBootPathFactsConnection {
 class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
   private cleanupFailed = false;
+  private readonly retiringWorkers = new Map<Worker, Promise<void>>();
   private nextId = 0;
   active = true;
 
@@ -106,11 +107,19 @@ class WindowsBootPathFactsSession {
       if (this.assertCurrent) this.workerFailed = true;
       this.stop(0);
     };
-    worker.on("error", stopped);
-    worker.on("exit", () => {
-      connection.workerExited = true;
-      if (connection.childExited) this.release(connection);
-      else stopped();
+    this.retiringWorkers.set(worker, new Promise(resolve => {
+      worker.once("exit", code => {
+        connection.workerExited = true;
+        if (this.assertCurrent && code !== 0) this.workerFailed = true;
+        if (connection.childExited) this.release(connection);
+        else stopped();
+        this.retiringWorkers.delete(worker);
+        resolve();
+      });
+    }));
+    worker.on("error", () => {
+      if (this.assertCurrent && !connection.workerExited) this.workerFailed = true;
+      stopped();
     });
     worker.unref();
     port1.unref();
@@ -223,10 +232,17 @@ class WindowsBootPathFactsSession {
     connection.child.close();
   }
 
-  close(): void {
-    if (!this.active) return;
-    this.active = false;
-    this.stop(this.assertCurrent ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0);
+  async close(): Promise<void> {
+    if (this.active) {
+      this.active = false;
+      this.stop(this.assertCurrent ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0);
+    }
+    if (this.assertCurrent && !this.cleanupFailed) {
+      await Promise.all([...this.retiringWorkers].map(([worker, exited]) => {
+        worker.ref();
+        return exited;
+      }));
+    }
     if (this.assertCurrent && this.cleanupFailed) {
       throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
     }
@@ -242,7 +258,7 @@ declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null;
 class WindowsPinScope {
   private readonly session: WindowsBootPathFactsSession | undefined;
   private closed = false;
-  private failure: unknown;
+  private retirement: Promise<void> | undefined;
 
   constructor(private readonly signal: AbortSignal | undefined, private readonly assertOwner: (() => void) | undefined,
     entry: string | undefined) {
@@ -258,7 +274,8 @@ class WindowsPinScope {
   }
 
   private readonly retire = (): void => {
-    try { this.session?.close(); } catch (error) { this.failure = error; }
+    this.retirement ??= this.session?.close();
+    void this.retirement?.catch(() => {});
   };
 
   run<T>(check: () => T): T {
@@ -277,12 +294,13 @@ class WindowsPinScope {
     }
   }
 
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.signal?.removeEventListener("abort", this.retire);
-    this.session?.close();
-    if (this.failure !== undefined) throw this.failure;
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.signal?.removeEventListener("abort", this.retire);
+      this.retire();
+    }
+    return this.retirement ?? Promise.resolve();
   }
 }
 
@@ -296,7 +314,7 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
   try {
     return await bootPathFacts.run(session, boot);
   } finally {
-    session.close();
+    await session.close();
   }
 }
 
