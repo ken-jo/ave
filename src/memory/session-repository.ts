@@ -1,5 +1,6 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
+import { createHash } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -815,11 +816,6 @@ export class SessionRepository {
   protected readonly searchIndex: SessionSearchIndex;
   private readonly sessionSummaries = new Map<string, { stamp: string; title: string; preview: string }>();
 
-  getSessionFileStamp(sessionId: string): string | undefined {
-    if (!isValidSessionId(sessionId)) return undefined;
-    const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
-    return stat ? `${stat.mtimeMs}:${stat.size}` : undefined;
-  }
 
   // Root guards block stale writers until re-add; only newly created sessions may bind again.
   protected readonly detachedProjectRoots = new Set<string>();
@@ -1319,7 +1315,23 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     const raw = readUtf8FileIfPresent(path);
-    if (raw === null) return null;
+    return raw === null ? null : this.parseSessionTranscript(sessionId, raw);
+  }
+
+  readSessionSnapshot(sessionId: string): { stamp?: string; load: () => unknown[] | null } {
+    if (!isValidSessionId(sessionId)) return { load: () => null };
+    const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
+    if (raw === null) return { load: () => null };
+    // The digest and parser share one read, even if another writer replaces the file.
+    const hasRecovery = this.loadSessionMetadata(sessionId)?.checkpoints?.length
+      || statPathIfPresent(turnInflightPath(this.sessionsDir, sessionId));
+    return {
+      stamp: hasRecovery ? undefined : createHash("sha256").update(raw).digest("hex"),
+      load: () => this.parseSessionTranscript(sessionId, raw),
+    };
+  }
+
+  private parseSessionTranscript(sessionId: string, raw: string): unknown[] {
     const messages: unknown[] = [];
     for (const line of parseJsonlLines(raw)) {
       try {
@@ -1950,7 +1962,6 @@ export class SessionRepository {
           id: f.replace(".jsonl", ""),
           modifiedAt: stat.mtime,
           size: stat.size,
-          mtimeMs: stat.mtimeMs,
         };
       })
       .filter((session) => {
@@ -1979,10 +1990,10 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) return null;
     const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (!stat) return null;
-    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, mtimeMs: stat.mtimeMs, metadata: this.loadSessionMetadata(sessionId) });
+    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: this.loadSessionMetadata(sessionId) });
   }
 
-  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; mtimeMs: number; metadata: SessionMetadata | null }, includeSummary = true): SessionListEntry {
+  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; metadata: SessionMetadata | null }, includeSummary = true): SessionListEntry {
     const metadata = session.metadata;
     const sessionKind = metadata?.sessionKind ?? normalizeSessionKind(undefined);
     const workBoardItemId = sessionKind === "subagent"
@@ -1995,7 +2006,7 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : this.readSessionSummary(session.id, session.mtimeMs, session.size, metadata);
+      : this.readSessionSummary(session.id);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -2509,16 +2520,17 @@ export class SessionRepository {
     };
   }
 
-  private readSessionSummary(sessionId: string, mtimeMs: number, size: number, metadata: SessionMetadata | null) {
+  private readSessionSummary(sessionId: string) {
+    const snapshot = this.readSessionSnapshot(sessionId);
     // Recovery can change the summary while the transcript itself stays unchanged.
-    if (metadata?.checkpoints?.length || statPathIfPresent(turnInflightPath(this.sessionsDir, sessionId))) {
+    if (snapshot.stamp === undefined) {
       this.sessionSummaries.delete(sessionId);
-      return this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
+      return this.deriveSessionSummary(sessionId, snapshot.load());
     }
-    const stamp = `${mtimeMs}:${size}:${getLocale()}`;
+    const stamp = `${snapshot.stamp}:${getLocale()}`;
     const cached = this.sessionSummaries.get(sessionId);
     if (cached?.stamp === stamp) return cached;
-    const summary = this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
+    const summary = this.deriveSessionSummary(sessionId, snapshot.load());
     if (this.sessionSummaries.size >= 1024) this.sessionSummaries.clear();
     this.sessionSummaries.set(sessionId, { stamp, ...summary });
     return summary;

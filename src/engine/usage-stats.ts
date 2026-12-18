@@ -404,7 +404,7 @@ export interface UsageRangeOptions {
 }
 
 export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">
-  & Partial<Pick<SessionRepository, "getSessionFileStamp">>;
+  & Partial<Pick<SessionRepository, "readSessionSnapshot">>;
 
 interface SessionUsageRow {
   createdAt: number;
@@ -447,10 +447,12 @@ function toUsageTurn(sessionId: string, timestamp: string, summary: Record<strin
   };
 }
 
-function readSessionUsage(sessions: UsageSessionSource, id: string, stamp: string | undefined, cache: Map<string, { stamp: string; rows: SessionUsageRow[] }>): SessionUsageRow[] {
+function readSessionUsage(sessions: UsageSessionSource, id: string, cache: Map<string, { stamp: string; rows: SessionUsageRow[] }>): SessionUsageRow[] {
+  const snapshot = sessions.readSessionSnapshot?.(id);
+  const stamp = snapshot?.stamp;
   const cached = cache.get(id);
   if (stamp !== undefined && cached?.stamp === stamp) return cached.rows;
-  const messages = sessions.loadSession(id);
+  const messages = snapshot ? snapshot.load() : sessions.loadSession(id);
   const rows: SessionUsageRow[] = [];
   for (const message of messages ?? []) {
     if (!isRecord(message) || message.role !== "assistant" || !isRecord(message.meta)) continue;
@@ -487,7 +489,7 @@ export async function getUsageRange(
     await new Promise<void>((resolve) => setImmediate(resolve));
     let rows: SessionUsageRow[];
     try {
-      rows = readSessionUsage(sessions, id, sessions.getSessionFileStamp?.(id), cache);
+      rows = readSessionUsage(sessions, id, cache);
     } catch {
       continue;
     }

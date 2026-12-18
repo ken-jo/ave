@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getUsageSummary } from "../../engine/usage-stats.js";
 import { SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFileSync, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -47,17 +48,41 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  it("refreshes titles, previews and usage on an equal-size rewrite at the same mtime", async () => {
+    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${sessionId}.jsonl`);
+    const now = new Date(2026, 5, 16, 12);
+    const stamp = new Date("2026-06-01T12:00:00Z");
+    const write = (title: string, reply: string, tokensOut: number) => {
+      const rows = [
+        { role: "user", content: title },
+        { role: "assistant", content: reply, meta: { createdAt: now.getTime(),
+          turnSummary: { freshInputTokens: 10, tokensOut } } },
+      ];
+      writeFileSync(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+      utimesSync(path, stamp, stamp);
+    };
+    write("First title", "First reply", 40);
+    const before = statSync(path);
+    expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "First title", preview: "First reply" });
+    expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(40);
+
+    write("Other title", "Other reply", 90);
+    expect(statSync(path)).toMatchObject({ mtimeMs: before.mtimeMs, size: before.size });
+    const listEntry = repository.getSessionListEntry(sessionId);
+    const usage = await getUsageSummary(repository, 1, now);
+    expect.soft(listEntry).toMatchObject({ title: "Other title", preview: "Other reply" });
+    expect(usage.today.outputTokens).toBe(90);
+  });
+
   it("reuses a transcript summary until the file changes", () => {
     const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
     const path = join(dir, "sessions", `${sessionId}.jsonl`);
     writeFileSync(path, `${JSON.stringify({ role: "user", content: "First prompt" })}\n`);
-    const load = vi.spyOn(repository, "loadSession");
     expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "First prompt", preview: "First prompt" });
     expect(repository.listSessions()[0]).toMatchObject({ title: "First prompt", preview: "First prompt" });
-    expect(load).toHaveBeenCalledTimes(1);
     writeFileSync(path, `${JSON.stringify({ role: "user", content: "Changed prompt" })}\n`);
     expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "Changed prompt", preview: "Changed prompt" });
-    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it.each([

@@ -770,7 +770,7 @@ describe("saved turn usage", () => {
     };
     let primaryStamp = "1:500";
     const sessions = {
-      getSessionFileStamp: (id: string) => id === "primary" ? primaryStamp : "1:300",
+      readSessionSnapshot: (id: string) => ({ stamp: id === "primary" ? primaryStamp : "1:300", load: () => sessions.loadSession(id) }),
       listSessions: vi.fn(() => [
         { id: "primary" }, { id: "fork" }, { id: "unreadable" },
       ] as unknown as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),
