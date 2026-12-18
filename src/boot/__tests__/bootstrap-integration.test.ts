@@ -166,7 +166,7 @@ vi.mock("../steps/rationale-host-wiring.js", () => ({
       settled: new Promise<void>(() => {}),
       stop: vi.fn(),
     };
-    h.captured["rationaleHostWiring"] = wiring;
+    h.captured.rationaleHostWiring = wiring;
     return wiring;
   }),
 }));
@@ -984,7 +984,7 @@ describe("bootstrap() integration lock", () => {
   });
 
   it("reaches ready assembly while rationale execution state remains pending", () => {
-    const wiring = h.captured["rationaleHostWiring"] as {
+    const wiring = h.captured.rationaleHostWiring as {
       settled: Promise<void>;
       stop: ReturnType<typeof vi.fn>;
     };
