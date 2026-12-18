@@ -1,3 +1,4 @@
+import { useTranscriptDerivationEntries } from "./hooks/use-transcript-derivation-entries.js";
 import { useFocusOnce } from "./hooks/use-focus-once.js";
 import { indexTurnSummaries } from "./utils/index-turn-summaries.js";
 import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
@@ -224,6 +225,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     () => viewMode ? entries.slice(0, viewMode.slicedRangeEnd) : entries,
     [entries, viewMode],
   );
+  const previewEntries = useTranscriptDerivationEntries(visibleEntries, ["user", "tool_group", "imported_trigger", "turn_summary"]);
+  const activityEntries = useTranscriptDerivationEntries(entries, ["user", "tool_group"]);
   // Offer new-chat controls only after readiness settles, with no pending request or suggestion ghost.
   const emptyConversation =
     !sessionChangePending &&
@@ -242,7 +245,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   // Sub-agent rows come only from live spawn events with addressable child session ids.
   const [openedDocuments, setOpenedDocuments] = useState<{ sessionId: string; targets: ChatPreviewTarget[] } | null>(null);
   const previewModel = useMemo(() => {
-    const model = collectChatPreviewModel({ entries: visibleEntries, attachments });
+    const model = collectChatPreviewModel({ entries: previewEntries, attachments });
     model.targets = model.targets.map((target) => target.kind === "file" && target.sourceTurnId !== undefined
       ? { ...target, workspaceRoot: activeProject?.projectRoot }
       : target);
@@ -252,9 +255,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
       model.targets.push(...openedDocuments.targets);
     }
     return model;
-  }, [attachments, visibleEntries, openedDocuments, currentSessionId, activeProject?.projectRoot]);
-  const reviewTurnKey = useMemo(() => visibleEntries.reduce((key, entry, index) =>
-    entry.kind === "user" && isTurnStartEntry(entry) ? entry.messageId ?? String(index) : key, ""), [visibleEntries]);
+  }, [attachments, previewEntries, openedDocuments, currentSessionId, activeProject?.projectRoot]);
+  const reviewTurnKey = useMemo(() => previewEntries.reduce((key, entry, index) =>
+    entry.kind === "user" && isTurnStartEntry(entry) ? entry.messageId ?? String(index) : key, ""), [previewEntries]);
   const workspaceChanges = useWorkspaceChanges({ api, sessionId: currentSessionId, streaming,
     turnKey: reviewTurnKey, files: previewModel.files, targets: previewModel.targets, workspaceRoot: activeProject?.projectRoot });
   const [fileReveal, setFileReveal] = useState<{ sessionId: string; request: FileWorkspaceReveal } | null>(null);
@@ -424,8 +427,8 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   );
 
   // Tool-derived local paths have no authorized OS-open channel; offer system-open only for web items.
-  const toolActivity = useMemo(() => computeToolActivity(entries), [entries]);
-  const promptHistory = useMemo(() => collectPromptHistory(entries), [entries]);
+  const toolActivity = useMemo(() => computeToolActivity(activityEntries), [activityEntries]);
+  const promptHistory = useMemo(() => collectPromptHistory(activityEntries), [activityEntries]);
 
   // Memory notices sit under the message they came from; one whose row is not on screen follows the last row.
   const { notices: memoryNoticeList, undo: undoMemoryNotice, dismiss: dismissMemoryNotice, toggleDetail: toggleMemoryNoticeDetail } =
@@ -439,9 +442,9 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const composerTextFlag = useComposerTextFlag(question.trim() !== "");
   const userTextByMessageId = useMemo(() => {
     const byId = new Map<string, string>();
-    for (const entry of visibleEntries) if (entry.kind === "user" && entry.messageId) byId.set(entry.messageId, entry.text);
+    for (const entry of previewEntries) if (entry.kind === "user" && entry.messageId) byId.set(entry.messageId, entry.text);
     return byId;
-  }, [visibleEntries]);
+  }, [previewEntries]);
   const renderMemoryNotices = useCallback((notices: MemoryNotice[], anchorMessageId?: string) => {
     const commandText = anchorMessageId !== undefined ? userTextByMessageId.get(anchorMessageId) : undefined;
     // 다시 시도 puts the /remember command back in the composer: sending stays the user's own keystroke.
@@ -644,7 +647,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
     [visibleEntries],
   );
 
-  const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(visibleEntries), [visibleEntries]);
+  const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(previewEntries), [previewEntries]);
 
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
     entries,

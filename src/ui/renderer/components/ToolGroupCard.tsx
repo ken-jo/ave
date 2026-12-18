@@ -1,5 +1,5 @@
 import { Loader } from "../../../components/ui/loader.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { cn } from "../../../lib/utils.js";
@@ -408,7 +408,7 @@ function SingleToolInline({
   );
 }
 
-export function ToolGroupCard({
+export const ToolGroupCard = memo(function ToolGroupCard({
   group,
   sessionId,
   permissionReviews,
@@ -638,4 +638,4 @@ export function ToolGroupCard({
       )}
     </div>
   );
-}
+});
