@@ -429,7 +429,7 @@ function runPlan(plan, coverage, shard) {
   // This plan already includes the unconditional guards, alongside the changed suites.
   return spawnSync(process.execPath, ciSuiteArguments(plan, coverage, shard), {
     stdio: "inherit",
-    env: { ...process.env, AVE_CI_TEST_ONLY_PLAN: "" },
+    env: { ...process.env, AVE_CI_TEST_ONLY_PLAN: "", AVE_CI_WEIGHTED_SHARDS: shard && process.platform === "linux" ? "1" : "" },
   });
 }
 

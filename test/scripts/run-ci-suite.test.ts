@@ -4,7 +4,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { createVitest } from "vitest/node";
+import { BaseSequencer, createVitest } from "vitest/node";
+import { CiVitestSequencer } from "../../config/ci-vitest-sequencer.js";
 
 import {
   AFFECTED_TEST_LIMIT,
@@ -320,20 +321,42 @@ describe("CI test selection fallbacks", () => {
       const filters = ciSuiteArguments(plan, false, parseCiShard("1/1")).slice(3);
       const files = await context.getRelevantTestSpecifications(filters);
       expect(files.length).toBeGreaterThan(count);
-      const Sequencer = context.config.sequence.sequencer;
-      const sequencer = new Sequencer(context);
+      const sequencer = new CiVitestSequencer(context);
+      const byCount = new BaseSequencer(context);
+      const times = JSON.parse(readFileSync(resolve(root, "config/linux-test-times.json"), "utf8")).files as Record<string, number>;
+      const weight = (specs: typeof files) => specs.reduce((sum, spec) => {
+        const path = spec.moduleId.slice(root.length + 1).replaceAll("\\", "/");
+        return sum + (times[path] ?? 0) + 1000;
+      }, 0);
+      const weightedLoads = [];
+      const countLoads = [];
       const selected: typeof files = [];
       for (let index = 1; index <= count; index++) {
         context.config.shard = { index, count };
         const shard = await sequencer.shard(files);
         expect(shard.length).toBeGreaterThan(0);
         selected.push(...shard);
+        weightedLoads.push(weight(shard));
+        countLoads.push(weight(await byCount.shard(files)));
       }
       const keys = (specifications: typeof files) => specifications
         .map(({ project, moduleId }) => JSON.stringify([project.name, moduleId])).sort();
       const combined = keys(selected);
       expect(combined).toEqual(keys(files));
       expect(new Set(combined).size).toBe(combined.length);
+      expect(Math.max(...weightedLoads)).toBeLessThan(Math.max(...countLoads));
+
+      const affected = { mode: "affected" as const, reason: "traced", tests: files.slice(0, 501)
+        .map(spec => spec.moduleId.slice(root.length + 1).replaceAll("\\", "/")) };
+      const affectedSpecs = await context.getRelevantTestSpecifications(ciSuiteArguments(affected, false).slice(3));
+      const affectedCount = ciShardCount(affected, false);
+      const affectedShards = [];
+      for (let index = 1; index <= affectedCount; index++) {
+        context.config.shard = { index, count: affectedCount };
+        affectedShards.push(...await sequencer.shard(affectedSpecs));
+      }
+      expect(keys(affectedShards)).toEqual(keys(affectedSpecs));
+      expect(new Set(keys(affectedShards)).size).toBe(affectedSpecs.length);
     } finally {
       await context.close();
     }
