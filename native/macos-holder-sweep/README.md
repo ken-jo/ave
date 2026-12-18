@@ -25,9 +25,15 @@ ave-holder-sweep prove <label> <control>   a stale identity of one member must b
   (`PROC_PIDUNIQIDENTIFIERINFO`). The process is a member only when `sandbox_check_by_audit_token` returns `0`
   (allowed) for the label and `1` (explicitly denied) for the control name `dev.ave.holder.ctl`, which no profile
   allows. The helper then reads the token again and requires the same pid version. An unsandboxed process allows both,
-  so the control removes it. An error is never a denial: a gone or replaced process is not a member, while an error for
-  the same live identity prevents that pass from counting as clean. The sweep therefore cannot finish until two
-  consecutive complete passes find no member.
+  so the control removes it. An identity that changes or disappears after the checks is a definite non-member only
+  when the checks were `(0,0)`, `(1,0)` or `(1,1)`; `(0,1)` and every query error make the pass incomplete because a
+  labelled process may have handed the inherited label to a child before exiting. A listed pid that disappears before
+  its first token read also makes the pass incomplete for the same reason. No stale token is signalled. The sweep
+  cannot finish until two consecutive complete passes find no member.
+- **Churn.** A process-list pass normally takes only a few milliseconds. Unrelated process churn must land in the
+  narrow list-to-token window in successive passes to delay a clean result, and must keep doing so across the finite
+  50-pass bound to produce `result unclean`. This fail-closed bound prevents a labelled process from evading the sweep
+  through repeated parent-to-child hand-offs without allowing ordinary churn to block forever.
 - **Signal.** `proc_signal_with_audittoken` with the same token. The kernel refuses a token whose pid version is stale
   (`ESRCH`), so a recycled pid is never signalled.
 - **Exit.** `0` clean or proven; `3` members remained after 50 passes; `4` a member refused the signal; `5` not

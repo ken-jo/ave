@@ -19,6 +19,7 @@ struct AuditToken {
     val: [u32; 8],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Membership {
     Member,
     NotMember,
@@ -28,6 +29,12 @@ enum Membership {
 struct MemberPass {
     found: Vec<(c_int, AuditToken)>,
     incomplete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SweepStep {
+    Continue { clean: usize, pause: bool },
+    Clean,
 }
 
 // struct proc_uniqidentifierinfo (xnu bsd/sys/proc_info.h; not in the public SDK headers).
@@ -132,13 +139,23 @@ fn check(token: &AuditToken, name: &CString) -> c_int {
 }
 
 fn classify_membership(label_check: c_int, control_check: c_int, token_unchanged: bool) -> Membership {
-    if !token_unchanged {
-        return Membership::NotMember;
-    }
     match (label_check, control_check) {
-        (0, 1) => Membership::Member,
-        (0 | 1, 0 | 1) => Membership::NotMember,
+        (0, 1) if token_unchanged => Membership::Member,
+        (0, 0) | (1, 0) | (1, 1) => Membership::NotMember,
         _ => Membership::Retry,
+    }
+}
+
+fn advance_sweep(clean: usize, member_count: usize, incomplete: bool) -> SweepStep {
+    if member_count == 0 && !incomplete {
+        let clean = clean + 1;
+        if clean == 2 {
+            SweepStep::Clean
+        } else {
+            SweepStep::Continue { clean, pause: false }
+        }
+    } else {
+        SweepStep::Continue { clean: 0, pause: true }
     }
 }
 
@@ -158,7 +175,10 @@ fn members(label: &CString, control: &CString) -> Option<MemberPass> {
         if pid <= 1 || pid == me {
             continue;
         }
-        let Some(token) = token(pid) else { continue };
+        let Some(token) = token(pid) else {
+            incomplete = true;
+            continue;
+        };
         match membership(pid, &token, label, control) {
             Membership::Member => found.push((pid, token)),
             Membership::NotMember => {}
@@ -199,15 +219,17 @@ fn sweep(label: &CString, control: &CString) -> i32 {
             say(&format!("result refused signalled={signalled}"));
             return 4;
         }
-        if found.is_empty() && !pass.incomplete {
-            clean += 1;
-            if clean == 2 {
+        match advance_sweep(clean, found.len(), pass.incomplete) {
+            SweepStep::Clean => {
                 say(&format!("result clean signalled={signalled}"));
                 return 0;
             }
-        } else {
-            clean = 0;
-            unsafe { usleep(PASS_PAUSE_MICROS) };
+            SweepStep::Continue { clean: next, pause } => {
+                clean = next;
+                if pause {
+                    unsafe { usleep(PASS_PAUSE_MICROS) };
+                }
+            }
         }
     }
     say(&format!("result unclean signalled={signalled}"));
@@ -243,26 +265,60 @@ fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Membership, classify_membership};
+    use super::{Membership, SweepStep, advance_sweep, classify_membership};
 
     #[test]
-    fn membership_requires_allow_deny_and_the_same_process() {
-        assert!(matches!(classify_membership(0, 1, true), Membership::Member));
-        assert!(matches!(classify_membership(0, 0, true), Membership::NotMember));
-        assert!(matches!(classify_membership(1, 1, true), Membership::NotMember));
-        assert!(matches!(classify_membership(0, 1, false), Membership::NotMember));
+    fn an_unchanged_identity_requires_the_exact_member_pattern() {
+        assert_eq!(classify_membership(0, 1, true), Membership::Member);
+        for checks in [(0, 0), (1, 0), (1, 1)] {
+            assert_eq!(classify_membership(checks.0, checks.1, true), Membership::NotMember);
+        }
+        for checks in [
+            (-1, -1), (-1, 0), (-1, 1), (-1, 2),
+            (0, -1), (0, 2),
+            (1, -1), (1, 2),
+            (2, -1), (2, 0), (2, 1), (2, 2),
+        ] {
+            assert_eq!(classify_membership(checks.0, checks.1, true), Membership::Retry);
+        }
     }
 
     #[test]
-    fn a_control_error_after_an_allow_is_retried_not_counted() {
-        assert!(matches!(classify_membership(0, -1, true), Membership::Retry));
-        assert!(matches!(classify_membership(-1, 1, true), Membership::Retry));
-        assert!(matches!(classify_membership(-1, -1, true), Membership::Retry));
+    fn a_changed_or_gone_identity_only_preserves_definite_non_members() {
+        for checks in [(0, 0), (1, 0), (1, 1)] {
+            assert_eq!(classify_membership(checks.0, checks.1, false), Membership::NotMember);
+        }
+        for checks in [
+            (0, 1),
+            (-1, -1), (-1, 0), (-1, 1), (-1, 2),
+            (0, -1), (0, 2),
+            (1, -1), (1, 2),
+            (2, -1), (2, 0), (2, 1), (2, 2),
+        ] {
+            assert_eq!(classify_membership(checks.0, checks.1, false), Membership::Retry);
+        }
     }
 
     #[test]
-    fn an_error_for_a_gone_or_reused_process_needs_no_retry() {
-        assert!(matches!(classify_membership(0, -1, false), Membership::NotMember));
+    fn disappearing_labelled_identities_cannot_form_a_clean_streak() {
+        let classification = classify_membership(0, 1, false);
+        assert_eq!(classification, Membership::Retry);
+        let mut clean = 0;
+        for _ in 0..2 {
+            match advance_sweep(clean, 0, matches!(classification, Membership::Retry)) {
+                SweepStep::Continue { clean: next, pause: true } => clean = next,
+                step => panic!("disappearing labelled identity advanced the sweep: {step:?}"),
+            }
+        }
+        assert_eq!(clean, 0);
+    }
+
+    #[test]
+    fn two_complete_empty_passes_finish_the_sweep() {
+        let SweepStep::Continue { clean, pause: false } = advance_sweep(0, 0, false) else {
+            panic!("first complete empty pass did not start a clean streak");
+        };
+        assert_eq!(advance_sweep(clean, 0, false), SweepStep::Clean);
     }
 }
 
