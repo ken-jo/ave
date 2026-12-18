@@ -217,6 +217,7 @@ jobs:
         uses: ./.github/actions/package-linux
         with:
           allow-cross-build: 'true'
+          skip-code-sign: ${{ inputs.skip_code_sign }}
       - name: Install the pinned path helper toolchain
         if: matrix.target == 'win'
         run: node .github/scripts/install-windows-path-kind-rust.mjs x64

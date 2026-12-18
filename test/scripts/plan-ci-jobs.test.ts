@@ -84,6 +84,15 @@ describe("CI job path selection", () => {
       testOnlyChanges: [{ path: UNRELATED_TEST, status: "M", oldMode: "100644", newMode: "100644" }],
     };
     expect(pr([UNRELATED_TEST], { plan }).packaged_smoke_linux).toBe(false);
+    expect(pr([UNRELATED_TEST, "scripts/build-installers.mjs"], { plan }).packaged_smoke_linux).toBe(true);
+    expect(pr(["scripts/build-installers.mjs"], { plan }).packaged_smoke_linux).toBe(true);
+    expect(pr([UNRELATED_TEST], {
+      plan: {
+        ...plan,
+        testOnlyFiles: [],
+        testOnlyChanges: [{ path: UNRELATED_TEST, status: "D", oldMode: "100644", newMode: "000000" }],
+      },
+    }).packaged_smoke_linux).toBe(false);
     expect(pr([UNRELATED_TEST], { plan: { ...plan, testOnlyChanges: [] } }).packaged_smoke_linux).toBe(true);
     expect(pr(["src/ui/renderer/components/Composer.tsx"], { platformChecks: false }).packaged_smoke_linux).toBe(true);
     expect(pr(["scripts/build-installers.mjs"]).packaged_smoke_linux).toBe(true);

@@ -1,9 +1,12 @@
 name: Build and verify the Linux package
-description: Build unsigned x64 installers, audit their architecture, and run packaged launch checks.
+description: Build x64 installers, audit their architecture, and run packaged launch checks.
 inputs:
   allow-cross-build:
     description: Allow release packaging and architecture verification on an ARM64 runner.
     default: 'false'
+  skip-code-sign:
+    description: Build unsigned installers. Manual builds can set this to false.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -49,11 +52,17 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
       run: bun install --frozen-lockfile
-    - name: Build unsigned Linux installers
+    - name: Build Linux installers
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}
-      run: node scripts/build-installers.mjs --linux --skip-code-sign --skip-native-rebuild --arch x64 --publish never
+        SKIP_CODE_SIGN: ${{ inputs.skip-code-sign }}
+      run: |
+        args=(--linux --skip-native-rebuild --arch x64 --publish never)
+        if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$SKIP_CODE_SIGN" != false ]; then
+          args+=(--skip-code-sign)
+        fi
+        node scripts/build-installers.mjs "${args[@]}"
     - name: Verify Linux installers are x64
       shell: bash
       run: node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers

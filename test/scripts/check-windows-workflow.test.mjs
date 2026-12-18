@@ -116,7 +116,7 @@ it("runs Linux packaged smoke alongside tests and requires the planned result", 
     ["false", "true", "success", 0], ["true", "true", "success", 0],
     ["true", "false", "skipped", 0], ["false", "false", "skipped", 0],
     ["false", "true", "skipped", 1], ["false", "true", "failure", 1], ["false", "true", "cancelled", 1],
-    ["false", "false", "failure", 1], ["false", "", "skipped", 1],
+    ["false", "false", "failure", 1], ["false", "false", "cancelled", 1], ["false", "", "skipped", 1],
   ]) {
     const run = runAggregate(step, {
       GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
@@ -130,6 +130,38 @@ it("runs Linux packaged smoke alongside tests and requires the planned result", 
     assert.ifError(run.error);
     assert.equal(run.status, status, JSON.stringify({ docs, selected, result, output: run.stdout + run.stderr }));
     if (status) assert.match(run.stdout, /Linux packaged smoke selection=/u);
+  }
+});
+
+it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
+  const actionPath = "./.github/actions/package-linux";
+  const release = parse(readFileSync(new URL("../../.github/workflows/build-installers.yml", import.meta.url), "utf8"));
+  const action = parse(readFileSync(new URL("../../.github/actions/package-linux/action.yml", import.meta.url), "utf8"));
+  const releaseStep = release.jobs.installers.steps.find(step => step.uses === actionPath);
+  const ciStep = parse(workflow).jobs["packaged-smoke-linux"].steps.find(step => step.uses === actionPath);
+  const build = action.runs.steps.find(step => step.name === "Build Linux installers");
+  assert.equal(releaseStep.with["skip-code-sign"], "${{ inputs.skip_code_sign }}");
+  assert.equal(release.on.workflow_dispatch.inputs.skip_code_sign.default, "true");
+  assert.equal(ciStep.with?.["skip-code-sign"], undefined);
+  assert.equal(action.inputs["skip-code-sign"].default, "true");
+  assert.equal(build.env.SKIP_CODE_SIGN, "${{ inputs.skip-code-sign }}");
+
+  for (const [event, input, skipSigning] of [
+    ["workflow_dispatch", "false", false],
+    ["workflow_dispatch", "true", true],
+    ["push", "", true],
+    ["pull_request", action.inputs["skip-code-sign"].default, true],
+  ]) {
+    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+      "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
+      ...(skipSigning ? ["--skip-code-sign"] : []),
+    ], `${event} with skip-code-sign=${input}`);
   }
 });
 
