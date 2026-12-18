@@ -61,7 +61,7 @@ export function serveWindowsBootPathFacts({ port, handles, state }: WindowsBootP
       stop({ kind: "invalid-reply", bytes });
       return;
     }
-    finish(status === 0 ? { kind: "facts", bytes: bytes.subarray(REPLY_PREFIX_BYTES) } : { kind: "exit", status });
+    finish(status === 0 ? { kind: "facts", bytes: bytes.subarray(REPLY_PREFIX_BYTES) } : { kind: "native-refusal", status });
   }
 
   function handshake(channel: ReturnType<typeof windowsBootPathFactsPipe>): void {

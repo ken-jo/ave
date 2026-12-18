@@ -21,7 +21,7 @@ export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire"
 
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
-  | { readonly kind: "exit"; readonly status: number }
+  | { readonly kind: "exit" | "native-refusal"; readonly status: number }
   | { readonly kind: "invalid-reply"; readonly bytes: Uint8Array };
 
 export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly bytes: Uint8Array } | WindowsBootPathFactsFailure;
@@ -41,6 +41,7 @@ export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts r
 function requestFailure(result: Exclude<WindowsBootPathFactsFailure, { kind: "invalid-reply" }>): Error {
   switch (result.kind) {
     case "startup": return windowsPathKindHelperUnavailable("Windows path facts helper did not complete startup");
+    case "native-refusal":
     case "exit": return Object.assign(new Error("Windows path facts helper exited"), { status: result.status });
     case "timeout": return Object.assign(new Error("Windows boot path facts request timed out"), { code: "ETIMEDOUT" });
     case "overflow": return Object.assign(new Error("Windows path facts helper reply exceeds its limit"), { syscall: "spawn", code: "ENOBUFS" });
@@ -141,9 +142,14 @@ class WindowsBootPathFactsSession {
   }
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
-    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string): T {
-    if (this.cleanupFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
-    if (this.refused || this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
+    oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string, recoverTransport = false): T {
+    const recoverTransportRead = () => oneShot(performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    if (this.cleanupFailed || this.refused || this.workerFailed) {
+      if (recoverTransport) return recoverTransportRead();
+      throw windowsPathKindHelperUnavailable(this.cleanupFailed
+        ? "Windows path facts helper teardown could not be confirmed"
+        : "Windows path facts helper session was refused");
+    }
     this.assertCurrent?.();
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     const recover = (): T => {
@@ -158,11 +164,13 @@ class WindowsBootPathFactsSession {
     frame.writeUInt32LE(argv.length);
     frame.writeUInt32LE(id, 4);
     argv.copy(frame, 8);
+    let canRecoverTransport = recoverTransport;
     try {
       if (this.ownsHelper) {
         const identity = identify?.();
         if (identity === undefined || (this.identity !== undefined
           && (identity !== this.identity || executable !== this.executable))) {
+          canRecoverTransport = false;
           throw windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
         }
         this.identity = identity;
@@ -191,6 +199,7 @@ class WindowsBootPathFactsSession {
         if (decodeInvalidFrameAsOneShot) decode(reply.bytes);
         throw requestFailure({ kind: "framing" });
       }
+      if (reply.kind === "native-refusal") canRecoverTransport = false;
       if (reply.kind !== "facts") throw requestFailure(reply);
       if (Atomics.load(state, 0) !== replied || (this.ownsHelper && connection.child.exited(0))) throw requestFailure({ kind: "framing" });
       const result = decode(reply.bytes);
@@ -199,6 +208,8 @@ class WindowsBootPathFactsSession {
     } catch (error) {
       if (this.ownsHelper) this.refused = true;
       this.stop(this.ownsHelper ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline);
+      // Preserve the original CLI observation when transport failed before producing native facts.
+      if (canRecoverTransport) return recoverTransportRead();
       throw error;
     }
   }
@@ -278,21 +289,21 @@ export const WINDOWS_PATH_FACTS_WORKER_ENTRY = typeof __AVE_WINDOWS_PATH_KIND_SH
 const bootPathFacts = new AsyncLocalStorage<WindowsBootPathFactsSession>();
 let scopedPins: WindowsBootPathFactsSession | undefined;
 let runtimePathFacts: WindowsBootPathFactsSession | undefined;
-let inRuntimePathFacts = false;
+let runtimePathFactsScope: { recoverTransport: boolean } | undefined;
 let runtimePathFactsClosed = false;
 
 /** Keep the worker and job across synchronous holder observations. The check still owns every read. */
-export function withWindowsRuntimePathFacts<T>(check: () => T, entry = WINDOWS_PATH_FACTS_WORKER_ENTRY): T {
+export function withWindowsRuntimePathFacts<T>(check: () => T, entry = WINDOWS_PATH_FACTS_WORKER_ENTRY, options?: { recoverTransport: boolean }): T {
   if (process.platform !== "win32" || entry === undefined) return check();
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
     runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);
   }
-  const previous = inRuntimePathFacts;
-  inRuntimePathFacts = true;
+  const previous = runtimePathFactsScope;
+  runtimePathFactsScope = options ?? { recoverTransport: false };
   try {
     return check();
   } finally {
-    inRuntimePathFacts = previous;
+    runtimePathFactsScope = previous;
   }
 }
 
@@ -368,7 +379,7 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   const [verb, ...operands] = args;
   const boot = bootPathFacts.getStore();
   const scope = verb === "--pin" ? scopedPins : undefined;
-  const runtime = scope === undefined && !boot?.active && inRuntimePathFacts;
+  const runtime = scope === undefined && !boot?.active && runtimePathFactsScope !== undefined;
   const session = scope ?? (runtime ? runtimePathFacts : boot);
   if (scope && !scope.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
@@ -381,5 +392,6 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   }
   if (!session?.active) return undefined;
   // Runtime reads use the same decoder as the one-shot request.
-  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify);
+  return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify,
+    runtime && runtimePathFactsScope?.recoverTransport);
 }

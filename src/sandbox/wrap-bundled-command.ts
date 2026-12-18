@@ -728,8 +728,8 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   withWindowsRuntimePathFacts(() => {
     for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
     assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
-    assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
-  });
+  }, undefined, { recoverTransport: true });
+  withWindowsRuntimePathFacts(() => assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths()));
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);

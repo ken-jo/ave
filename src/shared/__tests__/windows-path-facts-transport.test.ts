@@ -13,6 +13,32 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
+import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
+
+vi.mock("../local-path-io.js", async original => ({
+  ...await original<typeof import("../local-path-io.js")>(),
+  admitLocalPath: vi.fn(),
+  admitLocalRoute: (physical: string) => ({ physical, followedLink: false }),
+}));
+vi.mock("../../permissions/workspace-authorized-roots.js", () => ({ listAuthorizedWorkspaceRoots: () => [] }));
+vi.mock("../../permissions/confined-child.js", () => ({
+  liveMxcHolderWritableRoots: () => [],
+  spawnMxcConfinedChild: vi.fn(),
+}));
+vi.mock("../../permissions/sandbox-capability.js", async original => ({
+  ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
+  getWindowsHolderBackendPlan: () => planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
+}));
+vi.mock("../windows-boot-path-facts.js", async original => {
+  const actual = await original<typeof import("../windows-boot-path-facts.js")>();
+  return {
+    ...actual,
+    withWindowsRuntimePathFacts: <T>(check: () => T, entry = import.meta.filename, options?: { recoverTransport: boolean }) =>
+      actual.withWindowsRuntimePathFacts(check, entry, options),
+  };
+});
+
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
 const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity } = vi.hoisted(() => ({
@@ -264,6 +290,39 @@ describe("Windows path facts transport", () => {
       expect(child.write).toHaveBeenCalledOnce();
       expect(execute).not.toHaveBeenCalled();
     });
+  });
+
+  it("refuses holder startup when recovery from a warm timeout finds the executable under a write root", async () => {
+    const canonical = "C:/host/runtime";
+    const executable = `${canonical}\\holder.exe`;
+    const alias = "C:/write-alias";
+    const child = new BootChild();
+    startChild(child);
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("not-equal").mockReturnValueOnce("timed-out");
+    const directory = {
+      ...MISSING, exists: true, canonical, directory: true, attributes: 16,
+      volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001",
+      volumeSerialNumber: "0x0000000000000001", fileIndex: "0x0000000000000001", changeTime: "0x0000000000000001",
+    };
+    child.respond = frame => {
+      const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+      child.chunks.push(Buffer.from(`${id}0${JSON.stringify([{ ...directory, canonical: executable, directory: false, attributes: 0 }])}\r\n`));
+    };
+    replyOnce(Buffer.from(JSON.stringify([directory]) + "\r\n"));
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      await expect(spawnMxcBundledHolder({
+        command: executable,
+        args: [], baseEnv: {}, holderEnv: {}, allowRead: [], allowWrite: [alias], ownedReadRoots: [],
+        egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "holder" },
+      })).rejects.toMatchObject({ code: "executable-not-admissible" });
+      expect(wait).toHaveBeenCalledTimes(2);
+      expect(child.signalStop).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      wait.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shares the holder transport across checks and retires it without replaying a failed request", async () => {
