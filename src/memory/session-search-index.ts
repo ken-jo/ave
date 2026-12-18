@@ -1,16 +1,13 @@
-import { createHash } from "node:crypto";
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
-import { promises as fsPromises, mkdirSync, chmodSync, lstatSync, unlinkSync } from "node:fs";
+import { promises as fsPromises, mkdirSync, chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { createLogger } from "../lib/logger.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type BetterSqlite3 from "better-sqlite3";
 import { isMissingPathError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 
 const log = createLogger("session-search-index");
-const REPAIR_MARKER = ".projection-repair.json";
 
 // Load the native database synchronously on first open so imports alone require no native addon.
 let _sqliteCtor: typeof BetterSqlite3 | null = null;
@@ -114,42 +111,18 @@ const INSERT_SESSION_ROW = `INSERT INTO sessions_fts
   (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
   VALUES (?, ?, ?, ?, ?, ?, ?)`;
 
-function insertSessionRow(db: BetterSqlite3.Database, input: IndexedSessionInput, hash: string): void {
-  const { lastInsertRowid } = db.prepare(INSERT_SESSION_ROW).run(input.sessionId, input.content, input.timestamp, input.sessionKind,
+function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): void {
+  insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
     input.routineId ?? "", input.projectRoot ?? "", input.title ?? "");
-  db.prepare("INSERT INTO session_search_rows VALUES (?, ?, ?)").run(input.sessionId, lastInsertRowid, hash);
-}
-
-function indexHash(input: IndexedSessionInput): string {
-  return createHash("sha256").update(input.content).update("\0")
-    .update(JSON.stringify([input.timestamp, input.sessionKind, input.routineId ?? "", input.projectRoot ?? "", input.title ?? ""]))
-    .digest("hex");
-}
-
-function deleteSessionRows(db: BetterSqlite3.Database, sessionId: string): void {
-  const mapped = db.prepare("DELETE FROM session_search_rows WHERE sessionId = ? RETURNING rowid").all(sessionId) as { rowid: number }[];
-  const deleteMapped = db.prepare("DELETE FROM sessions_fts WHERE rowid = ? AND sessionId = ?");
-  let removed = 0;
-  for (const { rowid } of mapped) removed += deleteMapped.run(rowid, sessionId).changes;
-  // A writer without mapping support can move or recreate a row at another ID.
-  if (removed === 0 || removed !== mapped.length) {
-    db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
-  }
 }
 
 // Keep each database instance bound to its owning manager's namespace.
 export class SessionSearchIndex {
-  private static readonly openIndexes = new Set<SessionSearchIndex>();
-
-  static closeAll(): void {
-    for (const index of SessionSearchIndex.openIndexes) index.close();
-  }
-
   private readonly dbPath: string;
   private readonly dir: string;
   private db: BetterSqlite3.Database | null = null;
 
-  constructor(private readonly aveDir: string) {
+  constructor(aveDir: string) {
     this.dir = join(aveDir, "search");
     this.dbPath = join(this.dir, "index.db");
   }
@@ -181,21 +154,7 @@ export class SessionSearchIndex {
           tokenize='trigram'
         );`,
       );
-      const database = db;
-      database.transaction(() => {
-        if (database.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_search_rows'").get()) return;
-        database.exec(`
-          CREATE TABLE session_search_rows (
-            sessionId TEXT NOT NULL,
-            rowid INTEGER NOT NULL,
-            hash TEXT,
-            PRIMARY KEY (sessionId, rowid)
-          ) WITHOUT ROWID;
-          INSERT INTO session_search_rows (sessionId, rowid) SELECT sessionId, rowid FROM sessions_fts;
-        `);
-      }).immediate();
       this.db = db;
-      SessionSearchIndex.openIndexes.add(this);
       try {
         chmodSync(this.dbPath, PRIVATE_FILE_MODE);
       } catch (chmodErr) {
@@ -237,27 +196,48 @@ export class SessionSearchIndex {
   }
 
   rowCount(): number {
-    const db = this.db;
-    if (!db) return -1;
+    if (!this.db) return -1;
     try {
-      const row = db.prepare("SELECT COUNT(*) as c FROM sessions_fts").all()[0] as
+      const row = this.db.prepare("SELECT COUNT(*) as c FROM sessions_fts").all()[0] as
         | { c: number }
         | undefined;
       return row?.c ?? 0;
     } catch {
-      // A rebuild must roll back first. Its outer catch closes the handle.
-      if (!db.inTransaction) this.close();
       return -1;
     }
   }
 
   // Index maintenance must never block source transcript persistence.
   upsertSession(input: IndexedSessionInput): void {
-    this.upsertSessionAdmitted(input);
+    if (!this.db) return;
+    try {
+      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
+      this.db
+        .prepare(
+          `INSERT INTO sessions_fts (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.sessionId,
+          input.content,
+          input.timestamp,
+          input.sessionKind,
+          input.routineId ?? "",
+          input.projectRoot ?? "",
+          input.title ?? "",
+        );
+    } catch (err) {
+      log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
+    }
   }
 
   deleteSession(sessionId: string): void {
-    this.deleteSessionAdmitted(sessionId);
+    if (!this.db) return;
+    try {
+      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+    } catch (err) {
+      log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
+    }
   }
 
   // Match three-plus code points with escaped trigram FTS, two with escaped LIKE, and reject shorter queries.
@@ -327,20 +307,18 @@ export class SessionSearchIndex {
         sessionKind: row.sessionKind,
       }));
     } catch (err) {
-      this.close();
       log.warn("query failed: %s", (err as Error).message);
       return [];
     }
   }
 
   close(): void {
-    const db = this.db;
-    this.db = null;
-    SessionSearchIndex.openIndexes.delete(this);
+    if (!this.db) return;
     try {
-      db?.close();
+      this.db.close();
     } catch {
     }
+    this.db = null;
   }
 
   // Delete corrupt storage so the next open creates a clean database.
@@ -353,99 +331,45 @@ export class SessionSearchIndex {
     }
   }
 
-  hasCompleteProjection(): boolean {
-    try {
-      lstatSync(join(this.dir, REPAIR_MARKER));
-      return false;
-    } catch (error) {
-      if (!isMissingPathError(error)) throw error;
-    }
-    return this.db?.pragma("user_version", { simple: true }) === 1;
-  }
-
-  invalidateProjection(): void {
-    try {
-      if (this.db) {
-        this.db.pragma("user_version = 0");
-        return;
-      }
-    } catch (error) {
-      log.warn("could not mark search database incomplete: %s", (error as Error).message);
-    }
-    try {
-      // A busy database or failed open can also prevent updating its header.
-      openFeatureNamespace("search", this.aveDir, { role: "ordinary" }).writeExistingJsonSync(REPAIR_MARKER, true);
-    } catch (error) {
-      log.warn("could not persist search repair marker: %s", (error as Error).message);
-    }
-  }
-
   writeRebuiltSessions(inputs: Iterable<IndexedSessionInput>): void {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
-    try {
-      // Persist incompleteness before starting so a rollback leaves the rebuild pending.
-      db.pragma("user_version = 0");
-      db.transaction(() => {
-        db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_rows");
-        let expectedRows = 0;
-        for (const input of inputs) {
-          insertSessionRow(db, input, indexHash(input));
-          expectedRows += 1;
-        }
-        const actualRows = this.rowCount();
-        if (actualRows !== expectedRows) {
-          throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
-        }
-        db.pragma("user_version = 1");
-      })();
-      try {
-        unlinkSync(join(this.dir, REPAIR_MARKER));
-      } catch (error) {
-        if (!isMissingPathError(error)) throw error;
+    db.transaction(() => {
+      db.exec("DELETE FROM sessions_fts");
+      const insert = db.prepare(INSERT_SESSION_ROW);
+      let expectedRows = 0;
+      for (const input of inputs) {
+        insertSessionRow(insert, input);
+        expectedRows += 1;
       }
-    } catch (error) {
-      this.invalidateProjection();
-      this.close();
-      throw error;
-    }
+      const actualRows = this.rowCount();
+      if (actualRows !== expectedRows) {
+        throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
+      }
+    })();
   }
 
   upsertSessionAdmitted(input: IndexedSessionInput): boolean {
     const db = this.db;
     if (!db) return false;
     try {
-      const hash = indexHash(input);
       db.transaction(() => {
-        const rows = db.prepare("SELECT rowid, hash FROM session_search_rows WHERE sessionId = ?").all(input.sessionId) as { rowid: number; hash: string | null }[];
-        const mapped = rows[0];
-        // The same row ID can also be reused for an older writer's changed projection.
-        if (rows.length === 1 && mapped?.hash === hash && db.prepare(`
-          SELECT 1 FROM sessions_fts WHERE rowid = ? AND sessionId = ? AND content = ?
-            AND timestamp = ? AND sessionKind = ? AND routineId = ? AND projectRoot = ? AND title = ?
-        `).get(mapped.rowid, input.sessionId, input.content, input.timestamp, input.sessionKind,
-          input.routineId ?? "", input.projectRoot ?? "", input.title ?? "")) return;
-        deleteSessionRows(db, input.sessionId);
-        insertSessionRow(db, input, hash);
-      }).immediate();
+        db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
+        insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
+      })();
       return true;
     } catch (err) {
-      this.invalidateProjection();
-      this.close();
       log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
       return false;
     }
   }
 
   deleteSessionAdmitted(sessionId: string): boolean {
-    const db = this.db;
-    if (!db) return false;
+    if (!this.db) return false;
     try {
-      db.transaction(() => deleteSessionRows(db, sessionId)).immediate();
+      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
       return true;
     } catch (err) {
-      this.invalidateProjection();
-      this.close();
       log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
       return false;
     }

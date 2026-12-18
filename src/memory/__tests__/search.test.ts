@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
@@ -478,28 +477,6 @@ describe("MemoryManager.searchSessions — index maintenance", () => {
     const [hit] = mm.sessions.searchSessions("probe");
     expect(hit.sessionId).toBe(id);
     expect(hit.title).toBe("egress-probe");
-  });
-
-  it("avoids rewriting the same search document and deletes its row independently", () => {
-    const index = new SessionSearchIndex(dir);
-    expect(index.open()).toBe(true);
-    const Database = createRequire(import.meta.url)("better-sqlite3") as typeof import("better-sqlite3");
-    const observer = new Database(index.getDbPath(), { readonly: true });
-    const input = { sessionId: "first", content: "shared phrase", timestamp: new Date(0).toISOString(), sessionKind: "main" } as const;
-    try {
-      index.upsertSession(input);
-      index.upsertSession({ ...input, sessionId: "second" });
-      const results = index.query("phrase");
-      const version = observer.pragma("data_version", { simple: true });
-      index.upsertSession(input);
-      expect(observer.pragma("data_version", { simple: true })).toBe(version);
-      expect(index.query("phrase")).toEqual(results);
-      index.deleteSession("first");
-      expect(index.query("phrase")).toEqual(results.filter((row) => row.sessionId === "second"));
-    } finally {
-      observer.close();
-      index.close();
-    }
   });
 
   it("drops staged envelope tags from match snippets while the source stays searchable", async () => {

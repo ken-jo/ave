@@ -9,7 +9,6 @@ import { getIsPackaged } from "./dev-flags.js";
 import { installBootModelCatalog } from "../core/model-catalog/bundled.js";
 import { DEFAULT_LOCALE, normalizeLocale, setLocale, tryLoadLocaleMessages,
 } from "../i18n/index.js";
-import { SessionSearchIndex } from "../memory/session-search-index.js";
 import { WindowsSessionRepository } from "../memory/session-repository-win32.js";
 import { MemoryManager, type MemoryManagerOptions } from "../memory/memory-manager.js";
 import { configureEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
@@ -152,7 +151,6 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   registerShutdownHook("memory-manager", () => {
     memoryManager.stopPersistentContextWatcher();
     memoryManager.sessions.closeSearchIndex();
-    SessionSearchIndex.closeAll();
   });
   log.info("boot: memory loaded from %s", memoryManager.getDir());
   if (process.platform === "win32") {

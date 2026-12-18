@@ -8,11 +8,10 @@ import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-search-index.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import Database from "better-sqlite3";
-import { SessionRepository } from "../session-repository.js";
 
-describe("SessionRepository boot index verification", () => {
+describe("MemoryManager boot index verification", () => {
   let aveDir: string;
 
   beforeEach(async () => {
@@ -23,98 +22,31 @@ describe("SessionRepository boot index verification", () => {
     await cleanupTmpDir(aveDir);
   });
 
-  it.each([0, 1])("skips transcript enumeration on restart after projecting %i sessions", async (count) => {
-    const repository = new SessionRepository({ aveDir });
-    if (count === 1) {
-      await repository.saveSession("aaaaaaaa-1111-2222-3333-444444444444", [{ role: "user", content: "content" }]);
-    }
-    await repository.verifyOrRebuildSearchIndex();
+  it("does not enumerate session JSONL files when the index is healthy and populated", async () => {
+    const manager = new MemoryManager({ aveDir });
+    const close = vi.fn();
+    const internals = manager.sessions as unknown as {
+      searchIndex: {
+        open(): boolean;
+        rowCount(): number;
+        close(): void;
+      };
+      listSessionJsonlFiles(): string[];
+    };
+    internals.searchIndex = {
+      open: vi.fn(() => true),
+      rowCount: vi.fn(() => 3),
+      close,
+    };
+    const listSessionJsonlFiles = vi.fn(() => {
+      throw new Error("healthy index must not scan the sessions directory");
+    });
+    internals.listSessionJsonlFiles = listSessionJsonlFiles;
 
-    const restarted = new SessionRepository({ aveDir });
-    const listSessionJsonlFiles = vi.spyOn(restarted as unknown as { listSessionJsonlFiles(): string[] }, "listSessionJsonlFiles");
-    await restarted.verifyOrRebuildSearchIndex();
+    await expect(manager.sessions.verifyOrRebuildSearchIndex()).resolves.toBeUndefined();
+
     expect(listSessionJsonlFiles).not.toHaveBeenCalled();
-  });
-
-  it.each(["save", "delete"] as const)("repairs a failed %s projection on restart", async (mutation) => {
-    const repository = new SessionRepository({ aveDir });
-    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
-    const messages = [{ role: "user", content: "searchable transcript" }];
-    if (mutation === "delete") await repository.saveSession(sessionId, messages);
-    await repository.verifyOrRebuildSearchIndex();
-
-    const prepare = Database.prototype.prepare;
-    const statement = mutation === "save" ? "INSERT INTO sessions_fts" : "DELETE FROM sessions_fts";
-    const failedWrite = vi.fn();
-    const spy = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql) {
-      if (sql.startsWith(statement)) {
-        failedWrite();
-        throw new Error("transient index write failure");
-      }
-      return prepare.call(this, sql);
-    });
-    try {
-      if (mutation === "save") await repository.saveSession(sessionId, messages);
-      else await repository.deleteSession(sessionId);
-      expect(failedWrite).toHaveBeenCalledOnce();
-    } finally {
-      spy.mockRestore();
-      repository.closeSearchIndex();
-    }
-
-    const restarted = new SessionRepository({ aveDir });
-    try {
-      await restarted.verifyOrRebuildSearchIndex();
-      expect(restarted.searchSessions("searchable transcript").map(({ sessionId }) => sessionId))
-        .toEqual(mutation === "save" ? [sessionId] : []);
-    } finally {
-      restarted.closeSearchIndex();
-    }
-  });
-
-  it("rebuilds all sessions on restart even after a save follows a failed boot rebuild", async () => {
-    const repository = new SessionRepository({ aveDir });
-    const ids = [
-      "aaaaaaaa-1111-2222-3333-444444444444",
-      "bbbbbbbb-1111-2222-3333-444444444444",
-      "cccccccc-1111-2222-3333-444444444444",
-    ];
-    for (const id of ids) {
-      await repository.saveSession(id, [{ role: "user", content: "searchable transcript" }]);
-    }
-    repository.closeSearchIndex();
-    new SessionSearchIndex(aveDir).discard();
-
-    const prepare = Database.prototype.prepare;
-    let writes = 0;
-    const failWrite = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql) {
-      if (sql.startsWith("INSERT INTO sessions_fts") && ++writes === 2) throw new Error("index write failed");
-      return prepare.call(this, sql);
-    });
-    const load = vi.spyOn(repository, "loadSession");
-    try {
-      await repository.verifyOrRebuildSearchIndex();
-      expect(writes).toBe(2);
-      expect.soft(load).toHaveBeenCalledTimes(2);
-    } finally {
-      failWrite.mockRestore();
-      repository.closeSearchIndex();
-    }
-
-    try {
-      await repository.saveSession(ids[2], [{ role: "user", content: "updated searchable transcript" }]);
-      expect(repository.searchSessions("searchable transcript").map(({ sessionId }) => sessionId)).toEqual([ids[2]]);
-    } finally {
-      repository.closeSearchIndex();
-    }
-
-    const restarted = new SessionRepository({ aveDir });
-    try {
-      await restarted.verifyOrRebuildSearchIndex();
-      expect(restarted.searchSessions("searchable transcript").map(({ sessionId }) => sessionId).sort()).toEqual(ids);
-    } finally {
-      restarted.closeSearchIndex();
-    }
+    expect(close).toHaveBeenCalledOnce();
   });
 });
 
