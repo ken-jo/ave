@@ -1,10 +1,13 @@
 import { stripVTControlCharacters } from "node:util";
 
-export function vitestLogTimes(log) {
-  const files = new Map();
-  for (const match of stripVTControlCharacters(log).matchAll(/\u2713\s+(?:\S+\s+)?((?:src|test)\/\S+\.(?:test|spec)\.tsx?)\s+\(\d+ tests?[^)\r\n]*\)\s+(\d+)\s?ms/g)) {
-    const [, file, ms] = match;
-    files.set(file, Math.max(files.get(file) ?? 0, Number(ms)));
+export function* vitestLogResults(log) {
+  const pattern = /(?:^|Z )[ \t]*([\u2713\u2193\u25a1\u00d7\u276f])[ \t]+(?:\S+[ \t]+)?((?:src|test)\/\S+\.(?:test|spec)\.tsx?)[ \t]+\((\d+) tests?((?: \| \d+ (?:failed|skipped|todo))*)\)([^\r\n]*)$/gm;
+  for (const [, mark, file, tests, counts, suffix] of stripVTControlCharacters(log).matchAll(pattern)) {
+    const duration = suffix.trim().match(/^(\d+)[ \t]*ms$/)?.[1];
+    const skipped = Number(counts.match(/(\d+) skipped/)?.[1] ?? 0);
+    const todo = Number(counts.match(/(\d+) todo/)?.[1] ?? 0);
+    const didNotRun = (mark === "\u2193" || mark === "\u25a1") && Number(tests) === skipped + todo;
+    const ms = didNotRun && suffix.trim() === "" ? null : Number(duration);
+    yield { file, ms };
   }
-  return files;
 }

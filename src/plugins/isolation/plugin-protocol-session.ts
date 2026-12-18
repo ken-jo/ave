@@ -392,13 +392,16 @@ export async function openPluginProtocolSession(
       probe: (method, params) => transport.probe(method, params),
       runStopHook: async (onDeadline) => {
         if (transport.channelClosing || !construction.lifecycleHooks.includes("stop")) return;
-        await transport.request(
-          PLUGIN_INSTANCE_METHODS.stop,
-          {},
-          // Bound child shutdown handlers so they cannot hang host shutdown forever.
-          TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs,
-          onDeadline,
-        );
+        await Promise.race([
+          // Verified exit can complete shutdown even when the process never replies.
+          transport.exited,
+          transport.request(
+            PLUGIN_INSTANCE_METHODS.stop,
+            {},
+            TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs,
+            onDeadline,
+          ),
+        ]);
       },
       closeInput: () => {
         void transport.closeInput(stopReason);

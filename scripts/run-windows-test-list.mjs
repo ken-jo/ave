@@ -123,6 +123,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     console.log(EMPTY_TEST_ONLY_NOTICE);
     process.exit(0);
   }
-  console.log(`Windows ${tier} shard ${shard}: ${batches.flat().length} suite(s), ${availableParallelism()} logical CPU(s)`);
+  const files = batches.flat();
+  console.log(`Windows ${tier} shard ${shard}: ${files.length} suite(s), ${availableParallelism()} logical CPU(s)`);
+  if (tier === "default") console.log(`[windows-tests] planned files: ${JSON.stringify(files)}`);
   runWindowsTests(batches);
 }

@@ -967,6 +967,7 @@ export function createOutOfProcessPluginFactory(
         : undefined,
     );
     let session: Awaited<ReturnType<typeof openPluginProtocolSession>>;
+    const constructStarted = performance.now();
     try {
       session = await openPluginProtocolSession({
         pluginId,
@@ -989,6 +990,11 @@ export function createOutOfProcessPluginFactory(
           registration?.dispose();
         },
       });
+      const confinement = "confinement" in spawned ? spawned.confinement : spawned.containerConfinement;
+      if (confinement !== "unconfined") {
+        log.debug({ pluginId, stage: "protocol-construct", elapsedMs: Math.round(performance.now() - constructStarted) },
+          "confined plugin child startup");
+      }
     } catch (error) {
       // The session starts teardown on a bring-up failure but does not wait for it. A native child's exit
       // settles within the primitive's own disposal deadline, and this whole factory is bounded by the

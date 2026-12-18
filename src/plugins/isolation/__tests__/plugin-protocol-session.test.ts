@@ -335,6 +335,66 @@ describe("teardown is the one destructive operation", () => {
     expect(child.terminated).toEqual([]);
     expect(onClosed).toHaveBeenCalledTimes(1);
   });
+
+  it("waits for the retirement deadline and verified exit when a live child closes stdout", async () => {
+    vi.useFakeTimers();
+    const child = processLink((frame, reply) => {
+      if (frame.method === PLUGIN_INSTANCE_METHODS.construct) {
+        reply({ jsonrpc: "2.0", id: frame.id, result: { ...CONSTRUCTED, lifecycleHooks: ["stop"] } });
+      }
+    }, false);
+    const { hostApi } = watchedHostApi();
+    const onDeadline = vi.fn();
+    const onExited = vi.fn();
+    const onStopped = vi.fn();
+    const session = await openPluginProtocolSession(sessionSpec(child.link, hostApi, async () => {
+      await session.channel.exited;
+    }));
+    void session.channel.exited.then(onExited);
+    const stopped = session.stopForRetirement(onDeadline);
+    void stopped.then(onStopped, onStopped);
+    expect(child.sent.some(frame => frame.method === PLUGIN_INSTANCE_METHODS.stop)).toBe(true);
+    child.link.input.destroy();
+
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs - 1);
+    expect(onExited).not.toHaveBeenCalled();
+    expect(onDeadline).not.toHaveBeenCalled();
+    expect(onStopped).not.toHaveBeenCalled();
+    expect(child.terminated).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onDeadline).toHaveBeenCalledOnce();
+    expect(child.terminated).toHaveLength(1);
+    expect(onExited).not.toHaveBeenCalled();
+    expect(onStopped).not.toHaveBeenCalled();
+
+    child.exit(EXIT_REASON);
+    await stopped;
+    expect(onExited).toHaveBeenCalledWith(EXIT_REASON);
+    expect(onStopped).toHaveBeenCalledOnce();
+  });
+
+  it("completes retirement on verified exit when the stop reply never arrives", async () => {
+    vi.useFakeTimers();
+    const child = processLink((frame, reply) => {
+      if (frame.method === PLUGIN_INSTANCE_METHODS.construct) {
+        reply({ jsonrpc: "2.0", id: frame.id, result: { ...CONSTRUCTED, lifecycleHooks: ["stop"] } });
+      }
+    }, false);
+    const { hostApi } = watchedHostApi();
+    const onClosed = vi.fn(async () => undefined);
+    const onDeadline = vi.fn();
+    const session = await openPluginProtocolSession(sessionSpec(child.link, hostApi, onClosed));
+    const stopped = session.stopForRetirement(onDeadline);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.sent.some(frame => frame.method === PLUGIN_INSTANCE_METHODS.stop)).toBe(true);
+    child.exit(EXIT_REASON);
+    await stopped;
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
+    expect(onDeadline).not.toHaveBeenCalled();
+    expect(child.terminated).toEqual([]);
+    expect(onClosed).toHaveBeenCalledOnce();
+  });
 });
 
 describe("cancellation", () => {
