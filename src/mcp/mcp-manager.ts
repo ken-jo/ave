@@ -1,3 +1,4 @@
+import { pendingStartupAdmission } from "../permissions/startup-admission.js";
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
 import { HostProgramNotFoundError } from "../shared/host-program-path.js";
 import { MCP_DIAGNOSTIC_MESSAGES } from "../shared/agent-plugin-mcp-diagnostic.js";
@@ -2860,6 +2861,8 @@ export class McpManager {
   }
 
   async callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<McpToolCallOutput> {
+    const startup = pendingStartupAdmission();
+    if (startup) await startup;
     const client = this.clients.get(serverId);
     if (!client) {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.serverDoesNotExist", { serverId })}`);

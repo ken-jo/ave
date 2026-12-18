@@ -16,6 +16,7 @@ const log = createLogger("ave");
 
 export async function setupMcp(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
   const { approvalGate, toolRegistry } = ctx;
+  ctx.mcpStartupSettled = undefined;
   ctx.stopMcpStartup = undefined;
 
   const mcpGovernance = new McpGovernance();
@@ -67,6 +68,7 @@ export async function setupMcp(ctx: BootContext, startupSignal?: AbortSignal): P
         const settled = raceWithAbort(startup, signal).then(() => connect(signal)).catch((error: unknown) => {
           if (!signal.aborted) log.warn({ error }, "boot: MCP initialization failed (non-fatal)");
         });
+        ctx.mcpStartupSettled = settled;
         ctx.stopMcpStartup = async () => {
           controller.abort();
           await settled;

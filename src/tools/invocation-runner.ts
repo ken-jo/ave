@@ -1,3 +1,4 @@
+import { pendingStartupAdmission } from "../permissions/startup-admission.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -408,6 +409,8 @@ export async function runToolInvocation(
   hostTerminalReapproval?: HostTerminalReapproval,
   onHostTerminalReapproval?: (reapproval: HostTerminalReapproval) => void,
 ): Promise<ToolResult | RationaleRequiredExecuteOneOutcome> {
+  const startup = pendingStartupAdmission(opts.abortSignal);
+  if (startup) await startup;
   const context: string[] = [];
   const parentInfluence = hookInfluenceContext.getStore();
   const appendContext = (content: string): string => context.length ? `${content}\n\n${context.join("\n\n")}` : content;

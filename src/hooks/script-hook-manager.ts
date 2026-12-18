@@ -1,3 +1,4 @@
+import { pendingStartupAdmission } from "../permissions/startup-admission.js";
 // Only reviewed or managed entries enter the registry. Hook allows never override upstream denies; input replacement restarts permission classification (docs/architecture/permission-policy-design.md; docs/architecture/hook-runtime-expansion-design.md).
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
@@ -119,6 +120,8 @@ export class ScriptHookManager {
   }
 
   private async registryFor(options?: RunOneHookOptions): Promise<HookRegistryEntry[]> {
+    const startup = pendingStartupAdmission(options?.abortSignal);
+    if (startup) await startup;
     const snapshot = this.snapshotRegistry();
     const sources = new Set(snapshot.flatMap(({ owner }) => owner?.localExecution ? [owner.localExecution.refreshPolicy] : []));
     for (const refresh of sources) await refresh();

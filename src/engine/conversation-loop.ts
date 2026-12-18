@@ -1,3 +1,4 @@
+import { pendingStartupAdmission } from "../permissions/startup-admission.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
@@ -1074,6 +1075,8 @@ export class ConversationLoop {
     abortSignal?: AbortSignal,
     options?: RunTurnOptions,
   ): Promise<TurnResult> {
+    const startup = pendingStartupAdmission(abortSignal);
+    if (startup) await startup;
     if (this.activeSessionTransition !== null) {
       throw new Error("conversation-loop:session-transition-in-progress");
     }

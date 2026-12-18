@@ -99,6 +99,7 @@ import {
   type AveHomeDocUpgradeMarker,
 } from "./main/seed-ave-home-docs.js";
 
+import { publishStartupAdmission } from "./permissions/startup-admission.js";
 import { assertBootContextReady, createBootContext } from "./boot/context.js";
 import { assembleAppServices } from "./boot/assemble-services.js";
 import { setupNetworkFetch } from "./boot/steps/network-fetch-setup.js";
@@ -867,6 +868,7 @@ export async function bootstrap(
   const pluginStartTime = performance.now();
   const pluginsStarted = startPlugins(deferPluginStartup && !headless);
   if (deferPluginStartup && !headless) {
+    publishStartupAdmission(Promise.all([pluginsStarted, ctx.mcpStartupSettled]).then(() => {}), startupSignal);
     void pluginsStarted.then(() => {
       const now = performance.now();
       log.info({ phase: "plugin-start", durationMs: Math.round(now - pluginStartTime), elapsedMs: Math.round(now - bootStarted) },
