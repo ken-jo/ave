@@ -5,6 +5,7 @@ export interface CiJobSelection {
   windows_dev_boot: boolean;
   background_ui: boolean;
   linux_confinement_x64: boolean;
+  packaged_smoke_linux: boolean;
   reason: string;
 }
 

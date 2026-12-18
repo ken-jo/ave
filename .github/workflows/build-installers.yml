@@ -210,65 +210,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           bun-version-file: .bun-version
-      - name: Restore package manager and installer caches
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .cache/bun
-            .cache/electron
-            .cache/electron-builder
-          key: ${{ runner.os }}-installers-${{ hashFiles('bun.lock') }}-${{ hashFiles('package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-installers-${{ hashFiles('bun.lock') }}-
-            ${{ runner.os }}-installers-
+      - uses: ./.github/actions/cache-installer-downloads
       - uses: ./.github/actions/cache-runtime-tools
-      # electron-builder >= 26.14 extracts its icon-conversion helper
-      # (icons@x.y.z/icon-tool.js — CommonJS, uses `require`) under
-      # ELECTRON_BUILDER_CACHE, which this workflow places INSIDE the
-      # workspace (.cache/). Node resolves that file's module scope by
-      # walking up to the nearest package.json — the repo root, whose
-      # "type": "module" makes the CJS tool execute as ESM and die with
-      # "ReferenceError: require is not defined in ES module scope"
-      # (v0.3.0 mac/win installer failure; linux passed because AppImage
-      # consumes the png directly). Scoping the ELECTRON_BUILDER_CACHE
-      # directory itself as CommonJS stops the walk at that boundary for
-      # every tool electron-builder extracts there, without touching the
-      # sibling ELECTRON_CACHE (.cache/electron) or anything else under
-      # .cache/. Local builds are unaffected — the default cache lives in
-      # the OS cache dir, outside any workspace package.json scope.
-      - name: Scope electron-builder cache dir as CommonJS
-        shell: bash
-        run: |
-          mkdir -p "$ELECTRON_BUILDER_CACHE"
-          printf '{ "type": "commonjs" }\n' > "$ELECTRON_BUILDER_CACHE/package.json"
-      # Packaging needs fakeroot/rpmbuild; the arch audit needs file, dpkg-deb,
-      # rpm2cpio, cpio and unsquashfs (AppImage payload); node-gyp needs
-      # python3 and make; an ARM64 host also needs the x86_64-linux-gnu cross
-      # compiler for node-pty, and an x64 host the launch gates' X/D-Bus/keyring.
-      # The hosted runner installs exactly the named packages it lacks: no
-      # upgrade, no recommends, no meta-package.
-      - name: Install Linux packaging tools
+      - name: Build and verify Linux installers
         if: matrix.target == 'linux'
-        run: |
-          set -euo pipefail
-          tools=(fakeroot:fakeroot rpmbuild:rpm file:file dpkg-deb:dpkg rpm2cpio:rpm2cpio cpio:cpio unsquashfs:squashfs-tools python3:python3 make:make)
-          case "$(uname -m)" in
-            aarch64) tools+=(x86_64-linux-gnu-gcc:gcc-x86-64-linux-gnu x86_64-linux-gnu-g++:g++-x86-64-linux-gnu x86_64-linux-gnu-ar:binutils-x86-64-linux-gnu) ;;
-            x86_64) tools+=(xvfb-run:xvfb dbus-run-session:dbus dbus-launch:dbus-x11 gnome-keyring-daemon:gnome-keyring) ;;
-            *) echo "unsupported Linux installer host: $(uname -m)" >&2; exit 1 ;;
-          esac
-          missing=()
-          for entry in "${tools[@]}"; do
-            command -v "${entry%%:*}" >/dev/null 2>&1 || missing+=("${entry#*:}")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends --no-upgrade "${missing[@]}"
-          fi
-          if [ "$(uname -m)" = aarch64 ]; then
-            test "$(x86_64-linux-gnu-gcc -dumpmachine)" = x86_64-linux-gnu
-          fi
-          dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' "${tools[@]#*:}" 2>/dev/null | sort -u || true
+        uses: ./.github/actions/package-linux
+        with:
+          allow-cross-build: 'true'
+          skip-code-sign: ${{ inputs.skip_code_sign }}
       - name: Install the pinned path helper toolchain
         if: matrix.target == 'win'
         run: node .github/scripts/install-windows-path-kind-rust.mjs x64
@@ -283,10 +232,12 @@ jobs:
         if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
         run: node test/scripts/probes/windows-uninstall-dialogs.mjs
       - name: Install dependencies
+        if: matrix.target != 'linux'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
       - name: Build installer
+        if: matrix.target != 'linux'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           INSTALLER_SCOPE: ${{ inputs.installer_scope }}
@@ -315,10 +266,6 @@ jobs:
             echo "skip_sign=false" >> "$GITHUB_OUTPUT"
           fi
           args+=("--skip-native-rebuild")
-          if [ "$INSTALLER_TARGET" = "linux" ]; then
-            # Linux installers ship x64 whatever the runner's arch.
-            args+=("--arch" "x64")
-          fi
           # Matrix jobs only upload workflow artifacts. Disposable validation
           # explicitly uses publish=never; other builds use that script default.
           # The separate publisher assembles all platforms for tag releases.
@@ -326,71 +273,13 @@ jobs:
       - name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
         run: node scripts/verify-macos-package-arch.mjs
-      # Hard gate: every ELF and every .node in linux-unpacked, the AppImage
-      # runtime, and the extracted deb and rpm payloads (plus their declared
-      # arch) must be x86-64 by both the ELF header and file(1).
-      - name: Verify Linux installers are x64
-        if: matrix.target == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers
-      # The launch gates execute the packaged app, which an ARM64 host cannot
-      # run as x64 without registering qemu in the host kernel's binfmt_misc —
-      # a host-wide change to a machine other containers share. A cross-built
-      # Linux package is therefore not launched here; the arch audit above is
-      # its gate.
-      - name: Decide packaged launch gates
-        id: launch
-        shell: bash
-        run: |
-          if [ "$INSTALLER_TARGET" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then
-            echo "::warning::Linux x64 installer cross-built on $(uname -m): packaged smoke and escape gate cannot launch it here"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
+      # Unsigned macOS bundles are ineligible for the packaged launch checks.
       - name: Smoke launch packaged app
-        # macOS Gatekeeper blocks launch of unsigned .app bundles. Public tags
-        # and secret-free manual candidates therefore skip only this macOS
-        # launch gate so their artifacts can upload; Linux/Windows still run
-        # smoke. `steps.build.outputs.skip_sign` is the signing SOT.
-        #
-        # The packaged launch uses the disposable hosted runner. Machine-wide
-        # installation and uninstall are exercised on Windows dispatches.
-        if: >-
-          steps.launch.outputs.run == 'true'
-          && (matrix.target != 'mac' || steps.build.outputs.skip_sign != 'true')
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$INSTALLER_TARGET" = "linux" ]; then
-            dbus-run-session -- bash -euo pipefail -c "
-              eval \"\$(printf %s packaged-smoke | gnome-keyring-daemon --unlock --components=secrets)\"
-              xvfb-run -a node scripts/smoke-packaged-app.mjs --target linux
-            "
-          else
-            node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
-          fi
-      # Admission's packaged gate for escape 3 (docs/history/plugin-hostapi-protocol-migration.md
-      # A2, Gates (ii)): the plugin child's Electron view measured under the
-      # packaged runtime, beside the packaged application's own main process as
-      # the control. Same launch condition and Linux session as the smoke above.
+        if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')
+        run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
       - name: Packaged escape gate
-        if: >-
-          steps.launch.outputs.run == 'true'
-          && (matrix.target != 'mac' || steps.build.outputs.skip_sign != 'true')
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$INSTALLER_TARGET" = "linux" ]; then
-            dbus-run-session -- bash -euo pipefail -c "
-              eval \"\$(printf %s packaged-escape-gate | gnome-keyring-daemon --unlock --components=secrets)\"
-              xvfb-run -a node scripts/packaged-escape-gate.mjs --target linux
-            "
-          else
-            node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
-          fi
+        if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')
+        run: node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
       - name: Verify Windows release assets
         if: matrix.target == 'win' && github.event_name == 'push'
         run: |
