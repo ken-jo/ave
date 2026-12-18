@@ -26,7 +26,7 @@ describe("bundled runtime release pins", () => {
 
   it("verifies all pinned archives in the CI build job", () => {
     const ci = parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
-    const steps: Array<{ run?: string }> = ci.jobs.build.steps;
+    const steps: Array<{ run?: string }> = ci.jobs.compile.steps;
     expect(steps.some((step) => step.run === "node scripts/fetch-uv.mjs --verify-attestation")).toBe(true);
   });
 

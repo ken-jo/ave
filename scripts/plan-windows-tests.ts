@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
@@ -46,6 +46,7 @@ function assignShards(ids: readonly number[], files: readonly string[], weight: 
   for (const [index, { file, weightMs }] of suites.entries()) {
     const chars = file.length + 5;
     if (chars > WINDOWS_BATCH_FILE_BUDGET) throw new Error(`Windows batch cannot fit ${file}`);
+    // Seed each shard with a different longest suite before adding smaller work.
     const candidates = index < shards.length ? shards.slice(index, index + 1) : shards;
     const placements = candidates.map(shard => {
       const tail = shard.batches.at(-1);
@@ -100,6 +101,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (!output) throw new Error("Expected a Windows plan output file");
   const root = resolve(import.meta.dirname, "..");
   const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8")) as WindowsTestTimes;
+  const latest = process.env.AVE_WINDOWS_TIMES_FILE;
+  if (latest && existsSync(latest)) {
+    const files = JSON.parse(readFileSync(latest, "utf8")) as WindowsTestTimes["files"];
+    times.files = { ...times.files, ...files };
+  }
   const collected = collectedVitestFiles(root);
   const eventName = process.env.GITHUB_EVENT_NAME;
   const impact = eventName === "pull_request" ? readWindowsCiPlan(root, collected) : null;

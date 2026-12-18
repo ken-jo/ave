@@ -106,9 +106,9 @@ describe("native focus test selection", () => {
 
   it("requires background approvals and keyboard authority from Build's artifact", () => {
     const workflow = parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
-    const build = workflow.jobs.build;
+    const build = workflow.jobs.compile;
     const background = workflow.jobs["background-ui"];
-    expect(background?.needs).toBe("build");
+    expect(background?.needs).toEqual(["build", "compile"]);
     expect(background.if).toBe("needs.build.outputs.background_ui == 'true'");
     expect(background["runs-on"]).toBe(build["runs-on"]);
     expect(background["runs-on"]).toBe("ubuntu-24.04-arm");

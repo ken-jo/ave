@@ -1,0 +1,37 @@
+import { relative } from "node:path";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+import { normalizePath } from "vite";
+import linuxTestTimes from "./linux-test-times.json" with { type: "json" };
+
+const FALLBACK_MS = 1000;
+const timings = linuxTestTimes.files as Record<string, number>;
+
+export class CiVitestSequencer extends BaseSequencer {
+  private duration(file: TestSpecification) {
+    const path = normalizePath(relative(this.ctx.config.root, file.moduleId));
+    return Object.hasOwn(timings, path) ? timings[path] + FALLBACK_MS : FALLBACK_MS;
+  }
+
+  override async shard(files: TestSpecification[]) {
+    const shardConfig = this.ctx.config.shard;
+    if (!shardConfig) return files;
+    const { index, count } = shardConfig;
+    const shards = Array.from({ length: count }, () => ({ files: [] as TestSpecification[], load: 0 }));
+    const weighted = files.map(file => ({ file, weight: this.duration(file), key: `${file.project.name}:${file.moduleId}` }));
+    weighted.sort((a, b) => b.weight - a.weight || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    for (const { file, weight } of weighted) {
+      const shard = shards.reduce((lightest, candidate) => candidate.load < lightest.load ? candidate : lightest);
+      shard.files.push(file);
+      shard.load += weight;
+    }
+    return shards[index - 1].files;
+  }
+
+  override async sort(files: TestSpecification[]) {
+    // Preserve the project's execution order and start its longest suites first.
+    return [...files].sort((a, b) => a.project.config.sequence.groupOrder - b.project.config.sequence.groupOrder
+      || (a.project.name < b.project.name ? -1 : a.project.name > b.project.name ? 1 : 0)
+      || Number(b.project.config.isolate) - Number(a.project.config.isolate)
+      || this.duration(b) - this.duration(a));
+  }
+}

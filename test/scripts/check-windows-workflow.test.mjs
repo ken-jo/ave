@@ -22,7 +22,7 @@ const WINDOWS_VALIDATION_RESULTS = Object.fromEntries(
   Object.entries(WINDOWS_VALIDATION_JOBS).map(([id, spec]) => [id, spec.result]),
 );
 const BASE_AGGREGATE_JOBS = [
-  "build", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
+  "build", "compile", "background-ui", "vitest", "vitest-tiers", "windows-native-preparation", "windows-permission-tests", "windows-tier-tests",
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
 ];
 const SHARD_JOB_EVIDENCE = JSON.stringify([{
@@ -37,6 +37,7 @@ function runAggregate(step, env) {
   const defaultPrep = env.PLATFORM_CHECKS === "true" || env.WINDOWS_TIER_TESTS === "true" ? "true" : "false";
   return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
+    COMPILE_RESULT: "success",
     BACKGROUND_UI: defaultBackground,
     BACKGROUND_UI_RESULT: defaultBackground === "true" ? "success" : "skipped",
     WINDOWS_PACKAGING: defaultPrep,

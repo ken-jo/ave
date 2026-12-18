@@ -204,7 +204,7 @@ describe("Vitest tier CI wiring", () => {
   it("runs the native tier nightly and whenever the build job selects it", () => {
     expect(workflow.on.schedule?.map(entry => entry.cron)).toEqual(["0 18 * * *"]);
     expect(workflow.on.pull_request).toBeDefined();
-    expect(tiers.needs).toBe("build");
+    expect(tiers.needs).toEqual(["build", "compile"]);
     expect(tiers.if).toBe("needs.build.outputs.vitest_tier_job == 'true'");
     const native = tiers.steps.find(step => step.name === "Run the native tier");
     expect(native?.if).toBe("needs.build.outputs.tier_job_native == 'true'");

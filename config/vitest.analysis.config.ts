@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePath } from "vite";
 import { defineConfig } from "vitest/config";
+import { CiVitestSequencer } from "./ci-vitest-sequencer.js";
 import { electronNodeNormalizerArgument } from "../scripts/run-vitest-under-electron.mjs";
 import { documentGuardImportArgument } from "../scripts/lib/document-consumer-node-options.mjs";
 import { assertAllowedDocumentRead } from "../scripts/lib/document-consumer-guard.mjs";
@@ -88,6 +89,7 @@ export default defineConfig({
     // Limit workers to leave CPU headroom for subprocess-heavy tests.
     // AVE_VITEST_MAX_WORKERS must be a positive integer and can reflect a host CPU quota.
     maxWorkers: vitestMaxWorkers(process.env.AVE_VITEST_MAX_WORKERS),
+    sequence: process.env.AVE_CI_WEIGHTED_SHARDS === "1" ? { sequencer: CiVitestSequencer } : undefined,
     // VM pools retain contexts until recycling; only this root setting limits their heap.
     // Leave memory headroom for native allocations outside the heap.
     vmMemoryLimit: "2048MB",
