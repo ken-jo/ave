@@ -327,7 +327,7 @@ async function closePinsAfterRefusal(pins: ReturnType<typeof createWindowsPinSco
   try {
     await pins.close();
   } catch (teardown) {
-    if (teardown !== refusal) throw new AggregateError([refusal, teardown], errorMessage(refusal), { cause: refusal });
+    if (teardown !== refusal) log.warn(`Windows path facts teardown failed after holder refusal: ${errorMessage(teardown)}`);
   }
   throw refusal;
 }

@@ -21,6 +21,7 @@ import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as aveHome from "../../shared/ave-home.js";
+import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
@@ -1067,8 +1068,8 @@ describe("native confined holder admission", () => {
     expect(state.lease).not.toHaveBeenCalled();
   });
 
-  it("keeps a lease admission refusal primary when pin teardown also fails", async () => {
-    const refusal = new Error("Holder path changed during lease admission");
+  it("preserves a revoked directory read grant refusal when pin teardown also fails", async () => {
+    const refusal = new PluginDirectoryReadGrantError("plugin-read-root-changed");
     const teardown = new Error("Windows path facts helper teardown could not be confirmed");
     const closePins = vi.spyOn(Object.getPrototypeOf(createWindowsPinScope()) as ReturnType<typeof createWindowsPinScope>, "close")
       .mockRejectedValueOnce(teardown);
@@ -1078,11 +1079,10 @@ describe("native confined holder admission", () => {
       throw new Error("Lease admission unexpectedly succeeded");
     });
     try {
-      await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({
-        message: refusal.message,
-        cause: refusal,
-        errors: [refusal, teardown],
-      });
+      const rejected = spawnMxcConfinedChild(spec());
+      await expect(rejected).rejects.toBeInstanceOf(PluginDirectoryReadGrantError);
+      await expect(rejected).rejects.toMatchObject({ code: "plugin-read-root-changed" });
+      await expect(rejected).rejects.toBe(refusal);
       expect(state.spawn).not.toHaveBeenCalled();
     } finally {
       closePins.mockRestore();
