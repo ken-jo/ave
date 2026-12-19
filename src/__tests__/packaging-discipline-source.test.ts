@@ -346,7 +346,9 @@ describe("installer smoke and packaging discipline", () => {
     expect(gate).toContain("prepareElectronLaunchEnv(");
     expect(gate).toContain("--user-data-dir=");
     expect(gate).toContain("AVE_HOME");
-    expect(gate).toContain('import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs"');
+    expect(gate).toContain('runGateFilesystem("discover", releaseDir, target,');
+    const filesystemWorker = readRepoFile("scripts/lib/packaged-escape-gate-filesystem.mjs");
+    expect(filesystemWorker).toContain('await import("./packaged-executable-selection.mjs")');
     // Named in its comment to say why; never a path it runs.
     expect(gate).not.toContain('"control-electron-main.cjs"');
     // Its environment is its own allow-list, not another harness's launcher.

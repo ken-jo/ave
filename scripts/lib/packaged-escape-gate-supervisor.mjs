@@ -84,7 +84,10 @@ export function runGateFilesystem(operation, path, input, timeoutMs = FILESYSTEM
     }, timeoutMs);
     child.stdin.on("error", () => {});
     child.stdin.end(input);
-    child.stdout.on("data", (chunk) => { output = (output + chunk).slice(-OUTPUT_LIMIT); });
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (operation !== "discover") output = output.slice(-OUTPUT_LIMIT);
+    });
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-OUTPUT_LIMIT); });
     child.once("error", (error) => {
       clearTimeout(deadline);
@@ -102,7 +105,7 @@ export function reportGatePhase(message) {
   process.stderr.write(`${PHASE_PREFIX}${JSON.stringify(message)}\n`);
 }
 
-export async function ownPosixControl(executable) {
+export async function ownPosixControl(executable, timeoutMs) {
   const token = randomBytes(32).toString("hex");
   let control;
   let pgid;
@@ -132,10 +135,22 @@ export async function ownPosixControl(executable) {
     }
     socket.on("data", authenticate);
   });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  const listen = new AbortController();
+  let deadline;
+  try {
+    await new Promise((resolve, reject) => {
+      if (timeoutMs !== undefined) {
+        deadline = setTimeout(() => {
+          listen.abort();
+          reject(new Error(`gate timed out after ${timeoutMs}ms; phase=listener startup`));
+        }, timeoutMs);
+      }
+      server.once("error", reject);
+      server.listen({ port: 0, host: "127.0.0.1", signal: listen.signal }, resolve);
+    });
+  } finally {
+    clearTimeout(deadline);
+  }
   return {
     env: {
       AVE_GATE_CONTROL_PORT: String(server.address().port),
@@ -371,7 +386,10 @@ export function superviseGate(worker, {
         }
         const launched = line.match(/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z pw:browser <launched> pid=(\d+)\s*$/);
         const exited = line.match(/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z pw:browser \[pid=(\d+)\] <process did exit:/);
-        if (launched) browserPid = Number(launched[1]);
+        if (launched) {
+          browserPid = Number(launched[1]);
+          if (!expiring && phase === "control launch") phase = "control inspector handshake";
+        }
         if (exited && Number(exited[1]) === browserPid) browserPid = undefined;
       }
     });

@@ -1,10 +1,16 @@
 import { open, readFile, readdir, rm, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { bootReadinessTimestamp } from "./packaged-smoke-readiness.mjs";
 
 const [operation, path] = process.argv.slice(2);
 
 switch (operation) {
+  case "discover": {
+    const { findPackagedExecutable } = await import("./packaged-executable-selection.mjs");
+    process.stdout.write(JSON.stringify(findPackagedExecutable(await text(process.stdin), path)));
+    break;
+  }
   case "receipt":
     process.stdout.write(await readFile(path, "utf8"));
     break;

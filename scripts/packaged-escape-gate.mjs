@@ -12,7 +12,6 @@ import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
-import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
 import { packagedEscapeGateEnvironment } from "./lib/packaged-escape-gate-environment.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
 
@@ -21,6 +20,7 @@ import { windowsJobLauncherPath } from "./prepare-windows-job.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(root, "src", "plugins", "isolation", "__tests__", "fixtures", "adversarial");
 const TARGET_PLATFORM = { mac: "darwin", linux: "linux", win: "win32" };
+const STEP_TIMEOUT_MS = 210_000;
 const PROBE_TIMEOUT_MS = 60_000;
 const CONTROL_TIMEOUT_MS = 90_000;
 
@@ -156,7 +156,7 @@ async function measureControl(executable, scratch) {
   }
   const launchedAt = Date.now();
   const bootLogs = join(env.AVE_HOME, "logs");
-  reportGatePhase({ phase: "control inspector handshake", budget: "control", bootLogs, launchedAt });
+  reportGatePhase({ phase: "control launch", budget: "control", bootLogs, launchedAt });
   process.stdout.write(`[packaged-escape-gate] control boot start: ${launchedAt}; boot logs=${bootLogs}\n`);
   let app;
   try {
@@ -181,9 +181,7 @@ async function measureControl(executable, scratch) {
 }
 
 async function main() {
-  const { target, releaseDir } = parseArgs(process.argv.slice(3));
-  const executable = findPackagedExecutable(target, releaseDir);
-  if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
+  const executable = process.env.AVE_GATE_EXECUTABLE;
   const scratch = process.env.AVE_GATE_SCRATCH;
   mkdirSync(scratch, { mode: 0o700 });
   const control = await measureControl(executable, scratch);
@@ -218,25 +216,38 @@ async function supervise(write) {
     write(`${usage()}\n`);
     return;
   }
+  const deadline = performance.now() + STEP_TIMEOUT_MS;
+  function remainingMs(phase) {
+    const ms = Math.floor(deadline - performance.now());
+    if (ms <= 0) throw new Error(`gate timed out after ${STEP_TIMEOUT_MS}ms; phase=${phase}`);
+    return ms;
+  }
   const { target, releaseDir } = parseArgs(args);
-  const executable = findPackagedExecutable(target, releaseDir);
+  let executable;
+  try {
+    executable = JSON.parse(await runGateFilesystem("discover", releaseDir, target, remainingMs("executable discovery")));
+  } catch (error) {
+    if (error.code !== "GATE_FILESYSTEM_TIMEOUT") throw error;
+    throw new Error(`gate timed out after ${STEP_TIMEOUT_MS}ms; phase=executable discovery`, { cause: error });
+  }
   if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
   const windows = process.platform === "win32";
   const scratch = join(tmpdir(), `ave-packaged-escape-gate-${randomUUID()}`);
   const jobLauncher = windows ? join(dirname(executable), windowsJobLauncherPath()) : undefined;
   const jobScratch = windows ? mkdtempSync(join(tmpdir(), "ave-escape-job-")) : undefined;
   const receipt = jobScratch && join(jobScratch, "job-receipt");
-  const control = windows ? undefined : await ownPosixControl(executable);
+  const control = windows ? undefined : await ownPosixControl(executable, remainingMs("listener startup"));
   let launchedAt;
   let primaryError;
   try {
+    remainingMs("worker setup");
     const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
-      env: { ...process.env, ...control?.env, AVE_GATE_SCRATCH: scratch, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
+      env: { ...process.env, ...control?.env, AVE_GATE_EXECUTABLE: executable, AVE_GATE_SCRATCH: scratch, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
       jobLauncher,
       receipt,
     });
     await superviseGate(worker, {
-      stepMs: 210_000,
+      stepMs: Math.max(0, Math.floor(deadline - performance.now())),
       phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
       receipt,
       control,
