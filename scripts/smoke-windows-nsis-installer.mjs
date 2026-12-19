@@ -2136,7 +2136,7 @@ export async function waitForExactUninstallRegistrationRemoved(
 }
 
 async function installAndDiscover(installer, timeoutMs, hosted) {
-  const extraction = hosted ? observeHostedGitExtraction(timeoutMs) : null;
+  const extraction = hosted ? observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs) : null;
   try {
     await runProcess(installer, ["/S", "/allusers"], { timeoutMs });
   } finally {
@@ -2149,14 +2149,24 @@ async function installAndDiscover(installer, timeoutMs, hosted) {
   return machineInstall;
 }
 
-function observeHostedGitExtraction(timeoutMs) {
-  const script = "install-windows-git.ps1";
-  const exe = "ave-git-arch.exe";
+const HOSTED_GIT_EXTRACTION = { label: "Git", script: "install-windows-git.ps1", exe: "ave-git-arch.exe" };
+const HOSTED_NOTIFICATION_EXTRACTION = {
+  label: "notification cleanup", script: "uninstall-windows-notification-artifacts.ps1", exe: "ave-notification-cleanup.exe",
+};
+
+function isHostedRunner() {
+  return process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
+}
+
+// Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
+// probe runs while the pair exists, and both files must be gone after exit.
+function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, expected = 1) {
   const observedHelpers = new Set();
   const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
   const probes = new Map();
   const watchers = [];
   const errors = [];
+  process.stdout.write(`[windows-installer-smoke] watching ${label} extraction under ${JSON.stringify([...roots])}\n`);
   for (const root of roots) {
     if (!existsSync(root)) continue;
     const watcher = watch(root, { recursive: true }, (_event, name) => {
@@ -2182,17 +2192,22 @@ function observeHostedGitExtraction(timeoutMs) {
       for (const watcher of watchers) watcher.close();
     },
     async verify() {
-      if (errors.length) throw new AggregateError(errors, "Could not observe NSIS extraction");
-      if (probes.size !== 1) throw new Error(`Expected one observed NSIS Git extraction directory, found ${probes.size}`);
+      if (errors.length) throw new AggregateError(errors, `Could not observe NSIS ${label} extraction`);
+      if (probes.size !== expected) {
+        throw new Error(`Expected ${expected} observed NSIS ${label} extraction director${expected === 1 ? "y" : "ies"}, found ${probes.size}`);
+      }
       for (const [directory, probe] of probes) {
         const error = await probe;
+        if (error && !existsSync(join(directory, script))) {
+          throw new Error(`NSIS ${label} extraction capture incomplete: ${directory} was removed during the ACL probe`, { cause: error });
+        }
         if (error) throw error;
-        if (!observedHelpers.has(directory)) throw new Error("NSIS Git architecture helper extraction was not observed");
+        if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
         for (const file of [script, exe]) {
-          if (existsSync(join(directory, file))) throw new Error(`NSIS Git extraction left ${file} in ${directory}`);
+          if (existsSync(join(directory, file))) throw new Error(`NSIS ${label} extraction left ${file} in ${directory}`);
         }
       }
-      process.stdout.write("[windows-installer-smoke] verified extracted Git helper cleanup after setup completed\n");
+      process.stdout.write(`[windows-installer-smoke] verified ${expected} extracted ${label} helper pair(s) cleaned up after exit\n`);
     },
   };
 }
@@ -2333,7 +2348,19 @@ function requireUninstallerExit(result, expectedExit, label) {
   }
 }
 
-async function runCopiedUninstaller(
+async function runCopiedUninstaller(machineInstall, args, timeoutMs, { observeExtraction = true, ...options } = {}) {
+  const extraction = observeExtraction && isHostedRunner()
+    ? observeHostedHelperExtraction(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs)
+    : null;
+  try {
+    await runObservedCopiedUninstaller(machineInstall, args, timeoutMs, options);
+  } finally {
+    extraction?.close();
+  }
+  await extraction?.verify();
+}
+
+async function runObservedCopiedUninstaller(
   machineInstall, args, timeoutMs, { filtered, gui, expectedExit = 0, lifecycle, workerDirectory } = {},
 ) {
   const processState = {};
@@ -2478,7 +2505,8 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
           "/allusers",
           ...(state.keepAppData ? ["/KEEP_APP_DATA"] : []),
         ];
-        await runCopiedUninstaller(state.machineInstall, args, timeoutMs);
+        // Failure cleanup proves process exit only; extraction is verified on the passing routes.
+        await runCopiedUninstaller(state.machineInstall, args, timeoutMs, { observeExtraction: false });
       },
     );
   } else {
@@ -2638,8 +2666,7 @@ async function main() {
   }
 
   assertDisposableSmokeGate();
-  const hosted = process.env.GITHUB_ACTIONS === "true" &&
-    process.env.RUNNER_ENVIRONMENT === "github-hosted";
+  const hosted = isHostedRunner();
   if (options.hostedSilent && (!hosted || !isAbsolute(process.env.RUNNER_TEMP ?? ""))) {
     throw new Error("--hosted-silent requires a hosted Actions runner with an absolute RUNNER_TEMP");
   }

@@ -37,15 +37,14 @@ under Program Files, while toast notification artifacts belong to each user:
   notification presenter initializes, for EACH Windows user who runs the app:
   1. a Start Menu shortcut in that user's Programs known folder
      (`Environment.SpecialFolder.Programs`), carrying the AppUserModelID and the
-     ToastActivatorCLSID (see the `Environment.GetFolderPath` call in
-     `build/uninstall-windows-notification-artifacts.ps1`);
+     ToastActivatorCLSID (see `programs` in
+     `native/windows-path-kind/src/notification/production.rs`);
   2. a per-user COM activator registration under
      `HKCU\Software\Classes\CLSID\{clsid}\LocalServer32` with root default
      `Electron Notification Activator`, `CustomActivator` DWord = 1, and
      `LocalServer32` default pointing at the installed executable
-     (see `Read-ToastRegistrationSlots`, `Test-OwnedToastSlotValue` and
-     `Remove-OwnedToastRegistration` in
-     `build/uninstall-windows-notification-artifacts.ps1`).
+     (see `read_slots`, `owned` and `remove_owned` in
+     `native/windows-path-kind/src/notification/registry.rs`).
 
 **Release limit — per-profile toast registration.** An unpackaged NSIS build
 always writes HKCU per user who runs Ave, so uninstall can only clean the
@@ -57,9 +56,10 @@ unpackaged branch runs
 In `build/installer.nsh`, `customUnInstall` dispatches
 `un.aveCleanupCurrentUserNotificationArtifacts`. Under normal alternate-admin
 UAC, `UAC_AsUser_Call` runs cleanup in the retained outer user process.
-`build/uninstall-windows-notification-artifacts.ps1` scopes cleanup to that
-user's Programs folder and HKCU through `Environment.GetFolderPath` and
-`ToastRegistryKey.OpenCurrentUser`.
+`build/uninstall-windows-notification-artifacts.ps1` verifies and starts the
+bundled `ave-notification-cleanup.exe`, which scopes cleanup to that user's
+Programs folder and `HKEY_CURRENT_USER` (`programs` and the registry root in
+`native/windows-path-kind/src/notification/production.rs`).
 
 Result: if user A installs and runs the app and user B also runs it, both
 profiles get a shortcut + HKCU CLSID. A genuine uninstall performed by A removes
@@ -72,10 +72,10 @@ Two points sharpen the picture beyond the issue text:
 - The cleanup is provably ownership-scoped, not a broad delete. It fails closed
   and preserves anything that is not byte-exact Ave: a same-target
   partial-owned shortcut is classified `foreign-preserved` and survives
-  byte-for-byte. See `Get-ShortcutOwnershipMismatches` in
-  `build/uninstall-windows-notification-artifacts.ps1` and the
-  “preserves a real same-target partial-owned shortcut without aborting” case
-  in `test/scripts/smoke-windows-nsis-installer.test.ts`.
+  byte-for-byte. See `ownership_mismatches` in
+  `native/windows-path-kind/src/notification/shortcut.rs` and the
+  `preserves_inexact_and_foreign_shortcuts` case in
+  `native/windows-path-kind/src/notification/tests.rs`.
   The sections below describe how cleanup coordinates with the product writer,
   deletes, and recovers.
 - `customUnInstall` and `customRemoveFiles` in `build/installer.nsh` distinguish
@@ -98,7 +98,8 @@ One per-user lock replaces repeated scans.
 
 - **Who can write.** The product runtime is the only Ave writer of the two
   artifacts, and only while an Ave process of that user runs.
-- **Lock.** `build/uninstall-windows-notification-artifacts.ps1` holds the file
+- **Lock.** `ave-notification-cleanup.exe` (`acquire_lock` in
+  `native/windows-path-kind/src/notification/files.rs`) holds the file
   `.ave-notification-cleanup.lock` in the user's roaming application data folder
   for its whole run. It creates the file exclusively by name, locks byte zero,
   and writes the protocol marker after that byte. The creating handle owns
@@ -112,18 +113,18 @@ One per-user lock replaces repeated scans.
   An inconclusive probe allows startup. A descriptor close error leaves the
   probe's decision unchanged.
 - **Ordering.** Cleanup publishes the marker and then runs
-  `Assert-AveStopped` once. An Ave process that already existed fails cleanup
+  `assert_stopped` once. An Ave process that already existed fails cleanup
   before artifact mutation. A later Ave process whose probe confirms the held
   lock exits before a notification presenter can provision.
-- **Deletion.** `Remove-OwnedToastRegistration` deletes values only and keeps
-  keys. `Test-ToastSlotStillOwned` rereads each slot's type and data
+- **Deletion.** `remove_owned` deletes values only and keeps
+  keys. `still_owned` rereads each slot's type and data
   immediately before its delete. A slot that no longer matches
-  `Test-OwnedToastSlotValue` is preserved and cleanup fails. Any exact typed
+  `owned` is preserved and cleanup fails. Any exact typed
   slot at the pinned product CLSID is removable without a shortcut. A legacy
   CLSID named by an exact owned shortcut always requires the complete tuple.
   A foreign occupant of one of the three slots beside an owned slot fails the
   cleanup for as long as it stays.
-- **Final read.** `Confirm-ToastRegistrationsAbsent` reads every candidate
+- **Final read.** `confirm_absent` reads every candidate
   CLSID in every registry view once, under the lock, before any quarantined
   shortcut is deleted.
 - **Quarantine.** The verified shortcut is renamed to
@@ -138,8 +139,8 @@ One per-user lock replaces repeated scans.
   source or a reoccupied destination is reported as a restoration failure.
   After a registry delete has been attempted, cleanup skips
   restoration, including when the first delete fails. The next cleanup lists
-  parked entries with `Get-QuarantinedShortcuts` and re-verifies each through
-  `Get-OwnedShortcutClsid`. An exact owned entry is resumed in place. Its
+  parked entries with `collect_quarantine` and re-verifies each through
+  `owned_clsid`. An exact owned entry is resumed in place. Its
   CLSID becomes a candidate and the entry is deleted after the final read,
   even when the original path is occupied again. Any non-regular, unreadable,
   or inexact entry is left untouched and reported as `foreign-preserved` /
@@ -154,7 +155,7 @@ Residual limits:
 - A writer that does not honor the lock is not excluded: another program, an
   Ave build older than the probe, or an Ave process whose image name differs
   from the installed executable's. The registry has no compare-and-delete, so a
-  value written between the reread in `Test-ToastSlotStillOwned` and the
+  value written between the reread in `still_owned` and the
   delete is removed, and a value written after the final read of its slot is
   not seen. `verified-absent` reports the final read under the lock, nothing
   later.
@@ -182,8 +183,8 @@ Any accepted design MUST satisfy all of the following:
 2. Never touch foreign (non-Ave) values or files. The exact-ownership contract
    requires a byte-exact match on shortcut target, working dir, empty args,
    description, AUMID, and valid toast CLSID, plus exact type/data on the CLSID keys
-   (`Get-ShortcutOwnershipMismatches` and `Test-OwnedToastSlotValue`
-   in `build/uninstall-windows-notification-artifacts.ps1`).
+   (`ownership_mismatches` in `native/windows-path-kind/src/notification/shortcut.rs`
+   and `owned` in `native/windows-path-kind/src/notification/registry.rs`).
 3. Must work for a standard-user uninstall performed with alternate admin
    credentials - the common enterprise case. The current design already handles
    this by splitting elevated machine actions from the outer-user notification
@@ -262,7 +263,8 @@ registration for both users and that foreign artifacts survive unchanged.
 ## Implementation Anchors
 
 - `build/installer.nsh` (`customUnInstall`, `un.aveCleanupCurrentUserNotificationArtifacts`, updater guards)
-- `build/uninstall-windows-notification-artifacts.ps1` (exact-ownership cleanup contract)
+- `build/uninstall-windows-notification-artifacts.ps1` (pinned launcher for the cleanup executable)
+- `native/windows-path-kind/src/notification/` (exact-ownership cleanup contract)
 - `src/main/early-boot-env.ts` (AUMID and pinned toast CLSID in `runEarlyBootEnv`)
 - `src/main/windows-notification-cleanup-lock.ts` (startup probe of the cleanup lock)
 - `scripts/smoke-windows-nsis-installer.mjs` (single-user smoke)

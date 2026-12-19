@@ -314,8 +314,19 @@ describe("Windows NSIS installer smoke contracts", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const copy = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("function runLimitedUninstaller("));
     expect(copy).toMatch(/copyFileSync\(machineInstall.uninstaller, worker\)[\s\S]*await runProcess\(worker, workerArgs,[\s\S]*windowsVerbatimArguments: true[\s\S]*requireUninstallerExit\(result, expectedExit/);
-    expect(smoke).toContain("await runCopiedUninstaller(state.machineInstall, args, timeoutMs)");
+    expect(smoke).toContain("await runCopiedUninstaller(state.machineInstall, args, timeoutMs, { observeExtraction: false })");
     expect(smoke).not.toContain("runProcess(state.machineInstall.uninstaller");
+  });
+
+  it("verifies the protected notification cleanup extraction on every observed hosted uninstall launch", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const wrapper = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("async function runObservedCopiedUninstaller("));
+    expect(wrapper).toMatch(/observeExtraction && isHostedRunner\(\)\s*\? observeHostedHelperExtraction\(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs\)[\s\S]*finally \{\s*extraction\?\.close\(\);\s*}\s*await extraction\?\.verify\(\);/);
+    expect(smoke).toContain('script: "uninstall-windows-notification-artifacts.ps1", exe: "ave-notification-cleanup.exe"');
+    expect(smoke).toContain("observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs)");
+    const observer = smoke.slice(smoke.indexOf("function observeHostedHelperExtraction("), smoke.indexOf("function assertHostedGitPlacement("));
+    expect(observer).toContain('"-ExtractionDirectory", directory');
+    expect(observer).toMatch(/capture incomplete[\s\S]*if \(error\) throw error;[\s\S]*was not observed[\s\S]*extraction left/);
   });
 
   it("compares the exact toast default before changing it and verifies restoration", () => {
