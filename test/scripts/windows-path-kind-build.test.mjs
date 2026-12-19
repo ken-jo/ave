@@ -6,8 +6,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
+import {
+  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, stageWindowsGitArchPackage,
+} from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
-import { windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { windowsGitArchPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
 
 function pathKindBuildFixture(t) {
@@ -274,5 +277,40 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.ok(bundle.includes('__AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration }'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration }'));
+  });
+});
+
+describe("Windows installer Git helper staging", () => {
+  it("clears stale inputs before a build and removes an unverified helper", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-git-arch-staging-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const exe = join(root, windowsGitArchPath("x64"));
+    const pin = join(dirname(exe), "ave-git-arch.sha256");
+    mkdirSync(dirname(exe), { recursive: true });
+    writeFileSync(exe, "stale image");
+    writeFileSync(pin, "stale pin");
+    invalidateWindowsGitArchPackage(root, "x64");
+    assert.equal(existsSync(exe), false);
+    assert.equal(existsSync(pin), false);
+
+    writeFileSync(exe, "unverified image");
+    writeFileSync(join(root, windowsPathKindReceiptPath("x64")), "{}");
+    assert.throws(() => stageWindowsGitArchPackage(root, "x64", "0".repeat(64)), /receipt changed/u);
+    assert.equal(existsSync(exe), false);
+  });
+
+  it("checks the invocation pin and PE machine before the embedded input is used", (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const image = pathKindPe();
+    const exe = join(directory, "ave-git-arch.exe");
+    const pin = join(directory, "ave-git-arch.sha256");
+    const digest = createHash("sha256").update(image).digest("hex");
+    writeFileSync(exe, image);
+    writeFileSync(pin, digest);
+    assert.doesNotThrow(() => assertWindowsGitArchPackage("x64", directory, digest));
+    assert.throws(() => assertWindowsGitArchPackage("arm64", directory, digest), /arm64 PE32/u);
+    writeFileSync(pin, "0".repeat(64));
+    assert.throws(() => assertWindowsGitArchPackage("x64", directory, digest), /pin mismatch/u);
   });
 });

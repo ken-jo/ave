@@ -1,9 +1,11 @@
-const { writeFileSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 module.exports = async function beforePack(context) {
   const { projectDir: projectRoot } = context.packager;
   const platform = context.electronPlatformName;
+  const windowsArch = platform === "win32" ? { 1: "x64", 3: "arm64" }[context.arch] : undefined;
+  const gitArchPackage = windowsArch ? await import("./lib/windows-git-arch-package.mjs") : undefined;
+  gitArchPackage?.invalidateWindowsGitArchPackage(projectRoot, windowsArch);
   const { assertMxcVerificationPayload } = await import("./lib/mxc-verification-build.mjs");
   assertMxcVerificationPayload(join(context.packager.projectDir, "dist", "src", "main"));
   const { assertSkillScriptInventory } = await import("./lib/skill-script-inventory.mjs");
@@ -36,17 +38,13 @@ module.exports = async function beforePack(context) {
   const { assertMxcSupervisorFuse } = await import("./lib/mxc-sdk-packaging.mjs");
   assertMxcSupervisorFuse(context.packager.config);
   if (process.platform !== "win32") throw new Error("Windows job launcher requires a native Windows build");
-  const arch = { 1: "x64", 3: "arm64" }[context.arch];
+  const arch = windowsArch;
   if (!arch) throw new Error(`Unsupported Windows job launcher architecture: ${context.arch}`);
   const bundleDir = join(context.packager.projectDir, "dist", "src", "main");
   const { buildWindowsPathKind } = await import("./build-windows-path-kind.mjs");
   const gitArch = context.targets.some(({ name }) => name === "nsis");
   const pathKind = buildWindowsPathKind({ root: projectRoot, arch, gitArch });
-  if (gitArch) {
-    const { verifyWindowsPathKindReceipt, windowsGitArchPath } = await import("./lib/windows-path-kind-build.mjs");
-    const digest = verifyWindowsPathKindReceipt(projectRoot, arch, { gitArch: true });
-    writeFileSync(join(projectRoot, dirname(windowsGitArchPath(arch)), "ave-git-arch.sha256"), digest);
-  }
+  if (gitArch) gitArchPackage.stageWindowsGitArchPackage(projectRoot, arch, pathKind.receiptSha256);
   // The later hooks check the packaged and signed copies against this build.
   const { recordWindowsPathKindPackageBuild } = await import("./lib/windows-path-kind-package.mjs");
   recordWindowsPathKindPackageBuild({
