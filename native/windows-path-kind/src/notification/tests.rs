@@ -504,3 +504,30 @@ fn takes_candidates_only_from_verified_shortcuts() {
     assert_eq!(case.value(View::Registry64, &root(LEGACY), "CustomActivator"), Some(dword(1)));
     assert!(case.platform.registry.borrow().log.iter().all(|line| !line.contains(LEGACY)));
 }
+
+#[test]
+fn holds_identity_and_refuses_occupied_rename() {
+    use super::shortcut::ShortcutFile;
+
+    let dir = TempDir::new("shortcut");
+    let (source, target) = (join(&dir.path, "a.lnk"), join(&dir.path, "b.lnk"));
+    std::fs::write(&source, b"one").unwrap();
+    std::fs::write(&target, b"two").unwrap();
+    let mut first = ShortcutFile::open(&source, false).unwrap();
+    let digest = first.digest().unwrap();
+    assert!(std::fs::write(&source, b"changed").is_err(), "the held file denies writes");
+    assert!(std::fs::remove_file(&source).is_err(), "the held file denies deletion");
+    drop(first);
+    let mut mutation = ShortcutFile::open(&source, true).unwrap();
+    let identity = mutation.identity();
+    assert!(mutation.matches(identity, &digest).unwrap());
+    assert!(mutation.rename_to(&target).is_err());
+    let moved = join(&dir.path, "c.lnk");
+    mutation.rename_to(&moved).unwrap();
+    drop(mutation);
+    let mut replacement = ShortcutFile::open(&moved, true).unwrap();
+    assert!(replacement.matches(identity, &digest).unwrap());
+    replacement.delete().unwrap();
+    drop(replacement);
+    assert!(!std::path::Path::new(&moved).exists());
+}

@@ -26,7 +26,6 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_DELETE: u32 = 4;
 const CREATE_NEW: u32 = 1;
-const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 
 #[repr(C)]
 struct AttributeData {
@@ -156,6 +155,7 @@ impl Drop for CleanupLock {
 }
 
 pub fn acquire_lock(directory: &str) -> Result<CleanupLock, String> {
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
     let path = join(directory, LOCK_NAME);
     let name = wide(&path);
     let handle = unsafe {
