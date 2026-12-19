@@ -261,7 +261,7 @@ export function readAveHomeTreeDigestSync(root: string): string {
 }
 
 /** A tree's files by POSIX relative path. Inside the gate a link anywhere rejects the tree; outside it (`follow`) links are read through. */
-function readTree(root: string): { files: Map<string, Buffer>; uids: Set<number> } {
+function readTree(root: string, directories?: string[]): { files: Map<string, Buffer>; uids: Set<number> } {
   const files = new Map<string, Buffer>();
   const uids = new Set<number>();
   let total = 0;
@@ -273,7 +273,11 @@ function readTree(root: string): { files: Map<string, Buffer>; uids: Set<number>
       const entry = lstatSync(path);
       const rel = prefix === "" ? name : `${prefix}/${name}`;
       if (entry.isSymbolicLink()) throw new LinkedInputError(path);
-      if (entry.isDirectory()) { walk(path, rel); continue; }
+      if (entry.isDirectory()) {
+        directories?.push(path);
+        walk(path, rel);
+        continue;
+      }
       if (!entry.isFile()) throw new LinkedInputError(path);
       const read = readRegularFile(path, entry);
       total += read.bytes.length;
@@ -722,7 +726,7 @@ function currentHash(input: Omit<CoveredInput, "name">, home: string): { hash: s
 const WINDOWS_TRUSTED_OWNERS = new Set(["S-1-5-18", "S-1-5-32-544"]);
 
 /** The Windows owner/ACL overlay: owner or ACE evidence of another principal withdraws an item's trust for this run (R1). */
-function windowsEvidence(home: string, inputs: readonly CoveredInput[]): {
+function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireCompleteInventory = false): {
   withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean; readFailure?: Error;
 } {
   if (process.platform !== "win32" || inputs.length === 0) return { withdrawn: new Map(), clean: true };
@@ -736,10 +740,19 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[]): {
     for (let depth = 1; depth < segments.length; depth++) { paths.push(join(resolve(home), ...segments.slice(0, depth))); keys.push(input.key); }
     if (input.kind === "entry") {
       try {
-        if (lstatSync(input.path).isDirectory()) {
-          for (const rel of readTree(input.path).files.keys()) { paths.push(join(input.path, ...rel.split("/"))); keys.push(input.key); }
+        const item = lstatSync(input.path);
+        if (item.isDirectory()) {
+          const directories: string[] | undefined = requireCompleteInventory ? [] : undefined;
+          const { files } = readTree(input.path, directories);
+          for (const path of directories ?? []) { paths.push(path); keys.push(input.key); }
+          for (const rel of files.keys()) { paths.push(join(input.path, ...rel.split("/"))); keys.push(input.key); }
+        } else if (requireCompleteInventory && !item.isFile()) {
+          return { withdrawn: new Map(), clean: false };
         }
-      } catch { /* hashing marks it untrusted */ }
+      } catch {
+        // Hashing already marks the item untrusted. Recording a repair also requires a complete walk.
+        if (requireCompleteInventory) return { withdrawn: new Map(), clean: false };
+      }
     }
   }
   let facts: readonly WindowsDaclFacts[];
@@ -1218,7 +1231,7 @@ export async function repairAveHomeTrustItemAccess(snapshotId: string, key: stri
     throw incomplete();
   }
   const input = listAveHomeCoveredInputs(trust.home).find((candidate) => candidate.name === row.key);
-  const after = input === undefined ? undefined : windowsEvidence(trust.home, [input]);
+  const after = input === undefined ? undefined : windowsEvidence(trust.home, [input], true);
   if (after?.readFailure) throw after.readFailure;
   if (result.left > 0 || result.unfinished || !after?.clean) throw incomplete();
   trust.accessRepaired.add(foldKey(row.key));

@@ -145,6 +145,43 @@ describe("Windows owner and ACL overlay", () => {
     }
   });
 
+  it.each(["failed subtree walk", "dirty nested directory DACL"])("does not record a directory repair with a %s", async (failure) => {
+    const dir = home();
+    put(dir, "AGENTS.md", "# instructions");
+    boot(dir);
+    put(dir, "skills/notes/SKILL.md", "user notes");
+    const item = join(dir, "skills", "notes");
+    const nested = join(item, "nested");
+    const linked = join(item, "linked");
+    mkdirSync(nested);
+    const clean = row(user, [{ sid: user, allow: true }]);
+    const dirty = { ...row(user, [{ sid: user, allow: true }, { sid: other, allow: true }]), directory: true };
+    let dirtyPath: string | undefined = item;
+    dacls.override = paths => paths.map(path => path === dirtyPath ? dirty : clean);
+    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+      if (failure === "failed subtree walk") symlinkSync(nested, linked, "junction");
+      dirtyPath = failure === "dirty nested directory DACL" ? nested : undefined;
+      return { rewritten: 1, left: 0, unfinished: false };
+    });
+    const platform = process.platform;
+    try {
+      setProcessPlatform("win32");
+      const review = requireReview();
+      expect(review.rows.find(entry => entry.key === "skills/notes")).toMatchObject({ reason: "foreign-access" });
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "skills/notes"))
+        .rejects.toMatchObject({ code: "repair-incomplete" });
+      if (failure === "failed subtree walk") renameSync(linked, join(dir, "linked"));
+      dirtyPath = item;
+      const rejected = requireReview().rows.find(entry => entry.key === "skills/notes");
+      expect(rejected).toMatchObject({ reason: "foreign-access" });
+      expect(rejected).not.toHaveProperty("accessRepaired");
+    } finally {
+      setProcessPlatform(platform);
+      dacls.override = undefined;
+      repair.mockRestore();
+    }
+  });
+
   it("withdraws trust from an item another account owns", () => {
     const result = classifyWindowsHomeEvidence([row(other, [{ sid: user, allow: true }])], ["AGENTS.md"]);
     expect(result.withdrawn.get("AGENTS.md")).toBe("foreign-owner");
