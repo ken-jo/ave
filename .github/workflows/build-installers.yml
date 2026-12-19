@@ -956,16 +956,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ave-nsis-evidence" rehearsal-logs
           bash .github/scripts/release-rehearsal-smoke.sh prepare "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/prepare.log
-      - name: Smoke-launch the verified package
-        run: |
-          set -euo pipefail
-          bash .github/scripts/release-rehearsal-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/smoke.log
-      - name: Run the exact package escape gate
-        if: "!cancelled() && steps.payload.outcome == 'success'"
-        run: |
-          set -euo pipefail
-          bash .github/scripts/release-rehearsal-smoke.sh escape "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/escape.log
+      # The installer checks the per-user Start Menu before the ZIP can register for notifications.
       - name: Run the hosted silent NSIS check
+        id: nsis
         if: >-
           !cancelled() && matrix.target == 'win'
           && steps.payload.outcome == 'success'
@@ -976,6 +969,17 @@ jobs:
           AVE_TELEMETRY: 'off'
           AVE_MARKETPLACE_UPDATE_CHECK: 'false'
           AVE_REHEARSAL_INSTALLER: rehearsal-assets/files/Ave-${{ needs.rehearsal-source.outputs.version }}-windows-x64-setup.exe
+      - name: Smoke-launch the verified package
+        run: |
+          set -euo pipefail
+          bash .github/scripts/release-rehearsal-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/smoke.log
+      - name: Run the exact package escape gate
+        if: >-
+          !cancelled() && steps.payload.outcome == 'success'
+          && (matrix.target != 'win' || steps.nsis.outcome == 'success')
+        run: |
+          set -euo pipefail
+          bash .github/scripts/release-rehearsal-smoke.sh escape "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/escape.log
       - name: Record passing gates for these exact assets
         run: node scripts/release-rehearsal-ci.mjs pass "$INSTALLER_TARGET"
       - name: Upload the passing smoke receipt

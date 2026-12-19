@@ -323,11 +323,16 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.equal(job.strategy.matrix.include.find(({ target }) => target === "linux").os, "ubuntu-24.04");
   const download = steps.findIndex((item) => item.with?.path === "rehearsal-assets");
   const verify = steps.findIndex((item) => item.run?.includes("verify-assets"));
+  const payload = steps.findIndex((item) => item.id === "payload");
   const smoke = steps.findIndex((item) => item.run?.includes("smoke \"$INSTALLER_TARGET\""));
   const escapeGate = steps.findIndex((item) => item.run?.includes("escape \"$INSTALLER_TARGET\""));
   const nsis = steps.findIndex((item) => item.uses === "./.github/actions/windows-nsis-smoke");
   const pass = steps.findIndex((item) => item.run?.includes("pass \"$INSTALLER_TARGET\""));
-  assert.ok(download < verify && verify < smoke && smoke < escapeGate && escapeGate < nsis && nsis < pass);
+  assert.ok(
+    download >= 0 && download < verify && verify < payload && payload < nsis
+      && nsis < smoke && smoke < escapeGate && escapeGate < pass,
+    "verify the installer and run NSIS before either packaged launch",
+  );
   assert.equal(steps[smoke].if, undefined);
   assert.equal(steps[pass].if, undefined);
   assert.match(steps[nsis].env.AVE_REHEARSAL_INSTALLER, /^rehearsal-assets\/files\//u);
@@ -351,6 +356,30 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.doesNotMatch(source[collision].run, /--(?:max-time|retry-max-time|connect-timeout)\b/u);
   const summary = jobs["rehearsal-plan"].steps.find((step) => step.run?.includes("GITHUB_STEP_SUMMARY"));
   assert.match(summary.run, /jq .*\.collisions\.draftVisibility.*publication\.json >> "\$GITHUB_STEP_SUMMARY"/u);
+});
+
+test("requires successful NSIS validation before running the Windows escapeGate gate", () => {
+  const steps = jobs["rehearsal-smoke"].steps;
+  const nsis = steps.find((step) => step.uses === "./.github/actions/windows-nsis-smoke");
+  const escapeGate = steps.find((step) => step.run?.includes('escape "$INSTALLER_TARGET"'));
+  const context = {
+    matrix: { target: "win" },
+    steps: { payload: { outcome: "success" }, [nsis.id]: { outcome: "failure" } },
+    cancelled: false,
+  };
+  assert.equal(evaluate(nsis.if, context), true);
+  context.steps.payload.outcome = "failure";
+  assert.equal(evaluate(nsis.if, context), false);
+  context.steps.payload.outcome = "success";
+  assert.equal(evaluate(escapeGate.if, context, false), false);
+  context.steps[nsis.id].outcome = "success";
+  assert.equal(evaluate(escapeGate.if, context, false), true);
+  for (const target of ["mac", "linux"]) {
+    context.matrix.target = target;
+    context.steps[nsis.id].outcome = "skipped";
+    assert.equal(evaluate(nsis.if, context), false);
+    assert.equal(evaluate(escapeGate.if, context, false), true);
+  }
 });
 
 test("uses the hosted NSIS composite without changing Windows networking", () => {
