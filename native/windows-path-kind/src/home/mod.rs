@@ -1,27 +1,17 @@
-#[cfg(feature = "fixture")]
 mod admission;
-#[cfg(feature = "fixture")]
 mod handles;
-#[cfg(feature = "fixture")]
 mod boundary;
-#[cfg(feature = "fixture")]
 pub(crate) mod protocol;
-#[cfg(feature = "fixture")]
 mod recovery;
-#[cfg(feature = "fixture")]
 mod walk;
-#[cfg(any(test, feature = "fixture"))]
 mod inheritance;
-#[cfg(any(test, feature = "fixture"))]
 mod managed;
 mod descriptor;
-#[cfg(feature = "fixture")]
 mod identity;
 mod root;
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "fixture")]
 fn aligned(bytes: &[u8]) -> Vec<u32> {
     bytes
         .chunks(4)

@@ -72,11 +72,15 @@ fn long_path(path: &[u16]) -> Option<Vec<u16>> {
 }
 
 pub(super) struct FixtureContainment {
+    #[cfg(feature = "fixture")]
     depth: usize,
+    #[cfg(feature = "fixture")]
     _scratch: Handle,
+    #[cfg(feature = "fixture")]
     id: FileId,
 }
 
+#[cfg(feature = "fixture")]
 impl FixtureContainment {
     pub fn check(scratch: &[u16], path: &[u16], prefix: &str) -> Result<Self> {
         let error = || Error::from("Fixture containment: expected a named fixture under AVE_TEST_TMP_ROOT");
@@ -239,7 +243,7 @@ pub(super) fn open(
     path: &[u16],
     user: &Identity,
     repair: bool,
-    fixture: &FixtureContainment,
+    _fixture: &FixtureContainment,
     fault: Fault,
 ) -> Result<(Handle, Option<i32>)> {
     let [65..=90 | 97..=122, 58, 92, names @ ..] = path else {
@@ -304,7 +308,8 @@ pub(super) fn open(
             return Err(Error::classified(Category::Reparse, "Directory is a link or junction"));
         }
         let id = identity(&handle)?;
-        if boot.chain.len() == fixture.depth && id != fixture.id {
+        #[cfg(feature = "fixture")]
+        if boot.chain.len() == _fixture.depth && id != _fixture.id {
             return Err("Fixture containment: scratch directory identity changed".into());
         }
         boot.chain.push((handle, id));

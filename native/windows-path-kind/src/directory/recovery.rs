@@ -850,7 +850,6 @@ pub(super) fn record(args: &[Arg], mode: RecordMode) -> Outcome<u8> {
     }
 }
 
-#[cfg(feature = "fixture")]
 pub(crate) fn move_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> Result<(), i32> {
     // Only exclusive moves under the held parent are used by home recovery.
     let text_bytes = name.len().checked_mul(2).filter(|bytes| *bytes <= u16::MAX as usize)
@@ -872,7 +871,6 @@ pub(crate) fn move_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> 
     Ok(())
 }
 
-#[cfg(feature = "fixture")]
 pub(crate) fn discard_home_entry(entry: &Handle) -> bool {
     let mut flags = 0x13u32;
     unsafe { set_entry_information(entry, (&mut flags as *mut u32).cast(), 4, 64) >= 0 }

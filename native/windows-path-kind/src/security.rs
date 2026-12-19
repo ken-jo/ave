@@ -142,7 +142,6 @@ impl Descriptor {
         acl_length(header, extent)
     }
 
-    #[cfg(feature = "fixture")]
     pub(crate) fn raw_dacl(&self) -> Option<&[u8]> {
         let size = self.checked_acl_size(self.acl)?;
         Some(unsafe { std::slice::from_raw_parts(self.acl.cast(), size) })
@@ -160,7 +159,6 @@ impl Descriptor {
         !self.group.is_null()
     }
 
-    #[cfg(feature = "fixture")]
     pub(crate) fn sids(&self) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
         let copy = |sid: Raw| {
             if sid.is_null() {
@@ -176,7 +174,6 @@ impl Descriptor {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION).ok()
     }
 
-    #[cfg(feature = "fixture")]
     pub(crate) fn read_home(handle: Raw) -> Result<Self, DescriptorReadError> {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION)
     }
@@ -436,13 +433,11 @@ pub(crate) fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
     with_user_sid(token, |sid, _| sid_text(sid))
 }
 
-#[cfg(feature = "fixture")]
 pub(crate) fn token_sid_bytes(token: Raw) -> Result<Vec<u8>, u32> {
     with_user_sid(token, |sid, extent| unsafe { copy_sid(sid, extent) }.ok_or(1337))
 }
 
 /// The SID pointer must have at least extent readable bytes.
-#[cfg(feature = "fixture")]
 unsafe fn copy_sid(sid: Raw, extent: usize) -> Option<Vec<u8>> {
     let length = unsafe { bounded_sid(sid, extent) }?;
     Some(unsafe { std::slice::from_raw_parts(sid.cast(), length) }.to_vec())

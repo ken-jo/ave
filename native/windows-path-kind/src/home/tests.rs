@@ -157,3 +157,14 @@ fn refuses_ambiguous_root_grants_and_dacl_states() {
         assert_eq!(Root::classify(&previous, USER), Root::Refused);
     }
 }
+
+#[test]
+fn refuses_protected_roots_owned_by_another_principal() {
+    for owner in [ADMINISTRATORS, SYSTEM] {
+        let mut foreign_read = grant(FOREIGN);
+        foreign_read.0[4..8].copy_from_slice(&0x0012_00a9_u32.to_le_bytes());
+        let root = snapshot(owner, DACL_PROTECTED, vec![grant(USER), foreign_read]);
+        assert_eq!(Root::classify(&root, USER), Root::Refused);
+        assert!(Repair::plan(&root, USER).is_err());
+    }
+}

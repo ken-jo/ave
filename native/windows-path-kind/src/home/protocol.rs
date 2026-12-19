@@ -1,6 +1,6 @@
 use super::{admission, boundary, handles::*, identity::Identity, recovery::Fault, walk};
-use crate::windows::{diagnose, emit, eq, input, read};
-use std::{fmt::Write, os::windows::ffi::OsStrExt, time::Instant};
+use crate::windows::{GetStdHandle, STDOUT, STDOUT_LINE_ENDING, diagnose, input, read, write_all};
+use std::{fmt::Write, time::Instant};
 
 const PREFIX: &str = r#"{"version":1,"operation":"protect-home","homeUtf16Le":""#;
 const START_FIELD: &str = r#"","staleScanStart":"#;
@@ -10,6 +10,7 @@ const ENCLOSED: &str = r#","error":"An enclosing directory was refused""#;
 const MAX_REQUEST: usize = 4 * 32767 + 128;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const START_LIMIT: u32 = 1 << 30;
+#[cfg(feature = "fixture")]
 const FIXTURE_PREFIX: &str = r"\home-transaction-";
 
 struct Request {
@@ -81,6 +82,7 @@ fn read_request() -> Option<Request> {
     }
 }
 
+#[cfg(feature = "fixture")]
 fn fault(args: &[Vec<u16>]) -> Option<Fault> {
     let point = match args {
         [] => return Some(Fault::None),
@@ -104,7 +106,7 @@ fn fault(args: &[Vec<u16>]) -> Option<Fault> {
         ("stale-budget", Fault::StaleBudget),
     ]
     .into_iter()
-    .find_map(|(name, fault)| eq(point, name).then_some(fault))
+    .find_map(|(name, fault)| crate::windows::eq(point, name).then_some(fault))
 }
 
 fn quote(out: &mut String, text: impl IntoIterator<Item = u16>) {
@@ -300,14 +302,23 @@ fn transaction(
 }
 
 pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
-    let Some(fault) = fault(args) else {
-        diagnose("Invalid home fixture fault");
+    #[cfg(feature = "fixture")]
+    let selected_fault = fault(args);
+    #[cfg(not(feature = "fixture"))]
+    let selected_fault = args.is_empty().then_some(Fault::None);
+    let Some(fault) = selected_fault else {
+        diagnose("Invalid home protection arguments");
         return 2;
     };
     let Some(request) = read_request() else {
         diagnose("Invalid home protection request");
         return 2;
     };
+    // Publish the protocol header before dispatching any filesystem work.
+    let stdout = unsafe { GetStdHandle(STDOUT) };
+    if write_all(stdout, REPLY_PREFIX.as_bytes()).is_err() {
+        return 3;
+    }
     let path = match admission::full_path(&request.home) {
         Ok(path) => path,
         Err(error) => {
@@ -321,15 +332,18 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
                 reply.json.push_str(ENCLOSED);
                 reply.json.push('}');
             }
-            return send(&reply.finish(request.measure));
+            return send(stdout, &reply.finish(request.measure));
         }
     };
+    #[cfg(feature = "fixture")]
     let prepare = || -> Result<_> {
+        use std::os::windows::ffi::OsStrExt;
         let scratch =
             std::env::var_os("AVE_TEST_TMP_ROOT").ok_or("AVE_TEST_TMP_ROOT is required")?;
         let scratch = admission::full_path(&scratch.encode_wide().collect::<Vec<_>>())?;
         admission::FixtureContainment::check(&scratch, &path, FIXTURE_PREFIX)
     };
+    #[cfg(feature = "fixture")]
     let fixture = match prepare() {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -337,13 +351,18 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
             return 2;
         }
     };
+    #[cfg(not(feature = "fixture"))]
+    let fixture = admission::FixtureContainment {};
     let output = transaction(request, &path, &fixture, fault);
     fault.stop(Fault::BeforeReply);
-    send(&output)
+    send(stdout, &output)
 }
 
-fn send(output: &str) -> u8 {
-    if output.len() > MAX_REPLY || emit(output).is_err() {
+fn send(stdout: crate::windows::Raw, output: &str) -> u8 {
+    if output.len() > MAX_REPLY
+        || write_all(stdout, &output.as_bytes()[REPLY_PREFIX.len()..]).is_err()
+        || write_all(stdout, STDOUT_LINE_ENDING.as_bytes()).is_err()
+    {
         return 3;
     }
     0
