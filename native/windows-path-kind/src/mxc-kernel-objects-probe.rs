@@ -837,15 +837,17 @@ impl ServerGuard {
     }
 
     fn shutdown(&mut self) {
+        // Join before closing: the receive loop wakes within its 50 ms slice,
+        // so the port handle is never closed while the thread may still use it.
         self.alpc_stop.store(true, Ordering::Release);
+        if let Some(handle) = self.alpc_thread.take() {
+            let _ = handle.join();
+        }
         if !self.alpc_port.is_null() {
             unsafe {
                 CloseHandle(self.alpc_port);
             }
             self.alpc_port = null_mut();
-        }
-        if let Some(handle) = self.alpc_thread.take() {
-            let _ = handle.join();
         }
         if let Ok(mut guard) = self.alpc_connections.lock() {
             for conn in guard.drain(..) {
