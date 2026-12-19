@@ -129,6 +129,8 @@ class BootPort extends EventEmitter {
 
 class BootWorker extends EventEmitter {
   readonly start: () => void;
+  readonly state: Int32Array;
+  readonly port: BootPort;
   retired = false;
   deferExit = false;
 
@@ -136,6 +138,8 @@ class BootWorker extends EventEmitter {
     super();
     workers.push(this);
     const port = workerData.port as unknown as BootPort;
+    this.port = port;
+    this.state = workerData.state;
     port.on("close", () => {
       this.retired = true;
       if (!this.deferExit) this.emit("exit", 0);
@@ -161,8 +165,9 @@ class BootChild {
   killed = false;
   closed = false;
   signalStop = vi.fn();
-  terminate = () => { this.killed = true; };
-  exited = () => this.killed;
+  close = vi.fn();
+  terminate = vi.fn(() => { this.killed = true; });
+  exited = vi.fn(() => this.killed);
   exitStatus = () => 0;
   hasPendingOutput = () => this.chunks.length > 0;
   drained = (): Promise<readonly Buffer[]> | undefined => undefined;
@@ -206,12 +211,11 @@ function startChild(child: BootChild): void {
       terminate: child.terminate,
       signalStop: child.signalStop,
       exited: child.exited,
-      close: () => {
+      close: child.close.mockImplementation(() => {
         child.closed = true;
         children.delete(id);
-      },
+      }),
     };
-    Object.assign(child, { close: childProcess.close });
     return childProcess;
   });
 }
@@ -1417,6 +1421,44 @@ describe("Windows desktop facts lease", () => {
     } finally {
       facts.retireWindowsDesktopPathFacts();
     }
+  });
+
+  it.each([true, false])("reclaims native cleanup after worker exit (host retired first: %s)", async (hostRetiredFirst) => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { facts, child } = await setup();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const worker = workers.at(-1)!;
+      child.exited.mockClear().mockReturnValueOnce(false).mockReturnValueOnce(true);
+      const { index, worker: owner } = facts.WindowsBootPathFactsCleanup;
+      Atomics.store(worker.state, index, owner);
+      if (hostRetiredFirst) facts.retireWindowsDesktopPathFacts();
+      worker.emit("exit", 1);
+      expect(child.terminate).toHaveBeenCalledOnce();
+      expect(child.close).not.toHaveBeenCalled();
+      now = 10;
+      await vi.advanceTimersByTimeAsync(10);
+      expect(child.exited).toHaveBeenCalledTimes(2);
+      expect(child.close).toHaveBeenCalledOnce();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    } finally {
+      facts.retireWindowsDesktopPathFacts();
+    }
+  });
+
+  it("releases completed worker cleanup without closing the child twice", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { facts, child } = await setup();
+    now = 10_000;
+    await vi.advanceTimersByTimeAsync(now);
+    const { completionIndex, completed } = facts.WindowsBootPathFactsCleanup;
+    expect(Atomics.load(workers.at(-1)!.state, completionIndex)).toBe(completed);
+    await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    expect(child.signalStop).toHaveBeenCalledOnce();
+    expect(child.close).toHaveBeenCalledOnce();
   });
 
   it("closes an ordinary boot with no handoff", async () => {

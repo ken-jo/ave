@@ -105,9 +105,9 @@ export interface WindowsBootPathFactsProcess {
   handles: WindowsBootPathFactsHandles;
   retirement: WindowsBootPathFactsRetirement;
   signalStop(): void;
-  terminate(): void;
-  exited(deadline: number): boolean;
-  close(): void;
+  terminate(closedHandles?: Int32Array): void;
+  exited(deadline: number, closedHandles?: Int32Array): boolean;
+  close(closedHandles?: Int32Array): void;
 }
 
 export interface WindowsBootPathFactsRetirement {
@@ -121,14 +121,18 @@ export function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles
   const api = getNative();
   const { job, parents, processes } = retirement;
   const fail = (step: string) => windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (${step}, Windows error ${api.lastError()})`);
-  const exited = (until: number) => processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
+  // The job closes first. The remaining handles close only after all processes exit.
+  const exited = (until: number, closedHandles?: Int32Array) =>
+    (closedHandles !== undefined && Atomics.load(closedHandles, 0) > 1)
+    || processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
   return {
     handles,
     retirement,
     signalStop() {
       if (!api.signal(handles.stopEvent)) throw fail("stop event");
     },
-    terminate() {
+    terminate(closedHandles) {
+      if (closedHandles && Atomics.load(closedHandles, 0) > 0) return;
       let failure: Error | undefined;
       try {
         if (!api.terminate(job, 1)) {
@@ -139,11 +143,26 @@ export function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles
         }
       } finally {
         if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
+        else if (closedHandles) Atomics.store(closedHandles, 0, 1);
       }
       if (failure) throw failure;
     },
     exited,
-    close() { for (const handle of [...parents, ...processes]) api.close(handle); },
+    close(closedHandles) {
+      if (closedHandles && Atomics.load(closedHandles, 0) === 0) {
+        if (!api.close(job)) throw fail("job teardown");
+        Atomics.store(closedHandles, 0, 1);
+      }
+      const handles = [...parents, ...processes];
+      const first = closedHandles ? Math.max(0, Atomics.load(closedHandles, 0) - 1) : 0;
+      for (let index = first; index < handles.length; index++) {
+        if (api.close(handles[index])) {
+          if (closedHandles) Atomics.store(closedHandles, 0, index + 2);
+        } else if (closedHandles) {
+          throw fail("handle teardown");
+        }
+      }
+    },
   };
 }
 

@@ -30,19 +30,21 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
       expiryTimer = setTimeout(() => expire(retirement), Math.ceil(remaining));
       return;
     }
-    const { index, unclaimed, worker } = WindowsBootPathFactsCleanup;
+    const { index, unclaimed, worker, closedHandlesIndex, completionIndex, completed } = WindowsBootPathFactsCleanup;
     if (Atomics.compareExchange(state, index, unclaimed, worker) !== unclaimed) return;
+    const closedHandles = state.subarray(closedHandlesIndex, closedHandlesIndex + 1);
     stop({ kind: "timeout" });
     const child = windowsBootPathFactsProcess(handles, retirement);
     let failure: unknown;
     try { child.signalStop(); } catch (error) { failure = error; }
-    try { child.terminate(); } catch (error) { failure ??= error; }
+    try { child.terminate(closedHandles); } catch (error) { failure ??= error; }
     const release = () => {
       if (!child.exited(0)) {
         setTimeout(release, 10);
         return;
       }
-      child.close();
+      child.close(closedHandles);
+      Atomics.store(state, completionIndex, completed);
       port.close();
       if (failure) throw failure;
     };

@@ -14,8 +14,8 @@ it.skipIf(process.platform !== "win32")("closes native handles at lease expiry w
   const entry = join(directory, "worker.mjs");
   const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe");
   const { windowsAclRequestMs } = TOOL_TIMEOUT_POLICY;
-  const { index, unclaimed, host, worker } = WindowsBootPathFactsCleanup;
-  const state = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+  const { index, unclaimed, host, worker, completionIndex, completed, stateLength } = WindowsBootPathFactsCleanup;
+  const state = new Int32Array(new SharedArrayBuffer(stateLength * Int32Array.BYTES_PER_ELEMENT));
   const { port1, port2 } = new MessageChannel();
   const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
   const kernel = koffi.load("kernel32.dll");
@@ -65,6 +65,7 @@ it.skipIf(process.platform !== "win32")("closes native handles at lease expiry w
     expect(Atomics.load(state, 0)).toBe(WindowsBootPathFactsState.closed);
     expect(Atomics.load(state, index)).toBe(worker);
     expect(await exited).toBe(0);
+    expect(Atomics.load(state, completionIndex)).toBe(completed);
     expect(workerError).toBeUndefined();
     const { job, parents, processes } = child.retirement;
     for (const handle of [job, ...parents, ...processes]) {
