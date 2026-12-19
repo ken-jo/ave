@@ -89,12 +89,16 @@ fn repair(
     user: &Identity,
     fault: Fault,
     step: &mut &'static str,
+    verified_live: Option<Handle>,
 ) -> Result<Outcome> {
     let leaf = ascii(name);
     let pending = ascii(&format!("{name}.unprotected-recovery"));
     let complete_name = format!("{name}.unprotected-complete");
     let complete = ascii(&complete_name);
-    let mut live = open(creation, home, &leaf, OPEN, true, true, true)?;
+    let mut live = match verified_live {
+        Some(handle) => Some(handle),
+        None => open(creation, home, &leaf, OPEN, true, true, true)?,
+    };
     let mut aside = open(creation, home, &pending, OPEN, true, true, false)?;
     let mut finished = open(creation, home, &complete, OPEN, true, true, false)?;
     if aside.is_some() && finished.is_some() {
@@ -126,11 +130,11 @@ fn repair(
         }
         *step = "system";
         add_system(&live, user)?;
-        let notice = has_marker(creation, &live, NOTICE_MARKER)?;
+        let notice = verified_marker(creation, &live, NOTICE_MARKER)?;
         *step = "delete";
         warnings.extend(cleanup(creation, &finished, complete_name, fault));
         return Ok(Outcome {
-            skipped_links: notice.then_some(0),
+            skipped_links: notice.is_some().then_some(0),
             warnings,
         });
     }
@@ -155,7 +159,16 @@ fn repair(
         let created = valid && has_marker(creation, &live, REPAIR_MARKER)?;
         let abandoned = format!("{name}.unprotected-abandoned-{}", unique_suffix()?);
         move_entry(&live, home, &ascii(&abandoned))?;
-        if created {
+        // Windows can refuse the directory rename while the marker is open
+        // with the marker's existing share flags. Recheck it inside the moved
+        // directory and dispose of that exact marker before draining its tree.
+        let verified = if created {
+            verified_marker(creation, &live, REPAIR_MARKER)?
+                .is_some_and(|marker| crate::directory::discard_home_entry(&marker))
+        } else {
+            false
+        };
+        if verified {
             warnings.extend(cleanup(creation, &live, abandoned, fault));
         } else {
             warnings.push(Warning {
@@ -200,12 +213,52 @@ pub(super) fn transaction(
     user: &Identity,
     fault: Fault,
 ) -> Result<Outcome> {
+    transaction_with_live(home, name, creation, user, fault, None).map(|(outcome, _)| outcome)
+}
+
+pub(super) fn transaction_with_live(
+    home: &Handle,
+    name: &str,
+    creation: &Creation,
+    user: &Identity,
+    fault: Fault,
+    verified_live: Option<Handle>,
+) -> Result<(Outcome, Handle)> {
     let mut step = "open";
-    let result = repair(home, name, creation, user, fault, &mut step).map_err(|mut error| {
-        error.step = Some(step);
-        error
-    })?;
-    open(creation, home, &ascii(name), OPEN, true, true, true)?
+    let result = repair(home, name, creation, user, fault, &mut step, verified_live).map_err(
+        |mut error| {
+            error.step = Some(step);
+            error
+        },
+    )?;
+    let directory = open(creation, home, &ascii(name), OPEN, true, true, true)?
         .ok_or("Directory does not exist")?;
-    Ok(result)
+    Ok((result, directory))
+}
+
+pub(super) const TERMINAL_NONCE_FILE: &str = ".ave-terminal-nonce";
+
+pub(super) fn write_terminal_nonce(
+    directory: &Handle,
+    creation: &Creation,
+    user: &Identity,
+    nonce: &[u8],
+) -> Result<()> {
+    if !owner_only(&boundary_descriptor(directory)?, user)? {
+        return Err(Error::classified(
+            Category::ReadBack,
+            "Terminal directory protection is unverified",
+        ));
+    }
+    let file = open(
+        creation,
+        directory,
+        &ascii(TERMINAL_NONCE_FILE),
+        CREATE,
+        false,
+        true,
+        true,
+    )?
+    .ok_or("Terminal nonce could not be created")?;
+    write_all(file.raw(), nonce).map_err(Error::system("Terminal nonce could not be written"))
 }

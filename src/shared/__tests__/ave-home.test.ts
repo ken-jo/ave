@@ -3,20 +3,29 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
-import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError, homeInheritanceDiagnostics } from "../ave-home.js";
+import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, readWindowsDirectoryDacls, removeWindowsItemNoFollow, repairWindowsItemAccess, scanWindowsHomeInheritance, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError, homeInheritanceDiagnostics } from "../ave-home.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
 import { permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
+import { prepareHostShellIntegration } from "../../main/terminal/host-shell-integration.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathKindLauncher from "../../main/windows-path-kind-launcher.js";
-import { windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import * as windowsNativeHost from "../windows-native-host.js";
 
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 beforeEach(() => { vi.stubEnv("SystemRoot", "C:\\Windows"); });
+
+function mockDirectoryProtection(rows: readonly unknown[], operation = "protect-directories"): void {
+  vi.spyOn(windowsNativeHost, "assertWindowsNativeHost").mockImplementation(() => undefined);
+  vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch("fixture"));
+  vi.mocked(spawnSync).mockReturnValueOnce({
+    pid: 1, status: 0, signal: null, output: [], stderr: Buffer.alloc(0),
+    stdout: Buffer.from(`${JSON.stringify([1, operation, ["directories", rows], "complete"])}\r\n`),
+  });
+}
 
 const OWNER_SID = "S-1-5-21-1004336348-11-77-1417";
 const OWNER_RULE: WindowsAccessRule = { sid: OWNER_SID, accessControlType: 0, fileSystemRights: 2032127,
@@ -498,20 +507,6 @@ describe("ensureAveHomePrivate", () => {
     writeFileSync(join(dir, "runtime"), "not a directory");
     expect(() => ensureAveHomePrivate(dir, { platform: "darwin", readDacls: () => [] })).toThrow(/is a link or not a directory/);
   });
-  it("passes untrusted paths only through one JSON environment value", () => {
-    const paths = ["odd’; Write-Output x; 'path", "secret"];
-    const { args, options } = windowsDirectoryProtectionRequest(paths);
-    expect(args!.join(" ")).not.toContain(paths[0]);
-    const env = (options as { env: NodeJS.ProcessEnv }).env;
-    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
-    // The system root reaches the child only inside the request, never as a second variable.
-    expect(Object.keys(env).filter((name) => name.startsWith("AVE_DACL_"))).toEqual(["AVE_DACL_REQUEST"]);
-  });
-  it("lets Windows PowerShell rebuild its own module path", () => {
-    vi.stubEnv("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules");
-    const env = windowsDirectoryProtectionRequest([home()]).options.env;
-    expect(Object.keys(env).filter(name => name.toLowerCase() === "psmodulepath")).toEqual([]);
-  });
   it("retains a per-path read error without losing another descriptor", () => {
     const dir = home();
     const paths = [dir, join(dir, "secrets")];
@@ -527,30 +522,30 @@ describe("ensureAveHomePrivate", () => {
     const paths = [dir, ...AVE_HOME_PROTECTED_DIRECTORIES.map(name => join(dir, name))];
     const failedIndex = 2;
     const writes = paths.map((path, index) => index === failedIndex
-      ? { path, category: "directory-failed", error: "Access is denied" } : { path });
-    vi.spyOn(windowsNativeHost, "runWindowsNative").mockImplementation(operation => operation());
-    vi.mocked(execFileSync).mockImplementationOnce(() => JSON.stringify(writes));
+      ? { path, category: "directory-failed", error: `Directory "${path}": Access is denied` }
+      : index > failedIndex ? { path, error: "An enclosing directory was refused" } : { path });
+    mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "boundary", null, []], [2, "refused", "directory-failed", "Access is denied"],
+      ...paths.slice(3).map((_, index) => [index + 3, "enclosed"])]);
     const read = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation(targets => targets.map(path => nativeDescriptor(path)));
     const result = readWindowsDirectoryDacls(paths, true);
     expect(read.mock.calls.map(([targets]) => targets)).toEqual([
-      [resolve(dir)], paths.filter((_, index) => index !== failedIndex).map(path => resolve(path)), [join(resolve(dir), "workspace")],
+      [resolve(dir)], paths.slice(0, failedIndex).map(path => resolve(path)), [join(resolve(dir), "workspace")],
     ]);
-    expect(result).toEqual(paths.map((path, index) => index === failedIndex ? writes[index]
-      : { ...descriptor(path), ...(index === 0 ? { workspaceRules: [{ ...OWNER_RULE }] } : {}) }));
+    expect(result).toEqual(paths.map((path, index) => index >= failedIndex ? writes[index]
+      : { ...descriptor(path), ...(index === 0 ? { workspaceRules: [{ ...OWNER_RULE }], workspaceState: "absent", staleInheritance: "0 0 0" } : { cleanupWarnings: [] }) }));
   });
   it("fails every protected read-back closed when the native batch fails", () => {
     const dir = home();
     const paths = [dir, join(dir, "secrets"), join(dir, "config")];
-    const writes = [{ path: dir }, { path: paths[1], error: "Write refused" }, { path: paths[2] }];
-    vi.spyOn(windowsNativeHost, "runWindowsNative").mockImplementation(operation => operation());
-    vi.mocked(execFileSync).mockImplementationOnce(() => JSON.stringify(writes));
+    mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "refused", "directory-failed", "Write refused"], [2, "enclosed"]]);
     const read = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementationOnce(targets => targets.map(path => nativeDescriptor(path)))
       .mockImplementation(() => { throw new Error("Invalid native result"); });
     expect(readWindowsDirectoryDacls(paths, true)).toEqual([
-      { path: dir, category: "read-back-failed", error: "Invalid native result" }, writes[1],
-      { path: paths[2], category: "read-back-failed", error: "Invalid native result" },
+      { path: dir, category: "helper-unavailable", error: expect.stringContaining(RESTART) },
+      { path: paths[1], category: "directory-failed", error: `Directory "${paths[1]}": Write refused` },
+      { path: paths[2], error: "An enclosing directory was refused" },
     ]);
-    expect(read.mock.calls.map(([targets]) => targets)).toEqual([[resolve(dir)], [resolve(dir), resolve(join(dir, "config"))]]);
+    expect(read.mock.calls.map(([targets]) => targets)).toEqual([[resolve(dir)], [resolve(dir)]]);
   });
   it("classifies a path-facts helper that gave no answer as helper-unavailable, per row, per protected batch and at the root read", () => {
     const dir = home();
@@ -559,8 +554,7 @@ describe("ensureAveHomePrivate", () => {
     expect(readWindowsDirectoryDacls([dir])).toEqual([{ path: dir, category: "helper-unavailable", error: "Windows path facts helper did not answer within 15000 ms" }]);
 
     const paths = [dir, join(dir, "secrets")];
-    vi.spyOn(windowsNativeHost, "runWindowsNative").mockImplementation(operation => operation());
-    vi.mocked(execFileSync).mockImplementationOnce(() => JSON.stringify(paths.map(path => ({ path }))));
+    mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "boundary", null, []]]);
     vi.mocked(windowsPathFacts.readWindowsDacls).mockReset().mockImplementationOnce(targets => targets.map(path => nativeDescriptor(path)))
       .mockImplementation(() => { throw unavailable(); });
     expect(readWindowsDirectoryDacls(paths, true).map(row => row.category)).toEqual(["helper-unavailable", "helper-unavailable"]);
@@ -606,36 +600,6 @@ describe("ensureAveHomePrivate", () => {
     ]);
     expect(vi.mocked(execFileSync).mock.calls).toHaveLength(before);
   });
-  it("opens the workspace for its DACL only, with full sharing, since it is the process's own cwd", () => {
-    // CI run 41469456420: a request that could include DELETE was a sharing violation against the cwd handle, so the check skipped.
-    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
-    expect(script).toContain('ReinheritChild(home, "workspace", user, false)');
-    expect(script).toContain("OpenRelative(home, name, user, 1, true, true, false, false, 7u, 0x00160080u)");
-  });
-  it("re-inherits only the legacy protected sandbox HOME parent and verifies the descriptor", () => {
-    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
-    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
-    expect(script).toContain('ReinheritChild(handle, "homes", user, elevated)');
-    expect(reinherit).toContain('if (name != "homes") return "left";');
-    expect(reinherit).toContain('if (protectedAcl.Count != 1 || !PrivateGrant(protectedAcl[0], user)) return "protected-invalid";');
-    expect(reinherit).toContain("if (!protectedChild && !StaleInheritance(raw.DiscretionaryAcl, user, system))");
-    expect(reinherit).toMatch(/current\.DiscretionaryAcl == null \|\| \(protectedChild\s*\? current\.DiscretionaryAcl\.Count != 2 \|\| StaleInheritance\(current\.DiscretionaryAcl, user, true\)/u);
-    expect(reinherit).toContain("(current.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0");
-    expect(reinherit).toContain(": StaleInheritance(current.DiscretionaryAcl, user, system)");
-  });
-  it("keeps a protected sandbox HOME parent with the two private grants as is", () => {
-    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
-    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
-    expect(reinherit).toMatch(/if \(protectedAcl\.Count == 2 &&\s*\(\(PrivateGrant\(protectedAcl\[0\], user\) && PrivateGrant\(protectedAcl\[1\], SystemSid\)\) \|\|\s*\(PrivateGrant\(protectedAcl\[0\], SystemSid\) && PrivateGrant\(protectedAcl\[1\], user\)\)\)\) return "clean";/u);
-    const privateGrant = script.slice(script.indexOf("private static bool PrivateGrant("), script.indexOf("private static byte[] Descriptor("));
-    expect(privateGrant).toContain("common.AceQualifier == AceQualifier.AccessAllowed && !common.IsCallback");
-  });
-  it("adds the inherited SYSTEM grant to the replacement DACL only when the root grants it", () => {
-    const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
-    const reinherit = script.slice(script.indexOf("private static string ReinheritChild("), script.indexOf("private static bool InheritedDeny("));
-    expect(reinherit).toContain("system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl);");
-    expect(reinherit).toMatch(/if \(system\) acl\.InsertAce\(index, new CommonAce\(AceFlags\.ObjectInherit \| AceFlags\.ContainerInherit \| AceFlags\.Inherited,\s*AceQualifier\.AccessAllowed, 0x1f01ff, SystemSid, false, null\)\);/u);
-  });
   it("keeps the pre-lock create a no-op off Windows, so a POSIX start cannot fail before bootstrap", () => {
     const refuse = () => { throw new Error("must not run"); };
     expect(createAveHomeIfAbsent(home(), { platform: "darwin", exists: refuse, create: refuse })).toBe("not-applicable");
@@ -653,10 +617,6 @@ describe("ensureAveHomePrivate", () => {
       : descriptor(path)));
     expect(ensureAveHomePrivate(dir, { platform: "win32", readDacls })).toMatchObject({ enforcement: "none", category: "extra-principals",
       extraPrincipals: [{ sid: "S-1-1-0", explicit: true }, { sid: "S-1-5-18" }] });
-  });
-  it("names the no-copy runtime boundary in the Repair source from the one TypeScript constant", () => {
-    expect(AVE_HOME_PROTECTED_DIRECTORIES).toContain(AVE_HOME_RUNTIME_DIRECTORY);
-    expect(WINDOWS_HOME_BOUNDARY_SOURCE).toContain(`int skipped = name == "${AVE_HOME_RUNTIME_DIRECTORY}" ? 0 : Copy(aside, live, user);`);
   });
   describe("the runtime boundary guard writers call before creating a runtime child", () => {
     const hostPlatform = process.platform;
@@ -747,19 +707,6 @@ describe("ensureAveHomePrivate", () => {
     expect(descriptors[2].rules).not.toContainEqual(expect.objectContaining({ sid }));
     expect(descriptors[3].rules).not.toContainEqual(expect.objectContaining({ sid }));
   });
-  it("uses a stdin bootstrap and pinned creation without child verification", () => {
-    vi.stubEnv("SystemRoot", "C:\\Windows");
-    const { args, options } = windowsDirectoryProtectionRequest(["C:\\home"]);
-    expect(args).toContain("-EncodedCommand");
-    expect(Buffer.from(args!.at(-1)!, "base64").toString("utf16le")).toContain("[Console]::In.ReadToEnd()");
-    const script = (options as { input: string }).input;
-    expect(script).toContain("NtCreateFile");
-    expect(script).toContain("Attributes = noReparse ? 0x1040u");
-    expect(script).not.toContain("Get-ChildItem");
-    expect(script).not.toContain("ReadChild");
-    expect(script).not.toContain("Reapply");
-    expect(script).not.toContain("MAX_CHILD");
-  });
   it("refuses a link and an unaccepted owner before the permission command writes", () => {
     const dir = home();
     for (const row of [{ ...nativeDescriptor(dir), reparseTag: 0x80000042, attributes: 0x410 }, nativeDescriptor(dir, "S-1-5-18")]) {
@@ -769,20 +716,6 @@ describe("ensureAveHomePrivate", () => {
       expect(vi.mocked(execFileSync).mock.calls).toHaveLength(before);
       spy.mockRestore();
     }
-  });
-  it("claims only the requested runtime root before writing its DACL", () => {
-    const dir = home();
-    const runtimeRoot = join(dir, "subscription-runtimes");
-    const paths = [dir, join(dir, "secrets"), runtimeRoot];
-    const { options } = windowsDirectoryProtectionRequest(paths, runtimeRoot);
-    expect(options).toMatchObject({ timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
-    const request = JSON.parse((options as { env: NodeJS.ProcessEnv }).env.AVE_DACL_REQUEST!);
-    const script = (options as { input: string }).input;
-    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
-    expect(script).toContain('$path -eq $request.claimableRuntimeRoot');
-    expect(script.indexOf("[HomeDirectoryDacl]::ClaimRuntimeRoot")).toBeLessThan(script.indexOf("[HomeDirectoryDacl]::Repair($homeHandle"));
-    expect(script).toContain('string owner = Read(handle).GetOwner(typeof(SecurityIdentifier)).Value');
-    expect(script.indexOf('owner != "S-1-5-32-544"')).toBeLessThan(script.indexOf("SetSecurityInfo(handle, 1, 0x80000005u"));
   });
   it("reports the first refused path and touches none inside it", () => {
     const dir = home();
@@ -918,4 +851,97 @@ describe("ensureAveHomePrivate", () => {
   it.runIf(process.platform === "win32")("protects a real directory containing ordinary", () => { checkRelocatedDirectory("ordinary"); });
   it.runIf(process.platform === "win32")("protects a real directory containing curly quote", () => { checkRelocatedDirectory("curly’quote"); });
   it.runIf(process.platform === "win32")("protects a real directory containing script punctuation", () => { checkRelocatedDirectory("' ; Write-Output x; '"); });
+});
+
+describe.runIf(process.platform === "win32")("native home operation replies", () => {
+  const home = useTempPaths("offpath-protocol-", "home");
+  const frame = (operation: string, row: unknown) => JSON.stringify([1, operation, row, "complete"]);
+
+  function helperOutput(stdout: string, status = 0): void {
+    vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch("fixture"));
+    vi.mocked(spawnSync).mockReturnValueOnce({
+      pid: 1, signal: null, status, output: [], stderr: Buffer.alloc(0), stdout: Buffer.from(stdout),
+    });
+  }
+
+  it.each(["lf", "no-completion", "extra-row", "extra-frame", "exit-failure"] as const)("refuses removal on %s", fault => {
+    const good = frame("remove-item", ["removed"]);
+    const replies = {
+      lf: `${good}\n`,
+      "no-completion": `${JSON.stringify([1, "remove-item", ["removed"]])}\r\n`,
+      "extra-row": `${JSON.stringify([1, "remove-item", ["removed"], "complete", "complete"])}\r\n`,
+      "extra-frame": [good, good, ""].join("\r\n"),
+      "exit-failure": `${good}\r\n`,
+    };
+    helperOutput(replies[fault], fault === "exit-failure" ? 2 : 0);
+    expect(() => removeWindowsItemNoFollow(home(), ["entry"])).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+  });
+
+  it("preserves a completed native refusal as an operation failure", () => {
+    helperOutput(`${frame("repair-item", ["reparse-point", "Item is a link or junction"])}\r\n`);
+    expect(() => repairWindowsItemAccess(home(), ["entry"])).toThrow(expect.objectContaining({ cause: { code: "reparse-point" } }));
+  });
+
+  it.each(["initial DACL", "protection", "read-back"])("stops terminal preparation after a failed %s reply", stage => {
+    const dir = home();
+    vi.stubEnv("AVE_HOME", dir);
+    const read = vi.spyOn(windowsPathFacts, "readWindowsDacls")
+      .mockImplementation(() => { throw new Error("Malformed DACL reply"); });
+    if (stage !== "initial DACL") read.mockImplementationOnce(paths => paths.map(path => nativeDescriptor(path)));
+    if (stage === "protection") helperOutput("invalid protection reply");
+    if (stage === "read-back") mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "boundary", null, []]], "prepare-terminal");
+    const spawnCalls = vi.mocked(spawnSync).mock.calls.length;
+    const failure = (() => {
+      try { prepareHostShellIntegration({ command: "powershell.exe", args: [] }, {}); }
+      catch (error) { return error; }
+    })();
+    expect(isWindowsPathKindHelperUnavailable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: expect.stringContaining(RESTART) });
+    expect(read).toHaveBeenCalledTimes(stage === "read-back" ? 2 : 1);
+    expect(vi.mocked(spawnSync).mock.calls.slice(spawnCalls)).toHaveLength(stage === "initial DACL" ? 0 : 1);
+  });
+
+  it.each([
+    ["directory-failed", "Terminal nonce could not be written"],
+    ["read-back-failed", "Directory DACL could not be verified"],
+  ])("stops terminal preparation after a completed %s refusal", (category, reason) => {
+    vi.stubEnv("AVE_HOME", home());
+    vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation(paths => paths.map(path => nativeDescriptor(path)));
+    helperOutput(`${frame("prepare-terminal", ["directories", [
+      [0, "root", "absent", [0, 0, false, []]], [1, "refused", category, reason],
+    ]])}\r\n`);
+    const failure = (() => {
+      try { prepareHostShellIntegration({ command: "powershell.exe", args: [] }, {}); }
+      catch (error) { return error; }
+    })();
+    expect(isWindowsPathKindHelperUnavailable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: `${reason} ${RESTART}` });
+  });
+
+  it.each([
+    ["dot", ["entry/./child"]],
+    ["parent", ["entry/../child"]],
+    ["empty", ["entry//child"]],
+    ["sibling order", ["Z/child", "a/child"]],
+    ["parent follows child", ["entry/child", "entry"]],
+    ["reopened subtree", ["a/first", "A/second", "a/third"]],
+    ["Unicode ordinal order", ["\u03a9", "\u00b5"]],
+    ["valid depth-first order", ["A", "a", "a/Z", "a-b", "B", "\u00b5", "\u03a9"]],
+  ] as const)("decodes finish-scan rows in %s", async (scenario, findings) => {
+    vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch(process.execPath));
+    const output = `${frame("scan-inheritance", ["scanned", [findings.length, 0, true, findings]])}\r\n`;
+    const nativeExecFile = (await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFile;
+    vi.spyOn(await import("node:child_process"), "execFile").mockImplementationOnce((file, _args, options, callback) =>
+      nativeExecFile(file, ["-e", `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(output)}));`], options, callback));
+    const scan = scanWindowsHomeInheritance(home());
+    if (scenario === "valid depth-first order") await expect(scan).resolves.toMatchObject({ stale: { paths: findings } });
+    else await expect(scan).rejects.toMatchObject({ code: "helper-unavailable" });
+  });
+
+  it.each([0, 2])("refuses a terminal batch with a repeated or displaced row index %s", index => {
+    const dir = home();
+    vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation(paths => paths.map(path => nativeDescriptor(path)));
+    helperOutput(`${frame("protect-directories", ["directories", [[0, "root", "absent", [0, 0, false, []]], [index, "boundary", null, []]]])}\r\n`);
+    expect(() => readWindowsDirectoryDacls([dir, join(dir, "entry")], true)).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+  });
 });

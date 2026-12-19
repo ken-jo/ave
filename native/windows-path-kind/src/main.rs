@@ -106,7 +106,8 @@ fn print_system() -> u8 {
 }
 
 fn drive_mapping(name: &[u16]) -> Result<String, String> {
-    let mapping = dos_device_mapping(name).map_err(|error| format!("QueryDosDeviceW failed: {error}"))?;
+    let mapping =
+        dos_device_mapping(name).map_err(|error| format!("QueryDosDeviceW failed: {error}"))?;
     if mapping.is_empty() {
         return Err("QueryDosDeviceW returned an empty mapping".into());
     }
@@ -160,6 +161,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         Ok("--home-root-fixture") => home::fixture(rest),
         Ok("--protect-home-v1") => home::protocol::run(rest),
         Ok("--home-boot-v1") => home::boot::run(rest),
+        Ok("--home-offpath-v1") => home::offpath::run(rest),
         Ok("--commit-home-config-v1") => home::configuration::run(rest),
         Ok(mode) if mode.starts_with("--dir-") => directory::run(mode, rest),
         _ if verb.starts_with(&[45, 45, 100, 105, 114, 45]) => directory::run("", rest),

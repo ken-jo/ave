@@ -39,6 +39,7 @@ pub(super) enum Category {
     Directory,
     Reparse,
     Owner,
+    OwnerClaim,
     ReadBack,
 }
 
@@ -48,6 +49,7 @@ impl Category {
             Self::Directory => "directory-failed",
             Self::Reparse => "reparse-point",
             Self::Owner => "invalid-owner-grant",
+            Self::OwnerClaim => "owner-claim-failed",
             Self::ReadBack => "read-back-failed",
         }
     }

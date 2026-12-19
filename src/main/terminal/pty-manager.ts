@@ -1,3 +1,4 @@
+import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { killPty } from "./pty-kill.js";
@@ -429,6 +430,10 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       ...(kept !== null && options.restore === true ? { scrollback: kept } : {}) };
   } catch (error) {
     cleanup();
+    if (isWindowsPathKindHelperUnavailable(error)) {
+      log.warn({ err: error }, "terminal: Windows helper could not prepare the launch");
+      return { ok: false, reason: "helper-unavailable", message: RESTART };
+    }
     return { ok: false, reason: "spawn-failed", message: errorMessage(error) };
   }
 }

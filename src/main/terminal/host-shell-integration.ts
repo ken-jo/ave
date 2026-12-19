@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import type { TerminalIntegrationUnavailableReason } from "../../shared/terminal-session.js";
 import type { ManualShellLaunch } from "./manual-shell.js";
 import { aveHome, readWindowsDirectoryDacls } from "../../shared/ave-home.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
 import { isOwnerOnlyDacl } from "../../shared/windows-path-facts.js";
 import { generateHostShellHooks, generatePwshHostHooks, PWSH_PROFILE_STARTUP, pwshNoncePrologue, SHELL_INTEGRATION_NONCE_FILE, shellNoncePrologue } from "./shell-integration.js";
 
@@ -109,11 +110,11 @@ function preparePwsh(
   try {
     // POSIX modes mean nothing to a Windows ACL, and a temporary directory inherits its parent's (which may grant every user read). On Windows the
     // directory is a fresh child of the Ave home, created owner-only and inheritance-protected by the home's own protection helper and verified
-    // on read-back, before the nonce is written into it; the files inherit it.
-    directory = process.platform === "win32" ? createOwnerOnlyHomeDirectory() : mkdtempSync(join(tmpdir(), "ave-host-terminal-"));
+    // on read-back. The helper writes the nonce while it holds the verified directory.
+    directory = process.platform === "win32" ? createOwnerOnlyHomeDirectory(nonce) : mkdtempSync(join(tmpdir(), "ave-host-terminal-"));
     const ownedDirectory = directory;
     const noncePath = join(ownedDirectory, SHELL_INTEGRATION_NONCE_FILE);
-    writeFileSync(noncePath, nonce, { mode: 0o600 });
+    if (process.platform !== "win32") writeFileSync(noncePath, nonce, { mode: 0o600 });
     const startup = [pwshNoncePrologue(noncePath), PWSH_PROFILE_STARTUP, generatePwshHostHooks(), ""].join("\n");
     return {
       command: launch.command,
@@ -122,7 +123,8 @@ function preparePwsh(
       env, nonce, marksPromptEnd: true,
       cleanup: () => rmSync(ownedDirectory, { recursive: true, force: true }),
     };
-  } catch {
+  } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     if (directory) rmSync(directory, { recursive: true, force: true });
     return native("setup-failed");
   }
@@ -131,10 +133,13 @@ function preparePwsh(
 /** Create a new direct child of the Ave home with an owner-only, inheritance-protected DACL and confirm it on read-back. The protection helper
  * only verifies the first path (the home root, which must already be safe) and creates or repairs the children after it, so the owned
  * directory must be one of those children rather than a temporary directory of its own. */
-function createOwnerOnlyHomeDirectory(): string {
+function createOwnerOnlyHomeDirectory(nonce: string): string {
   const home = aveHome();
   const directory = join(home, `host-terminal-${randomBytes(8).toString("hex")}`);
-  const [root, descriptor] = readWindowsDirectoryDacls([home, directory], true);
+  const [root, descriptor] = readWindowsDirectoryDacls([home, directory], true, undefined, false, undefined, undefined, nonce);
+  if (root?.category === "helper-unavailable" || descriptor?.category === "helper-unavailable") {
+    throw windowsPathKindHelperUnavailable(RESTART);
+  }
   if (root?.error !== undefined || descriptor === undefined || descriptor.error !== undefined || descriptor.protected !== true
     || typeof descriptor.currentUserSid !== "string" || !isOwnerOnlyDacl(descriptor, descriptor.currentUserSid)) {
     rmSync(directory, { recursive: true, force: true });

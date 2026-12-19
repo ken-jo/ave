@@ -745,7 +745,7 @@ export class LiveTerminal {
       if (!result.ok) {
         this.dropPending();
         this.term.write(diagnostic(this.t(result.reason === "too-many-terminals" ? "ptyTerminal.capacity" : result.reason === "still-closing" ? "ptyTerminal.stillClosing"
-          : "ptyTerminal.manualUnavailable")));
+          : result.reason === "helper-unavailable" ? "permissionsTab.homePrivacyFixHelperUnavailable" : "ptyTerminal.manualUnavailable")));
         this.setState({ ended: { kind: "not-started" } });
         this.discardHeldInput();
         return;
