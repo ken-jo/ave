@@ -8,6 +8,7 @@ import {
   isWindowsDaclReplyOverflow,
   mapWindowsGenericRights,
   pinWindowsPaths,
+  readWindowsDaclGroups,
   readWindowsDacls,
   windowsObjectKey,
   type WindowsDaclFacts,
@@ -219,11 +220,13 @@ function verifyWindowsInstallation(candidate: string, roots: readonly string[]):
   return identity === null ? null : windowsVerifiedExecutable(candidate, identity);
 }
 
-// Main asked the helper for 16 paths per request, each under one request timeout. A frame joins groups main would
-// have requested one after another: the group main takes next, and the one after it only while the group just taken
-// held no directory, so main would have queued nothing in between. Each group must answer within one request timeout,
-// counting the frame's spawn and startup as main's own request would count its own, so joining changes no group's
-// timeout outcome in either direction. One group, or any request a helper session would carry, is main's request.
+// Main asked the helper for 16 paths per request, each under one request timeout. The asynchronous walk joins groups
+// main would have requested one after another into one frame: the group main takes next, and the one after it only
+// while the group just taken held no directory, so main would have queued nothing in between. The helper writes each
+// group as it is read, and each group must arrive within the timeout its own request would have had, spawn and
+// startup included (readWindowsDaclGroups). That deadline decides the outcome and ends a hang alike, so joining
+// changes no group's timeout outcome or hang detection in either direction. The synchronous walk cannot read a reply
+// as it arrives, so it keeps main's request per group; so does any request a helper session would carry.
 const INSTALLATION_GROUP_PATHS = 16;
 const MAX_INSTALLATION_FRAME_GROUPS = 4;
 
@@ -235,52 +238,43 @@ function installationGroups<T>(items: readonly T[]): T[][] {
   return groups;
 }
 
-/** The frame's rows in order, and per group the time its own request would have taken (0: it was its own request). */
-function readWindowsInstallationGroups(groups: readonly (readonly string[])[]):
-  { readonly rows: readonly WindowsDaclFacts[]; readonly costMs: readonly number[] } {
+type DaclGroupRows = readonly (readonly WindowsDaclFacts[])[];
+
+/** One group is main's own request. A frame is read group by group; `readOn` false stops it after that group. */
+async function readInstallationFrame(groups: readonly (readonly string[])[], readOn: (rows: readonly WindowsDaclFacts[]) => boolean): Promise<DaclGroupRows> {
   const [only] = groups;
-  if (groups.length === 1 && only !== undefined) return { rows: readWindowsDacls(only), costMs: [0] };
-  let groupMs: readonly number[] | undefined;
-  const started = performance.now();
+  if (groups.length === 1 && only !== undefined) return [readWindowsDacls(only)];
   try {
-    const rows = readWindowsDacls(groups.flat(), { framed: {
-      timeoutMs: groups.length * TOOL_TIMEOUT_POLICY.windowsAclRequestMs, groupTimes: (times) => { groupMs = times; },
-    } });
-    const reported = groupMs ?? [];
-    const overheadMs = performance.now() - started - reported.reduce((sum, ms) => sum + ms, 0);
-    if (reported.length !== groups.length || !(overheadMs >= 0)) throw new Error("Windows DACL frame reported invalid group times");
-    return { rows, costMs: reported.map(ms => overheadMs + ms) };
+    return await readWindowsDaclGroups(groups, readOn);
   } catch (error) {
     // Only the helper's reply-overflow exit splits a frame, and only between groups.
     if (!isWindowsDaclReplyOverflow(error)) throw error;
     const mid = Math.ceil(groups.length / 2);
-    const first = readWindowsInstallationGroups(groups.slice(0, mid));
-    const second = readWindowsInstallationGroups(groups.slice(mid));
-    return { rows: [...first.rows, ...second.rows], costMs: [...first.costMs, ...second.costMs] };
+    const first = await readInstallationFrame(groups.slice(0, mid), readOn);
+    const last = first.at(-1);
+    if (first.length < mid || last === undefined || !readOn(last)) return first;
+    return [...first, ...await readInstallationFrame(groups.slice(mid), readOn)];
   }
 }
 
-function withinRequestTimeouts(costMs: readonly number[]): boolean {
-  return costMs.every(ms => ms < TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+function* readInstallationGroups(groups: readonly (readonly string[])[], readOn: (rows: readonly WindowsDaclFacts[]) => boolean): Checks<DaclGroupRows> {
+  return yield* check(() => {
+    const [only] = groups;
+    if (groups.length !== 1 || only === undefined) throw new Error("The synchronous walk reads one group per request");
+    return [readWindowsDacls(only)];
+  }, () => readInstallationFrame(groups, readOn));
 }
 
-/**
- * The Windows installation walk alone, without the module cache: the image's object key when the image, every entry
- * under its roots and every ancestor are protected, else null. Workers run it off the main thread
- * (windows-installation-proof-client.ts); candidates and roots are host-owned constants.
- */
-export function proveWindowsInstallationIdentity(candidate: string, roots: readonly string[],
-  observeEntry?: (path: string, facts: WindowsDaclFacts) => void): string | null {
+function* windowsInstallationWalk(candidate: string, roots: readonly string[], frameGroups: number,
+  observeEntry?: (path: string, facts: WindowsDaclFacts) => void): Checks<string | null> {
   if (!hasValidInstallationRoots(candidate, roots, "win32")) return null;
   try {
-    const frameGroups = windowsPathFactsSessionCarriesDacl() ? 1 : MAX_INSTALLATION_FRAME_GROUPS;
     const parents = roots.flatMap(root => ancestors(win32.dirname(root), win32.dirname));
     // Main read ancestors in order, 16 at a time; none queues anything, so a frame joins up to its limit.
     for (let offset = 0; offset < parents.length; offset += frameGroups * INSTALLATION_GROUP_PATHS) {
       const batch = parents.slice(offset, offset + frameGroups * INSTALLATION_GROUP_PATHS);
-      const { rows, costMs } = readWindowsInstallationGroups(installationGroups(batch));
-      if (!withinRequestTimeouts(costMs) || rows.length !== batch.length
-        || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
+      const rows = (yield* readInstallationGroups(installationGroups(batch), () => true)).flat();
+      if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
       for (const [index, row] of rows.entries()) {
         const path = batch[index];
         if (path === undefined) return null;
@@ -302,24 +296,17 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
       // Main checks the same entries before reading them, group by group, and refuses the walk on any of them.
       if (frame.some(({ path, depth }) => path.length > 1024 || depth > MAX_INSTALLATION_DEPTH)
         || inspected + frame.length > MAX_INSTALLATION_ENTRIES) return null;
-      const { rows, costMs } = readWindowsInstallationGroups(groups.map(group => group.map(({ path }) => path)));
-      if (rows.length !== frame.length) return null;
       // The listing only predicted that a group held no directory. If one did, main would have read its children next:
-      // the groups after it go back unread, under those children, and their rows and times count for nothing.
-      let kept = groups.length;
-      let offset = 0;
-      for (const [index, taken] of groups.slice(0, -1).entries()) {
-        if (rows.slice(offset, offset + taken.length).some(row => row.directory)) { kept = index + 1; break; }
-        offset += taken.length;
-      }
-      for (const unread of groups.slice(kept).reverse()) pending.push(...unread);
-      const batch = groups.slice(0, kept).flat();
-      const batchRows = rows.slice(0, batch.length);
-      if (!withinRequestTimeouts(costMs.slice(0, kept)) || !batchRows.every((row) => protectedWindowsEntry(row, false))) return null;
+      // the frame stops after that group, and the groups after it go back unread, under those children.
+      const read = yield* readInstallationGroups(groups.map(group => group.map(({ path }) => path)), rows => !rows.some(row => row.directory));
+      for (const unread of groups.slice(read.length).reverse()) pending.push(...unread);
+      const batch = groups.slice(0, read.length).flat();
+      const batchRows = read.flat();
+      if (read.length === 0 || batchRows.length !== batch.length || !batchRows.every((row) => protectedWindowsEntry(row, false))) return null;
       inspected += batch.length;
-      for (let index = 0; index < batch.length; index += 1) {
-        const { path, depth } = batch[index]!;
-        const row = batchRows[index]!;
+      for (const [index, { path, depth }] of batch.entries()) {
+        const row = batchRows[index];
+        if (row === undefined) return null;
         observeEntry?.(path, row);
         if (path.toLowerCase() === candidate.toLowerCase()) {
           if (row.directory) return null;
@@ -336,6 +323,26 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
     }
     return executableIdentity ?? null;
   } catch { return null; }
+}
+
+/**
+ * The Windows installation walk alone, without the module cache: the image's object key when the image, every entry
+ * under its roots and every ancestor are protected, else null. Candidates and roots are host-owned constants. This
+ * blocking form sends main's request per 16-path group.
+ */
+export function proveWindowsInstallationIdentity(candidate: string, roots: readonly string[],
+  observeEntry?: (path: string, facts: WindowsDaclFacts) => void): string | null {
+  return runChecksSync(windowsInstallationWalk(candidate, roots, 1, observeEntry));
+}
+
+/**
+ * The same walk without blocking on the helper: groups main would have requested one after another share a frame,
+ * each held to its own request deadline. The proof worker runs it (windows-installation-proof-client.ts).
+ */
+export function proveWindowsInstallationIdentityAsync(candidate: string, roots: readonly string[],
+  observeEntry?: (path: string, facts: WindowsDaclFacts) => void): Promise<string | null> {
+  const frameGroups = windowsPathFactsSessionCarriesDacl() ? 1 : MAX_INSTALLATION_FRAME_GROUPS;
+  return runChecksAsync(windowsInstallationWalk(candidate, roots, frameGroups, observeEntry)).catch(() => null);
 }
 
 /**

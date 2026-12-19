@@ -79,8 +79,8 @@ const SID_PATTERN = /^S-1-[0-9-]+$/;
 const HEX_64_PATTERN = /^0x[0-9a-f]{16}$/;
 const HEX_128_PATTERN = /^0x[0-9a-f]{32}$/;
 // These bounds match the helper's --dacl --stdin input and output buffers.
-export const MAX_DACL_FRAME_BYTES = 1024 * 1024;
-export const MAX_DACL_FRAME_PATHS = 2048;
+const MAX_DACL_FRAME_BYTES = 1024 * 1024;
+const MAX_DACL_FRAME_PATHS = 2048;
 const MAX_DACL_PATH_UNITS = 32767;
 const MAX_PATH_FACTS_OUTPUT_BYTES = 8 * 1024 * 1024;
 
@@ -199,15 +199,14 @@ function windowsPinBatches(helper: string, paths: readonly string[]): string[][]
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void,
-  timeoutMs?: number): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
   const decodeReply = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
   const oneShot = (deadline?: number): T => {
-    const timeout = deadline === undefined ? timeoutMs ?? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
+    const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
     const started = onSpawnTiming ? performance.now() : undefined;
     let reply: Buffer;
@@ -242,31 +241,16 @@ function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: strin
   }
 }
 
-/** The helper ends a --group-times reply with each 16-path group's elapsed microseconds; the rows keep their shape. */
-function withoutGroupTimes(output: string, paths: number, onGroupTimes: (groupMs: readonly number[]) => void): string {
-  const reply = output.trimEnd();
-  const trailer = /,\[(\d{1,20}(?:,\d{1,20})*)\]\]$/.exec(reply);
-  const groupMs = trailer?.[1]?.split(",").map(micros => Number(micros) / 1000);
-  if (trailer === null || groupMs?.length !== Math.ceil(paths / 16) || !groupMs.every(Number.isFinite)) {
-    throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
-  }
-  onGroupTimes(groupMs);
-  return `${reply.slice(0, trailer.index)}]`;
-}
-
 function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: readonly string[] = [], batch = false,
-  onSpawnTiming?: (step: string, durationMs: number) => void, framedRequest = false, timeoutMs?: number,
-  onGroupTimes?: (groupMs: readonly number[]) => void): WindowsPathFacts[] {
+  onSpawnTiming?: (step: string, durationMs: number) => void): WindowsPathFacts[] {
   if (paths.length === 0) return [];
-  const framed = mode === "--dacl" && !flags.includes("--content") && (flags.includes("--parent") || framedRequest);
+  const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const input = framed ? encodeDaclFrame(paths) : undefined;
   return withPathFactsHelper(flags, (helper, identify) => {
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
     return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
-      output => decodeWindowsPathFacts(onGroupTimes ? withoutGroupTimes(output, operands.length, onGroupTimes) : output,
-        operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming,
-      framedRequest ? timeoutMs : undefined));
+      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming));
   });
 }
 
@@ -620,17 +604,128 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
   parent?: boolean; content?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
-  /**
-   * One framed request, answered within its own timeout. With groupTimes, the helper answers each run of 16 paths as
-   * its own request would and reports how long each took.
-   */
-  framed?: { readonly timeoutMs: number; readonly groupTimes?: (groupMs: readonly number[]) => void };
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
     ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
-    ...(options.framed?.groupTimes ? ["--group-times"] : []),
-  ], false, options.onSpawnTiming, options.framed !== undefined, options.framed?.timeoutMs, options.framed?.groupTimes) as WindowsDaclFacts[];
+  ], false, options.onSpawnTiming) as WindowsDaclFacts[];
+}
+
+const DACL_GROUP_PATHS = 16;
+const GROUP_LINE = /^(\d{1,20}) (\[.*\])$/su;
+
+/**
+ * Reads 16-path groups in one --dacl --group-times --stdin request, holding each group to the timeout its own request
+ * would have had. The helper writes each group as soon as it is read. The first group must arrive within one request
+ * timeout of the spawn, spawn and startup included. Each later group must arrive within one request timeout of the
+ * group before it, less the spawn and startup this request measured (the first group's arrival minus the helper's own
+ * time for it). The helper's exit must come within the last group's deadline. A group that misses its deadline ends
+ * the request and rejects; the deadline that decides the outcome is the one that ends a hang.
+ *
+ * `readOn(rows)` is asked after each group but the last: false ends the request there, and only the groups read so
+ * far are returned.
+ */
+export function readWindowsDaclGroups(groups: readonly (readonly string[])[],
+  readOn: (rows: readonly WindowsDaclFacts[]) => boolean = () => true): Promise<readonly (readonly WindowsDaclFacts[])[]> {
+  if (groups.length === 0 || groups.some((group, index) => group.length === 0 || group.length > DACL_GROUP_PATHS
+    || (index < groups.length - 1 && group.length !== DACL_GROUP_PATHS))) {
+    return Promise.reject(new Error("Windows DACL groups must be whole 16-path groups"));
+  }
+  const requestMs = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+  let input: Buffer;
+  try {
+    input = encodeDaclFrame(groups.flat());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return new Promise((resolve, reject) => {
+    let child: ChildProcess;
+    let started = 0;
+    try {
+      child = withPathFactsHelper(["--group-times"], (helper) => {
+        started = performance.now();
+        return spawn(helper, ["--dacl", "--group-times", "--stdin"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const read: (readonly WindowsDaclFacts[])[] = [];
+    let deadline = started + requestMs;
+    let overheadMs: number | undefined;
+    let pending = Buffer.alloc(0);
+    let received = 0;
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdout?.destroy();
+      child.stdin?.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (error === undefined) resolve(read);
+      else reject(error);
+    };
+    const timedOut = () => windowsPathKindHelperUnavailable(`Windows path facts helper did not answer within ${requestMs} ms`, "ETIMEDOUT");
+    const arm = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(timedOut()), Math.max(0, deadline - performance.now()));
+    };
+    const onLine = (bytes: Buffer, arrived: number): void => {
+      if (arrived >= deadline) { finish(timedOut()); return; }
+      const group = groups[received];
+      const line = GROUP_LINE.exec(decodeWindowsNativeReply(bytes).replace(/\r$/u, ""));
+      if (group === undefined || line === null) { finish(new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE)); return; }
+      const helperMs = Number(line[1]) / 1000;
+      overheadMs ??= arrived - started - helperMs;
+      if (!Number.isFinite(helperMs) || !(overheadMs >= 0)) { finish(new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE)); return; }
+      let rows: readonly WindowsDaclFacts[];
+      try {
+        rows = decodeWindowsPathFacts(line[2] ?? "", group.length, "--dacl", [], group) as WindowsDaclFacts[];
+      } catch (error) {
+        finish(error);
+        return;
+      }
+      read.push(rows);
+      received += 1;
+      if (received < groups.length) {
+        if (!readOn(rows)) { finish(); return; }
+        deadline = arrived + requestMs - overheadMs;
+        arm();
+      }
+    };
+    child.on("error", (error) => {
+      const launchCode = helperLaunchFailureCode(error);
+      finish(launchCode === undefined ? error : windowsPathKindHelperUnavailable(`Windows path facts helper could not start (${launchCode})`, launchCode));
+    });
+    child.stdin?.on("error", () => undefined);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const arrived = performance.now();
+      pending = Buffer.concat([pending, chunk]);
+      if (pending.length > MAX_PATH_FACTS_OUTPUT_BYTES) {
+        finish(Object.assign(new Error("Windows path facts reply exceeds the output limit"), { code: "ENOBUFS" }));
+        return;
+      }
+      for (let end = pending.indexOf(10); end >= 0 && !settled; end = pending.indexOf(10)) {
+        const bytes = pending.subarray(0, end);
+        pending = pending.subarray(end + 1);
+        onLine(bytes, arrived);
+      }
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      if (performance.now() >= deadline) { finish(timedOut()); return; }
+      if (code !== 0) {
+        const status = typeof code === "number" ? code : null;
+        finish(Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status }));
+        return;
+      }
+      finish(received === groups.length && pending.length === 0 ? undefined : new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE));
+    });
+    arm();
+    child.stdin?.end(input);
+  });
 }
 
 interface WindowsIntegrityLabel {
