@@ -42,6 +42,7 @@ import {
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
 import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -1928,6 +1929,10 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   const cleanupUserData = () => {
     if (!hostedProfile) removeTempDirBestEffort(userDataDir);
   };
+  seedRehearsalSettings(userDataDir);
+  if (process.env.AVE_RELEASE_REHEARSAL === "1") {
+    await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
+  }
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
     ...process.env,
@@ -1936,6 +1941,11 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
     AVE_DEV_CONSOLE: "0",
     AVE_USER_DATA_DIR: userDataDir,
   });
+  if (process.env.AVE_RELEASE_REHEARSAL === "1") {
+    delete env.GH_TOKEN;
+    delete env.GITHUB_TOKEN;
+    delete env.GITHUB_RUNTIME_TOKEN;
+  }
 
   const args = prepareElectronLaunchArgs([], env, {
     profileName: "Ave",
@@ -2526,6 +2536,12 @@ async function main() {
     throw new Error("--hosted-timeout-ms requires --hosted-silent");
   }
   if (options.hostedTimeoutMs !== undefined) hostedDeadline = performance.now() + options.hostedTimeoutMs;
+  if (process.env.AVE_RELEASE_REHEARSAL === "1") {
+    if (!options.hostedSilent || !process.env.AVE_REHEARSAL_INSTALLER || !process.env.AVE_REHEARSAL_VERSION) {
+      throw new Error("Rehearsal requires hosted silent smoke and a verified installer and version");
+    }
+    options.installer = process.env.AVE_REHEARSAL_INSTALLER;
+  }
   const installer = findInstaller(options);
   await assertCleanInstallSurface();
   assertNoExistingUserDataTargets();

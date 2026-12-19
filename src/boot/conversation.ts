@@ -17,6 +17,7 @@ import type { PluginRuntime } from "../plugins/runtime.js";
 import { SystemPromptBuilder } from "../prompts/system-prompt-builder.js";
 import { browserTabRegistry } from "../main/browser/browser-tab-registry.js";
 import { t } from "../i18n/index.js";
+import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { PermissionManager } from "../permissions/permission-manager.js";
 import { readPermissionSettings } from "../permissions/permission-settings-store.js";
 import { recoverInterruptedPermissionModeChange } from "../permissions/permission-mode-apply.js";
@@ -86,6 +87,7 @@ export async function createPermissionManager(): Promise<PermissionManager> {
   // The mode file is read below and the reviewer settings right after; a mode change cut short must be finished first.
   await recoverInterruptedPermissionModeChange();
   const permissionManager = new PermissionManager(undefined, () => {
+    if (getAveHomePrivacyFailure()?.category === "helper-unavailable") return t("shellExecution.homePrivacyHelperUnavailable");
     const fault = readPermissionSettings().fault;
     return fault === null || fault.kind === "reviewer-mode-invalid" ? undefined : `Permission settings are unreadable (${fault.kind}: ${fault.filePath}).`;
   }, () => readPermissionSettings().fault?.kind === "reviewer-mode-invalid"

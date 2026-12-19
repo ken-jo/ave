@@ -13,7 +13,6 @@ import { getLocale, setLocale } from "../../i18n/runtime.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../shared/ave-home.js";
-import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../../shared/windows-home-boundary.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import {
   AVE_APP_ID, currentMxcRuntimeHost, establishMxcRuntimeRoot, establishMxcSandboxHomesParent, _forgetMxcRuntimeRootForTest, MxcRuntimeRootError,
@@ -405,15 +404,12 @@ describe.runIf(windows)("Windows runtime root", () => {
       setDacl(rootPath(), "D:P(A;OICI;FA;;;{user})");
       const homes = join(rootPath(), "homes");
       mkdirSync(homes);
-      // Only the root's half of the upgrade, as Ave writes it (no propagation to "homes").
-      execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
-        "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))"], { windowsHide: true, stdio: "pipe",
-        input: `Add-Type -TypeDefinition @'\n${WINDOWS_HOME_BOUNDARY_SOURCE}\n'@; $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; ` +
-          "$h=[HomeDirectoryDacl]::OpenHome($env:AVE_TEST_TARGET,$u,$false); try { [HomeDirectoryDacl].GetMethod('AddSystem'," +
-          "[System.Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@($h,$u,$false)) | Out-Null } finally { $h.Dispose() }",
-        env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: rootPath() }) });
+      const retained = join(base, "retained-homes");
+      renameSync(homes, retained);
+      setDacl(rootPath(), "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)");
+      renameSync(retained, homes);
       const user = WINDOWS_RUNTIME_HOST.readFacts(rootPath()).currentUserSid;
-      expect(granting(rootPath())).toEqual([[user, false], [SYSTEM, false]]);
+      expect(granting(rootPath())).toEqual([[SYSTEM, false], [user, false]]);
       expect(granting(homes)).toEqual([[user, true]]);
       expect(establishMxcRuntimeRoot(nativeHost())).toBe(rootPath());
       expect(granting(homes)).toEqual([[user, true], [SYSTEM, true]]);

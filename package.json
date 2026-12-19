@@ -596,7 +596,8 @@
         "!winpty.dll"
       ],
       "target": [
-        "nsis"
+        "nsis",
+        "zip"
       ],
       "extraResources": [
         {

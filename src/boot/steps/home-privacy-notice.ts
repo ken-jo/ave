@@ -1,7 +1,8 @@
 import { t } from "../../i18n/index.js";
 import { basename } from "node:path";
 import { createLogger } from "../../lib/logger.js";
-import { acknowledgeHomeBoundaryRepair, AVE_HOME_RUNTIME_DIRECTORY, type AveHomePrivacy } from "../../shared/ave-home.js";
+import { acknowledgeHomeBoundaryRepair, AVE_HOME_RUNTIME_DIRECTORY, getAveHomePrivacyFailure, sealAveHomeHelperUnavailable, type AveHomePrivacy } from "../../shared/ave-home.js";
+import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
 import type { AveHomeTrustVerdict } from "../../shared/ave-home-trust.js";
 import { AGENTS_MD_REFRESH_MESSAGES } from "../../shared/agents-md-contract.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
@@ -56,7 +57,13 @@ export function notifyHomeBoundaryRepairs(
       });
       if (delivery?.accepted) {
         try { acknowledgeHomeBoundaryRepair(privacy.home, path); }
-        catch (error) { log.warn("boot: repair notice remains pending: %s", String(error)); }
+        catch (error) {
+          if (isWindowsPathKindHelperUnavailable(error)) {
+            sealAveHomeHelperUnavailable(privacy.home);
+            return;
+          }
+          log.warn("boot: repair notice remains pending: %s", String(error));
+        }
       }
     }
   }
@@ -67,14 +74,15 @@ export function notifyHomeTrustPending(
   verdict: AveHomeTrustVerdict,
   ctx: Pick<BootContext, "host" | "notificationService">,
 ): void {
-  if (!verdict.pending) return;
+  const helperUnavailable = getAveHomePrivacyFailure()?.category === "helper-unavailable";
+  if (!verdict.pending && !helperUnavailable) return;
   const body = verdict.unavailable === "recovery" ? t("homePrivacy.configurationRecovery")
     : verdict.unavailable === "permissions" ? t("homePrivacy.contentRefused")
       : getAgentsRefreshStatus() === "pending-review" ? t(AGENTS_MD_REFRESH_MESSAGES["pending-review"])
         : t("homePrivacy.contentPending");
   log.warn("boot: Ave folder content is not trusted until it is reviewed: %s", body);
   if (!ctx.host.desktop) return;
-  const notice = process.platform === "win32" && verdict.unavailable === "permissions"
-    ? t("homePrivacy.permissionsUnverifiedNotice") : body;
+  const notice = helperUnavailable ? t("homePrivacy.helperUnavailableNotice")
+    : process.platform === "win32" && verdict.unavailable === "permissions" ? t("homePrivacy.permissionsUnverifiedNotice") : body;
   ctx.notificationService.deliver({ kind: "system", title: t("homePrivacy.contentPendingTitle"), body: notice, bypassFocusGate: true });
 }

@@ -1,0 +1,12 @@
+name: Scope electron-builder cache as CommonJS
+description: Give the workspace electron-builder tool cache its own CommonJS scope.
+runs:
+  using: composite
+  steps:
+    # The extracted icon helper uses require. Give the workspace tool cache
+    # its own CommonJS scope so it does not inherit the repository's ESM scope.
+    - name: Scope electron-builder cache dir as CommonJS
+      shell: bash
+      run: |
+        mkdir -p "$ELECTRON_BUILDER_CACHE"
+        printf '{ "type": "commonjs" }\n' > "$ELECTRON_BUILDER_CACHE/package.json"

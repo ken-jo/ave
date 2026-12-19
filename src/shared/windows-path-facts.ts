@@ -172,8 +172,8 @@ function helperLaunchFailureCode(error: unknown): string | undefined {
   return typeof code === "string" && /^E[A-Z0-9]{1,31}$/u.test(code) && code !== "ENOBUFS" ? code : undefined;
 }
 
-function windowsPinBatches(helper: string, paths: readonly string[]): string[][] {
-  const fixed = windowsCommandLineLength(helper, ["--pin"]);
+function windowsPathBatches(helper: string, prefix: readonly string[], paths: readonly string[]): string[][] {
+  const fixed = windowsCommandLineLength(helper, prefix);
   const batches: string[][] = [];
   let batch: string[] = [];
   let units = fixed;
@@ -252,7 +252,7 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const home = windowsDesktopPathFactsHome()?.home;
   try {
     return withPathFactsHelper(flags, (helper, identify) => {
-      const batches = batch ? windowsPinBatches(helper, paths) : [paths];
+      const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
       return batches.flatMap(operands => {
         const rows = requestNative(helper, mode, flags, operands,
           output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
@@ -640,12 +640,12 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
-  parent?: boolean; content?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  parent?: boolean; content?: boolean; access?: boolean; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
     ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
-  ], false, options.onSpawnTiming) as WindowsDaclFacts[];
+  ], options.batch, options.onSpawnTiming) as WindowsDaclFacts[];
 }
 
 interface WindowsIntegrityLabel {

@@ -167,17 +167,17 @@ fn passed_down(parent: &RawAcl, rule: &Rule<'_>, directory: bool, owner: Option<
     })
 }
 
-// Boot retains explicit entries. A protected object's parent is never consulted.
-pub(super) fn reinherited(
+pub(super) fn repair_acl(
     current: &RawAcl,
-    parent: &RawAcl,
+    parent: Option<&RawAcl>,
     directory: bool,
     owner: Option<&[u8]>,
     user: &[u8],
+    strip_foreign: bool,
 ) -> Option<RawAcl> {
     let user_sources: Vec<_> = parent
-        .aces
-        .iter()
+        .into_iter()
+        .flat_map(|acl| &acl.aces)
         .filter_map(Rule::common)
         .filter(|source| source.kind == ALLOW && source.applies_to_user(user, owner))
         .collect();
@@ -189,7 +189,15 @@ pub(super) fn reinherited(
     let mut aces = Vec::with_capacity(current.aces.len());
     for entry in &current.aces {
         if let Some(rule) = Rule::common(entry).filter(|rule| rule.kind == ALLOW) {
-            if rule.flags & INHERITED != 0 && !passed_down(parent, &rule, directory, owner) {
+            let inherited = rule.flags & INHERITED != 0;
+            if inherited && !parent.is_none_or(|acl| passed_down(acl, &rule, directory, owner)) {
+                continue;
+            }
+            if !inherited
+                && strip_foreign
+                && rule.sid != user
+                && !matches!(rule.sid, SYSTEM | ADMINISTRATORS)
+            {
                 continue;
             }
             user_allowed |=
@@ -263,6 +271,22 @@ mod tests {
     }
 
     #[test]
+    fn repair_preserves_inherited_allows_without_a_parent_acl() {
+        let inherited = grant(ALLOW, INHERITED, FULL, SYSTEM);
+        let acl = RawAcl {
+            revision: 2,
+            aces: vec![inherited.clone(), grant(ALLOW, 0, 2, CREATOR_OWNER)],
+        };
+        assert!(repair_acl(&acl, None, true, None, SYSTEM, false).is_none());
+        assert_eq!(
+            repair_acl(&acl, None, true, None, SYSTEM, true)
+                .unwrap()
+                .aces,
+            [inherited]
+        );
+    }
+
+    #[test]
     fn repair_keeps_opaque_entries_denies_and_explicit_grants_in_place() {
         let deny = grant(DENY, INHERITED, 2, CREATOR_OWNER);
         let explicit = grant(ALLOW, 0, 2, CREATOR_OWNER);
@@ -277,7 +301,7 @@ mod tests {
         };
         assert_eq!(stale_foreign(&acl, &parent, true, None, SYSTEM), 2);
         assert_eq!(
-            reinherited(&acl, &parent, true, None, SYSTEM).unwrap(),
+            repair_acl(&acl, Some(&parent), true, None, SYSTEM, false).unwrap(),
             RawAcl {
                 revision: 4,
                 aces: vec![

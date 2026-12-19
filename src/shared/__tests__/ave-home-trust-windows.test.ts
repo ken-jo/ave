@@ -10,6 +10,10 @@ vi.mock("../windows-path-facts.js", async (original) => {
       ? dacls.override(paths, (rest) => (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown[])(rest, options))
       : (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown)(paths, options) };
 });
+vi.mock("node:child_process", async (original) => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 import { execFileSync, spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
@@ -34,6 +38,7 @@ import {
   summarizeAveHomeInput,
 } from "../ave-home-trust.js";
 import * as aveHome from "../ave-home.js";
+import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "../windows-command-line.js";
 import { readWindowsDacls, type WindowsDaclFacts } from "../windows-path-facts.js";
 import { win32SystemBinary } from "../windows-system-path.js";
 import { windowsPowerShellEnv } from "../windows-powershell-env.js";
@@ -114,21 +119,29 @@ describe("Windows owner and ACL overlay", () => {
     }
   });
 
-  it("reports a repair that left another account's access in place", async () => {
+  it.each([
+    ["foreign access", "repair-incomplete"],
+    ["missing evidence", "repair-incomplete"],
+    ["failed read", "helper-unavailable"],
+  ])("does not record a repair with %s", async (stage, code) => {
     const dir = home();
     put(dir, "AGENTS.md", "# instructions");
     boot(dir);
     const memory = put(dir, "memories/MEMORY.md", "user notes");
     dacls.override = (paths) => paths.map((path) => path === memory
       ? row(user, [{ sid: user, allow: true }, { sid: other, allow: true }]) : row(user, [{ sid: user, allow: true }]));
-    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockReturnValue({ rewritten: 1, left: 0, unfinished: false });
+    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+      if (stage === "missing evidence") dacls.override = () => [];
+      if (stage === "failed read") dacls.override = () => { throw new Error("Malformed DACL reply"); };
+      return { rewritten: 1, left: 0, unfinished: false };
+    });
     const platform = process.platform;
     try {
       setProcessPlatform("win32");
       const review = getAveHomeTrustReview();
       if (!review) throw new Error("The review is unavailable");
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-access" });
-      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).rejects.toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).rejects.toThrowError(expect.objectContaining({ code }));
       expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
     } finally {
       setProcessPlatform(platform);
@@ -136,6 +149,97 @@ describe("Windows owner and ACL overlay", () => {
       repair.mockRestore();
     }
   });
+
+  it.each(["failed subtree walk", "dirty nested directory DACL"])("does not record a directory repair with a %s", async (failure) => {
+    const dir = home();
+    put(dir, "AGENTS.md", "# instructions");
+    boot(dir);
+    put(dir, "skills/notes/SKILL.md", "user notes");
+    const item = join(dir, "skills", "notes");
+    const nested = join(item, "nested");
+    const linked = join(item, "linked");
+    mkdirSync(nested);
+    const clean = row(user, [{ sid: user, allow: true }]);
+    const dirty = { ...row(user, [{ sid: user, allow: true }, { sid: other, allow: true }]), directory: true };
+    let dirtyPath: string | undefined = item;
+    dacls.override = paths => paths.map(path => path === dirtyPath ? dirty : clean);
+    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+      if (failure === "failed subtree walk") symlinkSync(nested, linked, "junction");
+      dirtyPath = failure === "dirty nested directory DACL" ? nested : undefined;
+      return { rewritten: 1, left: 0, unfinished: false };
+    });
+    const platform = process.platform;
+    try {
+      setProcessPlatform("win32");
+      const review = requireReview();
+      expect(review.rows.find(entry => entry.key === "skills/notes")).toMatchObject({ reason: "foreign-access" });
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "skills/notes"))
+        .rejects.toMatchObject({ code: "repair-incomplete" });
+      if (failure === "failed subtree walk") renameSync(linked, join(dir, "linked"));
+      dirtyPath = item;
+      const rejected = requireReview().rows.find(entry => entry.key === "skills/notes");
+      expect(rejected).toMatchObject({ reason: "foreign-access" });
+      expect(rejected).not.toHaveProperty("accessRepaired");
+    } finally {
+      setProcessPlatform(platform);
+      dacls.override = undefined;
+      repair.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32").each(["clean", "second batch fails"])(
+    "records a large directory repair only with complete DACL evidence: %s",
+    async (outcome) => {
+      const dir = home();
+      put(dir, "AGENTS.md", "# instructions");
+      boot(dir);
+      const key = "skills/notes";
+      const skill = put(dir, `${key}/SKILL.md`, "user notes");
+      const item = dirname(skill);
+      const nested = Array.from({ length: 180 }, (_, index) => join(item, `directory ${index} ${"x".repeat(85)}`));
+      for (const path of nested) mkdirSync(path);
+      expect(windowsCommandLineLength("helper.exe", ["--dacl", ...nested])).toBeGreaterThan(WINDOWS_COMMAND_LINE_LIMIT);
+
+      const clean = row(user, [{ sid: user, allow: true }]);
+      const dirty = row(user, [{ sid: other, allow: true }]);
+      const reviewEvidence = (paths: readonly string[]) => paths.map(path => path === item ? dirty : clean);
+      dacls.override = reviewEvidence;
+      const execute = vi.mocked(execFileSync);
+      const executeNative = execute.getMockImplementation();
+      if (!executeNative) throw new Error("Expected the native process implementation");
+      const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+        dacls.override = (paths, actual) => actual(paths);
+        execute.mockClear();
+        if (outcome === "second batch fails") {
+          execute.mockImplementationOnce(executeNative);
+          execute.mockImplementationOnce(() => { throw new Error("DACL read failed"); });
+        }
+        return { rewritten: 1, left: 0, unfinished: false };
+      });
+      try {
+        const review = requireReview();
+        const result = repairAveHomeTrustItemAccess(review.snapshotId, key);
+        if (outcome === "clean") await expect(result).resolves.toBeUndefined();
+        else await expect(result).rejects.toMatchObject({ code: "helper-unavailable" });
+        const batches = execute.mock.calls.filter(([, args]) => args?.[0] === "--dacl");
+        expect(batches).toHaveLength(2);
+        for (const [helper, args] of batches) {
+          expect(windowsCommandLineLength(helper, args ?? [])).toBeLessThanOrEqual(WINDOWS_COMMAND_LINE_LIMIT);
+        }
+        expect(batches.flatMap(([, args]) => args?.slice(1) ?? []).sort())
+          .toEqual([item, dirname(item), ...nested, skill].sort());
+        dacls.override = reviewEvidence;
+        const reviewed = requireReview().rows.find(entry => entry.key === key);
+        expect(reviewed).toMatchObject({ reason: "foreign-access" });
+        if (outcome === "clean") expect(reviewed).toHaveProperty("accessRepaired", true);
+        else expect(reviewed).not.toHaveProperty("accessRepaired");
+      } finally {
+        dacls.override = undefined;
+        repair.mockRestore();
+        execute.mockReset();
+      }
+    },
+  );
 
   it("withdraws trust from an item another account owns", () => {
     const result = classifyWindowsHomeEvidence([row(other, [{ sid: user, allow: true }])], ["AGENTS.md"]);
@@ -710,10 +814,10 @@ describe("stale inherited access across the home", () => {
     const second = settle(repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY));
     try {
       expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(1);
-      expect(await first).toMatchObject({ code: "repair-incomplete" });
-      expect(await second).toMatchObject({ code: "repair-incomplete" });
+      expect(await first).toMatchObject({ code: "helper-unavailable" });
+      expect(await second).toMatchObject({ code: "helper-unavailable" });
       const after = getAveHomeTrustReview();
-      expect(await settle(repairAveHomeTrustItemAccess(after?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY))).toMatchObject({ code: "repair-incomplete" });
+      expect(await settle(repairAveHomeTrustItemAccess(after?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY))).toMatchObject({ code: "helper-unavailable" });
       expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(0);
     } finally {
       _resumeWindowsHomeBoundaryRunsForTest();
@@ -725,7 +829,7 @@ describe("stale inherited access across the home", () => {
     bootWithScan(dir, { stop: "budget" });
     _setWindowsHomeScanTimeoutForTest(1);
     try {
-      await finishAveHomeInheritanceScan();
+      await expect(finishAveHomeInheritanceScan()).rejects.toMatchObject({ code: "helper-unavailable" });
     } finally {
       _setWindowsHomeScanTimeoutForTest();
     }

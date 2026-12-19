@@ -27,6 +27,7 @@ import {
   reachedBootReadiness,
   snapshotProductionLogs,
 } from "./lib/packaged-smoke-readiness.mjs";
+import { seedRehearsalSettings } from "./lib/release-rehearsal-smoke.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, "..");
@@ -50,12 +51,14 @@ function usage() {
     "",
     "Options:",
     "  --release-dir <path>   electron-builder output directory (default: release)",
+    "  --appimage <path>     Linux AppImage to launch after checking its extracted layout",
     "  --timeout-ms <number>  launch window before treating a still-running app as healthy",
   ].join("\n");
 }
 
 function parseArgs(argv) {
   let target = null;
+  let appImage;
   let releaseDir = resolve(root, "release");
   let timeoutMs = DEFAULT_TIMEOUT_MS;
 
@@ -64,6 +67,12 @@ function parseArgs(argv) {
     if (arg === "--help" || arg === "-h") {
       process.stdout.write(`${usage()}\n`);
       process.exit(0);
+    }
+    if (arg === "--appimage") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) throw new Error("--appimage requires a path");
+      appImage = resolve(value);
+      continue;
     }
     if (arg === "--target") {
       const value = argv[i + 1];
@@ -110,7 +119,8 @@ function parseArgs(argv) {
     throw new Error(`--target is required and must be one of: ${[...Object.keys(TARGET_PLATFORM), "current"].join(", ")}`);
   }
 
-  return { target, releaseDir, timeoutMs };
+  if (appImage && target !== "linux") throw new Error("--appimage requires the Linux target");
+  return { target, releaseDir, timeoutMs, appImage };
 }
 
 function resourcesDirForExecutable(target, executable) {
@@ -365,6 +375,7 @@ async function launchSmoke(executable, timeoutMs) {
   }
 
   try {
+    seedRehearsalSettings(userDataDir);
     await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo);
     assertPackagedFirstLaunchSeed(aveHomeDir);
     assertProductionLogFile(aveHomeDir);
@@ -416,7 +427,7 @@ async function runWindowsInstallerSmoke(releaseDir, timeoutMs) {
 }
 
 async function main() {
-  const { target, releaseDir, timeoutMs } = parseArgs(process.argv.slice(2));
+  const { target, releaseDir, timeoutMs, appImage } = parseArgs(process.argv.slice(2));
   const expectedPlatform = TARGET_PLATFORM[target];
   if (process.platform !== expectedPlatform) {
     throw new Error(`target ${target} must be smoke-tested on ${expectedPlatform}; current platform is ${process.platform}`);
@@ -433,7 +444,7 @@ async function main() {
   if (target === "win" && installerSmokeEnabled) {
     await runWindowsInstallerSmoke(releaseDir, timeoutMs);
   }
-  await launchSmoke(executable, timeoutMs);
+  await launchSmoke(appImage ?? executable, timeoutMs);
 }
 
 main().catch((err) => {

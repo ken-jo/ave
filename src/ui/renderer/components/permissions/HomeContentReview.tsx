@@ -57,7 +57,7 @@ export function HomeContentReview() {
     setError(null);
     try {
       const result = await run();
-      if (!result.ok) setError(result.message ?? "");
+      if (!result.ok) setError(result.error === "helper-unavailable" ? t("permissionsTab.homePrivacyFixHelperUnavailable") : result.message ?? "");
       else if (approved) setApprovedThisSession(true);
     } catch {
       setError("");

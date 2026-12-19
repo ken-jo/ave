@@ -26,6 +26,7 @@ function invokeErrorMessage(error: unknown): string | undefined {
 }
 
 export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  "helper-unavailable": "permissionsTab.homePrivacyFixHelperUnavailable",
   "conversation-shell-route-unavailable": "inputActionBar.conversationIsolationUpdateFailed",
   "invalid-conversation-shell-route": "formatIpcError.invalidRequest",
   "workload-broker-active": "inputActionBar.conversationIsolationWorkloadBroker",

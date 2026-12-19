@@ -1720,7 +1720,13 @@ describe("Windows desktop facts lease", () => {
 
   it("retires before a home repair attempt", async () => {
     const { facts, home, child } = await setup();
-    execute.mockImplementationOnce(() => { throw new Error("Fixture repair refused"); });
+    facts.activateWindowsDesktopPathFacts();
+    expect(facts.withWindowsDesktopPathFacts(facts.windowsDesktopPathFactsHome)).toBeDefined();
+    spawnDrive.mockImplementationOnce(() => {
+      expect(facts.withWindowsDesktopPathFacts(facts.windowsDesktopPathFactsHome)).toBeUndefined();
+      const refusal = [1, "repair-item", ["directory-failed", "Fixture repair refused"], "complete"];
+      return { status: 0, stdout: Buffer.from(`${JSON.stringify(refusal)}\r\n`) };
+    });
     expect(() => home.repairWindowsItemAccess(DIRECTORY.canonical, [])).toThrow("Fixture repair refused");
     await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     expect(child.closed).toBe(true);

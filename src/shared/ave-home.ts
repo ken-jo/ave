@@ -1,20 +1,21 @@
 import { retireWindowsDesktopPathFacts, withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
-import { execFile, execFileSync, type ChildProcess } from "node:child_process";
-import { protectWindowsHome } from "./windows-home-protection.js";
+import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { runWindowsNative } from "./windows-native-host.js";
+import { z } from "zod";
+import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { protectWindowsHome } from "./windows-home-protection.js";
+import { runWindowsHomeBoot } from "./windows-home-boot.js";
+import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
-import { windowsPowerShellEnv } from "./windows-powershell-env.js";
-import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
-import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { win32SystemBinary, windowsSystemRoot } from "./windows-system-path.js";
+import { RESTART } from "./windows-path-kind-errors.js";
+import { windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
-import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe, WINDOWS_HOME_BOUNDARY_SOURCE, WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS } from "./windows-home-boundary.js";
+import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { fileIdentityKey } from "../lib/file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandleEntry } from "./windows-configuration-handles.js";
 
@@ -120,8 +121,15 @@ export function assertAveHomeAcceptsInstalls(action = "install or update extensi
 export function assertAveHomeRootWritable(home: string, path = home, action?: string): void {
   if (process.platform !== "win32" || bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home)) return;
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
+    let root: WindowsDaclFacts | undefined;
     try {
-      const [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: true }));
+      [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: true }));
+    } catch {
+      const error = homeOperationUnavailable();
+      homePrivacyWriteFailure = { enforcement: "none", home, category: "helper-unavailable", reason: error.message };
+      throw error;
+    }
+    try {
       if (root && windowsObjectKey(root) === bootHomePrivacy.rootIdentity) {
         if (isStrictWindowsHomeRoot(root)) {
           homePrivacyWriteFailure = undefined;
@@ -393,27 +401,7 @@ export function verifyAveHomeConfiguration(home: string, recoverInvalidMarker: b
       // Only invalid marker contents require the mutating recovery helper.
       // Missing and valid markers already have a native read-only verdict.
       // Configuration loaders and mutations pin their boundaries again before use.
-      const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-        $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-        Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-        $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-        $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-        try {
-          $committed=[HomeDirectoryDacl]::RecoverConfigurationCommit($request.path,$identity.User,$elevated);
-          @{ committed=$committed } | ConvertTo-Json -Compress
-        } catch {
-          @{ reason=$_.Exception.InnerException.Message } | ConvertTo-Json -Compress
-        }`;
-      const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-        "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64"),
-      ], { input: script, encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...process.env,
-        AVE_DACL_REQUEST: JSON.stringify({ path: home }) }) }));
-      const result = JSON.parse(output) as { committed?: unknown; reason?: unknown };
-      if (typeof result.reason === "string") throw new Error(result.reason);
-      if (typeof result.committed !== "boolean") throw new Error("Invalid boundary verification result");
-      return result.committed;
+      return runWindowsHomeBoot(home, { operation: "recover-configuration-marker" }, ["committed", "uncommitted"]) === "committed";
     }
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     const root = openSync(home, flags);
@@ -455,6 +443,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
       } finally { closeSync(directory); }
     } finally { closeSync(root); }
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     throw new AveHomeConfigurationUntrustedError(config, error instanceof Error ? error.message : "Verification failed");
   }
 }
@@ -654,13 +643,19 @@ const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
 /** Standalone inspection uses the shared native facts; protection retains same-handle checks. */
 export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string,
   bootRepair = false, timing?: HomeProtectionTiming,
-  _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[]): WindowsDirectoryDacl[] {
+  _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[], terminalNonce?: string): WindowsDirectoryDacl[] {
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
   if (protect) retireWindowsDesktopPathFacts();
   if (protect && paths[0] && !bootRepair) {
-    const root = readWindowsDacls([resolve(paths[0])])[0]!;
+    let root: WindowsDaclFacts;
+    try {
+      [root] = readWindowsDacls([resolve(paths[0])]) as [WindowsDaclFacts];
+      if (!root) throw new Error("Directory DACL is missing");
+    } catch {
+      throw homeOperationUnavailable();
+    }
     if (!admitWindowsReparse(root, "evidence") || (root.exists && root.dacl?.owner !== root.currentUserSid
       && !(root.elevated && root.dacl?.owner === "S-1-5-32-544"))) {
       const category = !admitWindowsReparse(root, "evidence") ? "reparse-point" : "invalid-owner-grant";
@@ -682,7 +677,7 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
   const writes: WindowsDirectoryDacl[] = protect
     ? timeHomeProtection(timing, "protect", () => bootRepair
       ? (_writerForTest ? _writerForTest(paths) : protectWindowsHome(paths, timing))
-      : protectWindowsDirectories(paths, claimableRuntimeRoot))
+      : protectWindowsDirectories(paths, claimableRuntimeRoot, terminalNonce))
     : paths.map(path => ({ path }));
   const protectedRows = new Map<number, WindowsDaclFacts>();
   let protectedReadError: unknown;
@@ -704,7 +699,7 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
         });
       } catch (error) {
         // Native batches return no partial facts; every unread descriptor must fail closed.
-        protectedReadError = error;
+        protectedReadError = bootRepair || isWindowsPathKindHelperUnavailable(error) ? error : homeOperationUnavailable();
       }
     }
   }
@@ -724,7 +719,8 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
         ? { ...descriptor, ...timeHomeProtection(timing, "read-workspace", () => workspaceFacts(path, timing)) }
         : descriptor;
     } catch (error) {
-      return { path, category: readFailureCategory(error), error: (error as Error).message };
+      const failure = protect && !bootRepair && !isWindowsPathKindHelperUnavailable(error) ? homeOperationUnavailable() : error;
+      return { path, category: readFailureCategory(failure), error: (failure as Error).message };
     }
   });
 }
@@ -735,8 +731,6 @@ function readFailureCategory(error: unknown): "helper-unavailable" | "read-back-
 
 /** How long a root repair's re-inheritance walk may run inside the protection request's budget; the review repairs the rest. */
 const WINDOWS_HOME_INHERITANCE_BUDGET_MS = 8_000;
-/** How long the per-boot read-only scan for stale inherited access may run; a scan stopped here finishes after boot. */
-const WINDOWS_HOME_STALE_SCAN_BUDGET_MS = 2_000;
 
 export interface StaleHomeInheritance {
   readonly reason: "foreign-access" | "foreign-read";
@@ -774,85 +768,6 @@ export function homeInheritanceDiagnostics(result: string | undefined): string[]
   return diagnostics;
 }
 
-export function windowsDirectoryProtectionRequest(paths: readonly string[], claimableRuntimeRoot?: string) {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
-    $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $sid = $identity.User.Value;
-    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $refused = $false;
-    $homeHandle = $null;
-    $workspaceState = 'skipped';
-    $staleInheritance = $null;
-    try {
-      $results = @(foreach ($path in $request.paths) {
-        if ($refused) { @{ path = $path; error = 'An enclosing directory was refused' }; continue }
-        $handle = $null;
-        try {
-          $repaired = -1;
-          if ($null -eq $homeHandle) {
-            $homeHandle = [HomeDirectoryDacl]::OpenHome($path, $identity.User, $true);
-            $handle = $homeHandle;
-            $refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle), $identity.User, $elevated, $request.readOnlyRights);
-            if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }
-            if (-not $refused) { $staleInheritance = [HomeDirectoryDacl]::StaleHome($handle, $identity.User, $request.staleScanBudgetMs, $request.staleScanStart) }
-          } else {
-            if (-not [HomeDirectoryDacl]::ParentMatches($homeHandle, $path, $identity.User)) { throw 'Directory is outside the pinned home' }
-            $leaf = [System.IO.Path]::GetFileName($path);
-            if (-not $elevated -and $path -eq $request.claimableRuntimeRoot) {
-              try { [HomeDirectoryDacl]::ClaimRuntimeRoot($homeHandle, $leaf, $identity.User) }
-              catch { throw ('Runtime ownership claim failed: ' + $_.Exception.GetBaseException().Message) }
-            }
-            $repaired = [HomeDirectoryDacl]::Repair($homeHandle, $leaf, $identity.User, $elevated, $request.paths[0]);
-            $handle = [HomeDirectoryDacl]::OpenRelative($homeHandle, $leaf, $identity.User, 1, $true, $true, $true);
-          }
-          if ($null -eq $handle) { throw 'Directory does not exist' }
-          $result = @{ path = $path };
-          if ($repaired -ge 0) { $result.repaired = $true; $result.skippedLinks = $repaired }
-          if ($handle -eq $homeHandle) { $result.workspaceState = $workspaceState }
-          if ($handle -eq $homeHandle -and $null -ne $staleInheritance) { $result.staleInheritance = $staleInheritance }
-          if ($null -ne $homeHandle -and $handle -ne $homeHandle) { $result.cleanupWarnings = @([HomeDirectoryDacl]::CleanupWarnings.ToArray()) }
-          $result
-        } catch {
-          $refused = $true;
-          $errorText = $_.Exception.GetBaseException().Message;
-          $category = 'directory-failed';
-          if ($errorText -match 'link or junction') { $category = 'reparse-point' }
-          elseif ($errorText -match 'Runtime ownership claim failed') { $category = 'owner-claim-failed' }
-          elseif ($errorText -match 'owned by another account') { $category = 'invalid-owner-grant' }
-          elseif ($errorText -match 'protection is unverified|identity changed') { $category = 'read-back-failed' }
-          @{ path = $path; category = $category; error = ('Directory "' + $path + '": ' + $_.Exception.Message) }
-        } finally {
-          if ($null -ne $handle -and $handle -ne $homeHandle) { $handle.Dispose() }
-        }
-      });
-      ConvertTo-Json -InputObject @($results) -Depth 5 -Compress
-    } finally { if ($null -ne $homeHandle) { $homeHandle.Dispose() } }`;
-  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
-  return { file: win32SystemBinary("WindowsPowerShell/v1.0/powershell"), args: [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
-  // A one-shot process cannot separate cold startup from its directory operation.
-  ], options: { input: script, encoding: "utf-8" as const, windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs, env: windowsPowerShellEnv({ ...process.env,
-    AVE_DACL_REQUEST: JSON.stringify({ paths, claimableRuntimeRoot, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS,
-    staleScanBudgetMs: WINDOWS_HOME_STALE_SCAN_BUDGET_MS, staleScanStart: randomInt(0x40000000) }) }) } };
-}
-
-function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string): WindowsDirectoryDacl[] {
-  const output = runWindowsNative(() => {
-    const { file, args, options } = windowsDirectoryProtectionRequest(paths, claimableRuntimeRoot);
-    return execFileSync(file, args, options);
-  });
-  const results: unknown = JSON.parse(output);
-  if (!Array.isArray(results) || results.length !== paths.length) {
-    throw new Error("Directory DACL read-back returned an invalid result set");
-  }
-  return results;
-}
-
-
 /** The workspace (cwd, default workspace root, in-project write scope) is read, not protected: its entries are checked at boot. */
 function workspaceFacts(home: string, timing?: HomeProtectionTiming): Pick<WindowsDirectoryDacl, "workspaceRules" | "workspaceLink"> {
   const row = readWindowsDacls([join(resolve(home), "workspace")], { onSpawnTiming: timing })[0]!;
@@ -869,34 +784,23 @@ function directoryDescriptor(path: string, row: WindowsDaclFacts): WindowsDirect
     protected: row.dacl.protected, rules: windowsOwnerRules(row.dacl) };
 }
 
-/** Remove `segments` below `anchor` through Windows handles that never follow a link or junction (the boundary's own Delete). */
+/** Remove `segments` below `anchor` through Windows handles that never follow a link or junction. */
 export function removeWindowsItemNoFollow(anchor: string, segments: readonly string[]): void {
   if (process.platform !== "win32") throw new Error("Windows item removal runs on Windows only");
-  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    [void][HomeDirectoryDacl]::RemoveItem($request.anchor,[string[]]$request.segments,$identity.User);`;
-  runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
-    input: script, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ anchor, segments }) }),
-  }));
+  removeWindowsHomeItem(resolve(anchor), segments);
 }
 
 /**
- * The content review's permission repair for one item below a RootSafe home (the boundary's RepairAccess): explicit foreign allows
+ * The content review's permission repair for one item below a RootSafe home: explicit foreign allows
  * and allows the parent no longer passes down leave each directory on the way, the item and its tree. Links are never followed.
  */
 export function repairWindowsItemAccess(anchor: string, segments: readonly string[]): { rewritten: number; left: number; unfinished: boolean } {
   retireWindowsDesktopPathFacts();
-  return repairCounts(runWindowsAccessRepair("[HomeDirectoryDacl]::RepairAccess($request.anchor,[string[]]$request.segments,$identity.User,$elevated,$request.budgetMs)", { anchor, segments }));
+  return repairWindowsHomeItem(anchor, segments, WINDOWS_HOME_INHERITANCE_BUDGET_MS);
 }
 
 /**
- * The content review's whole-folder repair (the boundary's RepairInheritance): every unprotected entry below a RootSafe home loses
+ * The content review's whole-folder repair: every unprotected entry below a RootSafe home loses
  * the inherited allows its parent no longer passes down. Explicit entries, owners, the root and protected subtrees stay.
  */
 export function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeInheritanceRepair> {
@@ -913,11 +817,8 @@ export function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeI
 const homeRepairsInFlight = new Map<string, Promise<WindowsHomeInheritanceRepair>>();
 
 async function runWindowsHomeInheritanceRepair(home: string): Promise<WindowsHomeInheritanceRepair> {
-  const output = await runWindowsBoundary("[HomeDirectoryDacl]::RepairInheritance($request.anchor,$identity.User,$elevated,$request.budgetMs)",
-    { anchor: home }, windowsHomeRepairBudgetMs);
-  const [repaired = "", after, denied = "", failed = "", stoppedAt = ""] = output.replace(/\r?\n$/, "").split(/\r?\n/);
-  const paths = (line: string) => line.split("|").filter((path) => path.length > 0);
-  return { ...repairCounts(repaired), after: parseStaleHomeInheritance(after), denied: paths(denied), failed: paths(failed), ...(stoppedAt.length > 0 ? { stoppedAt } : {}) };
+  const budget = windowsHomeRepairBudgetMs;
+  return repairWindowsWholeHome(home, budget, Math.max(0, budget) + WINDOWS_BOUNDARY_START_MARGIN_MS);
 }
 
 /** A whole-home repair: counts, the scan after it, and by home-relative path what it could not rewrite and where it stopped. */
@@ -944,8 +845,7 @@ export function _setWindowsHomeRepairBudgetForTest(budgetMs?: number): void {
 /** The whole-home scan after a boot scan stopped at its time limit: read-only, off the main thread's critical path. Its limit is
  * generous, only so a wedged scan cannot hold its process forever; a stop there reads as an unchecked home. */
 export async function scanWindowsHomeInheritance(home: string): Promise<StaleHomeScan> {
-  return parseStaleHomeInheritance(await runWindowsBoundary("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)", { anchor: home },
-    WINDOWS_HOME_INHERITANCE_BUDGET_MS, windowsHomeScanTimeoutMs));
+  return scanWindowsWholeHome(home, windowsHomeScanTimeoutMs);
 }
 
 const WINDOWS_HOME_SCAN_TIMEOUT_MS = 30 * 60_000;
@@ -956,12 +856,121 @@ export function _setWindowsHomeScanTimeoutForTest(timeoutMs?: number): void {
   windowsHomeScanTimeoutMs = timeoutMs ?? WINDOWS_HOME_SCAN_TIMEOUT_MS;
 }
 
-/** Startup of PowerShell and the boundary's compile, on top of a run's own budget. */
+/** Process startup allowance on top of the repair walk's budget. */
 const WINDOWS_BOUNDARY_START_MARGIN_MS = 2 * 60_000;
+
+const HELPER_ARGUMENT = "--home-offpath-v1";
+const Refusal = z.tuple([
+  z.enum(["directory-failed", "reparse-point", "invalid-owner-grant", "read-back-failed"]),
+  z.string().min(1),
+]);
+
+function homeOperationRequest(operation: string, path: string, paths: readonly string[], budget: number, start: number, claim: number | null): string {
+  const hex = (value: string) => Buffer.from(value, "utf16le").toString("hex");
+  return JSON.stringify([1, operation, hex(path), budget, start, claim, paths.map(hex)]);
+}
+
+function homeOperationUnavailable(): Error {
+  return windowsPathKindHelperUnavailable(`Windows home helper did not return a verified result. ${RESTART}`, "helper-unavailable");
+}
+
+function decodeHomeOperationReply<T>(output: Uint8Array, operation: string, schema: z.ZodType<T>): T {
+  let result: T | z.infer<typeof Refusal>;
+  try {
+    const frame = decodeWindowsNativeReply(output);
+    if (!frame.endsWith("\r\n")) throw new Error("Incomplete Windows home helper reply");
+    const json = frame.slice(0, -2);
+    const parsed: unknown = JSON.parse(json);
+    const normalized = json.replace(/"(?:[^"\\]|\\.)*"/gu, token => JSON.stringify(JSON.parse(token)) ?? "");
+    if (JSON.stringify(parsed) !== normalized) throw new Error("Invalid Windows home helper JSON");
+    [, , result] = z.tuple([z.literal(1), z.literal(operation), z.union([Refusal, schema]), z.literal("complete")]).parse(parsed);
+  } catch {
+    throw homeOperationUnavailable();
+  }
+  const refusal = Refusal.safeParse(result);
+  if (refusal.success) throw new Error(refusal.data[1], { cause: { code: refusal.data[0] } });
+  return result as T;
+}
+
+function runHomeOperationSync<T>(operation: string, input: string, schema: z.ZodType<T>, timeout?: number): T {
+  let output: Buffer;
+  try {
+    assertWindowsNativeHost();
+    windowsSystemRoot();
+    output = withWindowsPathKindHelper(helper => {
+      const result = spawnSync(helper, [HELPER_ARGUMENT], {
+        input, timeout, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+      });
+      if (result.error || result.signal || result.status !== 0 || !result.stdout || result.stderr?.length) {
+        throw new Error("Windows home helper did not complete");
+      }
+      return result.stdout;
+    });
+  } catch {
+    throw homeOperationUnavailable();
+  }
+  return decodeHomeOperationReply(output, operation, schema);
+}
+
+function removeWindowsHomeItem(anchor: string, segments: readonly string[]): void {
+  const operation = "remove-item";
+  runHomeOperationSync(operation, homeOperationRequest(operation, anchor, segments, 0, 0, null), z.tuple([z.literal("removed")]));
+}
+
+const HomeOperationCount = z.number().int().nonnegative();
+const RelativePath = z.string().min(1).refine(path =>
+  !path.includes("\\") && !path.includes(":") && !path.includes("|") && !path.includes("\0")
+    && path.split("/").every(name => name.length > 0));
+const Paths = z.array(RelativePath).max(12).refine(paths => new Set(paths).size === paths.length);
+const Repair = z.tuple([HomeOperationCount, HomeOperationCount, z.boolean()]);
+// The helper publishes findings in component order. Fold ASCII case first, then compare the original UTF-16.
+function isOrderedScan(paths: readonly string[]): boolean {
+  const parts = paths.map(path => path.split("/"));
+  const fold = (name: string) => name.replace(/[a-z]/gu, character => character.toUpperCase());
+  return parts.every((current, index) => {
+    const previous = parts[index - 1];
+    if (!previous) return true;
+    for (const [position, left] of previous.entries()) {
+      const right = current[position];
+      if (right === undefined) return false;
+      if (left === right) continue;
+      const a = fold(left);
+      const b = fold(right);
+      return a === b ? left < right : a < b;
+    }
+    return previous.length < current.length;
+  });
+}
+
+const ScanPaths = Paths.refine(paths => paths.every(path => path.split("/").every(name => name !== "." && name !== "..")));
+const Scan = z.tuple([HomeOperationCount, z.union([z.literal(0), z.literal(1), z.literal(2)]), z.boolean(), ScanPaths])
+  .refine(([count, , writes, paths]) => paths.length === Math.min(count, 12) && (count > 0 || !writes));
+const OrderedScan = Scan.refine(([, , , paths]) => isOrderedScan(paths));
+const RepairedHome = z.tuple([z.literal("repaired-home"), Repair, OrderedScan, Paths, Paths, RelativePath.nullable()])
+  .refine(([, [, left, unfinished], , denied, failed, stopped]) =>
+    (stopped !== null) === unfinished && denied.length + failed.length <= left
+      && new Set([...denied, ...failed]).size === denied.length + failed.length);
+
+function repairCounts([rewritten, left, unfinished]: z.infer<typeof Repair>) {
+  return { rewritten, left, unfinished };
+}
+
+function scanResult([count, stop, writes, paths]: z.infer<typeof Scan>): StaleHomeScan {
+  return {
+    ...(count > 0 ? { stale: { reason: writes ? "foreign-access" : "foreign-read", count, paths } } : {}),
+    ...(stop === 1 ? { stop: "budget" } : stop === 2 ? { stop: "error" } : {}),
+  };
+}
+
+function repairWindowsHomeItem(anchor: string, segments: readonly string[], budget: number) {
+  const operation = "repair-item";
+  const [, counts] = runHomeOperationSync(operation, homeOperationRequest(operation, anchor, segments, budget, 0, null), z.tuple([z.literal("repaired-item"), Repair]));
+  return repairCounts(counts);
+}
+
 const boundaryRuns = new Set<ChildProcess>();
 let boundaryRunsStopped = false;
 
-/** App shutdown: stop every whole-home scan or repair still running (their callers see the failure) and start no more. */
 export function stopWindowsHomeBoundaryRuns(): number {
   boundaryRunsStopped = true;
   const stopped = boundaryRuns.size;
@@ -970,80 +979,102 @@ export function stopWindowsHomeBoundaryRuns(): number {
   return stopped;
 }
 
-/** Test hook: let boundary runs start again after a stop. */
 export function _resumeWindowsHomeBoundaryRunsForTest(): void {
   boundaryRunsStopped = false;
 }
 
-async function runWindowsBoundary(call: string, request: { anchor: string }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS,
-  timeoutMs = Math.max(0, budgetMs) + WINDOWS_BOUNDARY_START_MARGIN_MS): Promise<string> {
-  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
-  if (boundaryRunsStopped) throw new Error("Ave is shutting down");
-  const run = promisify(execFile);
-  const pending = runWindowsNative(() => run(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
-    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv(request, budgetMs), timeout: timeoutMs,
-  }));
-  boundaryRuns.add(pending.child);
+async function runHomeOperationAsync<T>(operation: string, input: string, schema: z.ZodType<T>, timeout: number): Promise<T> {
+  if (boundaryRunsStopped) throw homeOperationUnavailable();
+  let output: Buffer;
   try {
-    // A run stopped or failed before it reads its script closes stdin; the run's own result carries that failure.
-    pending.child.stdin?.on("error", () => undefined);
-    pending.child.stdin?.end(boundaryScript(call));
-    return String((await pending).stdout);
-  } finally {
-    boundaryRuns.delete(pending.child);
+    assertWindowsNativeHost();
+    windowsSystemRoot();
+    output = await withWindowsPathKindHelper(helper => new Promise<Buffer>((resolve, reject) => {
+      const child = execFile(helper, [HELPER_ARGUMENT], {
+        encoding: "buffer", windowsHide: true, maxBuffer: 1024 * 1024, timeout,
+      }, (error, stdout, stderr) => {
+        boundaryRuns.delete(child);
+        if (error || stderr.length > 0) reject(error ?? new Error("Unexpected Windows home helper error output"));
+        else resolve(stdout);
+      });
+      boundaryRuns.add(child);
+      child.stdin?.on("error", reject);
+      child.stdin?.end(input);
+    }));
+  } catch {
+    throw homeOperationUnavailable();
   }
+  return decodeHomeOperationReply(output, operation, schema);
 }
 
-function boundaryScript(call: string): string {
-  return `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    ${call};`;
+async function repairWindowsWholeHome(anchor: string, budget: number, timeout: number): Promise<WindowsHomeInheritanceRepair> {
+  const operation = "repair-inheritance";
+  const [, counts, scan, denied, failed, stoppedAt] =
+    await runHomeOperationAsync(operation, homeOperationRequest(operation, anchor, [], budget, 0, null), RepairedHome, timeout);
+  return { ...repairCounts(counts), after: scanResult(scan), denied, failed, ...(stoppedAt === null ? {} : { stoppedAt }) };
 }
 
-function boundaryArguments(): string[] {
-  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")];
+async function scanWindowsWholeHome(anchor: string, timeout: number): Promise<StaleHomeScan> {
+  const operation = "scan-inheritance";
+  const [, scan] = await runHomeOperationAsync(operation, homeOperationRequest(operation, anchor, [], 0, 0, null), z.tuple([z.literal("scanned"), OrderedScan]), timeout);
+  return scanResult(scan);
 }
 
-function boundaryEnv(request: { anchor: string; segments?: readonly string[] }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS): NodeJS.ProcessEnv {
-  return windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs }) });
-}
+const DirectoryCategory = z.enum(["directory-failed", "reparse-point", "invalid-owner-grant", "read-back-failed", "owner-claim-failed"]);
+const DirectoryRow = z.union([
+  z.tuple([z.literal(0), z.literal("root"), z.enum(["absent", "left", "unavailable", "clean", "rewritten"]), OrderedScan]),
+  z.tuple([z.literal(0), z.literal("unverified-root")]),
+  z.tuple([HomeOperationCount, z.literal("refused"), DirectoryCategory, z.string().min(1)]),
+  z.tuple([HomeOperationCount, z.literal("enclosed")]),
+  z.tuple([HomeOperationCount, z.literal("boundary"), HomeOperationCount.nullable(), z.array(z.string())]),
+]);
 
-function runWindowsAccessRepair(call: string, request: { anchor: string; segments?: readonly string[] }): string {
-  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
-    input: boundaryScript(call), encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: boundaryEnv(request),
-  }));
-  return String(output);
-}
-
-function repairCounts(output: string): { rewritten: number; left: number; unfinished: boolean } {
-  const [rewritten = Number.NaN, left = Number.NaN, unfinished = Number.NaN] = output.trim().split(" ").map(Number);
-  if (![rewritten, left, unfinished].every((value) => Number.isInteger(value))) throw new Error("Permission repair returned an invalid result");
-  return { rewritten, left, unfinished: unfinished === 1 };
+function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string, terminalNonce?: string): WindowsDirectoryDacl[] {
+  const operation = terminalNonce === undefined ? "protect-directories" : "prepare-terminal";
+  const claim = claimableRuntimeRoot === undefined ? -1 : paths.findIndex(path => path.toLowerCase() === claimableRuntimeRoot.toLowerCase());
+  const schema = z.tuple([z.literal("directories"), z.array(DirectoryRow).length(paths.length)]).refine(([, rows]) => {
+    let refused = false;
+    return rows.every(([index, code], position) => {
+      if (index !== position) return false;
+      if (refused) return code === "enclosed";
+      if (position === 0 && code !== "root" && code !== "unverified-root" && code !== "refused") return false;
+      if (position > 0 && code !== "boundary" && code !== "refused") return false;
+      refused = code === "refused" || code === "unverified-root";
+      return true;
+    });
+  });
+  const operands = terminalNonce === undefined ? paths : [...paths, terminalNonce];
+  const input = homeOperationRequest(operation, paths[0] ?? "", operands, 2_000, randomInt(0x40000000), claim < 0 ? null : claim);
+  const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+  const [, rows] = runHomeOperationSync(operation, input, schema, timeout);
+  if (operation === "prepare-terminal") {
+    const refusal = rows.find(row => row[1] === "refused");
+    if (refusal) throw windowsPathKindHelperUnavailable(`${refusal[3]} ${RESTART}`, "helper-unavailable");
+  }
+  return rows.map((row): WindowsDirectoryDacl => {
+    const path = paths[row[0]] ?? "";
+    switch (row[1]) {
+      case "root": {
+        const [, , workspaceState, [count, stop, writes, findings]] = row;
+        const staleInheritance = [`${count} ${stop} ${Number(writes)}`, ...findings].join("|");
+        return { path, workspaceState, staleInheritance };
+      }
+      case "unverified-root":
+        return { path, workspaceState: "skipped" };
+      case "refused":
+        return { path, category: row[2], error: `Directory "${path}": ${row[3]}` };
+      case "enclosed":
+        return { path, error: "An enclosing directory was refused" };
+    }
+    return { path, cleanupWarnings: row[3], ...(row[2] === null ? {} : { repaired: true, skippedLinks: row[2] }) };
+  });
 }
 
 export function acknowledgeHomeBoundaryRepair(home: string, path: string): void {
   if (process.platform !== "win32") return;
   const name = AVE_HOME_PROTECTED_DIRECTORIES.find((entry) => join(home, entry) === path);
   if (name === undefined) throw new Error("Repair notice boundary is invalid");
-  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    [HomeDirectoryDacl]::AcknowledgeRepair($request.home,$request.name,$identity.User,$elevated);`;
-  runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
-    input: script, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, name }) }),
-  }));
+  runWindowsHomeBoot(home, { operation: "acknowledge-home-repair", name }, ["acknowledged"]);
 }
 
 let bootHomePrivacy: AveHomePrivacy | undefined;
@@ -1066,6 +1097,11 @@ export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
 export function getWindowsDesktopHomeSeal(): { home: string; rootIdentity: string } | undefined {
   if (bootHomePrivacy?.enforcement !== "win32-dacl" || bootHomePrivacy.rootIdentity === undefined) return undefined;
   return { home: resolve(bootHomePrivacy.home), rootIdentity: bootHomePrivacy.rootIdentity };
+}
+
+export function sealAveHomeHelperUnavailable(home: string): void {
+  setAveHomePrivacyAtBoot({ enforcement: "none", home, category: "helper-unavailable", reason: RESTART });
+  setAveHomeConfigurationRefusedAtBoot(home);
 }
 
 /** The failed path is safe to show; command diagnostics stay in the host log. */
@@ -1146,10 +1182,10 @@ const DEFAULT_CREATE_RUNTIME: AveHomeCreateRuntime = {
 
 /** The native relative open reports target absence only on a verified parent handle. */
 export function createWindowsPrivateDirectory(path: string, parentIdentity?: string): "verified" | "target-absent" {
-  const { file, args, options } = windowsHomeCreateRequest(path, parentIdentity);
-  const result = runWindowsNative(() => execFileSync(file, args, options)).trim();
-  if (result === "verified" || (result === "target-absent" && parentIdentity !== undefined)) return result;
-  throw new Error("Private directory creation reported an unexpected result");
+  const result = runWindowsHomeBoot(path, { operation: "create-private-directory", parent: parentIdentity },
+    parentIdentity === undefined ? ["verified"] : ["verified", "target-absent", "parent-changed"]);
+  if (result === "parent-changed") throw new Error("Directory parent identity changed");
+  return result;
 }
 
 /**
@@ -1171,50 +1207,7 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
  * it already has both entries); any other shape is left. `elevated` is the token fact the caller's proof read, so both accept
  * the same owners. */
 export function upgradeLegacyPrivateDirectory(path: string, elevated: boolean): "upgraded" | "unchanged" | "homes-invalid" {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = $env:AVE_DACL_ELEVATED -eq '1';
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    [HomeDirectoryDacl]::UpgradeLegacyRoot($env:AVE_DACL_TARGET, $identity.User, $elevated)`;
-  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
-  ], { input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path, AVE_DACL_ELEVATED: elevated ? "1" : "0" }) })).trim();
-  if (output !== "upgraded" && output !== "unchanged" && output !== "homes-invalid") {
-    throw new Error("Private directory upgrade reported an unexpected result");
-  }
-  return output;
-}
-
-/** Create-only: OpenHome with the create disposition and the owner-only descriptor, then a read-only RootSafe check. */
-function windowsHomeCreateRequest(home: string, parentIdentity?: string) {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
-    $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    if ($null -eq $request.parentIdentity) {
-      $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true);
-    } else {
-      $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true, $false, $request.parentIdentity);
-      if ($null -eq $homeHandle) { [Console]::Write('target-absent'); return }
-    }
-    try {
-      if (-not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($homeHandle), $identity.User, $elevated, $request.readOnlyRights)) { throw 'Home protection is unverified after create' }
-      [Console]::Write('verified');
-    } finally { $homeHandle.Dispose() }`;
-  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
-  return { file: win32SystemBinary("WindowsPowerShell/v1.0/powershell"), args: [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
-  ], options: { input: script, encoding: "utf-8" as const, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
-    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, parentIdentity, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS }) }) } };
+  return runWindowsHomeBoot(path, { operation: "upgrade-legacy-directory", elevated }, ["upgraded", "unchanged", "homes-invalid"]);
 }
 
 /**

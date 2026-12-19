@@ -30,7 +30,7 @@ import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
 import { projectRoot } from "./main/main-paths.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
 import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
-import { defaultAveHome } from "./shared/ave-home.js";
+import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
 import { loadMainStartupDependencies } from "./main/startup-dependencies.js";
@@ -119,7 +119,8 @@ const log = createLogger("ave");
 // Read only for a headless launch: a desktop launch from an unlinked directory
 // must not fail here, before the anchor gives the process a directory again.
 const launchCwd = execModeRequested(process.argv) ? process.cwd() : null;
-runEarlyBootEnv();
+runEarlyBootEnv(launchCwd === null);
+const preLockHomeUnavailable = getAveHomePrivacyFailure()?.category === "helper-unavailable";
 
 /**
  * `--plugin-smoke=<id1>,<id2>,...` CLI flag.
@@ -200,9 +201,14 @@ async function main() {
       refreshTrayMenu();
     });
     const headless = bootLaunch === "headless";
-    const launchHidden = !headless && readStartupLaunchState().wasOpenedAsHidden;
+    const launchHidden = !headless && !preLockHomeUnavailable && readStartupLaunchState().wasOpenedAsHidden;
     const win = createWindow({ headless, launchHidden });
     if (win) await showStartupSplash(win);
+    // A missing protected home cannot hold the host lock or store service state. Keep the window available for the restart notice.
+    if (preLockHomeUnavailable) {
+      updateSplashStatus("shellExecution.homePrivacyHelperUnavailable");
+      return null;
+    }
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
     return loadMainStartupDependencies(
