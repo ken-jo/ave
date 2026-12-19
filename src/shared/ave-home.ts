@@ -1008,19 +1008,7 @@ export function acknowledgeHomeBoundaryRepair(home: string, path: string): void 
   if (process.platform !== "win32") return;
   const name = AVE_HOME_PROTECTED_DIRECTORIES.find((entry) => join(home, entry) === path);
   if (name === undefined) throw new Error("Repair notice boundary is invalid");
-  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    [HomeDirectoryDacl]::AcknowledgeRepair($request.home,$request.name,$identity.User,$elevated);`;
-  runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
-    input: script, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, name }) }),
-  }));
+  runWindowsHomeBoot(home, { operation: "acknowledge-home-repair", name }, ["acknowledged"]);
 }
 
 let bootHomePrivacy: AveHomePrivacy | undefined;
