@@ -15,7 +15,7 @@ const repoRoot = resolve(here, "../../../..");
 
 function refreshInProcess(home: string, writer: "first" | "second") {
   const child = spawn(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, ["--import=tsx", fixture, home, writer], {
-    cwd: repoRoot, env: tsxChildEnv({ AVE_HOME: home }), stdio: ["ignore", "pipe", "pipe", "ipc"], timeout: 10_000,
+    cwd: repoRoot, env: tsxChildEnv({ AVE_HOME: home }), stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const checkpoint = deferred<void>();
   child.once("message", (message) => {
@@ -39,24 +39,34 @@ function refreshInProcess(home: string, writer: "first" | "second") {
 
 it("skips a contended refresh while another process publishes the catalog", async () => {
   const home = mkdtempSync(join(tmpdir(), "catalog-shared-home-"));
+  const writers: ReturnType<typeof refreshInProcess>[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Catalog writers exceeded the parent deadline")), 10_000);
+  });
   try {
-    const first = refreshInProcess(home, "first");
-    try {
+    const run = async () => {
+      const first = refreshInProcess(home, "first");
+      writers.push(first);
       await Promise.race([first.checkpoint, first.closed.then((status) => {
         throw new Error(`first refresh exited before holding its response: ${status}`);
       })]);
       const second = refreshInProcess(home, "second");
+      writers.push(second);
       // Release only after the second writer exits, so it exhausts the default retries.
       expect(await second.closed).toBe("skipped: refresh in progress elsewhere");
-    } finally {
-      if (first.child.connected) first.child.send("release-response");
-      // Keep the shared directory until the first writer closes, even on failure.
-      await Promise.allSettled([first.closed]);
-    }
+      first.child.send("release-response");
+      expect(await first.closed).toBe("updated");
+    };
+    await Promise.race([run(), deadline]);
     expect(readFileSync(join(home, "requests.log"), "utf-8").trim().split("\n")).toHaveLength(1);
-    expect(await first.closed).toBe("updated");
     expect(await readCurrentModelCatalog(join(home, "cache", "model-catalog"))).toMatchObject({ ok: true });
   } finally {
+    clearTimeout(timer);
+    for (const { child } of writers) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    await Promise.allSettled(writers.map(({ closed }) => closed));
     await cleanupTmpDir(home);
   }
 });
