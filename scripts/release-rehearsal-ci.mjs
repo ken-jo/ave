@@ -99,16 +99,21 @@ async function apply() {
   assert.equal((await json("package.json")).version, candidate);
 }
 
-async function assetDigest(path) {
-  assert.ok((await lstat(path)).isFile(), `Expected a regular file: ${path}`);
+async function digestBody(body) {
   const hash = createHash("sha256");
   let size = 0;
-  for await (const chunk of createReadStream(path)) {
+  for await (const chunk of body) {
     hash.update(chunk);
     size += chunk.length;
   }
-  assert.ok(size > 0, `Empty asset: ${path}`);
-  return { name: basename(path), size, sha256: hash.digest("hex") };
+  return { size, sha256: hash.digest("hex") };
+}
+
+async function assetDigest(path) {
+  assert.ok((await lstat(path)).isFile(), `Expected a regular file: ${path}`);
+  const digest = await digestBody(createReadStream(path));
+  assert.ok(digest.size > 0, `Empty asset: ${path}`);
+  return { name: basename(path), ...digest };
 }
 
 function platformFiles(plan, platform) {
@@ -157,7 +162,7 @@ async function stage(plan, platform) {
   await writeJson("rehearsal-assets/manifest.json", { ...provenance(plan, platform), assets });
 }
 
-export async function recordDraftRequests(draft, record) {
+export async function recordDraftRequests(draft, staging, record) {
   const { repository, target, tag, body, assets } = draft;
   assert.equal(repository, REPOSITORY);
   assert.equal(draft.draft, true);
@@ -174,16 +179,22 @@ export async function recordDraftRequests(draft, record) {
     assert.ok(Number.isSafeInteger(size) && size > 0);
     assert.match(sha256, HEX_DIGEST);
   }
-  await record({
+  const { upload_url: uploadTemplate } = await record({
     method: "POST", path: `/repos/${repository}/releases`,
     body: { tag_name: tag, target_commitish: target.baseSha, draft: true, body, generate_release_notes: false },
     proposedPatchSha256: target.patchSha256,
   });
+  const templateSuffix = "{?name,label}";
+  assert.ok(uploadTemplate.endsWith(templateSuffix), "Expected a draft asset upload URL template");
+  const uploadEndpoint = uploadTemplate.slice(0, -templateSuffix.length);
   for (const asset of assets) {
+    const path = join(staging, asset.name);
+    assert.ok((await lstat(path)).isFile(), `Expected a regular file: ${path}`);
+    const url = new URL(uploadEndpoint);
+    url.searchParams.set("name", asset.name);
     await record({
-      method: "POST", path: `/repos/${repository}/releases/{draft-id}/assets?name=${encodeURIComponent(asset.name)}`,
-      asset,
-    });
+      method: "POST", url: url.href, body: createReadStream(path),
+    }, asset);
   }
 }
 
@@ -209,9 +220,17 @@ async function planPublication(plan) {
   assert.equal(evidence.draft.assets.length, 13);
   assert.deepEqual(operations.map(({ action, immutable }) => action === "put" ? (immutable === true ? "put" : "feed") : action),
     [...Array(10).fill("put"), ...Array(7).fill("copy"), ...Array(3).fill("feed")]);
-  await rename(join("release-staging", checksumFile), join(PLAN_DIR, checksumFile));
   const requests = [];
-  await recordDraftRequests(evidence.draft, (request) => requests.push(request));
+  await recordDraftRequests(evidence.draft, "release-staging", async (request, asset) => {
+    if (!asset) {
+      requests.push(request);
+      return { upload_url: `https://uploads.github.com/repos/${evidence.draft.repository}/releases/1/assets{?name,label}` };
+    }
+    const body = await digestBody(request.body);
+    assert.deepEqual(body, { size: asset.size, sha256: asset.sha256 }, `Upload body changed: ${asset.name}`);
+    requests.push({ ...request, body });
+  });
+  await rename(join("release-staging", checksumFile), join(PLAN_DIR, checksumFile));
   await writeJson(join(PLAN_DIR, "publication.json"), evidence);
   await writeJson(join(PLAN_DIR, "draft-requests.json"), requests);
   await writeJson(join(PLAN_DIR, "r2-operations.json"), operations);

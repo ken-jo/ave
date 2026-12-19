@@ -192,13 +192,17 @@ test("links the version patch to the receipt and rejects mismatches", (t) => {
 test("evaluates exact collision observations and refuses collisions and inconclusive responses", (t) => {
   const path = join(directory(t), "collisions.json");
   const repository = repositoryIdentity(PACKAGE).slug;
-  const absent = { repository, tag: TAG, tagRef: 404, releaseByTag: 404 };
+  const observations = { repository, tag: TAG, tagRef: 404, releaseByTag: 404 };
   const check = (override) => {
-    writeFileSync(path, JSON.stringify({ ...absent, ...override }));
+    writeFileSync(path, JSON.stringify({ ...observations, ...override }));
     return run([...ARGS, "--collisions", path]);
   };
   const { collisions } = success(check({}));
-  assert.equal(collisions.status, "absent in supplied observations");
+  assert.equal(collisions.status, "inconclusive");
+  assert.equal(collisions.draftVisibility, "inconclusive");
+  assert.equal(collisions.tagRef, 404);
+  assert.equal(collisions.releaseByTag, 404);
+  assert.match(collisions.reason, /untagged draft/u);
   assert.deepEqual(collisions.requests.map(({ method, path }) => `${method} ${path}`), [
     `GET /repos/${repository}/git/ref/tags/${TAG}`, `GET /repos/${repository}/releases/tags/${TAG}`,
   ]);

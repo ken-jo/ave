@@ -92,6 +92,10 @@ greater than the version in the selected commit, and keep `skip_code_sign`
 set to `true`. The source job checks the event commit and looks up the proposed
 tag and release before building. It records the two-file version patch, its
 base and digest, the proposed tag, and the version PR text.
+The rehearsal has its own concurrency group, including while source validation
+is pending. The publication plan and run summary report draft visibility as
+`inconclusive` when the read-only lookups return 404. An unpublished draft can
+exist without a tag ref.
 
 The rehearsal uses the public tag build matrix and normal compression. Each
 platform downloads and verifies the source receipt, builds unsigned installers,
@@ -103,7 +107,8 @@ bundle. The macOS launch must reach the ordinary packaged readiness marker.
 An unsigned launch failure leaves the check red and its diagnostics available.
 
 After all smoke jobs pass, the planning job verifies their receipts and emits
-the 13-asset draft request, asset upload requests, transformed macOS feed,
+the 13-asset draft request, upload URLs expanded from the recorded draft
+response template, the size and SHA-256 of each upload body, the transformed macOS feed,
 and ordered object operations. The aggregate requires both publishers, the
 dev jobs, and the regular installer matrix to report `skipped`. Rehearsal
 jobs use read-only repository access, restore-only caching, and run-scoped

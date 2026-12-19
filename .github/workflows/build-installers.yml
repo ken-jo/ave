@@ -31,12 +31,10 @@ on:
     tags:
       - "v*.*.*"
 
-# One build per ref at a time. GitHub keeps
-# one running and at most one pending run per group: cancel-in-progress: false
-# protects only the running build, and a newer run cancels the pending one
-# rather than queueing behind it.
+# A new run can replace a pending run in its group before validation starts.
+# Rehearsal dispatches use a separate group even when their inputs are invalid.
 concurrency:
-  group: build-installers-${{ github.ref }}
+  group: build-installers-${{ github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'release-rehearsal' && 'rehearsal-' || '' }}${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -781,7 +779,7 @@ jobs:
           mkdir rehearsal-patch
           tag="v$VERSION"
           status() {
-            curl --silent --show-error --retry 6 --retry-delay 5 --retry-max-time 180 \
+            curl --silent --show-error --retry 6 --retry-delay 5 \
               --header "Authorization: Bearer ${GH_TOKEN:?missing read token}" \
               --header "Accept: application/vnd.github+json" --request GET \
               --output /dev/null --write-out '%{http_code}' "https://api.github.com/repos/${GITHUB_REPOSITORY}$1"
@@ -950,7 +948,6 @@ jobs:
         if: >-
           !cancelled() && steps.payload.outcome == 'success'
           && (matrix.target != 'win' || steps.windows-network.outcome == 'success')
-        timeout-minutes: 5
         run: |
           set -euo pipefail
           bash .github/scripts/release-rehearsal-smoke.sh escape "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/escape.log
@@ -958,7 +955,6 @@ jobs:
         if: >-
           !cancelled() && matrix.target == 'win'
           && steps.payload.outcome == 'success' && steps.windows-network.outcome == 'success'
-        timeout-minutes: 12
         uses: ./.github/actions/windows-nsis-smoke
         env:
           AVE_RELEASE_REHEARSAL: '1'
@@ -1040,6 +1036,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/release-rehearsal-ci.mjs plan
+          jq -r '"Draft visibility: \(.collisions.draftVisibility). \(.collisions.reason)"' rehearsal-plan/publication.json >> "$GITHUB_STEP_SUMMARY"
           virtualTag="v$VERSION"
           node scripts/upload-release-r2.mjs --dir release-staging --tag "$virtualTag" --dry-run > rehearsal-plan/r2-dry-run.json
           jq --exit-status --slurp '.[0] == .[1].operations' rehearsal-plan/r2-operations.json rehearsal-plan/r2-dry-run.json

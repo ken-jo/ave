@@ -134,6 +134,39 @@ const MAIN = "refs/heads/main";
 const TAG = "refs/tags/v1.2.3";
 const BRANCH = "refs/heads/topic";
 const REHEARSE = { scope: "release-rehearsal" };
+
+test("a rejected rehearsal cannot replace a pending dev run or cancel a running legacy run", () => {
+  const { group, "cancel-in-progress": cancelInProgress } = workflow.concurrency;
+  function groupFor(event, ref, scope) {
+    return group.replace(/\$\{\{ (.*?) \}\}/gu, (_match, expression) => {
+      if (expression === "github.ref") return ref;
+      const [, condition, suffix] = /^(.*?) && '([^']+)' \|\| ''$/u.exec(expression);
+      return evaluate(condition, { github: { event_name: event }, inputs: { installer_scope: scope } }) ? suffix : "";
+    }).toLowerCase();
+  }
+
+  const legacyMain = "build-installers-refs/heads/main";
+  assert.equal(cancelInProgress, false);
+  assert.equal(groupFor("push", TAG), `build-installers-${TAG}`);
+  assert.equal(groupFor("schedule", MAIN), legacyMain);
+  assert.equal(groupFor("workflow_dispatch", MAIN, "dev"), legacyMain);
+  assert.equal(groupFor("workflow_dispatch", MAIN, "all"), legacyMain);
+  assert.equal(groupFor("workflow_dispatch", MAIN, "windows-disposable"), legacyMain);
+
+  const running = { event: "workflow_dispatch", scope: "all" };
+  const pending = { event: "schedule" };
+  const rejected = { event: "workflow_dispatch", scope: REHEARSE.scope };
+  const groups = new Map();
+  for (const run of [running, pending, rejected]) {
+    const key = groupFor(run.event, MAIN, run.scope);
+    const current = groups.get(key);
+    groups.set(key, current ? { running: current.running, pending: run } : { running: run });
+  }
+  assert.deepEqual(groups.get(legacyMain), { running, pending });
+  assert.notEqual(groupFor("workflow_dispatch", TAG, REHEARSE.scope), groupFor("push", TAG));
+  assert.equal(graph(rejected.event, MAIN, { ...REHEARSE, version: "" })["rehearsal-source"], "failure");
+});
+
 const rows = [
   ["protected tag push", "push", TAG, {}, ["release-profile", "installers", "publish-release", "publish-r2", "installer-gate"]],
   ["unprotected tag push", "push", TAG, { protectedRef: false }, [], ["release-profile", "installer-gate"]],
@@ -218,6 +251,7 @@ test("keeps reachable rehearsal actions and artifacts scoped to read-only and th
   function inspect(steps, context) {
     for (const step of steps.filter((item) => evaluate(item.if, context))) {
       assert.equal(step["continue-on-error"], undefined);
+      assert.equal(step["timeout-minutes"], undefined);
       assert.doesNotMatch(JSON.stringify(step), /secrets\.|aws-cli|--prune-dev|--check-dev|git (?:push|tag)|action-gh-release/iu);
       if (step.run?.includes("scripts/upload-release-r2.mjs")) {
         const invocation = step.run.split("\n").filter((line) => line.includes("scripts/upload-release-r2.mjs"));
@@ -265,6 +299,7 @@ test("keeps reachable rehearsal actions and artifacts scoped to read-only and th
   }
   for (const id of REHEARSAL) {
     const job = jobs[id];
+    assert.equal(job["timeout-minutes"], undefined);
     assert.deepEqual(job.permissions, { contents: "read" });
     assert.equal(job.environment, undefined);
     assert.doesNotMatch(JSON.stringify(job), /secrets\.|AWS_|R2_ACCESS_KEY/iu);
@@ -297,7 +332,6 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.equal(steps[pass].if, undefined);
   assert.match(steps[nsis].env.AVE_REHEARSAL_INSTALLER, /^rehearsal-assets\/files\//u);
   assert.equal(steps.find((item) => item.with?.name?.endsWith("-diagnostics")).if, "always()");
-  assert.deepEqual(steps.filter((step) => step["timeout-minutes"]).map((step) => step["timeout-minutes"]), [5, 12]);
   const launcher = read(".github/scripts/release-rehearsal-smoke.sh");
   assert.match(launcher, /hdiutil attach -readonly/u);
   assert.match(launcher, /ditto "\$layout\/dmg\/Ave\.app"/u);
@@ -314,6 +348,9 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.match(source[collision].run, /--request GET/u);
   assert.equal(source[collision].env.GH_TOKEN, `\${{ github.token }}`);
   assert.match(source[collision].run, /status "\/releases\/tags\/\$tag"/u);
+  assert.doesNotMatch(source[collision].run, /--(?:max-time|retry-max-time|connect-timeout)\b/u);
+  const summary = jobs["rehearsal-plan"].steps.find((step) => step.run?.includes("GITHUB_STEP_SUMMARY"));
+  assert.match(summary.run, /jq .*\.collisions\.draftVisibility.*publication\.json >> "\$GITHUB_STEP_SUMMARY"/u);
 });
 
 test("rejects malformed source identity and binds artifacts and gate evidence to the patch", async (t) => {
@@ -349,30 +386,44 @@ test("rejects malformed source identity and binds artifacts and gate evidence to
   await assert.rejects(verifyRehearsalAssets(plan, "mac", dir, gate));
 });
 
-test("records the complete draft and asset request sequence with network methods disabled", async () => {
+test("uploads the exact staged bodies to URLs expanded from the recorded draft response", async (t) => {
+  const staging = mkdtempSync(join(tmpdir(), "rehearsal-draft-"));
+  t.after(() => rmSync(staging, { recursive: true, force: true }));
   const pkg = JSON.parse(read("package.json"));
   const inventory = releaseInventory({ packageJson: pkg, workflow, profile: "public/unsigned", version: VERSION });
   const target = { baseSha: SHA, patchSha256: hash("patch") };
-  const assets = inventory.files.map((name) => ({ name, sha256: hash(name), size: Buffer.byteLength(name) }));
+  const payloads = new Map(inventory.files.map((name, index) => [name, Buffer.concat([Buffer.from([0, 255, index]), Buffer.from(name)])]));
+  const assets = [...payloads].map(([name, bytes]) => {
+    writeFileSync(join(staging, name), bytes);
+    return { name, sha256: hash(bytes), size: bytes.length };
+  });
   const body = read(".github/release-bodies/public-unsigned.md");
   const draft = { repository: REPOSITORY, draft: true, tag: inventory.tag, target, body, assets };
   const requests = [];
-  const client = new Proxy({ record: (request) => requests.push(request) }, {
-    get(object, key) {
-      if (key === "record") return object.record;
-      throw new Error(`Unexpected network method ${String(key)}`);
-    },
+  const uploadEndpoint = `https://uploads.example.invalid/repos/${REPOSITORY}/releases/742/assets`;
+  await recordDraftRequests(draft, staging, async (request) => {
+    if (requests.length === 0) {
+      requests.push(request);
+      return { upload_url: `${uploadEndpoint}{?name,label}` };
+    }
+    const { name, size, sha256 } = assets[requests.length - 1];
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, `${uploadEndpoint}?name=${encodeURIComponent(name)}`);
+    const chunks = [];
+    for await (const chunk of request.body) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    assert.deepEqual(bytes, payloads.get(name));
+    assert.equal(bytes.length, size);
+    assert.equal(hash(bytes), sha256);
+    requests.push(request);
   });
-  await recordDraftRequests(draft, client.record);
   assert.equal(requests.length, 14);
   assert.deepEqual(requests[0], {
     method: "POST", path: `/repos/${REPOSITORY}/releases`,
     body: { tag_name: inventory.tag, target_commitish: SHA, draft: true, body, generate_release_notes: false },
     proposedPatchSha256: target.patchSha256,
   });
-  assert.deepEqual(requests.slice(1).map(({ asset }) => asset), assets);
-  await assert.rejects(recordDraftRequests({ ...draft, assets: [...assets.slice(1), assets[1]] }, client.record));
-  assert.equal(requests.length, 14);
+  await assert.rejects(recordDraftRequests({ ...draft, assets: [...assets.slice(1), assets[1]] }, staging, assert.fail));
 });
 
 test("runs the actual object uploader dry-run with no credentials or AWS effects", (t) => {
