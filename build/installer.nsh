@@ -23,16 +23,13 @@
     !error "The Git architecture helper requires a single package architecture"
   !endif
   !define AVE_GIT_ARCH_MACHINE "x64"
-  !define AVE_GIT_ARCH_DIR "${%AVE_GIT_ARCH_X64_DIR%}"
-  !define AVE_GIT_ARCH_EXPECTED_SHA256 "${%AVE_GIT_ARCH_X64_SHA256%}"
 !else ifdef APP_ARM64
   !define AVE_GIT_ARCH_MACHINE "arm64"
-  !define AVE_GIT_ARCH_DIR "${%AVE_GIT_ARCH_ARM64_DIR%}"
-  !define AVE_GIT_ARCH_EXPECTED_SHA256 "${%AVE_GIT_ARCH_ARM64_SHA256%}"
 !else
   !error "The Git architecture helper requires an x64 or arm64 package"
 !endif
-!system 'node "${PROJECT_DIR}\scripts\lib\windows-git-arch-package.mjs" "${AVE_GIT_ARCH_MACHINE}" "${AVE_GIT_ARCH_DIR}" "${AVE_GIT_ARCH_EXPECTED_SHA256}"' = 0
+!define AVE_GIT_ARCH_DIR "${BUILD_RESOURCES_DIR}\.ave-git-arch-${AVE_GIT_ARCH_MACHINE}"
+!system 'node "${PROJECT_DIR}\scripts\lib\windows-git-arch-package.mjs" "${AVE_GIT_ARCH_MACHINE}" "${BUILD_RESOURCES_DIR}"' = 0
 !define /file AVE_GIT_ARCH_SHA256 "${AVE_GIT_ARCH_DIR}\ave-git-arch.sha256"
 
 ; Marketplace sources are git repositories. Like Hermes Agent's installer, fetch the pinned official MinGit release

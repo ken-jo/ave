@@ -5,6 +5,10 @@ module.exports = async function beforePack(context) {
   const platform = context.electronPlatformName;
   const windowsArch = platform === "win32" ? { 1: "x64", 3: "arm64" }[context.arch] : undefined;
   const gitArchPackage = windowsArch ? await import("./lib/windows-git-arch-package.mjs") : undefined;
+  const gitArch = Boolean(windowsArch && context.targets.some(({ name }) => name === "nsis"));
+  const gitArchDirectory = gitArch
+    ? gitArchPackage.reserveWindowsGitArchPackage(context.packager.info.buildResourcesDir, windowsArch)
+    : undefined;
   gitArchPackage?.invalidateWindowsGitArchPackage(projectRoot, windowsArch);
   const { assertMxcVerificationPayload } = await import("./lib/mxc-verification-build.mjs");
   assertMxcVerificationPayload(join(context.packager.projectDir, "dist", "src", "main"));
@@ -42,9 +46,8 @@ module.exports = async function beforePack(context) {
   if (!arch) throw new Error(`Unsupported Windows job launcher architecture: ${context.arch}`);
   const bundleDir = join(context.packager.projectDir, "dist", "src", "main");
   const { buildWindowsPathKind } = await import("./build-windows-path-kind.mjs");
-  const gitArch = context.targets.some(({ name }) => name === "nsis");
   const pathKind = buildWindowsPathKind({ root: projectRoot, arch, gitArch });
-  if (gitArch) gitArchPackage.stageWindowsGitArchPackage(projectRoot, arch, pathKind.receiptSha256);
+  if (gitArch) gitArchPackage.stageWindowsGitArchPackage(projectRoot, arch, pathKind.receiptSha256, gitArchDirectory);
   // The later hooks check the packaged and signed copies against this build.
   const { recordWindowsPathKindPackageBuild } = await import("./lib/windows-path-kind-package.mjs");
   recordWindowsPathKindPackageBuild({

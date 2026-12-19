@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { describe, it } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, stageWindowsGitArchPackage,
+  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage, stageWindowsGitArchPackage,
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
 import { windowsGitArchPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
@@ -299,18 +300,61 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(existsSync(exe), false);
   });
 
-  it("checks the invocation pin and PE machine before the embedded input is used", (t) => {
-    const directory = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
+  it("checks the staged helper through the installer compiler launch", async (t) => {
+    const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
+    t.after(() => rmSync(resources, { recursive: true, force: true }));
+    const directory = reserveWindowsGitArchPackage(resources, "x64");
+    assert.throws(() => reserveWindowsGitArchPackage(resources, "x64"), { code: "EEXIST" });
     const image = pathKindPe();
     const exe = join(directory, "ave-git-arch.exe");
     const pin = join(directory, "ave-git-arch.sha256");
+    const binding = join(directory, "binding.json");
     const digest = createHash("sha256").update(image).digest("hex");
     writeFileSync(exe, image);
     writeFileSync(pin, digest);
-    assert.doesNotThrow(() => assertWindowsGitArchPackage("x64", directory, digest));
-    assert.throws(() => assertWindowsGitArchPackage("arm64", directory, digest), /arm64 PE32/u);
+    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    assert.doesNotThrow(() => assertWindowsGitArchPackage("x64", resources));
+
+    const require = createRequire(import.meta.url);
+    const builderRequire = createRequire(require.resolve("electron-builder"));
+    builderRequire("app-builder-lib");
+    const nsisModule = builderRequire.resolve("app-builder-lib/out/targets/nsis/NsisTarget.js");
+    const nsisRequire = createRequire(nsisModule);
+    const { NsisTarget } = nsisRequire(nsisModule);
+    t.mock.method(nsisRequire("../../toolsets/windows"), "getMakeNsisPath", async () => ({ path: "compiler-test-double" }));
+    const spawnCompiler = t.mock.method(nsisRequire("builder-util"), "spawnAndWriteWithOutput",
+      async (path, args, script, { cwd, env }) => {
+        assert.equal(path, "compiler-test-double");
+        const defines = Object.fromEntries(args.filter(arg => arg.startsWith("-D")).map(arg => arg.slice(2).split(/=(.*)/su, 2)));
+        const machine = defines.APP_64 ? "x64" : "arm64";
+        const command = script.match(/^!system 'node (.*)' = 0$/mu)?.[1];
+        assert.ok(command);
+        const nodeArgs = [...command.matchAll(/"([^"]+)"/gu)].map(([, value]) =>
+          value.replace(/\$\{(\w+)\}/gu, (_, name) => ({ ...defines, AVE_GIT_ARCH_MACHINE: machine })[name]));
+        nodeArgs[0] = resolve(nodeArgs[0].replaceAll("\\", "/"));
+        const child = spawnSync(process.execPath, nodeArgs, { cwd, env, encoding: "utf8" });
+        assert.equal(child.status, 0, child.stderr);
+        return { stdout: "", stderr: "" };
+      });
+    const project = fileURLToPath(new URL("../../", import.meta.url));
+    const script = readFileSync(join(project, "build", "installer.nsh"), "utf8");
+    const compile = () => NsisTarget.prototype.executeMakensis.call(
+      { options: {}, packager: { config: {}, debugLogger: { isEnabled: false } } },
+      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z") },
+      { OutFile: `"${join(resources, "stub.exe")}"` }, script, { skipSizeVerification: true },
+    );
+
+    await compile();
+    assert.equal(spawnCompiler.mock.callCount(), 1);
+    writeFileSync(binding, JSON.stringify({ arch: "arm64", digest, builderPid: process.pid }));
+    await assert.rejects(compile, /invocation is invalid/u);
+    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    const armImage = Buffer.from(image);
+    armImage.writeUInt16LE(0xaa64, 68);
+    writeFileSync(exe, armImage);
+    await assert.rejects(compile, /x64 PE32/u);
+    writeFileSync(exe, image);
     writeFileSync(pin, "0".repeat(64));
-    assert.throws(() => assertWindowsGitArchPackage("x64", directory, digest), /pin mismatch/u);
+    await assert.rejects(compile, /pin mismatch/u);
   });
 });
