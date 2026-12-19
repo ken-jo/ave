@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
-import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, readWindowsDirectoryDacls, removeWindowsItemNoFollow, repairWindowsItemAccess, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError, homeInheritanceDiagnostics } from "../ave-home.js";
+import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, readWindowsDirectoryDacls, removeWindowsItemNoFollow, repairWindowsItemAccess, scanWindowsHomeInheritance, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError, homeInheritanceDiagnostics } from "../ave-home.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { permissionSettingsPath } from "../../permissions/permission-settings-store.js";
@@ -899,6 +899,26 @@ describe.runIf(process.platform === "win32")("native home operation replies", ()
     expect(failure).toMatchObject({ message: expect.stringContaining(RESTART) });
     expect(read).toHaveBeenCalledTimes(stage === "read-back" ? 2 : 1);
     expect(vi.mocked(spawnSync).mock.calls.slice(spawnCalls)).toHaveLength(stage === "initial DACL" ? 0 : 1);
+  });
+
+  it.each([
+    ["dot", ["entry/./child"]],
+    ["parent", ["entry/../child"]],
+    ["empty", ["entry//child"]],
+    ["sibling order", ["Z/child", "a/child"]],
+    ["parent follows child", ["entry/child", "entry"]],
+    ["reopened subtree", ["a/first", "A/second", "a/third"]],
+    ["Unicode ordinal order", ["\u03a9", "\u00b5"]],
+    ["valid depth-first order", ["A", "a", "a/Z", "a-b", "B", "\u00b5", "\u03a9"]],
+  ] as const)("decodes finish-scan rows in %s", async (scenario, findings) => {
+    vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch(process.execPath));
+    const output = `${frame("scan-inheritance", ["scanned", [findings.length, 0, true, findings]])}\r\n`;
+    const nativeExecFile = (await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFile;
+    vi.spyOn(await import("node:child_process"), "execFile").mockImplementationOnce((file, _args, options, callback) =>
+      nativeExecFile(file, ["-e", `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(output)}));`], options, callback));
+    const scan = scanWindowsHomeInheritance(home());
+    if (scenario === "valid depth-first order") await expect(scan).resolves.toMatchObject({ stale: { paths: findings } });
+    else await expect(scan).rejects.toMatchObject({ code: "helper-unavailable" });
   });
 
   it.each([0, 2])("refuses a terminal batch with a repeated or displaced row index %s", index => {

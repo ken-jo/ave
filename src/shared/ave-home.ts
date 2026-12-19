@@ -918,9 +918,30 @@ const RelativePath = z.string().min(1).refine(path =>
     && path.split("/").every(name => name.length > 0));
 const Paths = z.array(RelativePath).max(12).refine(paths => new Set(paths).size === paths.length);
 const Repair = z.tuple([HomeOperationCount, HomeOperationCount, z.boolean()]);
-const Scan = z.tuple([HomeOperationCount, z.union([z.literal(0), z.literal(1), z.literal(2)]), z.boolean(), Paths])
+// The helper publishes findings in component order. Fold ASCII case first, then compare the original UTF-16.
+function isOrderedScan(paths: readonly string[]): boolean {
+  const parts = paths.map(path => path.split("/"));
+  const fold = (name: string) => name.replace(/[a-z]/gu, character => character.toUpperCase());
+  return parts.every((current, index) => {
+    const previous = parts[index - 1];
+    if (!previous) return true;
+    for (const [position, left] of previous.entries()) {
+      const right = current[position];
+      if (right === undefined) return false;
+      if (left === right) continue;
+      const a = fold(left);
+      const b = fold(right);
+      return a === b ? left < right : a < b;
+    }
+    return previous.length < current.length;
+  });
+}
+
+const ScanPaths = Paths.refine(paths => paths.every(path => path.split("/").every(name => name !== "." && name !== "..")));
+const Scan = z.tuple([HomeOperationCount, z.union([z.literal(0), z.literal(1), z.literal(2)]), z.boolean(), ScanPaths])
   .refine(([count, , writes, paths]) => paths.length === Math.min(count, 12) && (count > 0 || !writes));
-const RepairedHome = z.tuple([z.literal("repaired-home"), Repair, Scan, Paths, Paths, RelativePath.nullable()])
+const OrderedScan = Scan.refine(([, , , paths]) => isOrderedScan(paths));
+const RepairedHome = z.tuple([z.literal("repaired-home"), Repair, OrderedScan, Paths, Paths, RelativePath.nullable()])
   .refine(([, [, left, unfinished], , denied, failed, stopped]) =>
     (stopped !== null) === unfinished && denied.length + failed.length <= left
       && new Set([...denied, ...failed]).size === denied.length + failed.length);
@@ -990,13 +1011,13 @@ async function repairWindowsWholeHome(anchor: string, budget: number, timeout: n
 
 async function scanWindowsWholeHome(anchor: string, timeout: number): Promise<StaleHomeScan> {
   const operation = "scan-inheritance";
-  const [, scan] = await runHomeOperationAsync(operation, homeOperationRequest(operation, anchor, [], 0, 0, null), z.tuple([z.literal("scanned"), Scan]), timeout);
+  const [, scan] = await runHomeOperationAsync(operation, homeOperationRequest(operation, anchor, [], 0, 0, null), z.tuple([z.literal("scanned"), OrderedScan]), timeout);
   return scanResult(scan);
 }
 
 const DirectoryCategory = z.enum(["directory-failed", "reparse-point", "invalid-owner-grant", "read-back-failed", "owner-claim-failed"]);
 const DirectoryRow = z.union([
-  z.tuple([z.literal(0), z.literal("root"), z.enum(["absent", "left", "unavailable", "clean", "rewritten"]), Scan]),
+  z.tuple([z.literal(0), z.literal("root"), z.enum(["absent", "left", "unavailable", "clean", "rewritten"]), OrderedScan]),
   z.tuple([z.literal(0), z.literal("unverified-root")]),
   z.tuple([HomeOperationCount, z.literal("refused"), DirectoryCategory, z.string().min(1)]),
   z.tuple([HomeOperationCount, z.literal("enclosed")]),

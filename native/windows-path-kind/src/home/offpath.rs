@@ -172,7 +172,7 @@ fn directories(request: &Request) -> Result<String> {
         if safe {
             let workspace = walk::workspace(&home, &creation, &user.sid)?;
             let stale = walk::scan_home(&home, &creation, &user.sid, request.budget, request.start);
-            rows.push_str(&format!(r#"[0,"root","{workspace}",{}]"#, scan_row(&stale)));
+            rows.push_str(&format!(r#"[0,"root","{workspace}",{}]"#, ordered_scan_row(stale)));
         } else {
             rows.push_str(r#"[0,"unverified-root"]"#);
         }
@@ -337,7 +337,7 @@ fn inherit(request: &Request) -> Result<String> {
     if scan {
         // The finish scan has a process deadline and no practical walk deadline.
         let result = walk::scan_home(&home, &creation, &user.sid, i32::MAX, 0);
-        return Ok(format!(r#"["scanned",{}]"#, scan_row(&result)));
+        return Ok(format!(r#"["scanned",{}]"#, ordered_scan_row(result)));
     }
     if !root_safe(&home, &user)? {
         return Err(Error::classified(
@@ -360,7 +360,7 @@ fn inherit(request: &Request) -> Result<String> {
     Ok(format!(
         r#"["repaired-home",{},{},{},{},{}]"#,
         repair_row(&result),
-        scan_row(&after),
+        ordered_scan_row(after),
         paths_row(&result.denied),
         paths_row(&result.failed),
         stopped,
@@ -372,6 +372,33 @@ fn repair_row(counts: &Counts) -> String {
         "[{},{},{}]",
         counts.rewritten, counts.left, counts.unfinished
     )
+}
+
+// Keep the traversal and sample cutoff intact. Publish the sample in a
+// component order that the reply decoder can verify without the system case table.
+fn ordered_scan_row(mut counts: Counts) -> String {
+    fn fold(unit: &u16) -> u16 {
+        match unit {
+            97..=122 => unit - 32,
+            _ => *unit,
+        }
+    }
+    counts.paths.sort_by(|left, right| {
+        let left = left.split(|unit| *unit == u16::from(b'/'));
+        let right = right.split(|unit| *unit == u16::from(b'/'));
+        for (a, b) in left.clone().zip(right.clone()) {
+            let order = a
+                .iter()
+                .map(fold)
+                .cmp(b.iter().map(fold))
+                .then_with(|| a.cmp(b));
+            if !order.is_eq() {
+                return order;
+            }
+        }
+        left.count().cmp(&right.count())
+    });
+    scan_row(&counts)
 }
 
 fn scan_row(counts: &Counts) -> String {
@@ -489,6 +516,21 @@ mod tests {
     use super::*;
     use crate::faults::{move_fixture_entry, remove_fixture_directory};
     use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn scan_findings_use_component_order_on_the_wire() {
+        let counts = Counts {
+            stale: 7,
+            paths: ["\u{03a9}", "B", "a/Z", "A", "a-b", "\u{00b5}", "a"]
+                .map(|path| path.encode_utf16().collect())
+                .into(),
+            ..Counts::default()
+        };
+        assert_eq!(
+            ordered_scan_row(counts),
+            r#"[7,0,false,["A","a","a/Z","a-b","B","\u00b5","\u03a9"]]"#
+        );
+    }
 
     #[test]
     fn removal_holds_the_opened_entry_until_disposition() -> std::io::Result<()> {
