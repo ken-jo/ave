@@ -1141,6 +1141,7 @@ jobs:
             ave/resources/windows-job/x64/ave-job-query-failure.exe
             ave/resources/windows-job/x64/ave-job-policy-reader-test.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe
+            ave/resources/windows-path-kind/x64/ave-git-arch.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json

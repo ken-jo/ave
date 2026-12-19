@@ -10,10 +10,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
+import { verifyWindowsPathKindReceipt, windowsGitArchPath } from "./lib/windows-path-kind-build.mjs";
 import { withVerifiedWindowsExecutable } from "./lib/windows-locked-executable.mjs";
 
 if (process.platform !== "win32") throw new Error("This test requires Windows");
 const root = fileURLToPath(new URL("../", import.meta.url));
+const gitArchSha256 = verifyWindowsPathKindReceipt(root, process.arch, { gitArch: true });
+const gitArch = withVerifiedWindowsExecutable(join(root, windowsGitArchPath(process.arch)), gitArchSha256,
+  (path) => spawnSync(path, [], { encoding: "utf8", windowsHide: true }));
+assert.equal(gitArch.status, 0, gitArch.stderr);
+assert.match(gitArch.stdout, process.arch === "arm64" ? /^ARM64\r?\n$/u : /^AMD64\r?\n$/u);
+
 // A private output directory: another build cannot replace the helper or fixture this run executes.
 const output = mkdtempSync(join(tmpdir(), "ave-path-kind-test-"));
 process.on("exit", () => rmSync(output, { recursive: true, force: true }));

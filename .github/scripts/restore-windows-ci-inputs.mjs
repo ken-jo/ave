@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readdirSync, renameSync, statSync, utimesSyn
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
+  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
   windowsPathKindHoldFixturePath, windowsPathKindPath, windowsPathKindReceiptPath,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
@@ -25,6 +25,7 @@ const helpers = [
   windowsPathKindReceiptPath(process.arch),
   windowsPathKindHoldFixturePath(process.arch),
   windowsOwnerClaimPath(process.arch),
+  windowsGitArchPath(process.arch),
   windowsOwnerClaimFixturePath(process.arch),
 ];
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
@@ -40,7 +41,7 @@ for (const file of helpers) {
   // Replacing files breaks hardlinks to the package-manager archive cache.
   renameSync(source, file);
 }
-verifyWindowsPathKindReceipt(process.cwd(), process.arch);
+verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true });
 const now = new Date();
 utimesSync(launcher, now, now);
 utimesSync(policyReaderFixture, now, now);
