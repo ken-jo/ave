@@ -1466,6 +1466,23 @@ describe("Windows desktop facts lease", () => {
     expect(child.close).toHaveBeenCalledOnce();
   });
 
+  it("settles the shutdown waiter with the host close failure", async () => {
+    const { facts, child, worker } = await setup();
+    const failure = new AggregateError([new Error("Native handle close failed")], "Native teardown failed");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const controller = new AbortController();
+    worker.deferExit = true;
+    child.close.mockImplementationOnce(() => { throw failure; });
+
+    const result = facts.stopWindowsRuntimePathFacts(controller.signal).catch(error => error);
+    worker.emit("exit", 0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    controller.abort();
+    expect(await result).toBe(failure);
+    expect(child.close).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith("Windows boot path facts cleanup failed", failure);
+  });
+
   it("closes an ordinary boot with no handoff", async () => {
     const { facts, child, read } = await setup(false);
     facts.activateWindowsDesktopPathFacts();

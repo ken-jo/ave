@@ -135,7 +135,7 @@ function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
     retirement,
     signalStop() {
       if (!api.signal(handles.stopEvent)) {
-        throw windowsPathKindHelperUnavailable(`Windows path facts helper stop event failed (Windows error ${api.lastError()})`);
+        throw windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (stop event, Windows error ${api.lastError()})`);
       }
     },
     terminate() {
@@ -145,10 +145,18 @@ function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
       return processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
     },
     close() {
+      const failures: unknown[] = [];
       for (const handle of [job, ...parents, ...processes]) {
-        if (!api.close(handle)) {
-          throw windowsPathKindHelperUnavailable(`Windows path facts helper handle teardown failed (Windows error ${api.lastError()})`);
+        try {
+          if (!api.close(handle)) {
+            failures.push(windowsPathKindHelperUnavailable(`Windows path facts helper handle teardown failed (Windows error ${api.lastError()})`));
+          }
+        } catch (error) {
+          failures.push(error);
         }
+      }
+      if (failures.length) {
+        throw new AggregateError(failures, "Windows path facts helper teardown could not be confirmed", { cause: failures[0] });
       }
     },
   };

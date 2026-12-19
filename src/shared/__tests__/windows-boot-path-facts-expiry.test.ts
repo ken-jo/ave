@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { MessageChannel, Worker, receiveMessageOnPort } from "node:worker_threads";
 import { buildSync } from "esbuild";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { WindowsBootPathFactsState, type WindowsBootPathFactsCommand } from "../windows-boot-path-facts.js";
 import { startWindowsBootPathFactsProcess } from "../windows-boot-path-facts-job.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
@@ -76,5 +76,54 @@ it.skipIf(process.platform !== "win32")("terminates the helper at lease expiry w
     close(processHandle);
     port1.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "win32")("attempts every native handle close after a close fails", async () => {
+  const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
+  const load = koffi.load;
+  const closeAttempts: Array<number | bigint> = [];
+  let failedHandle: number | bigint | undefined;
+  const loadSpy = vi.spyOn(koffi, "load").mockImplementation((...args) => {
+    const library = load(...args);
+    const bind = library.func.bind(library);
+    Object.defineProperty(library, "func", {
+      value: (signature: string) => {
+        const fn = bind(signature);
+        if (!signature.includes("CloseHandle(")) return fn;
+        return (handle: number | bigint) => {
+          if (failedHandle !== undefined) closeAttempts.push(handle);
+          return handle === failedHandle ? 0 : fn(handle);
+        };
+      },
+    });
+    return library;
+  });
+  vi.resetModules();
+  try {
+    const { startWindowsBootPathFactsProcess } = await import("../windows-boot-path-facts-job.js");
+    const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe");
+    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const child = startWindowsBootPathFactsProcess(helper, deadline, error => { throw error; });
+    if (!child) throw new Error("Native path facts fixture could not start");
+    const { job, parents, processes } = child.retirement;
+    const close = load("kernel32.dll").func("int __stdcall CloseHandle(intptr_t)");
+    try {
+      child.terminate();
+      expect(child.exited(deadline)).toBe(true);
+      failedHandle = parents[0];
+      let failure: unknown;
+      try { child.close(); } catch (error) { failure = error; }
+      expect(closeAttempts).toEqual([job, ...parents, ...processes]);
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect((failure as AggregateError).errors).toHaveLength(1);
+    } finally {
+      // Release the injected failure and any handles left by an interrupted test.
+      for (const handle of [job, ...parents, ...processes]) {
+        if (handle === failedHandle || !closeAttempts.includes(handle)) close(handle);
+      }
+    }
+  } finally {
+    loadSpy.mockRestore();
   }
 });

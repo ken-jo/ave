@@ -60,8 +60,17 @@ interface WindowsBootPathFactsConnection {
   readonly state: Int32Array;
   childExited: boolean;
   workerExited: boolean;
-  onRelease?: () => void;
+  release?: { resolve: () => void; reject: (error: unknown) => void };
   desktopTransferred?: true;
+}
+
+function waitForRelease(connection: WindowsBootPathFactsConnection): Promise<void> {
+  const released = new Promise<void>((resolve, reject) => {
+    connection.release = { resolve, reject };
+  });
+  // A background retirement can fail before shutdown begins waiting.
+  void released.catch(() => {});
+  return released;
 }
 
 class WindowsBootPathFactsSession {
@@ -123,7 +132,7 @@ class WindowsBootPathFactsSession {
     }
     if (this.drive) windowsDriveSessionStats.starts++;
     const connection: WindowsBootPathFactsConnection = { port: port1, child, state, childExited: false, workerExited: false };
-    if (this.drive) this.driveTeardown = new Promise(resolve => { connection.onRelease = resolve; });
+    if (this.drive) this.driveTeardown = waitForRelease(connection);
     let worker: Worker;
     try {
       const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state, runtime: this.runtime, ...(this.drive ? { drive: true } : {}) };
@@ -318,7 +327,7 @@ class WindowsBootPathFactsSession {
     }
     this.active = false;
     connection.desktopTransferred = true;
-    return new Promise(resolve => { connection.onRelease = resolve; });
+    return waitForRelease(connection);
   }
 
   retireDesktop(): void {
@@ -401,8 +410,9 @@ class WindowsBootPathFactsSession {
     connection.port.close();
     try {
       connection.child.close();
-      connection.onRelease?.();
+      connection.release?.resolve();
     } catch (error) {
+      connection.release?.reject(error);
       this.recordCleanupFailure(error);
     }
   }
