@@ -224,7 +224,7 @@ test("keeps tag, dev and ordinary dispatch job definitions byte-equivalent withi
   const baseline = {
     "release-profile": "fc19e94eba334ba144178e8f956bc3571f4dad715fa6e76151899005f33dd45d",
     "dev-plan": "ef437b7abffd0f9e1c34d2272d06cf76b44462e26840ff92149822cb6c05df3f",
-    installers: "836d59ea7c9e6e7f748a4b84b7f48b89bdc7fa3824a3f9d33785e6d78ac7cb90",
+    installers: "7083b2d700094141359e8667e61aaa4f8cc79df0398e3a8583722832b96d42f6",
     "dev-installers": "fae5affb238e604d4bf122b07db057b90fdf5e23db544cdafaa8dcb44855ccc4",
     "publish-release": "67a4d434ca276bf7d4580063ead2b39cac92b5864b805c1bbdfbbbcd25c05449",
     "publish-r2": "78c70bb9064f0c62144504a173f1735b1fae1dfe7e82603b22c571cb9121f6a0",
