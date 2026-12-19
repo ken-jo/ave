@@ -87,15 +87,19 @@ export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): 
   const cancel = () => { if (proofs !== undefined) cancelWindowsInstallationProofs(proofs); };
   scope?.signal.addEventListener("abort", cancel, { once: true });
   let awaitingRoute = scope !== undefined;
+  let routeSettled = false;
   try {
     let adopted = false;
     while (scope?.signal.aborted !== true) {
+      // A relay that stops publishes nothing: once settled, a route this boot no longer holds starts no further request.
+      if (routeSettled && scope?.isCurrent() === false) break;
       const proven = await provenWindowsInstallation([installation], proofs);
       if (scope?.signal.aborted) break;
       if (proven !== null) {
         if (scope !== undefined && awaitingRoute) {
           awaitingRoute = false;
           if (!await scope.route) break;
+          routeSettled = true;
           continue;
         }
         // The revalidation above was asynchronous: another boot may have replaced the route meanwhile.
@@ -184,6 +188,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       detectSandboxCapability,
       setWindowsSandboxSubstrate,
       getWindowsSandboxSubstrate,
+      onSandboxStatusChanged,
       posixContainerOnlyCapability,
       getLinuxHolderSupport,
       getExtensionHolderReadiness,
@@ -273,7 +278,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       // republish meanwhile keeps the settlement, and a route another boot (or a reset) replaced discards it.
       let shellStartProbe: Promise<void> | undefined;
       // This boot's parser warm-up: it may start with the start probe, adopts only once this boot's shells settle in
-      // containers, and ends when the route fails, another boot replaces it, startup is cancelled or the app quits.
+      // containers, and ends when the route fails, another boot replaces it (at once, even mid-validation), startup is
+      // cancelled or the app quits.
       let parserWarmup: { readonly controller: AbortController; readonly settle: (mxc: boolean) => void } | undefined;
       const startParserWarmup = (): void => {
         if (parserWarmup !== undefined) return;
@@ -286,13 +292,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         startupSignal?.addEventListener("abort", end, { once: true });
         controller.signal.addEventListener("abort", () => { settle(false); startupSignal?.removeEventListener("abort", end); }, { once: true });
         registerShutdownHook("powershell-parser-warmup", end);
+        const unsubscribe = onSandboxStatusChanged(() => { if (!publishing && getWindowsSandboxSubstrate() !== lastPublished) end(); });
+        controller.signal.addEventListener("abort", unsubscribe, { once: true });
         const isCurrent = (): boolean => !controller.signal.aborted && lastPublished?.shells === "mxc"
           && getWindowsSandboxSubstrate() === lastPublished && windowsRelayFailure === undefined && isWindowsRelayCurrent?.() === true;
-        void warmContainedPowerShellParser({ signal: controller.signal, route, isCurrent });
+        void warmContainedPowerShellParser({ signal: controller.signal, route, isCurrent }).finally(unsubscribe);
       };
       const endParserWarmup = (): void => parserWarmup?.settle(false);
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
+      let publishing = false;
       let isWindowsRelayCurrent: (() => boolean) | undefined;
       let windowsRelayFailure: Error | undefined;
       // Extension holders also depend on the shared substrate: a verified holder route stays
@@ -306,8 +315,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           ? windowsShellEgress : undefined;
         const holder = windowsRoute?.started === "proxy-only" && !windowsRoute.failed && !extensionPending
           && windowsExtensionMxc?.state === "available";
-        setWindowsSandboxSubstrate(substrate, capability, measurement, extensionPending ? true : undefined, holder);
-        lastPublished = getWindowsSandboxSubstrate();
+        publishing = true;
+        try {
+          setWindowsSandboxSubstrate(substrate, capability, measurement, extensionPending ? true : undefined, holder);
+          lastPublished = getWindowsSandboxSubstrate();
+        } finally {
+          publishing = false;
+        }
       };
       const at = (mxc: WindowsSandboxPlanInputs["mxc"]) => {
         if (windowsInputs === undefined || windowsRoute === undefined) throw new Error("no Windows boot route");

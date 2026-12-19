@@ -146,6 +146,7 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
 });
 
 import { initSandboxGate, warmContainedPowerShellParser } from "../steps/sandbox-init.js";
+import { windowsSubstrateWithoutSandbox } from "../steps/windows-sandbox-plan.js";
 import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
@@ -183,6 +184,7 @@ import {
   getWindowsMxcShellEgressMeasurement,
   getWindowsSandboxSubstrate,
   markSandboxGatePendingAtBoot,
+  setWindowsSandboxSubstrate,
   markSandboxHomesUnavailable,
   setShellSandboxRequestedAtBoot,
   setSandboxStatusChangeListener,
@@ -610,6 +612,12 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function publishReplacementRoute(): void {
+  const current = getWindowsSandboxSubstrate();
+  if (current === null) throw new Error("no published route to replace");
+  setWindowsSandboxSubstrate(windowsSubstrateWithoutSandbox(current));
+}
 
 describe("initSandboxGate — Windows sandbox HOME parent", () => {
   it("establishes the HOME parent first, before the sweep or the backend checks ask for it", async () => {
@@ -1109,6 +1117,58 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       { elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished",
     ));
     expect(revalidations).toBe(1);
+    expect(h.adoptProof).not.toHaveBeenCalled();
+  });
+
+  it("cancels the settled warm-up at once when another boot replaces the route during a failing validation", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.proofState.mockReturnValue({ state: "pending" });
+    const validation = deferred<null>();
+    h.provenPowerShell.mockResolvedValueOnce({ identity: "system-volume:powershell" }).mockReturnValueOnce(validation.promise)
+      .mockResolvedValue(null);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledTimes(2));
+    const scope = h.provenPowerShell.mock.calls[0]?.[1];
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" });
+    expect(h.cancelProof).not.toHaveBeenCalled();
+
+    // Another boot publishes its own route while this boot's validation is still pending.
+    publishReplacementRoute();
+    expect(h.cancelProof).toHaveBeenCalledExactlyOnceWith(scope);
+    validation.resolve(null);
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: false, cancelled: true }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(h.provenPowerShell).toHaveBeenCalledTimes(2);
+    expect(h.adoptProof).not.toHaveBeenCalled();
+  });
+
+  it("does not revalidate a late verdict once another boot has replaced the settled route", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.proofState.mockReturnValue({ state: "pending" });
+    const verdict = deferred<{ identity: string }>();
+    h.provenPowerShell.mockReturnValueOnce(verdict.promise).mockResolvedValue({ identity: "system-volume:powershell" });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" }));
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    const scope = h.provenPowerShell.mock.calls[0]?.[1];
+
+    publishReplacementRoute();
+    expect(h.cancelProof).toHaveBeenCalledExactlyOnceWith(scope);
+    verdict.resolve({ identity: "system-volume:powershell" });
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: false, cancelled: true }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    expect(h.adoptProof).not.toHaveBeenCalled();
+  });
+
+  it("starts no revalidation once the settled route stops being current without a publish", async () => {
+    h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
+    const warmup = new AbortController();
+    await warmContainedPowerShellParser({ signal: warmup.signal, route: Promise.resolve(true), isCurrent: () => false });
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+    expect(h.cancelProof).toHaveBeenCalledExactlyOnceWith(h.provenPowerShell.mock.calls[0]?.[1]);
     expect(h.adoptProof).not.toHaveBeenCalled();
   });
 
