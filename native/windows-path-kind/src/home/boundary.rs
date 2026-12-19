@@ -213,7 +213,7 @@ pub(super) fn transaction(
     user: &Identity,
     fault: Fault,
 ) -> Result<Outcome> {
-    transaction_with_live(home, name, creation, user, fault, None)
+    transaction_with_live(home, name, creation, user, fault, None).map(|(outcome, _)| outcome)
 }
 
 pub(super) fn transaction_with_live(
@@ -223,7 +223,7 @@ pub(super) fn transaction_with_live(
     user: &Identity,
     fault: Fault,
     verified_live: Option<Handle>,
-) -> Result<Outcome> {
+) -> Result<(Outcome, Handle)> {
     let mut step = "open";
     let result = repair(home, name, creation, user, fault, &mut step, verified_live).map_err(
         |mut error| {
@@ -231,7 +231,34 @@ pub(super) fn transaction_with_live(
             error
         },
     )?;
-    open(creation, home, &ascii(name), OPEN, true, true, true)?
+    let directory = open(creation, home, &ascii(name), OPEN, true, true, true)?
         .ok_or("Directory does not exist")?;
-    Ok(result)
+    Ok((result, directory))
+}
+
+pub(super) const TERMINAL_NONCE_FILE: &str = ".ave-terminal-nonce";
+
+pub(super) fn write_terminal_nonce(
+    directory: &Handle,
+    creation: &Creation,
+    user: &Identity,
+    nonce: &[u8],
+) -> Result<()> {
+    if !owner_only(&boundary_descriptor(directory)?, user)? {
+        return Err(Error::classified(
+            Category::ReadBack,
+            "Terminal directory protection is unverified",
+        ));
+    }
+    let file = open(
+        creation,
+        directory,
+        &ascii(TERMINAL_NONCE_FILE),
+        CREATE,
+        false,
+        true,
+        true,
+    )?
+    .ok_or("Terminal nonce could not be created")?;
+    write_all(file.raw(), nonce).map_err(Error::system("Terminal nonce could not be written"))
 }

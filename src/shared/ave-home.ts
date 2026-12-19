@@ -641,7 +641,7 @@ const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
 /** Standalone inspection uses the shared native facts; protection retains same-handle checks. */
 export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string,
   bootRepair = false, timing?: HomeProtectionTiming,
-  _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[]): WindowsDirectoryDacl[] {
+  _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[], terminalNonce?: string): WindowsDirectoryDacl[] {
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
@@ -674,7 +674,7 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
   const writes: WindowsDirectoryDacl[] = protect
     ? timeHomeProtection(timing, "protect", () => bootRepair
       ? (_writerForTest ? _writerForTest(paths) : protectWindowsHome(paths, timing))
-      : protectWindowsDirectories(paths, claimableRuntimeRoot))
+      : protectWindowsDirectories(paths, claimableRuntimeRoot, terminalNonce))
     : paths.map(path => ({ path }));
   const protectedRows = new Map<number, WindowsDaclFacts>();
   let protectedReadError: unknown;
@@ -1024,8 +1024,8 @@ const DirectoryRow = z.union([
   z.tuple([HomeOperationCount, z.literal("boundary"), HomeOperationCount.nullable(), z.array(z.string())]),
 ]);
 
-function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string): WindowsDirectoryDacl[] {
-  const operation = "protect-directories";
+function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string, terminalNonce?: string): WindowsDirectoryDacl[] {
+  const operation = terminalNonce === undefined ? "protect-directories" : "prepare-terminal";
   const claim = claimableRuntimeRoot === undefined ? -1 : paths.findIndex(path => path.toLowerCase() === claimableRuntimeRoot.toLowerCase());
   const schema = z.tuple([z.literal("directories"), z.array(DirectoryRow).length(paths.length)]).refine(([, rows]) => {
     let refused = false;
@@ -1038,7 +1038,8 @@ function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoo
       return true;
     });
   });
-  const input = homeOperationRequest(operation, paths[0] ?? "", paths, 2_000, randomInt(0x40000000), claim < 0 ? null : claim);
+  const operands = terminalNonce === undefined ? paths : [...paths, terminalNonce];
+  const input = homeOperationRequest(operation, paths[0] ?? "", operands, 2_000, randomInt(0x40000000), claim < 0 ? null : claim);
   const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
   const [, rows] = runHomeOperationSync(operation, input, schema, timeout);
   return rows.map((row): WindowsDirectoryDacl => {

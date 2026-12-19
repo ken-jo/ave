@@ -85,7 +85,7 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
             _ => return 2,
         }
     }
-    let Some(request) = std::str::from_utf8(&bytes).ok().and_then(parse) else {
+    let Some(mut request) = std::str::from_utf8(&bytes).ok().and_then(parse) else {
         return 2;
     };
     let result = match request.operation {
@@ -108,7 +108,26 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
                     .claim
                     .is_none_or(|index| index < request.paths.len()) =>
         {
-            directories(&request)
+            directories(&request, None)
+        }
+        "prepare-terminal"
+            if request.start < (1 << 30)
+                && request.claim.is_none()
+                && request.paths.len() == 3
+                && request.paths[0] == request.path =>
+        {
+            let encoded_nonce = request.paths.pop().unwrap();
+            let Ok(nonce) = String::from_utf16(&encoded_nonce) else {
+                return 2;
+            };
+            if nonce.len() != 64
+                || !nonce
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return 2;
+            }
+            directories(&request, Some(nonce.as_bytes()))
         }
         _ => return 2,
     };
@@ -156,7 +175,7 @@ fn open_legacy_home(
     )
 }
 
-fn directories(request: &Request) -> Result<String> {
+fn directories(request: &Request, nonce: Option<&[u8]>) -> Result<String> {
     let mut out = String::from(r#"["directories","#);
     if request.paths.is_empty() {
         out.push_str("[]]");
@@ -172,7 +191,10 @@ fn directories(request: &Request) -> Result<String> {
         if safe {
             let workspace = walk::workspace(&home, &creation, &user.sid)?;
             let stale = walk::scan_home(&home, &creation, &user.sid, request.budget, request.start);
-            rows.push_str(&format!(r#"[0,"root","{workspace}",{}]"#, ordered_scan_row(stale)));
+            rows.push_str(&format!(
+                r#"[0,"root","{workspace}",{}]"#,
+                ordered_scan_row(stale)
+            ));
         } else {
             rows.push_str(r#"[0,"unverified-root"]"#);
         }
@@ -208,7 +230,12 @@ fn directories(request: &Request) -> Result<String> {
                     error
                 })?
                 .flatten();
-            boundary::transaction_with_live(home, &name, &creation, &user, Fault::None, claim)
+            let (outcome, directory) =
+                boundary::transaction_with_live(home, &name, &creation, &user, Fault::None, claim)?;
+            if let Some(nonce) = nonce {
+                boundary::write_terminal_nonce(&directory, &creation, &user, nonce)?;
+            }
+            Ok(outcome)
         })();
         match child {
             Ok(outcome) => {
@@ -530,6 +557,53 @@ mod tests {
             ordered_scan_row(counts),
             r#"[7,0,false,["A","a","a/Z","a-b","B","\u00b5","\u03a9"]]"#
         );
+    }
+
+    #[test]
+    fn terminal_nonce_is_written_under_a_pinned_directory() -> std::io::Result<()> {
+        let scratch = std::env::var_os("AVE_TEST_TMP_ROOT")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let fixture = scratch.join(format!("terminal-{}", recovery::unique_suffix().unwrap()));
+        std::fs::create_dir(&fixture)?;
+        let entry = fixture.join("terminal");
+        let renamed = fixture.join("renamed");
+        let user = Identity::current().unwrap();
+        let creation = Creation::new(&user.sid).unwrap();
+        let home_path = fixture.as_os_str().encode_wide().collect::<Vec<_>>();
+        let parent = open_legacy_home(&home_path, &creation, false, false)
+            .unwrap()
+            .unwrap();
+        boundary::transaction(&parent, "terminal", &creation, &user, Fault::None).unwrap();
+
+        move_fixture_entry(&entry, &renamed)?;
+        move_fixture_entry(&renamed, &entry)?;
+        let (_, directory) = boundary::transaction_with_live(
+            &parent,
+            "terminal",
+            &creation,
+            &user,
+            Fault::None,
+            None,
+        )
+        .unwrap();
+        let source = entry.clone();
+        let target = renamed.clone();
+        let attempt = std::thread::spawn(move || move_fixture_entry(&source, &target))
+            .join()
+            .unwrap();
+        assert_eq!(attempt.unwrap_err().raw_os_error(), Some(32));
+        let nonce = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        boundary::write_terminal_nonce(&directory, &creation, &user, nonce).unwrap();
+        drop(directory);
+
+        move_fixture_entry(&entry, &renamed)?;
+        assert_eq!(
+            std::fs::read(renamed.join(boundary::TERMINAL_NONCE_FILE))?,
+            nonce
+        );
+        drop(parent);
+        remove_home_item(&home_path, &[ascii("renamed")]).unwrap();
+        remove_fixture_directory(&fixture)
     }
 
     #[test]

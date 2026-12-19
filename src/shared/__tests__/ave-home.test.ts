@@ -18,12 +18,12 @@ import * as windowsNativeHost from "../windows-native-host.js";
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 beforeEach(() => { vi.stubEnv("SystemRoot", "C:\\Windows"); });
 
-function mockDirectoryProtection(rows: readonly unknown[]): void {
+function mockDirectoryProtection(rows: readonly unknown[], operation = "protect-directories"): void {
   vi.spyOn(windowsNativeHost, "assertWindowsNativeHost").mockImplementation(() => undefined);
   vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch("fixture"));
   vi.mocked(spawnSync).mockReturnValueOnce({
     pid: 1, status: 0, signal: null, output: [], stderr: Buffer.alloc(0),
-    stdout: Buffer.from(`${JSON.stringify([1, "protect-directories", ["directories", rows], "complete"])}\r\n`),
+    stdout: Buffer.from(`${JSON.stringify([1, operation, ["directories", rows], "complete"])}\r\n`),
   });
 }
 
@@ -889,7 +889,7 @@ describe.runIf(process.platform === "win32")("native home operation replies", ()
       .mockImplementation(() => { throw new Error("Malformed DACL reply"); });
     if (stage !== "initial DACL") read.mockImplementationOnce(paths => paths.map(path => nativeDescriptor(path)));
     if (stage === "protection") helperOutput("invalid protection reply");
-    if (stage === "read-back") mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "boundary", null, []]]);
+    if (stage === "read-back") mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "boundary", null, []]], "prepare-terminal");
     const spawnCalls = vi.mocked(spawnSync).mock.calls.length;
     const failure = (() => {
       try { prepareHostShellIntegration({ command: "powershell.exe", args: [] }, {}); }
