@@ -687,7 +687,7 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
         expect(getAveHomePrivacyFailure()).toMatchObject({ home, enforcement: "none", category: "helper-unavailable" });
         expect(isAveHomeConfigurationRefused(home)).toBe(true);
         expect(getHostShellExecutionPlan("host")).toMatchObject({ mode: "blocked", fallbackReason: "home-privacy-helper-unavailable" });
-        expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ body: t("permissionsTab.homePrivacyFixHelperUnavailable") }));
+        expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ body: t("homePrivacy.helperUnavailableNotice") }));
       } finally {
         runtime._forgetMxcRuntimeRootForTest(cacheHome);
         await cleanupTmpDir(cacheHome);

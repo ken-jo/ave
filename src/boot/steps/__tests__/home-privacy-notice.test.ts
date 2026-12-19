@@ -169,6 +169,6 @@ it("seals the home and shows the restart notice when acknowledgement cannot star
   notifyHomeTrustPending({ pending: false }, ctx);
   expect(show).toHaveBeenCalledTimes(2);
   expect(present).toHaveBeenLastCalledWith(expect.objectContaining({
-    body: translate("ko", "permissionsTab.homePrivacyFixHelperUnavailable"),
+    body: translate("ko", "homePrivacy.helperUnavailableNotice"),
   }));
 });
