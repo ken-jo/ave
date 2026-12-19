@@ -4,8 +4,9 @@ import test from "node:test";
 import { parse } from "yaml";
 import { incompleteJobs } from "../../scripts/published-release-summary.mjs";
 
-const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-const workflow = parse(read(".github/workflows/post-release-e2e.yml"));
+const REPO_ROOT = new URL("../../", import.meta.url);
+const source = (path) => readFileSync(new URL(path, REPO_ROOT), "utf8");
+const workflow = parse(source(".github/workflows/post-release-e2e.yml"));
 const STABLE_EVENT = "github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false)";
 // The scripts and workflows this verification adds or changes.
 const VERIFIER_FILES = [
@@ -52,10 +53,10 @@ test("pins native OS jobs and keeps both NSIS passes ahead of the ZIP launch", (
   const prior = install.steps.findIndex((step) => step.run?.includes('prior "$INSTALLER_TARGET"'));
   const zip = install.steps.findIndex((step) => step.run?.includes("zip-smoke.log"));
   assert.ok(current >= 0 && current < prior && prior < zip);
-  const adapter = read(".github/scripts/published-release-smoke.sh");
+  const adapter = source(".github/scripts/published-release-smoke.sh");
   assert.match(adapter, /sudo apt-get install .*deb\[0\]/u);
   assert.match(adapter, /release-rehearsal-smoke\.sh/u);
-  assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /hdiutil attach -readonly/u);
+  assert.match(source(".github/scripts/release-rehearsal-smoke.sh"), /hdiutil attach -readonly/u);
 });
 
 test("keeps read credentials scoped to metadata steps and uploads diagnostics on failure", () => {
@@ -92,14 +93,14 @@ test("skips prerelease and draft publication events while replay keeps the stabl
   assert.deepEqual([install.needs, install.if], ["inventory", undefined]);
   assert.match(final.if, /needs\.inventory\.result == 'success'/u);
   assert.match(gate.if, /^\$\{\{ always\(\) && \(/u);
-  assert.match(read("scripts/verify-published-release.mjs"), /"Release is a prerelease"/u);
+  assert.match(source("scripts/verify-published-release.mjs"), /"Release is a prerelease"/u);
 });
 
 test("observes the prior client through a feed-only tunnel without any trust store change", () => {
   for (const path of VERIFIER_FILES) {
-    assert.doesNotMatch(read(path), /certutil|add-trusted-cert|addstore|\bsecurity |openssl|libnss3-tools/u, path);
+    assert.doesNotMatch(source(path), /certutil|add-trusted-cert|addstore|\bsecurity |openssl|libnss3-tools/u, path);
   }
-  const updater = read("scripts/published-release-updater.mjs");
+  const updater = source("scripts/published-release-updater.mjs");
   assert.match(updater, /startFeedTunnel\(\{ host: upstream\.hostname, port: 443 \}\)/u);
   assert.match(updater, /AVE_EXTRA_ELECTRON_FLAGS: `--proxy-server=\$\{tunnel\.url\} --disable-quic`/u);
   assert.doesNotMatch(updater, /proxy-bypass-list|node:https|createSecureContext/u);
