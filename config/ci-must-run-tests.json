@@ -25,6 +25,7 @@
       "src/mcp/__tests__/mcp-stdio-sandbox-wrap.test.ts"
     ],
     "security": [
+      "src/tools/__tests__/bash-background-home.native.test.ts",
       "src/tools/__tests__/executor-permission-logging.test.ts",
       "src/tools/__tests__/executor-rationale-resume.test.ts",
       "src/audit/__tests__/dlp-mask-sensitive.test.ts",
