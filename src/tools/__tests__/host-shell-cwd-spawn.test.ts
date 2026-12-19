@@ -68,6 +68,11 @@ import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { HOST_SHELL_CWD_REVOKED_EXIT_CODE } from "../host-shell-cwd-guard.js";
+import * as preparedShell from "../prepared-shell-invocation.js";
+import * as windowsJob from "../../main/windows-job-launcher.js";
+import * as childProcess from "node:child_process";
+import * as terminalObservation from "../agent-terminal-observation.js";
+import * as executionRouter from "../../permissions/execution-router.js";
 
 withSourceHostResources();
 
@@ -536,6 +541,80 @@ describe("Windows host cwd handoff lifecycle", () => {
     mkdirSync(join(directory, "current"));
   });
   afterEach(() => setProcessPlatform(platform));
+
+  it.each((["win32", "linux"] as const).flatMap((platform) =>
+    (["authority-refresh", "launch-preparation", "directory-hold", "available"] as const)
+      .map((step) => ({ platform, step }))))("checks background Bash availability after $step before the $platform spawn", async ({ platform, step }) => {
+    const { input, context } = await authorizedContext("current", "touch marker", ["Bash(touch marker)"], true);
+    const sessionId = "background-availability";
+    const grant = vi.spyOn(executionRouter, "consumeExecutionGrantForShellInvocation").mockReturnValue({
+      route: "disposable-container", disposableAuthority: null, pathPolicyRelaxations: [],
+    });
+    const unavailable = new Error("The selected Bash interpreter changed before launch");
+    let available = true;
+    let prepared: preparedShell.PreparedShellInvocation | undefined;
+    const assertAvailable = preparedShell.assertPreparedShellAvailable;
+    const check = vi.spyOn(preparedShell, "assertPreparedShellAvailable").mockImplementation((handle) => {
+      prepared = handle;
+      assertAvailable(handle);
+      if (!available) throw unavailable;
+    });
+    const child = Object.assign(new EventEmitter(), {
+      pid: 2_147_483_647, exitCode: null, signalCode: null, kill: vi.fn(),
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    }) as unknown as ReturnType<typeof windowsJob.spawnWindowsJobProcess>;
+    const native = vi.spyOn(windowsJob, "spawnWindowsJobProcess").mockReturnValue(child);
+    const posix = vi.mocked(childProcess.spawn).mockImplementationOnce(() => child);
+    posix.mockClear();
+    const finish = vi.fn();
+    const observe = vi.spyOn(terminalObservation, "beginShellCommandObservation").mockReturnValue({
+      signal: new AbortController().signal, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn(),
+      write: vi.fn(), finish, markBackground: vi.fn(),
+    });
+    const handoffSpy = vi.spyOn(hostShellPermit, "withHostShellExecutionHandoff").mockImplementationOnce(async (_authorization, handoff, refresh) => {
+      await refresh?.();
+      if (step === "authority-refresh") available = false;
+      await Promise.resolve();
+      if (step === "launch-preparation") available = false;
+      await Promise.resolve();
+      const hold: hostShellPermit.HostShellSpawnDirectoryHold = {
+        bind: () => undefined, launcherArgs: [], assertHeld() {}, dispose() {}, stdio: undefined,
+        command: (executable, args) => ({ executable, args: [...args] }),
+      };
+      if (step === "directory-hold") available = false;
+      // Keep permit setup and the handoff identical while exercising both spawners.
+      setProcessPlatform(platform);
+      return handoff(hold);
+    });
+    try {
+      const result = new BashTool().execute(input, { ...context,
+        executionRouteGrant: {} as executionRouter.ShellExecutionGrant, metadata: { ...context.metadata, sessionId } });
+      if (step === "available") {
+        await expect(result).resolves.toMatchObject({ isError: false, metadata: { backgrounded: true } });
+        expect(platform === "win32" ? native : posix).toHaveBeenCalledOnce();
+        expect(platform === "win32" ? posix : native).not.toHaveBeenCalled();
+      } else {
+        await expect(result).rejects.toBe(unavailable);
+        expect(native).not.toHaveBeenCalled();
+        expect(posix).not.toHaveBeenCalled();
+        expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "denied" });
+        if (prepared === undefined) throw new Error("The launch check did not receive the preparation");
+        const checked = prepared;
+        expect(() => preparedShell.preparedShellCommand(checked)).toThrow("Shell preparation was not issued or is no longer live");
+      }
+      expect(handoffSpy).toHaveBeenCalledOnce();
+    } finally {
+      child.emit("exit", 0, null);
+      child.emit("close", 0, null);
+      backgroundShellManager._resetForTest();
+      grant.mockRestore();
+      observe.mockRestore();
+      check.mockRestore();
+      native.mockRestore();
+      handoffSpy.mockRestore();
+      posix.mockReset();
+    }
+  });
 
   it("observes cancellation during hold acquisition while the unused hold is being released", async () => {
     const { input, context } = await authorizedContext("current", "touch marker", ["Bash(touch marker)"], true);
