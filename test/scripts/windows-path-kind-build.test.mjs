@@ -198,7 +198,7 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     const build = (outDir) => {
       const result = runScript("scripts/build-windows-path-kind.mjs",
         "const {buildWindowsPathKind} = await import(process.argv[1]);"
-        + "console.log(JSON.stringify(buildWindowsPathKind({root: process.argv[2], fixture: true, outDir: process.argv[3]})));",
+        + "console.log(JSON.stringify(buildWindowsPathKind({root: process.argv[2], fixture: true, outDir: process.argv[3], gitArch: true})));",
         {}, [outDir]);
       assert.equal(result.status, 0, result.stderr);
       return JSON.parse(result.stdout.trim());
@@ -208,12 +208,16 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     const second = build(outputs[1]);
     assert.deepEqual([first.helper, first.fixture], [join(outputs[0], "ave-path-kind.exe"), join(outputs[0], "ave-path-pin-test.exe")]);
     assert.notEqual(second.fixture, first.fixture);
+    for (const [index, result] of [first, second].entries()) {
+      const gitArch = readFileSync(join(outputs[index], "ave-git-arch.exe"));
+      assert.equal(createHash("sha256").update(gitArch).digest("hex"), result.gitArchBinarySha256);
+    }
     assert.equal(readFileSync(first.fixture).equals(selected), true);
     assert.equal(createHash("sha256").update(readFileSync(first.helper)).digest("hex"), first.binarySha256);
     assert.deepEqual(readdirSync(buildTemp).sort(), outputs.map((output) => output.slice(buildTemp.length + 1)).sort());
     assert.equal(existsSync(join(root, windowsPathKindPath(process.arch))), false);
     const nativeTest = readFileSync(resolve("scripts/test-windows-path-kind.mjs"), "utf8");
-    assert.ok(nativeTest.includes("buildWindowsPathKind({ root, fixture: true, outDir: output })"));
+    assert.ok(nativeTest.includes("buildWindowsPathKind({ root, fixture: true, outDir: output, gitArch: true })"));
     assert.ok(!nativeTest.includes("ave-path-pin-test.exe"));
   });
 
