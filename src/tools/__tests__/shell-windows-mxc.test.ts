@@ -1,3 +1,8 @@
+import type { ChildProcess } from "node:child_process";
+import * as nativeImageEvidence from "../../permissions/rules/windows-shell-executable.js";
+import * as imageHold from "../../permissions/mxc-supervisor-image-hold.js";
+import * as pathKindLauncher from "../../main/windows-path-kind-launcher.js";
+import { prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
 // Faked win32 on a POSIX host: no backend state to check here; a Windows host keeps its own.
 const { hostPlatform } = vi.hoisted(() => ({ hostPlatform: process.platform }));
 vi.mock("../../permissions/confinement-state-paths.js", async (original) => {
@@ -1633,6 +1638,48 @@ describe("builtin shell — Windows MXC containers", () => {
     }]));
   });
 
+  it.each(["target", "interpreter"] as const)("refuses a changed native %s at request delivery", async (changedImage) => {
+    bootMxcShells();
+    vi.spyOn(imageHold, "holdVerifiedWindowsImage").mockReturnValue(() => {});
+    const system = "C:/Windows/System32";
+    vi.spyOn(pathKindLauncher, "queryWindowsSystemDirectorySync").mockReturnValue(system);
+    let spawned = false;
+    vi.spyOn(nativeImageEvidence, "proveLocalShellExecutable").mockImplementation(path => {
+      const kind = path.toLowerCase().endsWith("whoami.exe") ? "target" : "interpreter";
+      return { path, identity: kind, sha256: spawned && kind === changedImage ? "changed" : "original" };
+    });
+    const command = `${system}/whoami.exe /groups`;
+    const ctx = context("native-image-delivery");
+    const proof = prepareWindowsNativeInvocation(command, ctx.cwd, "powershell", [ctx.cwd]);
+    expect(proof).toBeDefined();
+    const prepare = mxcLaunchMock.prepare.getMockImplementation();
+    if (prepare === undefined) throw new Error("Missing shell launch fixture");
+    const deliver = vi.fn();
+    mxcLaunchMock.prepare.mockImplementation(async (input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle) => {
+      const launch = await prepare(input, lifecycle);
+      if (isParserLaunch(input)) return launch;
+      return { ...launch, bindChild: (child: ChildProcess) => {
+        expect(spawned).toBe(true);
+        try {
+          input.assertDelivery?.();
+          deliver();
+        } catch {
+          child.kill();
+        }
+      } };
+    });
+    childProcessMock.spawn.mockImplementation((_file, args: readonly string[]) => {
+      if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
+      spawned = true;
+      return hangingChild();
+    });
+
+    const result = await executePowerShell({ ...ctx, windowsNativeInvocation: proof }, command);
+    expect(spawned).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ isError: true, output: "PowerShell spawn failed: The selected Windows native invocation changed before launch" });
+  });
+
   it.each(["parser", "command"] as const)("uses the held policy mode for the %s and binds the reported reader PID", async (phase) => {
     bootMxcShells();
     const hold = vi.mocked(holdHostShellSpawnDirectory);
@@ -1681,6 +1728,92 @@ describe("builtin shell — Windows MXC containers", () => {
     );
     expect(bindHeldPolicy).toHaveBeenCalledExactlyOnceWith(launcher, 5151, stop);
     expect(bindDirect).not.toHaveBeenCalled();
+  });
+
+  it.each(["inline", "pipe", "ordinary", "failed-stop"] as const)("retains native images through %s wrapper termination", async (route) => {
+    bootMxcShells();
+    const system = "C:/Windows/System32";
+    vi.spyOn(pathKindLauncher, "queryWindowsSystemDirectorySync").mockReturnValue(system);
+    vi.spyOn(nativeImageEvidence, "proveLocalShellExecutable").mockImplementation(path => ({ path, identity: path, sha256: "fixture" }));
+    const releaseInterpreter = vi.fn();
+    const releaseTarget = vi.fn();
+    const acquire = vi.spyOn(imageHold, "holdVerifiedWindowsImage")
+      .mockReturnValueOnce(releaseInterpreter).mockReturnValueOnce(releaseTarget);
+    const ctx = context("native-image-lifetime");
+    const command = `${system}/whoami.exe /groups`;
+    const proof = route === "ordinary" ? undefined : prepareWindowsNativeInvocation(command, ctx.cwd, "powershell", [ctx.cwd]);
+    if (route !== "ordinary") expect(proof).toBeDefined();
+
+    const releasedAtDelivery = vi.fn();
+    if (route === "pipe") {
+      const prepare = mxcLaunchMock.prepare.getMockImplementation();
+      if (prepare === undefined) throw new Error("Missing shell launch fixture");
+      mxcLaunchMock.prepare.mockImplementation(async (input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle) => {
+        const launch = await prepare(input, lifecycle);
+        return isParserLaunch(input) ? launch : { ...launch, bindHeldPolicy: async () => {
+          input.assertDelivery?.();
+          expect(releaseTarget).not.toHaveBeenCalled();
+          expect(releaseInterpreter).not.toHaveBeenCalled();
+        } };
+      });
+      const hold = vi.mocked(holdHostShellSpawnDirectory);
+      const holdDirectory = hold.getMockImplementation();
+      if (holdDirectory === undefined) throw new Error("Missing directory hold fixture");
+      hold.mockImplementationOnce(holdDirectory).mockImplementationOnce(async (authorization, identity) => ({
+        ...await holdDirectory(authorization, identity),
+        bind(launcher, policy) {
+          const verdict = deferred<WindowsHoldVerdict>();
+          if (policy === undefined) throw new Error("Missing held policy binder");
+          void policy.bindReader(5151, () => {}).then(() => {
+            releasedAtDelivery(releaseInterpreter.mock.calls.length, releaseTarget.mock.calls.length);
+          }).finally(() => { launcher.kill(); verdict.resolve({ kind: "ok", stopped: false }); });
+          return { verdict: verdict.promise, stop: () => verdict.promise };
+        },
+      }));
+    }
+    const abort = new AbortController();
+    const started = deferred<ChildProcess>();
+    if (route === "failed-stop") {
+      const hold = vi.mocked(holdHostShellSpawnDirectory);
+      const holdDirectory = hold.getMockImplementation();
+      if (holdDirectory === undefined) throw new Error("Missing directory hold fixture");
+      hold.mockImplementationOnce(holdDirectory).mockImplementationOnce(async (authorization, identity) => ({
+        ...await holdDirectory(authorization, identity),
+        bind(launcher) {
+          const verdict = deferred<WindowsHoldVerdict>();
+          started.resolve(launcher);
+          return { verdict: verdict.promise, stop: () => {
+            verdict.resolve({ kind: "unconfirmed" });
+            return verdict.promise;
+          } };
+        },
+      }));
+    }
+    childProcessMock.spawn.mockImplementation((_file, args: readonly string[]) => {
+      if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
+      expect(acquire).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 2);
+      expect(releaseTarget).not.toHaveBeenCalled();
+      expect(releaseInterpreter).not.toHaveBeenCalled();
+      return route === "pipe" || route === "failed-stop" ? hangingChild() : fakeChild(CONTAINER_OUTPUT, 0);
+    });
+    const execution = executePowerShell({ ...ctx, windowsNativeInvocation: proof, abortSignal: abort.signal }, route === "ordinary" ? undefined : command);
+    if (route === "failed-stop") {
+      const launcher = await started.promise;
+      try {
+        abort.abort();
+        expect(await execution).toMatchObject({ isError: true, notice: expect.stringContaining("cwd-pin-unconfirmed") });
+        expect(releaseTarget).not.toHaveBeenCalled();
+        expect(releaseInterpreter).not.toHaveBeenCalled();
+      } finally {
+        launcher.emit("exit", 1, null);
+        await Promise.resolve();
+      }
+    } else if (route !== "pipe") expect((await execution).isError).toBe(false);
+    else await execution;
+    if (route === "pipe") expect(releasedAtDelivery).toHaveBeenCalledWith(0, 0);
+    expect(acquire).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 2);
+    expect(releaseTarget).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 1);
+    expect(releaseInterpreter).toHaveBeenCalledTimes(route === "ordinary" ? 0 : 1);
   });
 
   it.each(["parser", "command"] as const)("omits the launcher exit code when the held container %s has no verdict", async (phase) => {

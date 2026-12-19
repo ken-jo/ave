@@ -1,4 +1,4 @@
-use super::{descriptor::*, identity::Identity, root::*};
+use super::{descriptor::Snapshot, handles::{self, Category, Creation, Error, Result}, identity::Identity, recovery::Fault, root::*};
 use crate::{security::Descriptor, windows::*};
 use std::ptr::null_mut;
 
@@ -8,36 +8,9 @@ const WRITE_DAC: u32 = 0x40000;
 const PINNED_SHARE: u32 = SHARE_READ | SHARE_WRITE;
 const BACKUP_SEMANTICS: u32 = 0x02000000;
 
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn NtSetSecurityObject(handle: Raw, info: u32, descriptor: *const u32) -> i32;
-}
-
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLongPathNameW(path: *const u16, output: *mut u16, capacity: u32) -> u32;
-    fn CompareStringOrdinal(
-        left: *const u16,
-        left_len: i32,
-        right: *const u16,
-        right_len: i32,
-        ignore_case: i32,
-    ) -> i32;
-}
-
-pub(super) type Result<T> = std::result::Result<T, String>;
-
-fn win32(operation: &str) -> impl FnOnce(u32) -> String + '_ {
-    move |error| format!("{operation} ({error})")
-}
-
-fn nt(operation: &str) -> impl FnOnce(i32) -> String + '_ {
-    move |status| match status as u32 {
-        0xc0000033 => "Directory leaf is invalid".into(),
-        0xc000050b => "Directory is a link or junction".into(),
-        0xc0000103 => "Path is not a directory".into(),
-        _ => format!("{operation} ({:08X})", status as u32),
-    }
 }
 
 pub(super) fn full_path(path: &[u16]) -> Result<Vec<u16>> {
@@ -105,10 +78,10 @@ pub(super) struct FixtureContainment {
 }
 
 impl FixtureContainment {
-    pub fn check(scratch: &[u16], path: &[u16]) -> Result<Self> {
-        let error = || "Fixture containment: expected a home-primitives fixture under AVE_TEST_TMP_ROOT".to_string();
+    pub fn check(scratch: &[u16], path: &[u16], prefix: &str) -> Result<Self> {
+        let error = || Error::from("Fixture containment: expected a named fixture under AVE_TEST_TMP_ROOT");
         let (head, tail) = path.split_at_checked(scratch.len()).ok_or_else(error)?;
-        let fixture_prefix = ascii(r"\home-primitives-");
+        let fixture_prefix = ascii(prefix);
         if !tail.get(..fixture_prefix.len()).is_some_and(|name| {
             name.iter().zip(&fixture_prefix).all(|(&left, &right)| {
                 left <= 127 && (left as u8).eq_ignore_ascii_case(&(right as u8))
@@ -116,12 +89,8 @@ impl FixtureContainment {
         }) {
             return Err(error());
         }
-        let length = i32::try_from(scratch.len()).map_err(|_| error())?;
         // The ordinal comparison filters spelling. The handle walk verifies containment by identity.
-        const CSTR_EQUAL: i32 = 2;
-        if unsafe { CompareStringOrdinal(head.as_ptr(), length, scratch.as_ptr(), length, 1) }
-            != CSTR_EQUAL
-        {
+        if !handles::ordinal(head, scratch).is_eq() {
             return Err(error());
         }
         let handle = open_extended(scratch, READ_ATTRIBUTES, PINNED_SHARE, BACKUP_SEMANTICS | OPEN_REPARSE)
@@ -141,37 +110,53 @@ pub(super) fn identity_key(id: FileId) -> String {
 }
 
 pub(super) fn identity(handle: &Handle) -> Result<FileId> {
-    let id = file_id(handle.raw()).map_err(win32("Home identity is unverified"))?;
+    let id = file_id(handle.raw()).map_err(Error::system("Home identity is unverified"))?;
     if id.bytes == [0; 16] {
         return Err("Home identity is unverified".into());
     }
     Ok(id)
 }
 
-// Step 2 must resolve and reopen the parent before using this comparator and
-// return false if the resolved parent is missing.
-#[allow(dead_code)]
 pub(super) fn legacy_parent_matches(expected: &Handle, actual: &Handle) -> Result<bool> {
     let message = "File identity is unavailable";
-    let expected = legacy(expected.raw()).map_err(win32(message))?;
-    let actual = legacy(actual.raw()).map_err(win32(message))?;
+    let expected = legacy(expected.raw()).map_err(Error::system(message))?;
+    let actual = legacy(actual.raw()).map_err(Error::system(message))?;
     Ok(expected.volume == actual.volume && expected.index() == actual.index())
 }
 
+pub(super) fn parent_matches(home: &Handle, child: &[u16], creation: &Creation) -> Result<bool> {
+    let full = full_path(child)?;
+    let parent = |path: &[u16]| path.iter().rposition(|unit| *unit == 92);
+    let Some(end) = parent(&full) else { return Ok(false) };
+    let parent_path = full_path(&full[..end])?;
+    let split = parent(&parent_path).ok_or("Directory path is invalid")?;
+    let leaf = &parent_path[split + 1..];
+    if leaf.is_empty() { return Err("Directory path is invalid".into()); }
+    let grandparent = open_absolute(&parent_path[..if split == 2 { 3 } else { split }],
+        0x00100001, SHARE_ALL, BACKUP_SEMANTICS)
+        .map_err(Error::system("Directory parent handle could not be opened"))?;
+    let options = HomeOpen { access: handles::READ_ONLY, share: SHARE_ALL, disposition: OPEN,
+        directory: true, no_reparse: true };
+    let Some(reopened) = creation.relative(&options, &grandparent, leaf, true,
+        "Directory permission handle could not be opened")? else { return Ok(false) };
+    legacy_parent_matches(home, &reopened)
+}
+
 pub(super) fn directory(handle: &Handle) -> Result<()> {
-    let attributes = tag(handle.raw()).map_err(win32("Directory attributes could not be read"))?;
-    if attributes.attributes & (REPARSE | DIRECTORY) != DIRECTORY {
-        return Err("Home is a link or junction or is not a directory".into());
+    let attributes = tag(handle.raw()).map_err(Error::system("Directory attributes could not be read"))?;
+    if attributes.attributes & REPARSE != 0 {
+        return Err(Error::classified(Category::Reparse, "Directory is a link or junction"));
     }
+    if attributes.attributes & DIRECTORY == 0 { return Err("Path is not a directory".into()); }
     Ok(())
 }
 
 fn refuse_profile(home: &Handle, user: &Identity) -> Result<()> {
     let path = user
         .profile()
-        .map_err(win32("Account profile is unverified"))?;
+        .map_err(Error::system("Account profile is unverified"))?;
     let profile = open_extended(&path, READ_ATTRIBUTES, SHARE_ALL, BACKUP_SEMANTICS)
-        .map_err(win32("Account profile is unverified"))?;
+        .map_err(Error::system("Account profile is unverified"))?;
     if identity(&profile)? == identity(home)? {
         return Err("Home cannot be the account profile directory".into());
     }
@@ -196,7 +181,7 @@ impl<'a> BootPath<'a> {
             || length >= name.len()
             || last.map(|index| &reported[..=index]) != Some(self.device.as_slice())
             || self.device != drive_device(self.drive)?
-            || volume_flags(volume.raw()).map_err(win32("Home volume is unverified"))? & 8 == 0
+            || volume_flags(volume.raw()).map_err(Error::system("Home volume is unverified"))? & 8 == 0
         {
             return Err("Home volume is unverified".into());
         }
@@ -206,9 +191,10 @@ impl<'a> BootPath<'a> {
     fn verify(&self) -> Result<()> {
         self.volume_verified(&self.chain[0].0)?;
         for (handle, id) in &self.chain {
-            directory(handle)?;
-            if identity(handle)? != *id {
-                return Err("Home boundary identity changed".into());
+            let attributes = tag(handle.raw())
+                .map_err(Error::system("Directory attributes could not be read"))?;
+            if attributes.attributes & (REPARSE | DIRECTORY) != DIRECTORY || identity(handle)? != *id {
+                return Err(Error::classified(Category::ReadBack, "Home boundary identity changed"));
             }
         }
         Ok(())
@@ -221,7 +207,7 @@ fn drive_device(drive: &[u16]) -> Result<Vec<u16>> {
     let length =
         unsafe { QueryDosDeviceW(drive.as_ptr(), device.as_mut_ptr(), device.len() as u32) };
     if length == 0 {
-        return Err(win32("Home volume mapping is unverified")(last_error()));
+        return Err(Error::system("Home volume mapping is unverified")(last_error()));
     }
     device.truncate(before_nul(&device).len());
     Ok(device)
@@ -229,41 +215,24 @@ fn drive_device(drive: &[u16]) -> Result<Vec<u16>> {
 
 pub(super) fn read(home: &Handle) -> Result<(Descriptor, Snapshot)> {
     directory(home)?;
-    let raw = Descriptor::read(home.raw()).ok_or("Home descriptor could not be read")?;
-    let parsed = snapshot(&raw).ok_or("Home descriptor is unverified")?;
-    Ok((raw, parsed))
+    handles::read_descriptor(home)
 }
 
-fn repair_root(home: &Handle, user: &[u8], suppress_write: bool) -> Result<i32> {
+fn repair_root(home: &Handle, user: &[u8], fault: Fault) -> Result<i32> {
     let (_, previous) = read(home)?;
     let repair = match Repair::plan(&previous, user) {
         Ok(repair) => repair,
         Err(outcome) => return Ok(outcome),
     };
-    let bytes = HomeSecurityDescriptor::new(None, Some(&repair.acl), repair.flags)
-        .ok_or("Home root replacement could not be serialized")?;
-    // Only write the DACL of this handle. This API does not propagate to descendants.
-    if !suppress_write {
-        let status = unsafe { NtSetSecurityObject(home.raw(), 4, bytes.as_ptr()) };
-        if status < 0 {
-            return Err(nt("Home root repair failed")(status));
-        }
+    fault.stop(Fault::RootWrite);
+    if fault != Fault::UnlandedRootWrite {
+        handles::write_acl(home, &repair.acl, repair.flags, "Home root repair failed")?;
     }
     let (_, current) = read(home)?;
     if !repair.verified(&previous, &current, user) {
-        return Err("Home root repair protection is unverified".into());
+        return Err(Error::classified(Category::ReadBack, "Home root repair protection is unverified"));
     }
     Ok(repair.removed)
-}
-
-fn relative(
-    options: &HomeOpen,
-    parent: &Handle,
-    leaf: &[u16],
-    descriptor: &HomeSecurityDescriptor,
-) -> std::result::Result<Option<Handle>, i32> {
-    // Only the descriptor serializer can construct this aligned storage.
-    unsafe { options.relative(parent, leaf, descriptor.as_ptr()) }
 }
 
 pub(super) fn open(
@@ -271,7 +240,7 @@ pub(super) fn open(
     user: &Identity,
     repair: bool,
     fixture: &FixtureContainment,
-    suppress_write: bool,
+    fault: Fault,
 ) -> Result<(Handle, Option<i32>)> {
     let [65..=90 | 97..=122, 58, 92, names @ ..] = path else {
         return Err("Home must be a local directory below a drive root".into());
@@ -299,16 +268,12 @@ pub(super) fn open(
         PINNED_SHARE,
         BACKUP_SEMANTICS | OPEN_REPARSE,
     )
-    .map_err(win32("Home volume could not be opened"))?;
+    .map_err(Error::system("Home volume could not be opened"))?;
     boot.volume_verified(&volume)?;
     let volume_id = identity(&volume)?;
     boot.chain.push((volume, volume_id));
 
-    let acl = private_acl(&user.sid);
-    let owner = HomeSecurityDescriptor::new(Some(&user.sid), None, 0)
-        .ok_or("Home owner descriptor could not be serialized")?;
-    let private = HomeSecurityDescriptor::new(Some(&user.sid), Some(&acl), DACL_PROTECTED)
-        .ok_or("Home private descriptor could not be serialized")?;
+    let creation = Creation::new(&user.sid)?;
     let mut components = names.split(|unit| *unit == 92).peekable();
     let mut leaf = &[][..];
     while let Some(name) = components.next() {
@@ -325,21 +290,18 @@ pub(super) fn open(
             directory: true,
             no_reparse: true,
         };
-        let descriptor = if last { &private } else { &owner };
-        let open = relative(&options, parent, name, descriptor)
-            .map_err(nt("Home ancestor could not be opened"))?;
+        let open = creation.relative(&options, parent, name, last, "Home ancestor could not be opened")?;
         let handle = match open {
             None if last && repair => {
                 options.disposition = CREATE;
-                relative(&options, parent, name, descriptor)
-                    .map_err(nt("Home could not be created"))?
+                creation.relative(&options, parent, name, true, "Home could not be created")?
             }
             other => other,
         }
         .ok_or("Home ancestor could not be opened")?;
-        let attributes = tag(handle.raw()).map_err(win32("Directory attributes could not be read"))?;
+        let attributes = tag(handle.raw()).map_err(Error::system("Directory attributes could not be read"))?;
         if attributes.attributes & REPARSE != 0 {
-            return Err("Directory is a link or junction".into());
+            return Err(Error::classified(Category::Reparse, "Directory is a link or junction"));
         }
         let id = identity(&handle)?;
         if boot.chain.len() == fixture.depth && id != fixture.id {
@@ -363,14 +325,14 @@ pub(super) fn open(
                     directory: true,
                     no_reparse: true,
                 };
-                let writable = relative(&options, parent, leaf, &private)
-                .map_err(nt("Home repair handle could not be opened"))?
-                .ok_or("Home repair identity changed")?;
+                let writable = creation.relative(&options, parent, leaf, true, "Home repair handle could not be opened")?
+                .ok_or_else(|| Error::classified(Category::ReadBack, "Home repair identity changed"))?;
                 if identity(&writable)? != *home_id {
-                    return Err("Home repair identity changed".into());
+                    return Err(Error::classified(Category::ReadBack, "Home repair identity changed"));
                 }
+                fault.stop(Fault::RootReopen);
                 boot.verify()?;
-                (Some(repair_root(&writable, &user.sid, suppress_write)?), true)
+                (Some(repair_root(&writable, &user.sid, fault)?), true)
             }
         }
     } else {
@@ -378,7 +340,7 @@ pub(super) fn open(
     };
     boot.verify()?;
     if attempted_repair && removed == Some(-1) {
-        return Err("Home root repair protection is unverified".into());
+        return Err(Error::classified(Category::ReadBack, "Home root repair protection is unverified"));
     }
     Ok((boot.chain.pop().expect("home is pinned").0, removed))
 }

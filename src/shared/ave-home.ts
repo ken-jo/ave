@@ -651,7 +651,8 @@ const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
 /** ACL input stays in environment JSON; the bootstrap reads the script from stdin. */
 /** Standalone inspection uses the shared native facts; protection retains same-handle checks. */
 export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string,
-  bootRepair = false, timing?: HomeProtectionTiming): WindowsDirectoryDacl[] {
+  bootRepair = false, timing?: HomeProtectionTiming,
+  _writerForTest?: (paths: readonly string[]) => WindowsDirectoryDacl[]): WindowsDirectoryDacl[] {
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
@@ -664,7 +665,9 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
     }
   }
   const writes: WindowsDirectoryDacl[] = protect
-    ? timeHomeProtection(timing, "protect", () => protectWindowsDirectories(paths, claimableRuntimeRoot, bootRepair, timing))
+    ? timeHomeProtection(timing, "protect", () => bootRepair && claimableRuntimeRoot === undefined && _writerForTest
+      ? _writerForTest(paths)
+      : protectWindowsDirectories(paths, claimableRuntimeRoot, bootRepair, timing))
     : paths.map(path => ({ path }));
   const protectedRows = new Map<number, WindowsDaclFacts>();
   let protectedReadError: unknown;

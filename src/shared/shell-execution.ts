@@ -1,3 +1,4 @@
+import type { WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { isAbsolute, posix, relative as pathRelative, resolve as pathResolve, sep } from "node:path";
 import { analyzeShell, literalWord, staticShellWord, validatePreparedShellAnalysis, type PreparedShellAnalysis, type ShellAnalysis, type ShellCommand, type ShellRedirect, type ShellStatement, type ShellWord, type ShellWordPart } from "./shell-analysis.js";
 import { effectiveShellCommand, stripCommandPath, type EffectiveShellCommand } from "./shell-effective-command.js";
@@ -87,6 +88,7 @@ export function resolveGuestShellPath(path: string, cwd: string | null): string 
 export interface ShellExecutionFacts {
   dialect: "bash";
   environment: Readonly<Record<string, string | undefined>>;
+  readonly windowsNativeInvocation?: WindowsNativeInvocation;
   /** Present only after a fixed probe of the selected interpreter and locale. */
   unicodeEscapes?: boolean;
   prefixAssignmentRhs?: "incoming" | "sequential";

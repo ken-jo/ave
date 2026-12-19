@@ -100,7 +100,8 @@ export async function isolationAssignments(
       TMPDIR: temp, TEMP: temp, TMP: temp,
       ...(windows ? {
         LOCALAPPDATA: paths.join(home, "local-app-data"), APPDATA: paths.join(home, "app-data"),
-        AVE_TEST_TMP_ROOT: paths.join(home, ".ave-test-tmp"),
+        // Native command fixtures need plain drive-path components.
+        AVE_TEST_TMP_ROOT: paths.join(home, "ave-test-tmp"),
         AVE_CI_JOB_ROOT: root, AVE_CI_JOB_ROOT_IDENTITY: identity,
       } : {}),
     };
