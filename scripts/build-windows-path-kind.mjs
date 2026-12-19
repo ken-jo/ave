@@ -7,8 +7,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   assertWindowsPathKindInputDigests, assertWindowsPathKindInvocation, assertWindowsPathKindLinkInputs,
-  assertWindowsPathKindMachine, windowsPathKindCompiler,
-  windowsGitArchPath, windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
+  assertWindowsPathKindMachine, windowsArgvEchoFixturePath, windowsPathKindCompiler,
+  windowsGitArchPath, windowsMxcKernelObjectsProbePath, windowsNativeTestFixturePath,
+  windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
   windowsOwnerFlowProbeFixturePath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
   windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
@@ -33,6 +34,33 @@ const UNINSTALL_DIALOG_TOOLS = [
   { key: "uninstallDialogObserver", name: "ave-uninstall-dialog-observer-fixture", file: "ave-uninstall-dialog-observer-fixture.exe", resourcePath: windowsUninstallDialogObserverFixturePath },
   { key: "ownerFlowProbe", name: "ave-owner-flow-probe-fixture", file: "ave-owner-flow-probe-fixture.exe", resourcePath: windowsOwnerFlowProbeFixturePath },
   { key: "uninstallDialogProbe", name: "ave-uninstall-dialog-probe-fixture", file: "ave-uninstall-dialog-probe-fixture.exe", resourcePath: windowsUninstallDialogProbeFixturePath },
+];
+
+const TEST_FIXTURE_BINS = [
+  {
+    key: "nativeTestFixture",
+    evidencePathKey: "nativeTestFixture",
+    evidenceDigestKey: "nativeTestFixtureSha256",
+    name: "ave-native-test-fixture",
+    file: "ave-native-test-fixture.exe",
+    resourcePath: windowsNativeTestFixturePath,
+  },
+  {
+    key: "argvEchoFixture",
+    evidencePathKey: "argvEchoFixture",
+    evidenceDigestKey: "argvEchoFixtureSha256",
+    name: "ave-argv-echo-fixture",
+    file: "ave-argv-echo-fixture.exe",
+    resourcePath: windowsArgvEchoFixturePath,
+  },
+  {
+    key: "mxcKernelObjectsProbe",
+    evidencePathKey: "mxcKernelObjectsProbe",
+    evidenceDigestKey: "mxcKernelObjectsProbeSha256",
+    name: "ave-mxc-kernel-objects-probe",
+    file: "ave-mxc-kernel-objects-probe.exe",
+    resourcePath: windowsMxcKernelObjectsProbePath,
+  },
 ];
 
 function writeAtomicOutputs(outputs) {
@@ -164,10 +192,23 @@ export function buildWindowsPathKind({
     let claimFixtureBytes;
     let cleanupFixtureBytes;
     const dialogToolOutputs = [];
+    const testFixtureOutputs = [];
     if (fixture) {
       cargo("ave-path-pin-test", ["--features", "fixture"]);
       fixtureBytes = readFileSync(output("ave-path-pin-test"));
       assertWindowsPathKindMachine(fixtureBytes, arch);
+      for (const spec of TEST_FIXTURE_BINS) {
+        const fixtureBuild = cargo(spec.name, ["--features", "fixture"]);
+        const fixtureBinary = readFileSync(output(spec.name));
+        const audited = windowsPathKindReceipt(root, arch, fixtureBuild, fixtureBinary, spec.name);
+        if (audited.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
+        receipt[spec.key] = {
+          invocation: audited.invocation,
+          sourceSha256: audited.sourceSha256,
+          binarySha256: audited.binarySha256,
+        };
+        testFixtureOutputs.push({ ...spec, bytes: fixtureBinary, binarySha256: audited.binarySha256 });
+      }
       if (!outDir) {
         cargo("ave-path-kind-hold-fixture", ["--features", "fixture"]);
         holdFixtureBytes = readFileSync(output("ave-path-kind-hold-fixture"));
@@ -224,7 +265,14 @@ export function buildWindowsPathKind({
       const pinFixture = join(outDir, "ave-path-pin-test.exe");
       const fixtureSha256 = createHash("sha256").update(fixtureBytes).digest("hex");
       writeFileSync(pinFixture, fixtureBytes, { flag: "wx" });
-      return { ...evidence, helper, fixture: pinFixture, fixtureSha256 };
+      const testFixtureEvidence = {};
+      for (const { evidencePathKey, evidenceDigestKey, file, bytes, binarySha256 } of testFixtureOutputs) {
+        const destination = join(outDir, file);
+        writeFileSync(destination, bytes, { flag: "wx" });
+        testFixtureEvidence[evidencePathKey] = destination;
+        testFixtureEvidence[evidenceDigestKey] = binarySha256;
+      }
+      return { ...evidence, helper, fixture: pinFixture, fixtureSha256, ...testFixtureEvidence };
     }
     const exe = join(root, windowsPathKindPath(arch));
     const manifest = join(root, windowsPathKindReceiptPath(arch));
@@ -239,6 +287,7 @@ export function buildWindowsPathKind({
     if (holdFixtureBytes) outputs.push([holdFixture, holdFixtureBytes]);
     if (claimFixtureBytes) outputs.push([join(root, windowsOwnerClaimFixturePath(arch)), claimFixtureBytes]);
     for (const entry of dialogToolOutputs) outputs.push(entry);
+    for (const { resourcePath, bytes } of testFixtureOutputs) outputs.push([join(root, resourcePath(arch)), bytes]);
     writeAtomicOutputs(outputs);
     if (!holdFixtureBytes) return { ...evidence, helper: exe };
     const holdFixtureSha256 = createHash("sha256").update(holdFixtureBytes).digest("hex");

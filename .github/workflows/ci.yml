@@ -1149,6 +1149,9 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-uninstall-dialog-observer-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-flow-probe-fixture.exe
             ave/resources/windows-path-kind/x64/ave-uninstall-dialog-probe-fixture.exe
+            ave/resources/windows-path-kind/x64/ave-native-test-fixture.exe
+            ave/resources/windows-path-kind/x64/ave-argv-echo-fixture.exe
+            ave/resources/windows-path-kind/x64/ave-mxc-kernel-objects-probe.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json
             ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe
           if-no-files-found: error
