@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { aveHome, createAveHomeIfAbsent } from "../shared/ave-home.js";
+import { isWindowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 import { verifyPrivateTempDir } from "../shared/ave-scratch.js";
 
 const log = createLogger("ave");
@@ -24,6 +25,7 @@ export function ensureWorkspaceCwd(): string {
   try {
     createAveHomeIfAbsent(home);
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     // The helper could not create the home. A plain mkdir would give it an inherited DACL that is refused for good, so this start
     // writes nothing under AVE_HOME. The cwd becomes the default workspace root (allowed directory, in-project write scope, terminal
     // jail base), so it is a fresh, empty directory of its own, never the shared temp root. bootstrap() reports the home failure as usual.
