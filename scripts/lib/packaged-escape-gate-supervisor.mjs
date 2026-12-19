@@ -126,7 +126,7 @@ export async function ownPosixControl(executable, timeoutMs) {
       const [helloToken, group, tail] = request.split("\n")[0].split(" ");
       const groupId = Number(group);
       if (helloToken !== token || !/^[1-9]\d*$/.test(group) || !Number.isSafeInteger(groupId)
-        || groupId <= 1 || groupId <= 1 || groupId <= 1 || groupId > 0x7fffffff || tail !== undefined || control || stopping) return socket.destroy();
+        || groupId <= 1 || groupId > 0x7fffffff || tail !== undefined || control || stopping) return socket.destroy();
       pgid = groupId;
       control = socket;
       socket.removeListener("data", authenticate);
