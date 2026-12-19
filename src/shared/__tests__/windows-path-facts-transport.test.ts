@@ -1378,7 +1378,7 @@ describe("Windows desktop facts lease", () => {
     const readDacl = () => facts.withWindowsDesktopPathFacts(() => readWindowsDacls([DIRECTORY.canonical]));
     const worker = workers.at(-1);
     if (!worker) throw new Error("Expected a boot path facts worker");
-    return { facts, home, child, worker, read, readDacl, pinWindowsPaths };
+    return { facts, home, child, worker, read, readDacl, pin, pinWindowsPaths };
   }
 
   afterEach(() => {
@@ -1508,36 +1508,55 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it("discards a reply received before expiry when decoding crosses the deadline", async () => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { facts, child, read } = await setup();
-    const parse = JSON.parse;
-    const leasedPayload = JSON.stringify([DIRECTORY]);
-    const decodeLeasedPayload = vi.fn((text: string) => {
-      expect(now).toBe(9_999);
-      const result = parse(text);
-      now = 10_000;
-      return result;
-    });
-    const parseReply = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) =>
-      text.trimEnd() === leasedPayload ? decodeLeasedPayload(text) : parse(text, reviver));
-    try {
-      facts.activateWindowsDesktopPathFacts();
-      now = 9_999;
-      const result = read();
-      expect(decodeLeasedPayload).toHaveBeenCalledOnce();
-      expect(result[0]?.exists).toBe(false);
-      expect(execute).toHaveBeenCalledOnce();
-      expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
-      expect(child.write).toHaveBeenCalledTimes(2);
-      expect(child.closeJob).toHaveBeenCalledOnce();
-    } finally {
-      parseReply.mockRestore();
-      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
-    }
-  });
+  it.each(["decode", "sealed-home validation", "launcher close", "callback return"] as const)(
+    "discards a leased reply when the deadline crosses at %s",
+    async (phase) => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { facts, child, pin } = await setup();
+      const parse = JSON.parse;
+      const leasedPayload = JSON.stringify([DIRECTORY]);
+      const expire = vi.fn(() => { now = 10_000; });
+      const decodeLeasedPayload = vi.fn((text: string) => {
+        expect(now).toBe(9_999);
+        const result = parse(text) as [typeof DIRECTORY];
+        if (phase === "decode") expire();
+        if (phase === "sealed-home validation") {
+          const ancestors = result[0].ancestors;
+          Object.defineProperty(ancestors, "find", {
+            get() {
+              expire();
+              return Array.prototype.find;
+            },
+          });
+        }
+        return result;
+      });
+      const parseReply = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) =>
+        text.trimEnd() === leasedPayload ? decodeLeasedPayload(text) : parse(text, reviver));
+      try {
+        facts.activateWindowsDesktopPathFacts();
+        now = 9_999;
+        if (phase === "launcher close") closeHelper.mockImplementationOnce(expire);
+        const result = facts.withWindowsDesktopPathFacts(() => {
+          const rows = pin();
+          if (phase === "callback return" && rows[0]?.exists) expire();
+          return rows;
+        });
+        expect(decodeLeasedPayload).toHaveBeenCalledOnce();
+        expect(expire).toHaveBeenCalledOnce();
+        expect(result[0]?.exists).toBe(false);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
+        expect(child.write).toHaveBeenCalledTimes(2);
+        expect(child.closeJob).toHaveBeenCalledOnce();
+      } finally {
+        parseReply.mockRestore();
+        await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      }
+    },
+  );
 
   it("retains handles after bounded exit polling and closes them once during shutdown", async () => {
     const { facts, child } = await setup();

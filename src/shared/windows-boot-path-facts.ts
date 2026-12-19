@@ -520,15 +520,17 @@ interface DesktopHomeSeal {
   readonly rootIdentity: string;
 }
 
-let desktopLease: {
+interface DesktopPathFactsLease {
   readonly session: WindowsBootPathFactsSession;
   readonly seal: DesktopHomeSeal;
   readonly expiry: number;
   readonly timer: NodeJS.Timeout;
   active: boolean;
-} | undefined;
+}
+
+let desktopLease: DesktopPathFactsLease | undefined;
 let desktopRetirement: { session: WindowsBootPathFactsSession; released: Promise<void> } | undefined;
-let desktopBorrowing = false;
+let desktopRead: { lease?: DesktopPathFactsLease } | undefined;
 
 function desktopImageIdentity(identify?: () => string): string | undefined {
   try { return identify?.(); } catch { return undefined; }
@@ -549,13 +551,26 @@ export function retireWindowsDesktopPathFacts(): void {
 }
 
 export function withWindowsDesktopPathFacts<T>(read: () => T): T {
-  const previous = desktopBorrowing;
-  desktopBorrowing = true;
-  try { return read(); } finally { desktopBorrowing = previous; }
+  if (desktopRead) return read();
+  const observation: { lease?: DesktopPathFactsLease } = {};
+  let result: T;
+  desktopRead = observation;
+  try {
+    result = read();
+  } finally {
+    desktopRead = undefined;
+  }
+  // The callback has finished collecting rows and closing the pinned helper.
+  const lease = observation.lease;
+  if (lease && performance.now() >= lease.expiry) {
+    if (desktopLease === lease) retireWindowsDesktopPathFacts();
+    return read();
+  }
+  return result;
 }
 
 export function windowsDesktopPathFactsHome(): DesktopHomeSeal | undefined {
-  return desktopBorrowing ? desktopLease?.seal : undefined;
+  return desktopRead ? desktopLease?.seal : undefined;
 }
 
 export function readWindowsDesktopPathFacts<T>(executable: string, args: readonly string[], maxBytes: number,
@@ -566,7 +581,8 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
     throw new Error("Unsupported Windows desktop path facts request");
   }
   const lease = desktopLease;
-  if (!desktopBorrowing || runtimePathFactsClosed || !lease?.active) return undefined;
+  const observation = desktopRead;
+  if (!observation || runtimePathFactsClosed || !lease?.active) return undefined;
   if (performance.now() >= lease.expiry) {
     retireWindowsDesktopPathFacts();
     return undefined;
@@ -579,10 +595,7 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
   }
   if (reply.kind === "native-refusal") throw requestFailure(reply);
   const result = decode(reply.bytes);
-  if (performance.now() >= lease.expiry) {
-    retireWindowsDesktopPathFacts();
-    return undefined;
-  }
+  observation.lease = lease;
   return result;
 }
 
