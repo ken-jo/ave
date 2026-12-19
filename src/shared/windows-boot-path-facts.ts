@@ -66,6 +66,7 @@ class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
   private cleanupFailed = false;
   private desktopDrain: WindowsBootPathFactsConnection | undefined;
+  private desktopNeedsEof = false;
   private desktopDrainWait: Promise<void> | undefined;
   private driveTeardown: Promise<void> | undefined;
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
@@ -324,7 +325,12 @@ class WindowsBootPathFactsSession {
     Atomics.notify(connection.state, 0);
 
     const errors: unknown[] = [];
-    try { connection.child.closeJob(); } catch (error) { errors.push(error); }
+    try {
+      connection.child.closeJob();
+    } catch (error) {
+      errors.push(error);
+      this.desktopNeedsEof = true;
+    }
     try { connection.child.signalStop(); } catch (error) { errors.push(error); }
     if (!connection.workerExited) {
       try { connection.port.postMessage("retire" satisfies WindowsBootPathFactsCommand); } catch (error) { errors.push(error); }
@@ -350,9 +356,19 @@ class WindowsBootPathFactsSession {
         return false;
       }
     };
+    const drainWorker = async () => {
+      const drained = await poll(() => connection.workerExited, "Windows path facts worker drain was not confirmed");
+      if (drained && this.desktopNeedsEof) {
+        // The worker no longer borrows stdin. EOF lets an idle helper exit
+        // even if the kill-on-close job handle could not be closed.
+        this.desktopNeedsEof = false;
+        try { connection.child.closeInput(); } catch (error) { errors.push(error); }
+      }
+      return drained;
+    };
     const [childExited, workerExited] = await Promise.all([
       poll(() => connection.child.exited(0), "Windows path facts helper exit was not confirmed"),
-      poll(() => connection.workerExited, "Windows path facts worker drain was not confirmed"),
+      drainWorker(),
     ]);
     if (!childExited || !workerExited) return;
     this.desktopDrain = undefined;

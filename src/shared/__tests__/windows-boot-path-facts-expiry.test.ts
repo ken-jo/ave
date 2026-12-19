@@ -15,9 +15,13 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
     const load = koffi.load;
     const kernel = load("kernel32.dll");
     const wait = kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)");
+    const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+    const inspect = kernel.func("int __stdcall GetHandleInformation(intptr_t, _Out_ uint32_t *)");
+    let retainedJob: number | bigint | undefined;
     const attempts: Array<{ handle: number | bigint; exitStatus: number }> = [];
     let processHandle: number | bigint | undefined;
     let inputHandle: number | bigint | undefined;
+    let outputHandle: number | bigint | undefined;
     const terminate = vi.fn();
     const loadSpy = vi.spyOn(koffi, "load").mockImplementation((...args) => {
       const library = load(...args);
@@ -30,9 +34,13 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
           return (handle: number | bigint) => {
             if (processHandle === undefined) return fn(handle);
             attempts.push({ handle, exitStatus: wait(processHandle, 0) });
+            if (scenario === "close failures" && attempts.length === 1) {
+              retainedJob = handle;
+              return 0;
+            }
             const closed = fn(handle);
-            // Report both failures after releasing the fixture handles.
-            if (scenario === "close failures" && (attempts.length === 1 || handle === inputHandle)) return 0;
+            // Release the output handle before reporting its injected failure.
+            if (scenario === "close failures" && handle === outputHandle) return 0;
             return closed;
           };
         },
@@ -66,6 +74,7 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
         if (!child) throw new Error("Native path facts fixture could not start");
         processHandle = child.handles.process;
         inputHandle = child.handles.input;
+        outputHandle = child.handles.output;
         expect(wait(processHandle, 0)).toBe(258);
 
         if (scenario === "expiry") {
@@ -91,7 +100,12 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
         }
         expect(terminate).not.toHaveBeenCalled();
         expect(attempts[0]?.exitStatus).toBe(258);
-        expect(attempts.find(attempt => attempt.handle === inputHandle)?.exitStatus).toBe(0);
+        expect(attempts.find(attempt => attempt.handle === inputHandle)?.exitStatus).toBe(scenario === "expiry" ? 0 : 258);
+        expect(attempts.find(attempt => attempt.handle === outputHandle)?.exitStatus).toBe(0);
+        if (scenario === "close failures") {
+          expect(retainedJob).toBeDefined();
+          expect(inspect(retainedJob, [0])).toBe(1);
+        }
         expect(attempts).toHaveLength(7);
         expect(new Set(attempts.map(attempt => attempt.handle)).size).toBe(attempts.length);
       } finally {
@@ -99,6 +113,7 @@ it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as con
         start.mockRestore();
       }
     } finally {
+      if (retainedJob !== undefined) close(retainedJob);
       loadSpy.mockRestore();
       warning.mockRestore();
       rmSync(directory, { recursive: true, force: true });

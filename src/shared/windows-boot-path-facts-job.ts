@@ -104,6 +104,7 @@ function invalidFile(handle: Handle): boolean {
 export interface WindowsBootPathFactsProcess {
   handles: WindowsBootPathFactsHandles;
   closeJob(): void;
+  closeInput(): void;
   closeAfterExit(): void;
   signalStop(): void;
   terminate(): void;
@@ -128,12 +129,19 @@ function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
       throw windowsPathKindHelperUnavailable(`Windows path facts helper ${label} could not be closed (Windows error ${api.lastError()})`);
     }
   };
+  let inputCloseAttempted = false;
   return {
     handles,
     closeJob() { closeHandle(job, "job"); },
+    closeInput() {
+      if (inputCloseAttempted) return;
+      inputCloseAttempted = true;
+      closeHandle(handles.input, "handle");
+    },
     closeAfterExit() {
       const errors: unknown[] = [];
       for (const handle of [...parents, ...processes]) {
+        if (inputCloseAttempted && handle === handles.input) continue;
         try { closeHandle(handle, "handle"); } catch (error) { errors.push(error); }
       }
       if (errors.length) throw new AggregateError(errors, "Windows path facts helper handles could not be closed");

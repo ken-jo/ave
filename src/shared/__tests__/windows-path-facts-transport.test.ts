@@ -163,6 +163,7 @@ class BootChild {
   signalStop = vi.fn();
   terminate = vi.fn(() => { this.killed = true; });
   closeJob = vi.fn(() => { this.killed = true; });
+  closeInput = vi.fn();
   exited = vi.fn((_deadline = 0) => this.killed);
   close = vi.fn();
   exitStatus = () => 0;
@@ -209,6 +210,7 @@ function startChild(child: BootChild): void {
       exited: child.exited,
       close: child.close,
       closeJob: child.closeJob,
+      closeInput: child.closeInput,
       closeAfterExit: child.close,
     };
     child.close.mockImplementation(() => {
