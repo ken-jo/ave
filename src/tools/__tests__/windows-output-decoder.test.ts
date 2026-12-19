@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
+import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ToolOutputArtifactStore } from "../../memory/tool-output-artifact-store.js";
 import { MAX_OUTPUT_CHARS, backgroundShellManager } from "../shell-tools.js";
@@ -105,6 +105,12 @@ describe("Windows shell output decoding", () => {
     const tool = "background_native_output";
     const capture = store.start(sessionId, tool);
     const settle = vi.spyOn(capture, "finish");
+    const append = capture.append.bind(capture);
+    let largestAppend = 0;
+    capture.append = (chunk) => {
+      largestAppend = Math.max(largestAppend, chunk.byteLength);
+      return append(chunk);
+    };
     const child = new EventEmitter() as ChildProcess;
     const stdout = new PassThrough();
     const stderr = new PassThrough();
@@ -139,6 +145,8 @@ describe("Windows shell output decoding", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       const result = backgroundShellManager.read(sessionId, shellId);
       const artifact = store.read(sessionId, tool, info);
+      expect(largestAppend).toBeGreaterThan(0);
+      expect(largestAppend).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_PENDING_BYTES / 8);
       if (scenario === "complete") {
         expect(artifact).toBe(expected);
         expect(result?.output).toBe(expected);

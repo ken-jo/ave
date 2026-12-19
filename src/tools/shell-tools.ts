@@ -409,6 +409,9 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   const handoffStderrDecoder = new StringDecoder("utf8");
   const observationDecoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
   let observationFinished = false;
+  let nativeFinish: Promise<Record<string, unknown>> | undefined;
+  let nativePreview: string | undefined;
+  let nativeBackgroundOutput: ReturnType<WindowsOutputTranscript["backgroundTail"]> | undefined;
   const observe = (stream: "stdout" | "stderr", chunk: Buffer): void => {
     if (observationFinished || !options.observation) return;
     const text = observationDecoders[stream].write(chunk);
@@ -509,12 +512,21 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     },
     async finish(interrupted: boolean): Promise<Record<string, unknown>> {
       if (native && oemLookup) {
-        if (probeFilter && !finalized) collectNative("stderr", probeFilter.flush());
-        sendText(native.end());
-        live?.close();
-        finalized = true;
-        await native.resolveEncoding(oemLookup);
-        return capture ? { outputArtifact: await native.publish(capture, interrupted) } : {};
+        return nativeFinish ??= (async () => {
+          try {
+            if (probeFilter && !finalized) collectNative("stderr", probeFilter.flush());
+            sendText(native.end());
+            live?.close();
+            finalized = true;
+            await native.resolveEncoding(oemLookup);
+            nativePreview = native.text(buffer.length);
+            const metadata = capture ? { outputArtifact: await native.publish(capture, interrupted) } : {};
+            if (options.retainForHandoff && native.switched) nativeBackgroundOutput = native.backgroundTail(MAX_OUTPUT_CHARS);
+            return metadata;
+          } finally {
+            native.dispose();
+          }
+        })();
       }
       if (probeFilter !== undefined && !finalized && !backgroundOutput) collectStderrBytes(probeFilter.flush());
       live?.close();
@@ -559,7 +571,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     },
     usesNativeDecoding: native !== undefined,
     finalBackgroundOutput() {
-      return native?.switched ? native.backgroundTail(MAX_OUTPUT_CHARS) : undefined;
+      return nativeBackgroundOutput;
     },
     abandonCapture(): void { capture?.abandon?.(); },
     handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
@@ -572,7 +584,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     format(completion?: ShellCompletion): string {
       const prefix = buffer.subarray(0, size);
       // An incomplete final code point belongs to the discarded suffix.
-      const text = native?.text(buffer.length) ?? (truncated ? new StringDecoder("utf8").write(prefix) : prefix.toString("utf8"));
+      const text = nativePreview ?? native?.text(buffer.length) ?? (truncated ? new StringDecoder("utf8").write(prefix) : prefix.toString("utf8"));
       const clipped = native ? native.length > buffer.length : truncated;
       const output = formatOutput(text, clipped);
       return completion === undefined ? output : formatShellCompletion(output, text.trim().length === 0 && !clipped, completion);
@@ -1552,7 +1564,7 @@ function createManager(): BackgroundShellManager {
           }).catch((err: unknown) => {
             shellTaskLog.warn({ err }, "background shell output spill could not be published");
             capture?.abandon?.();
-          }).finally(finish);
+          }).finally(() => { native?.dispose(); finish(); });
         }
         else if (capture === undefined) finish();
         else {
@@ -1577,6 +1589,7 @@ function createManager(): BackgroundShellManager {
       }
       child.on("close", (code, signal: NodeJS.Signals | null = null) => settle(code, signal));
       child.on("error", (err) => {
+        native?.dispose();
         entry.outputSettled = true;
         settled();
         if (entry.status === "running") {

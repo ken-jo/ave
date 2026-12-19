@@ -1,15 +1,40 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { ensureAveScratchDir } from "../shared/ave-scratch.js";
 import { StringDecoder } from "node:string_decoder";
 import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES, type ToolOutputCapture } from "../shared/tool-output-artifact.js";
 import { WindowsOutputDecoder } from "./windows-output-decoder.js";
 
 type Stream = "stdout" | "stderr";
-const REPLAY_BYTES = MAX_TOOL_OUTPUT_PENDING_BYTES / 32;
+// A record holds 8 KiB of raw data and one pipe bit per byte.
+const RAW_BLOCK_BYTES = MAX_TOOL_OUTPUT_PENDING_BYTES / 32;
+const RECORD_BYTES = RAW_BLOCK_BYTES + RAW_BLOCK_BYTES / 8;
+const openSpools = new FinalizationRegistry<number>((fd) => closeSync(fd));
+
+function openSpool(): number {
+  const scratch = ensureAveScratchDir();
+  if (!scratch.ok) throw new Error("Shell output scratch directory is unavailable");
+  const path = join(scratch.path, `shell-output-${randomUUID()}`);
+  const fd = openSync(path, "wx+", 0o600);
+  try {
+    // Keep the open file usable while removing its directory entry.
+    unlinkSync(path);
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    unlinkSync(path);
+    throw error;
+  }
+}
 const STREAMS = ["stdout", "stderr"] as const;
 
 /** Bounded raw prefix with a bit per byte recording the pipe in arrival order. */
 export class WindowsOutputTranscript {
-  private bytes: Buffer = Buffer.alloc(0);
-  private stderr = new Uint8Array(0);
+  private record?: Buffer;
+  private fd?: number;
+  private storedBlocks = 0;
+  private storageFailed = false;
   private size = 0;
   private observed = 0;
   private ended = false;
@@ -26,23 +51,41 @@ export class WindowsOutputTranscript {
     if (this.ended || chunk.length === 0) return "";
     this.observed += chunk.length;
     const count = Math.min(chunk.length, this.limit - this.size);
-    const end = this.size + count;
-    if (end > this.bytes.length) {
-      const capacity = Math.min(this.limit, Math.max(end, 4096, this.bytes.length * 2));
-      const bytes = Buffer.allocUnsafe(capacity);
-      this.bytes.copy(bytes, 0, 0, this.size);
-      this.bytes = bytes;
-      const stderr = new Uint8Array(Math.ceil(capacity / 8));
-      stderr.set(this.stderr);
-      this.stderr = stderr;
-    }
-    chunk.copy(this.bytes, this.size, 0, count);
-    if (stream === "stderr") {
-      for (let index = this.size; index < end; index++) {
-        this.stderr[index >>> 3] |= 1 << (index & 7);
+    for (let offset = 0; offset < count && !this.storageFailed;) {
+      const record = this.record ??= Buffer.alloc(RECORD_BYTES);
+      let used = this.size - this.storedBlocks * RAW_BLOCK_BYTES;
+      if (used === RAW_BLOCK_BYTES) {
+        try {
+          if (this.fd === undefined) {
+            this.fd = openSpool();
+            openSpools.register(this, this.fd, this);
+          }
+          const position = this.storedBlocks * RECORD_BYTES;
+          let written = 0;
+          while (written < RECORD_BYTES) {
+            const size = writeSync(this.fd, record, written, RECORD_BYTES - written, position + written);
+            if (size === 0) throw new Error("Shell output scratch write made no progress");
+            written += size;
+          }
+          this.storedBlocks++;
+          record.fill(0, RAW_BLOCK_BYTES);
+          used = 0;
+        } catch {
+          // Keep the prefix already retained if scratch space becomes unavailable.
+          this.storageFailed = true;
+          break;
+        }
       }
+      const copied = Math.min(count - offset, RAW_BLOCK_BYTES - used);
+      chunk.copy(record, used, offset, offset + copied);
+      if (stream === "stderr") {
+        for (let index = used; index < used + copied; index++) {
+          record[RAW_BLOCK_BYTES + (index >>> 3)] |= 1 << (index & 7);
+        }
+      }
+      offset += copied;
+      this.size += copied;
     }
-    this.size = end;
     return this.decoders[stream].write(chunk);
   }
 
@@ -58,19 +101,38 @@ export class WindowsOutputTranscript {
     for (const stream of STREAMS) this.decoders[stream].selectFinalEncoding(resolved);
   }
 
+  dispose(): void {
+    openSpools.unregister(this);
+    if (this.fd !== undefined) closeSync(this.fd);
+    this.fd = undefined;
+    this.record = undefined;
+  }
+
   private *replay(limit: number): Generator<string> {
     const end = Math.min(limit, this.size);
     const decoders = { stdout: this.decoders.stdout.replay(), stderr: this.decoders.stderr.replay() };
-    const isStderr = (index: number) => (this.stderr[index >>> 3] & (1 << (index & 7))) !== 0;
-    for (let start = 0; start < end;) {
-      const boundary = Math.min(end, start + REPLAY_BYTES);
+    const diskRecord = this.storedBlocks > 0 ? Buffer.allocUnsafe(RECORD_BYTES) : undefined;
+    for (let offset = 0; offset < end; offset += RAW_BLOCK_BYTES) {
+      const block = offset / RAW_BLOCK_BYTES;
+      let record = this.record!;
+      if (block < this.storedBlocks) {
+        record = diskRecord!;
+        let read = 0;
+        while (read < RECORD_BYTES) {
+          const size = readSync(this.fd!, record, read, RECORD_BYTES - read, block * RECORD_BYTES + read);
+          if (size === 0) throw new Error("Shell output scratch record is incomplete");
+          read += size;
+        }
+      }
+      const boundary = Math.min(end - offset, RAW_BLOCK_BYTES);
+      const isStderr = (index: number) => (record[RAW_BLOCK_BYTES + (index >>> 3)] & (1 << (index & 7))) !== 0;
       let text = "";
-      while (start < boundary) {
+      for (let start = 0; start < boundary;) {
         const stderr = isStderr(start);
         let next = start + 1;
         while (next < boundary && isStderr(next) === stderr) next++;
         const decoder = decoders[stderr ? "stderr" : "stdout"];
-        const bytes = this.bytes.subarray(start, next);
+        const bytes = record.subarray(start, next);
         text += decoder instanceof StringDecoder ? decoder.write(bytes) : decoder.decode(bytes, { stream: true });
         start = next;
       }
@@ -85,7 +147,7 @@ export class WindowsOutputTranscript {
   }
 
   text(limit: number): string {
-    return [...this.replay(limit)].join("");
+    return [...this.replay(Math.min(limit, MAX_TOOL_OUTPUT_PENDING_BYTES / 4))].join("");
   }
 
   private *artifactChunks(): Generator<Buffer, boolean> {
