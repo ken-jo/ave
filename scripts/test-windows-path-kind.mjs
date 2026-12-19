@@ -10,7 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
-import { assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath } from "./lib/windows-path-kind-build.mjs";
+import {
+  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath, windowsNotificationCleanupPath,
+} from "./lib/windows-path-kind-build.mjs";
 import { withVerifiedWindowsExecutable } from "./lib/windows-locked-executable.mjs";
 
 if (process.platform !== "win32") throw new Error("This test requires Windows");
@@ -18,7 +20,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 // A private output directory: another build cannot replace the helper or fixture this run executes.
 const output = mkdtempSync(join(tmpdir(), "ave-path-kind-test-"));
 process.on("exit", () => rmSync(output, { recursive: true, force: true }));
-const { helper, binarySha256, fixture: pinFixture, fixtureSha256, ownerClaimBinarySha256, gitArchBinarySha256 } =
+const {
+  helper, binarySha256, fixture: pinFixture, fixtureSha256, ownerClaimBinarySha256, gitArchBinarySha256,
+  notificationCleanupBinarySha256,
+} =
   buildWindowsPathKind({ root, fixture: true, outDir: output, gitArch: true });
 const withHelper = (launch) => withVerifiedWindowsExecutable(helper, binarySha256, launch);
 const withPinFixture = (launch) => withVerifiedWindowsExecutable(pinFixture, fixtureSha256, launch);
@@ -72,7 +77,17 @@ function assertGitArchitecture(image, digest) {
   assert.match(result.stdout, process.arch === "arm64" ? /^ARM64\r?\n$/u : /^AMD64\r?\n$/u);
 }
 
+// Input rejection precedes every lookup, so this never reaches user state.
+function assertNotificationCleanupRejectsInputs(image, digest) {
+  const result = withVerifiedWindowsExecutable(image, digest,
+    (path) => spawnSync(path, [], { encoding: "utf8", windowsHide: true }));
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /^\{"component":"ave-notification-cleanup","status":"contract-failed","artifact":"notification-artifacts",/u);
+  assert.match(result.stderr, /^Ave current-user notification artifact cleanup failed: expected InstalledExecutable/u);
+}
+
 assertGitArchitecture(join(output, "ave-git-arch.exe"), gitArchBinarySha256);
+assertNotificationCleanupRejectsInputs(join(output, "ave-notification-cleanup.exe"), notificationCleanupBinarySha256);
 if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256) {
   assertWindowsPathKindArtifactDigests(root, "x64", {
     binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,
@@ -80,8 +95,9 @@ if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256
     holdFixtureSha256: process.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256,
     gitArch: true,
   });
-  const digest = verifyWindowsPathKindReceipt(root, "x64", { gitArch: true });
-  assertGitArchitecture(join(root, windowsGitArchPath("x64")), digest);
+  const { gitArchSha256, notificationCleanupSha256 } = verifyWindowsPathKindReceipt(root, "x64", { gitArch: true });
+  assertGitArchitecture(join(root, windowsGitArchPath("x64")), gitArchSha256);
+  assertNotificationCleanupRejectsInputs(join(root, windowsNotificationCleanupPath("x64")), notificationCleanupSha256);
 }
 
 function held(path) {

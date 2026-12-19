@@ -70,7 +70,7 @@ export function stageWindowsGitArchPackage(root, arch, receiptSha256, directory)
     if (!/^[0-9a-f]{64}$/u.test(receiptSha256 ?? "")) {
       throw new Error("Windows Git architecture helper receipt digest is invalid");
     }
-    const digest = verifyWindowsPathKindReceipt(root, arch, { gitArch: true, expectedReceiptSha256: receiptSha256 });
+    const digest = verifyWindowsPathKindReceipt(root, arch, { gitArch: true, expectedReceiptSha256: receiptSha256 }).gitArchSha256;
     const bytes = readFileSync(helper);
     if (sha256(bytes) !== digest) throw new Error("Windows Git architecture helper changed during staging");
     writeFileSync(join(directory, executable), bytes, { flag: "wx" });

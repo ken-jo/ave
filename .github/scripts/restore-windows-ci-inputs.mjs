@@ -6,7 +6,8 @@ import { appendFileSync, mkdirSync, readdirSync, renameSync, statSync, utimesSyn
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
+  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath, windowsNotificationCleanupFixturePath,
+  windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
   windowsPathKindHoldFixturePath, windowsPathKindPath, windowsPathKindReceiptPath,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
@@ -26,6 +27,8 @@ const helpers = [
   windowsPathKindHoldFixturePath(process.arch),
   windowsOwnerClaimPath(process.arch),
   windowsGitArchPath(process.arch),
+  windowsNotificationCleanupPath(process.arch),
+  windowsNotificationCleanupFixturePath(process.arch),
   windowsOwnerClaimFixturePath(process.arch),
 ];
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {

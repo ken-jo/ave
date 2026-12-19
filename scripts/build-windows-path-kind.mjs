@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import {
   assertWindowsPathKindInputDigests, assertWindowsPathKindInvocation, assertWindowsPathKindLinkInputs,
   assertWindowsPathKindMachine, windowsPathKindCompiler,
-  windowsGitArchPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
+  windowsGitArchPath, windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
 } from "./lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./lib/windows-path-kind-image-digest.mjs";
@@ -29,6 +29,7 @@ function assertNoCargoConfig(directory) {
 /**
  * Builds the helper and returns its digests. With `outDir` the helper and pin fixture go to that private directory.
  * Otherwise the helper and receipt replace the checkout copies. Fixture builds also publish the hold fixture there.
+ * `gitArch` builds the installer helpers: the Git architecture query and the notification cleanup helper.
  */
 export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture = false, outDir, gitArch = fixture && !outDir } = {}) {
   if (process.platform !== "win32") throw new Error("The Windows path helper requires a Windows build");
@@ -89,15 +90,23 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
       invocation: claimReceipt.invocation, sourceSha256: claimReceipt.sourceSha256, binarySha256: claimReceipt.binarySha256,
     };
     let gitArchBinary;
+    let notificationCleanupBinary;
     if (gitArch) {
       const queryBuild = cargo("ave-git-arch");
       gitArchBinary = readFileSync(output("ave-git-arch"));
       const { invocation, sourceSha256, binarySha256 } = windowsPathKindReceipt(root, arch, queryBuild, gitArchBinary, "ave-git-arch");
       receipt.gitArch = { invocation, sourceSha256, binarySha256 };
+      const cleanupBuild = cargo("ave-notification-cleanup");
+      notificationCleanupBinary = readFileSync(output("ave-notification-cleanup"));
+      const cleanup = windowsPathKindReceipt(root, arch, cleanupBuild, notificationCleanupBinary, "ave-notification-cleanup");
+      receipt.notificationCleanup = {
+        invocation: cleanup.invocation, sourceSha256: cleanup.sourceSha256, binarySha256: cleanup.binarySha256,
+      };
     }
     let fixtureBytes;
     let holdFixtureBytes;
     let claimFixtureBytes;
+    let cleanupFixtureBytes;
     if (fixture) {
       cargo("ave-path-pin-test", ["--features", "fixture"]);
       fixtureBytes = readFileSync(output("ave-path-pin-test"));
@@ -110,6 +119,12 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
         claimFixtureBytes = readFileSync(output("ave-owner-claim-fixture"));
         assertWindowsPathKindMachine(claimFixtureBytes, arch);
         receipt.ownerClaimFixtureSha256 = createHash("sha256").update(claimFixtureBytes).digest("hex");
+      }
+      if (gitArch) {
+        cargo("ave-notification-cleanup-fixture", ["--features", "fixture"]);
+        cleanupFixtureBytes = readFileSync(output("ave-notification-cleanup-fixture"));
+        assertWindowsPathKindMachine(cleanupFixtureBytes, arch);
+        receipt.notificationCleanupFixtureSha256 = createHash("sha256").update(cleanupFixtureBytes).digest("hex");
       }
     }
     if (receipt.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
@@ -129,6 +144,12 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
       if (gitArchBinary) {
         writeFileSync(join(outDir, "ave-git-arch.exe"), gitArchBinary, { flag: "wx" });
         evidence.gitArchBinarySha256 = receipt.gitArch.binarySha256;
+        writeFileSync(join(outDir, "ave-notification-cleanup.exe"), notificationCleanupBinary, { flag: "wx" });
+        evidence.notificationCleanupBinarySha256 = receipt.notificationCleanup.binarySha256;
+      }
+      if (cleanupFixtureBytes) {
+        writeFileSync(join(outDir, "ave-notification-cleanup-fixture.exe"), cleanupFixtureBytes, { flag: "wx" });
+        evidence.notificationCleanupFixtureSha256 = receipt.notificationCleanupFixtureSha256;
       }
       if (!fixtureBytes) return { ...evidence, helper };
       const pinFixture = join(outDir, "ave-path-pin-test.exe");
@@ -141,7 +162,11 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     const holdFixture = join(root, windowsPathKindHoldFixturePath(arch));
     mkdirSync(dirname(exe), { recursive: true });
     const outputs = [[exe, binary], [join(root, windowsOwnerClaimPath(arch)), claimBinary], [manifest, receiptText]];
-    if (gitArchBinary) outputs.push([join(root, windowsGitArchPath(arch)), gitArchBinary]);
+    if (gitArchBinary) {
+      outputs.push([join(root, windowsGitArchPath(arch)), gitArchBinary]);
+      outputs.push([join(root, windowsNotificationCleanupPath(arch)), notificationCleanupBinary]);
+    }
+    if (cleanupFixtureBytes) outputs.push([join(root, windowsNotificationCleanupFixturePath(arch)), cleanupFixtureBytes]);
     if (holdFixtureBytes) outputs.push([holdFixture, holdFixtureBytes]);
     if (claimFixtureBytes) outputs.push([join(root, windowsOwnerClaimFixturePath(arch)), claimFixtureBytes]);
     const staged = outputs.map(([file, bytes]) => ({ file, bytes, temp: `${file}.${process.pid}.tmp` }));

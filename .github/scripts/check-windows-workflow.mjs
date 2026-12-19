@@ -401,7 +401,8 @@ function checkPreparationCache(job) {
   }
   const upload = find("Upload the checked Windows native helpers");
   const artifacts = upload?.with?.path?.split(/\r?\n/u).map(line => line.trim()) ?? [];
-  for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe", "ave-git-arch.exe"]) {
+  for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe", "ave-git-arch.exe",
+    "ave-notification-cleanup.exe", "ave-notification-cleanup-fixture.exe"]) {
     if (!artifacts.includes(`ave/resources/windows-path-kind/x64/${name}`)) {
       throw new Error(`Windows native preparation must publish ${name} with the producing receipt`);
     }

@@ -32,6 +32,8 @@ const HOLD_FIXTURE = join("resources", "windows-path-kind", "x64", "ave-path-kin
 const OWNER_CLAIM = join(dirname(HOLD_FIXTURE), "ave-owner-claim.exe");
 const GIT_ARCH = join(dirname(HOLD_FIXTURE), "ave-git-arch.exe");
 const OWNER_CLAIM_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-owner-claim-fixture.exe");
+const NOTIFICATION_CLEANUP = join(dirname(HOLD_FIXTURE), "ave-notification-cleanup.exe");
+const NOTIFICATION_CLEANUP_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-notification-cleanup-fixture.exe");
 const RECEIPT = windowsPathKindReceiptPath("x64");
 const PIN = 'channel = "1.92.0"\n';
 const RUST_INPUTS = ["native/windows-path-kind/src/main.rs", "native/windows-path-kind/Cargo.toml",
@@ -70,7 +72,7 @@ function stagePathKind(root: string, machine = 0x8664): void {
       ...["intrinsic", "liballoc", "libcore", "libstd"].map((name) => win32.join(rustlib, "etc", `${name}.natvis`)),
     ]),
     libraries: files([
-      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "shell32.lib", "userenv.lib", "ws2_32.lib"]
+      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "oleaut32.lib", "shell32.lib", "userenv.lib", "ws2_32.lib"]
         .map((name) => win32.join(sdkImports, name)),
       ...staticCrt,
     ]),
@@ -91,7 +93,16 @@ function stagePathKind(root: string, machine = 0x8664): void {
   const queryInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", "ave-git-arch");
   const gitArch = windowsPathKindReceipt(root, "x64", { identity, invocation: queryInvocation, targetDir }, pathKindPe(), "ave-git-arch");
   writeFileSync(join(root, GIT_ARCH), pathKindPe());
-  writeFileSync(join(root, RECEIPT), JSON.stringify({ ...receipt, ownerClaim, gitArch, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")) }));
+  const cleanupInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", "ave-notification-cleanup");
+  const notificationCleanup = windowsPathKindReceipt(
+    root, "x64", { identity, invocation: cleanupInvocation, targetDir }, pathKindPe(), "ave-notification-cleanup",
+  );
+  writeFileSync(join(root, NOTIFICATION_CLEANUP), pathKindPe());
+  writeFileSync(join(root, NOTIFICATION_CLEANUP_FIXTURE), "cleanup fixture");
+  writeFileSync(join(root, RECEIPT), JSON.stringify({
+    ...receipt, ownerClaim, gitArch, notificationCleanup, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")),
+    notificationCleanupFixtureSha256: sha256(Buffer.from("cleanup fixture")),
+  }));
   writeFileSync(join(root, HOLD_FIXTURE), "hold fixture");
   writeFileSync(join(root, OWNER_CLAIM), pathKindPe());
   writeFileSync(join(root, OWNER_CLAIM_FIXTURE), "claim fixture");
@@ -616,11 +627,12 @@ describe("Windows CI path helper restore", () => {
     const helper = readFileSync(join(root, PATH_KIND));
     const receipt = readFileSync(join(root, RECEIPT));
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
-    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH]) {
+    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH,
+      NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE]) {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture
-        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH].includes(file) ? readFileSync(join(root, file)) : "fixture");
+        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH, NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE].includes(file) ? readFileSync(join(root, file)) : "fixture");
     }
     rmSync(join(root, PATH_KIND));
     rmSync(join(root, RECEIPT));

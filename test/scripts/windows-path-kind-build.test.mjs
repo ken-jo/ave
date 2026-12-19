@@ -239,6 +239,12 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     for (const [index, result] of [first, second].entries()) {
       const gitArch = readFileSync(join(outputs[index], "ave-git-arch.exe"));
       assert.equal(createHash("sha256").update(gitArch).digest("hex"), result.gitArchBinarySha256);
+      for (const [name, digest] of [
+        ["ave-notification-cleanup.exe", result.notificationCleanupBinarySha256],
+        ["ave-notification-cleanup-fixture.exe", result.notificationCleanupFixtureSha256],
+      ]) {
+        assert.equal(createHash("sha256").update(readFileSync(join(outputs[index], name))).digest("hex"), digest);
+      }
     }
     assert.equal(readFileSync(first.fixture).equals(selected), true);
     assert.equal(createHash("sha256").update(readFileSync(first.helper)).digest("hex"), first.binarySha256);
