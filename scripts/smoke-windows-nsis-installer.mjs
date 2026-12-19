@@ -75,7 +75,7 @@ function hostedOperationTimeout(timeoutMs) {
 
 function usage() {
   process.stdout.write(
-    [
+    `${[
       "Usage: node scripts/smoke-windows-nsis-installer.mjs [options]",
       "",
       "Options:",
@@ -87,7 +87,7 @@ function usage() {
       "  --hosted-timeout-ms <n> Hosted pass budget before failure cleanup",
       "  --uninstall-timeout-ms <n> Silent uninstall timeout (default: 120000)",
       "  --help                   Show this help",
-    ].join("\n") + "\n",
+    ].join("\n")}\n`,
   );
 }
 
@@ -1252,7 +1252,7 @@ export function isExactProtocolCommand(command, executable) {
   if (typeof command !== "string" || typeof executable !== "string") {
     return false;
   }
-  const expected = '\"' + executable + '\" \"%1\"';
+  const expected = `"${executable}" "%1"`;
   return command.toLowerCase() === expected.toLowerCase();
 }
 
@@ -1260,7 +1260,7 @@ export function isExactProtocolIcon(icon, executable) {
   if (typeof icon !== "string" || typeof executable !== "string") {
     return false;
   }
-  const expected = '\"' + executable + '\",0';
+  const expected = `"${executable}",0`;
   return icon.toLowerCase() === expected.toLowerCase();
 }
 
@@ -1401,7 +1401,7 @@ function assertOwnedMachineProtocol(machineProtocol, installedExe) {
     }
     if (!isExactProtocolCommand(registration.command, installedExe)) {
       throw new Error(
-        `HKLM ${registration.view}-bit ave command must exactly equal the quoted installed executable plus \"%1\"`,
+        `HKLM ${registration.view}-bit ave command must exactly equal the quoted installed executable plus "%1"`,
       );
     }
     if (!isExactProtocolIcon(registration.defaultIcon, installedExe)) {
