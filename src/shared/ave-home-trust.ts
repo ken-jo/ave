@@ -756,7 +756,7 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireC
     }
   }
   let facts: readonly WindowsDaclFacts[];
-  try { facts = readWindowsDacls(paths); }
+  try { facts = readWindowsDacls(paths, { batch: requireCompleteInventory }); }
   catch {
     return { withdrawn: new Map(), clean: false,
       readFailure: windowsPathKindHelperUnavailable(RESTART, "helper-unavailable") };

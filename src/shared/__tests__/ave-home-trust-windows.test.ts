@@ -10,6 +10,10 @@ vi.mock("../windows-path-facts.js", async (original) => {
       ? dacls.override(paths, (rest) => (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown[])(rest, options))
       : (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown)(paths, options) };
 });
+vi.mock("node:child_process", async (original) => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 import { execFileSync, spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
@@ -34,6 +38,7 @@ import {
   summarizeAveHomeInput,
 } from "../ave-home-trust.js";
 import * as aveHome from "../ave-home.js";
+import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "../windows-command-line.js";
 import { readWindowsDacls, type WindowsDaclFacts } from "../windows-path-facts.js";
 import { win32SystemBinary } from "../windows-system-path.js";
 import { windowsPowerShellEnv } from "../windows-powershell-env.js";
@@ -181,6 +186,60 @@ describe("Windows owner and ACL overlay", () => {
       repair.mockRestore();
     }
   });
+
+  it.skipIf(process.platform !== "win32").each(["clean", "second batch fails"])(
+    "records a large directory repair only with complete DACL evidence: %s",
+    async (outcome) => {
+      const dir = home();
+      put(dir, "AGENTS.md", "# instructions");
+      boot(dir);
+      const key = "skills/notes";
+      const skill = put(dir, `${key}/SKILL.md`, "user notes");
+      const item = dirname(skill);
+      const nested = Array.from({ length: 180 }, (_, index) => join(item, `directory ${index} ${"x".repeat(85)}`));
+      for (const path of nested) mkdirSync(path);
+      expect(windowsCommandLineLength("helper.exe", ["--dacl", ...nested])).toBeGreaterThan(WINDOWS_COMMAND_LINE_LIMIT);
+
+      const clean = row(user, [{ sid: user, allow: true }]);
+      const dirty = row(user, [{ sid: other, allow: true }]);
+      const reviewEvidence = (paths: readonly string[]) => paths.map(path => path === item ? dirty : clean);
+      dacls.override = reviewEvidence;
+      const execute = vi.mocked(execFileSync);
+      const executeNative = execute.getMockImplementation();
+      if (!executeNative) throw new Error("Expected the native process implementation");
+      const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+        dacls.override = (paths, actual) => actual(paths);
+        execute.mockClear();
+        if (outcome === "second batch fails") {
+          execute.mockImplementationOnce(executeNative);
+          execute.mockImplementationOnce(() => { throw new Error("DACL read failed"); });
+        }
+        return { rewritten: 1, left: 0, unfinished: false };
+      });
+      try {
+        const review = requireReview();
+        const result = repairAveHomeTrustItemAccess(review.snapshotId, key);
+        if (outcome === "clean") await expect(result).resolves.toBeUndefined();
+        else await expect(result).rejects.toMatchObject({ code: "helper-unavailable" });
+        const batches = execute.mock.calls.filter(([, args]) => args?.[0] === "--dacl");
+        expect(batches).toHaveLength(2);
+        for (const [helper, args] of batches) {
+          expect(windowsCommandLineLength(helper, args ?? [])).toBeLessThanOrEqual(WINDOWS_COMMAND_LINE_LIMIT);
+        }
+        expect(batches.flatMap(([, args]) => args?.slice(1) ?? []).sort())
+          .toEqual([item, dirname(item), ...nested, skill].sort());
+        dacls.override = reviewEvidence;
+        const reviewed = requireReview().rows.find(entry => entry.key === key);
+        expect(reviewed).toMatchObject({ reason: "foreign-access" });
+        if (outcome === "clean") expect(reviewed).toHaveProperty("accessRepaired", true);
+        else expect(reviewed).not.toHaveProperty("accessRepaired");
+      } finally {
+        dacls.override = undefined;
+        repair.mockRestore();
+        execute.mockReset();
+      }
+    },
+  );
 
   it("withdraws trust from an item another account owns", () => {
     const result = classifyWindowsHomeEvidence([row(other, [{ sid: user, allow: true }])], ["AGENTS.md"]);
