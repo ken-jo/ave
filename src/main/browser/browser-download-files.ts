@@ -1,4 +1,4 @@
-import { type BigIntStats, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, readSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { open, type FileHandle } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -9,6 +9,10 @@ import { errorMessage } from "../../shared/error-message.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperIn, withWindowsPathKindHelper } from "../windows-path-kind-launcher.js";
+
+import { machoImageDigest } from "../../../scripts/lib/macho-image-digest.mjs";
+
+declare const __AVE_MACOS_DIR_OPS_SHA256__: string | null;
 
 const log = createLogger("browser-download-files");
 
@@ -262,8 +266,18 @@ export function heldFileOperations(resourcePath: string, platform: NodeJS.Platfo
     return helperFileOperations(withHelper, true);
   }
   const helper = join(resourcePath, "macos-dir-ops", process.arch, "ave-dir-ops");
-  if (!existsSync(helper)) throw new HeldFileHelperUnavailableError(helper);
-  return helperFileOperations(launch => launch(helper), false);
+  const withHelper = <T>(launch: (path: string) => T): T => {
+    if (!existsSync(helper)) throw new HeldFileHelperUnavailableError(helper);
+    if (typeof __AVE_MACOS_DIR_OPS_SHA256__ !== "undefined") {
+      let image: string | undefined;
+      try { image = machoImageDigest(readFileSync(helper)); } catch { image = undefined; }
+      if (image === undefined || image !== __AVE_MACOS_DIR_OPS_SHA256__) {
+        throw new HeldFileHelperUnavailableError(helper, "the executable does not match the packaged image pin");
+      }
+    }
+    return launch(helper);
+  };
+  return helperFileOperations(withHelper, false);
 }
 
 // The answers a directory check can get when the directory is missing, unreadable, not a directory, or a link: it cannot be verified.

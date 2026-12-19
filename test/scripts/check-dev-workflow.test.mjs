@@ -82,7 +82,8 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
   assert.equal(condition, "!cancelled() && needs.release-profile.result == 'success' "
     + "&& needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'");
-  // Remove the dev routing to compare the parsed job against main at 8748385f8c.
+  // Remove the dev routing to compare the parsed job against main at 8748385f8c, with the
+  // toolchain step renamed once the macOS directory helper joined the holder sweep helper.
   // Pin its fingerprint so the check also runs in shallow checkouts.
   installers.needs = "release-profile";
   for (const job of ["installers", "dev-installers"]) {
@@ -90,7 +91,7 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   }
   delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
-    "2008b4b077689d4f2b3b37893dae2c75112d9f3211581f3ca4fb603ba8a5788d");
+    "f4a8a7fb55403a585365494fa48fb6006c74806089a1fc43a56a6f3f86bcf890");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {

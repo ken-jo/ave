@@ -108,7 +108,7 @@ struct IoStatus(usize, usize);
 unsafe extern "system" {
     pub fn GetLastError() -> u32;
     pub fn GetStdHandle(index: u32) -> Raw;
-    fn QueryDosDeviceW(name: *const u16, text: *mut u16, len: u32) -> u32;
+    pub(crate) fn QueryDosDeviceW(name: *const u16, text: *mut u16, len: u32) -> u32;
     fn FindFirstVolumeW(name: *mut u16, len: u32) -> Raw;
     fn FindNextVolumeW(search: Raw, name: *mut u16, len: u32) -> i32;
     fn FindVolumeClose(search: Raw) -> i32;
@@ -505,7 +505,12 @@ pub fn open_absolute(path: &[u16], access: u32, share: u32, flags: u32) -> Resul
     open_extended(&extended, access, share, flags)
 }
 
-fn open_extended(path: &[u16], access: u32, share: u32, flags: u32) -> Result<Handle, u32> {
+pub(crate) fn open_extended(
+    path: &[u16],
+    access: u32,
+    share: u32,
+    flags: u32,
+) -> Result<Handle, u32> {
     unsafe {
         Handle::from_raw(CreateFileW(
             c_wide(path).as_ptr(),
@@ -516,6 +521,108 @@ fn open_extended(path: &[u16], access: u32, share: u32, flags: u32) -> Result<Ha
             flags,
             null_mut(),
         ))
+    }
+}
+
+pub(crate) struct HomeOpen {
+    pub access: u32,
+    pub share: u32,
+    pub disposition: u32,
+    pub directory: bool,
+    pub no_reparse: bool,
+}
+
+impl HomeOpen {
+    /// The descriptor must be valid, aligned and readable until the open returns.
+    pub unsafe fn relative(
+        &self,
+        parent: &Handle,
+        leaf: &[u16],
+        security: *const u32,
+    ) -> Result<Option<Handle>, i32> {
+        const INVALID_NAME: i32 = 0xc0000033_u32 as i32;
+        if leaf.is_empty()
+            || matches!(leaf, [46] | [46, 46])
+            || leaf.iter().any(|unit| matches!(unit, 0 | 47 | 58 | 92))
+        {
+            return Err(INVALID_NAME);
+        }
+        let capacity = leaf
+            .len()
+            .checked_add(1)
+            .and_then(|units| units.checked_mul(2))
+            .and_then(|bytes| u16::try_from(bytes).ok())
+            .ok_or(INVALID_NAME)?;
+        let text = c_wide(leaf);
+        let name = Unicode {
+            len: capacity - 2,
+            capacity,
+            text: text.as_ptr(),
+        };
+        self.open(parent, &name, security.cast_mut().cast())
+    }
+
+    // A directory walker can acquire listing access without reopening it by path.
+    #[allow(dead_code)]
+    pub fn reopen_directory(directory: &Handle) -> Result<Handle, i32> {
+        let name = Unicode {
+            len: 0,
+            capacity: 0,
+            text: null(),
+        };
+        Self {
+            access: 0x00120081,
+            share: SHARE_ALL,
+            disposition: OPEN,
+            directory: true,
+            no_reparse: false,
+        }
+        .open(directory, &name, null_mut())?
+        .ok_or(0xc0000034_u32 as i32)
+    }
+
+    fn open(&self, parent: &Handle, name: &Unicode, security: Raw) -> Result<Option<Handle>, i32> {
+        let attributes = Attributes {
+            len: size_of::<Attributes>() as u32,
+            root: parent.raw(),
+            name,
+            flags: if self.no_reparse { 0x1040 } else { 0x40 },
+            security,
+            quality: null_mut(),
+        };
+        let (mut status, mut raw) = (IoStatus(0, 0), INVALID);
+        let result = unsafe {
+            NtCreateFile(
+                &mut raw,
+                self.access,
+                &attributes,
+                &mut status,
+                null(),
+                if self.directory { DIRECTORY } else { 0 },
+                self.share,
+                self.disposition,
+                OPEN_REPARSE | BACKUP | 0x20 | u32::from(self.directory),
+                null_mut(),
+                0,
+            )
+        };
+        let handle = unsafe { Handle::from_raw(raw) };
+        const NAME_NOT_FOUND: i32 = 0xc0000034_u32 as i32;
+        match result {
+            NAME_NOT_FOUND => Ok(None),
+            error if error < 0 => Err(error),
+            _ => {
+                let handle = handle.map_err(|_| 0xc0000008_u32 as i32)?;
+                if self.no_reparse {
+                    let attributes = tag(handle.raw())
+                        .map_err(|error| (0xc0070000 | (error & 0xffff)) as i32)?;
+                    if attributes.attributes & REPARSE != 0 {
+                        return Err(0xc000050b_u32 as i32);
+                    }
+                }
+                Ok(Some(handle))
+            }
+        }
     }
 }
 

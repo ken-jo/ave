@@ -9,6 +9,7 @@ import * as shellExecution from "../../shared/shell-execution.js";
 import { collectShellExecutableReadPaths } from "../shell-executable-read-paths.js";
 import { isSensitivePath } from "../../permissions/sensitive-paths.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as admittedObligation from "../../permissions/admitted-obligation.js";
 
 vi.mock("../../permissions/sensitive-paths.js", async original => {
   const actual = await original<typeof import("../../permissions/sensitive-paths.js")>();
@@ -43,6 +44,34 @@ function fixture() {
 }
 
 describe.runIf(process.platform === "win32")("Windows command lookup", () => {
+  it("stops at an unobserved predecessor and skips a proven missing candidate", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const f = fixture();
+    const firstCandidate = join(f.first, "probe");
+    const later = f.executable("probe", f.second);
+    const command = "command -v probe";
+    const admit = admittedObligation.admitWindowsLookupPaths;
+    const observed = admit([firstCandidate, later], "preview");
+    expect(observed.get(firstCandidate)?.kind).toBe("missing");
+    expect(observed.get(later)?.kind).toBe("file");
+    expect(f.collect(command)).toEqual([later]);
+
+    const lookup = vi.spyOn(admittedObligation, "admitWindowsLookupPaths")
+      .mockImplementation((paths, purpose) => {
+        const result = new Map(admit(paths, purpose));
+        result.delete(firstCandidate);
+        return result;
+      });
+    try {
+      expect(f.collect(command)).toEqual([]);
+    } finally {
+      lookup.mockRestore();
+    }
+
+    expect(f.executable("probe")).toBe(firstCandidate);
+    expect(f.collect(command)).toEqual([firstCandidate]);
+  });
+
   it.each([
     ["relative", true],
     ["\\first-bin", true],

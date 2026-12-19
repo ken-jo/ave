@@ -1,3 +1,4 @@
+import * as preparedShell from "../prepared-shell-invocation.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -119,6 +120,30 @@ describe.skipIf(process.platform !== "win32")("BashTool Windows background job o
       expectGone(owned.rootPid);
       expectGone(owned.leafPid);
     }, { timeout: 5000 });
+  }, 15000);
+
+  it("refuses an ordinary background job when its executable evidence changes after claim", async () => {
+    const claim = preparedShell.claimPreparedShellInvocation;
+    const assertAvailable = preparedShell.assertPreparedShellAvailable;
+    let claimed: ReturnType<typeof preparedShell.prepareShellInvocation> | undefined;
+    const claimSpy = vi.spyOn(preparedShell, "claimPreparedShellInvocation").mockImplementation(handle => {
+      const release = claim(handle);
+      claimed = handle;
+      return release;
+    });
+    const evidence = vi.spyOn(preparedShell, "assertPreparedShellAvailable").mockImplementation(handle => {
+      if (handle === claimed) throw new Error("The selected Bash interpreter changed before launch");
+      assertAvailable(handle);
+    });
+    try {
+      await expect(start("wait")).rejects.toThrow("The selected Bash interpreter changed before launch");
+      expect(claimed).toBeDefined();
+      expect(existsSync(join(dir, "root.pid"))).toBe(false);
+      expect(existsSync(join(dir, "leaf.pid"))).toBe(false);
+    } finally {
+      evidence.mockRestore();
+      claimSpy.mockRestore();
+    }
   }, 15000);
 
   it("shell exit closes the job and its remaining descendant before manager disposal", async () => {

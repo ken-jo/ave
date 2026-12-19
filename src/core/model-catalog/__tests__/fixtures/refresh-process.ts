@@ -1,6 +1,4 @@
-import lockfile from "proper-lockfile";
 import { promises as dns } from "node:dns";
-import * as fs from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -14,24 +12,6 @@ const releaseResponse = deferred<void>();
 if (writer === "first") {
   process.once("message", (message) => {
     if (message === "release-response") releaseResponse.resolve();
-  });
-} else {
-  const lock = lockfile.lock;
-  let notified = false;
-  lockfile.lock = (path, options) => lock(path, {
-    ...options,
-    fs: {
-      ...fs,
-      mkdir(lockPath: string, callback: (error: NodeJS.ErrnoException | null) => void) {
-        fs.mkdir(lockPath, (error) => {
-          if (error?.code === "EEXIST" && !notified) {
-            notified = true;
-            send("lock-contended");
-          }
-          callback(error);
-        });
-      },
-    },
   });
 }
 
@@ -58,4 +38,4 @@ const result = await refreshModelCatalogCache({
   now: () => new Date("2026-10-12T12:00:00Z"),
 });
 if (result.status === "failed") throw new Error(result.reason);
-process.stdout.write(`${result.status}\n`);
+process.stdout.write(result.status === "skipped" ? `skipped: ${result.reason}\n` : `${result.status}\n`);

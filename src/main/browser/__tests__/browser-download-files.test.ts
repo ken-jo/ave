@@ -75,7 +75,7 @@ vi.mock("../../managed-child-processes.js", () => ({
   }),
 }));
 
-const { _helperFileOperationsForTest, HeldDirectoryRefusedError, HeldFileHelperStalledError, HeldFileHelperUnavailableError, stoppedCopyOf } =
+const { _helperFileOperationsForTest, heldFileOperations, HeldDirectoryRefusedError, HeldFileHelperStalledError, HeldFileHelperUnavailableError, stoppedCopyOf } =
   await import("../browser-download-files.js");
 
 const BOUNDS = { stallMs: 1_000, killMs: 400 };
@@ -1321,7 +1321,7 @@ describe("the outcome a staged download's removal reports", () => {
 // A cross-volume copy whose helper writes its temporary file in the chosen folder, stalls, and is not ended by its kill. The stand-ins act
 // on real folders: the copy creates its temporary file, and removals and the sweep unlink what they name.
 const fs = await import("node:fs");
-const { basename, join } = await import("node:path");
+const { basename, dirname, join } = await import("node:path");
 const { tmpdir } = await import("node:os");
 const { stageBrowserDownload, sweepBrowserDownloadStaging } = await import("../browser-download-staging.js");
 const arg = (helper: FakeHelper, index: number): string => helper.args[index] ?? "";
@@ -1688,4 +1688,20 @@ describe("a stalled copy's temporary file in the chosen folder", () => {
     expect(removalsIn(chosen)).toEqual([]);
     expect(done).toMatchObject({ settled: true, value: ["interrupted", "part-left"] });
   });
+});
+
+it("refuses a replaced macOS helper image before launching any operation", () => {
+  const resources = fs.mkdtempSync(join(tmpdir(), "ave-dir-ops-pin-"));
+  try {
+    const helper = join(resources, "macos-dir-ops", process.arch, "ave-dir-ops");
+    fs.mkdirSync(dirname(helper), { recursive: true });
+    fs.writeFileSync(helper, "invalid image");
+    vi.stubGlobal("__AVE_MACOS_DIR_OPS_SHA256__", "0".repeat(64));
+    const count = helpers().length;
+    expect(() => heldFileOperations(resources, "darwin")).toThrow(HeldFileHelperUnavailableError);
+    expect(helpers()).toHaveLength(count);
+  } finally {
+    vi.unstubAllGlobals();
+    fs.rmSync(resources, { recursive: true, force: true });
+  }
 });

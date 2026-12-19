@@ -1745,7 +1745,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ave
-          fetch-depth: 2
+          # The directory operation tests compile their oracle from a pinned ancestor.
+          fetch-depth: 0
           persist-credentials: false
       # Pin Node 24 rather than whichever Node the runner image ships. The
       # docs classifier below runs on it.
@@ -1826,12 +1827,15 @@ jobs:
           bun run check:mxc-packaging
       # The holder label sweep helper is built from source with the pinned toolchain, then run once on a label no
       # process carries, which must find nothing and exit 0.
-      - name: Build and run the macOS holder helper
+      - name: Prepare pinned macOS native helpers
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: |
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update --target aarch64-apple-darwin
-          node scripts/build-macos-holder-sweep.mjs --test-builds
+          RUSTUP_AUTO_INSTALL=0 node scripts/build-macos-dir-ops.mjs --test-builds
+          RUSTUP_AUTO_INSTALL=0 node scripts/build-macos-holder-sweep.mjs --test-builds
           resources/macos-holder-sweep/arm64/ave-holder-sweep sweep dev.ave.holder.ci.nobody dev.ave.holder.ctl
       # Publisher verification is proven against the real codesign and a real
       # official Anthropic release, pinned by version and SHA-256. The binary
@@ -1933,6 +1937,7 @@ jobs:
           src/main/__tests__/claude-code-authenticity-native.test.ts
           src/main/browser/__tests__/browser-download-files.test.ts
           src/main/browser/__tests__/browser-download-staging.test.ts
+          src/main/browser/__tests__/browser-download-mutations.test.ts
           test/scripts/build-macos-dir-ops.test.ts
           test/scripts/build-macos-holder-sweep.test.ts
           src/permissions/__tests__/seatbelt-holder-start.test.ts
@@ -2161,6 +2166,7 @@ jobs:
             src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts
             src/permissions/__tests__/mxc-linux-holder-watch.test.ts
             src/permissions/__tests__/mxc-linux-placeholders.test.ts
+            src/tools/__tests__/bash-background-home.native.test.ts
           )
           if [[ -n "$AVE_CI_TEST_ONLY_PLAN" ]]; then
             selected=$(node scripts/lib/ci-test-only-selection.mjs "${suites[@]}")

@@ -1,3 +1,4 @@
+import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -1639,6 +1640,7 @@ async function runToolInvocationAttempt(
       approvalMemory,
       shellAnalysisLimited: undefined,
       containedPowerShellRead: undefined,
+      windowsNativeInvocation: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
@@ -2484,6 +2486,7 @@ async function runToolInvocationAttempt(
           toolUseId: toolUse.id, plan: hostShellExecutionPlan,
           verifiedShellCommand: requiresVerifiedHostReadDecision(verifiedShellCommand) ? undefined : verifiedShellCommand,
         }, abortSignal);
+        invocationPermissionContext.windowsNativeInvocation = preparedShellFacts(preparedShellInvocation).windowsNativeInvocation;
       } catch (error) {
         const msg = `Shell preparation failed: ${errorMessage(error)}`;
         const durationMs = Date.now() - startTime;
@@ -2492,6 +2495,14 @@ async function runToolInvocationAttempt(
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, refusal(msg, HOST_PROVENANCE), Infinity, invocationPermissionContext, invocationCategory, executionCwd);
         return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, durationMs });
       }
+    }
+
+    if (hostShellToolName === "powershell" && isWindowsContainerShell(hostShellExecutionPlan)
+      && invocationPermissionContext.disposableSubstrate === undefined && !brokeredHostShellRouteSelected()
+      && typeof finalInput.command === "string") {
+      const cwd = resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined);
+      invocationPermissionContext.windowsNativeInvocation = prepareWindowsNativeInvocation(finalInput.command, cwd, "powershell",
+        [executionCwd, cwd, ...invocationRuntimeAllowedDirectories]);
     }
 
     // Path containment runs on the SHAPE of the call — "this invocation carries
@@ -2551,7 +2562,8 @@ async function runToolInvocationAttempt(
             const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
             preCardPowerShellParse = parsed;
             const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
-              parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command));
+              parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command, undefined, undefined,
+              invocationPermissionContext.windowsNativeInvocation));
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
             // wildcard, home, provider and location paths keep their card and the refusal after consent.
             if (violation?.kind === "dynamic-path" && (violation.unresolvedOperand === true || violation.fromVariable === true) && violation.parserFailed !== true) {

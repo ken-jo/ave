@@ -1,3 +1,4 @@
+import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../permissions/windows-native-invocation.js";
 import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
@@ -2010,6 +2011,7 @@ function findShellPathPolicyViolationInDecision(
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
   const { enclosingReadRoot } = facts;
+  const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
   const canonicalize = createShellPathCanonicalizer();
   const opaqueEvidenceForPath = evidence ? createPermissionPathEvidence(sandboxRoot, undefined, { inspectHostFiles: false }) : undefined;
   const evidenceForPath = facts.guestPosixPaths ? opaqueEvidenceForPath : evidence ? createPermissionPathEvidence(sandboxRoot, canonicalize, {
@@ -2171,7 +2173,8 @@ function findShellPathPolicyViolationInDecision(
       }, command(event) {
       commandWritesOnly = event.faultWritesOnly === true;
       const {node, effective} = event;
-      if (evidence && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
+      const nativeRoles = matchesWindowsNativeBashEvent(native, event) ? native : undefined;
+      if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
         if (body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
         const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true });
@@ -2181,7 +2184,9 @@ function findShellPathPolicyViolationInDecision(
         if (nested.evidenceLimitExceeded) throw new ShellExecutionError("Shell analysis total token limit exceeded");
       }
       const outerKnownArgv = event.argv.map((argument,index) => argument ?? displayShellWord(effective.words[index]!));
-      const outerSlots = classifyOperandSlots(outerKnownArgv);
+      const classifiedSlots = classifyOperandSlots(outerKnownArgv);
+      const outerSlots = nativeRoles === undefined ? classifiedSlots
+        : { ...classifiedSlots, nonPathIndices: new Set(nativeRoles.nonPathIndices), dynamicExecution: null };
       if (evidence && outerSlots.unknownWriteTarget) onUnknownWrite?.(outerSlots.unknownWriteTarget);
       const view = projectCommandPolicyView(event, outerSlots, facts.guestPosixPaths ? resolveGuestShellPath : undefined);
       const {
@@ -2322,8 +2327,9 @@ function findShellPathPolicyViolationInDecision(
       const hostScriptReads = facts.guestPosixPaths ? [] : hostScriptInvocationReadPaths(argv, projectedEnvironment);
       for (const executable of executableHeads) {
         checkPath(executable.value, executable.word.source.raw, executable.cwd,
-          evidence || hostScriptReads.includes(executable.value) ? "read" : effect);
+          evidence || nativeRoles !== undefined || hostScriptReads.includes(executable.value) ? "read" : effect);
       }
+      if (nativeRoles?.directoryListing) checkPath(cwd, cwd, cwd, "read", false, "directory");
       for (const wrapperPath of wrapperPaths) {
         checkPath(wrapperPath.value, wrapperPath.word.source.raw, wrapperPath.cwd, "read");
       }
@@ -2366,7 +2372,7 @@ function findShellPathPolicyViolationInDecision(
           if(path.refuseAfterCheck)ambiguousTransferPath();
         }
       }
-      if (!argumentView?.literalBodiesAlreadyInspected) inspectEmbeddedShellPrograms(event,outerSlots);
+      if (!nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) inspectEmbeddedShellPrograms(event,outerSlots);
     }}, evidence ? MAX_SHELL_ANALYSIS_TOKENS : undefined, prepared);
     return firstPendingViolation() ?? unresolvedEvidence;
   }catch(error){

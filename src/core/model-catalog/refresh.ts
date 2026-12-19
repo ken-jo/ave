@@ -23,6 +23,7 @@ export type ModelCatalogRefreshResult =
   | { status: "not-modified"; sha256: string }
   | { status: "updated"; sha256: string; diagnostics: CatalogDiagnostic[] }
   | { status: "throttled" }
+  | { status: "skipped"; reason: string; sha256?: string }
   | { status: "failed"; reason: string };
 
 export interface ModelCatalogRefreshOptions {
@@ -90,7 +91,18 @@ function coverageFault(refreshed: ModelCatalogDocument, reference: ModelCatalogD
 /** Return refresh failures as results and preserve the last usable catalog. */
 export async function refreshModelCatalogCache(options: ModelCatalogRefreshOptions): Promise<ModelCatalogRefreshResult> {
   try {
-    return await withModelCatalogCacheLock(options.dir, () => refreshLockedModelCatalogCache(options));
+    return await withModelCatalogCacheLock<ModelCatalogRefreshResult>(
+      options.dir,
+      () => refreshLockedModelCatalogCache(options),
+      options.force ? undefined : async () => {
+        const current = await readCurrentModelCatalog(options.dir);
+        return {
+          status: "skipped",
+          reason: "refresh in progress elsewhere",
+          ...(current.ok ? { sha256: current.value.pointer.sha256 } : {}),
+        };
+      },
+    );
   } catch (error) {
     return { status: "failed", reason: errorMessage(error) };
   }

@@ -5,6 +5,11 @@ module.exports = async function afterSign(context) {
     const { assertPackagedMxcMacLibrary } = await import("./lib/mxc-sdk-packaging.mjs");
     assertPackagedMxcMacLibrary(join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources"));
     const app = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+    const { assertSignedMacosDirOps } = await import("./lib/macos-dir-ops-package.mjs");
+    // The packager also emits afterSign for its explicit unsigned profile.
+    const verifyAppSeal = process.env.CSC_IDENTITY_AUTO_DISCOVERY !== "false" &&
+      context.packager.platformSpecificBuildOptions?.identity !== null;
+    assertSignedMacosDirOps(context.appOutDir, join(app, "Contents", "Resources"), app, { verifyAppSeal });
     const { assertSignedMacosHolderSweep } = await import("./lib/macos-holder-sweep-package.mjs");
     assertSignedMacosHolderSweep(context.appOutDir, join(app, "Contents", "Resources"), app, "arm64");
     return;

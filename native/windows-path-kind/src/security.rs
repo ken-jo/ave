@@ -64,12 +64,48 @@ unsafe extern "system" {
     fn GetTokenInformation(token: Raw, class: i32, out: Raw, len: u32, returned: *mut u32) -> i32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LocalSize(memory: Raw) -> usize;
+}
+
+// Compute the readable tail before dereferencing any FFI-returned pointer.
+fn backing_extent(base: Raw, size: usize, value: Raw) -> Option<usize> {
+    let offset = value.addr().checked_sub(base.addr())?;
+    size.checked_sub(offset).filter(|length| *length != 0)
+}
+
+fn acl_length(header: &[u8], backing: usize) -> Option<usize> {
+    let length = usize::from(u16::from_le_bytes(header.get(2..4)?.try_into().ok()?));
+    (header.len() >= size_of::<Acl>() && length >= size_of::<Acl>() && length <= backing
+        && length % 4 == 0).then_some(length)
+}
+
+fn sid_length(header: &[u8], backing: usize) -> Option<usize> {
+    let [1, count @ 0..=15, _, _, _, _, _, _, ..] = header else {
+        return None;
+    };
+    let length = 8 + 4 * usize::from(*count);
+    (length <= backing).then_some(length)
+}
+
+// The caller provides a readable allocation and the SID's readable tail.
+unsafe fn bounded_sid(sid: Raw, extent: usize) -> Option<usize> {
+    if extent < 8 || sid.addr() % 4 != 0 {
+        return None;
+    }
+    let header = unsafe { std::slice::from_raw_parts(sid.cast(), 8) };
+    let length = sid_length(header, extent)?;
+    (unsafe { IsValidSid(sid) } != 0).then_some(length)
+}
+
 pub struct Descriptor {
-    pub owner: Raw,
-    pub group: Raw,
+    owner: Raw,
+    group: Raw,
     pub control: u16,
     acl: *const Acl,
-    _allocation: Local,
+    allocation: Local,
+    size: usize,
 }
 
 const OWNER_GROUP_DACL_SECURITY_INFORMATION: u32 = 7;
@@ -87,8 +123,58 @@ pub struct IntegrityLabel {
     pub flags: u8,
 }
 
+pub(crate) enum DescriptorReadError {
+    System(u32),
+    Invalid,
+}
+
 impl Descriptor {
+    fn extent(&self, value: Raw) -> Option<usize> {
+        backing_extent(self.allocation.0, self.size, value)
+    }
+
+    fn checked_acl_size(&self, acl: *const Acl) -> Option<usize> {
+        let extent = self.extent(acl.cast_mut().cast())?;
+        if extent < size_of::<Acl>() || acl.addr() % 4 != 0 {
+            return None;
+        }
+        let header = unsafe { std::slice::from_raw_parts(acl.cast(), size_of::<Acl>()) };
+        acl_length(header, extent)
+    }
+
+    pub(crate) fn raw_dacl(&self) -> Option<&[u8]> {
+        let size = self.checked_acl_size(self.acl)?;
+        Some(unsafe { std::slice::from_raw_parts(self.acl.cast(), size) })
+    }
+
+    pub fn owner_text(&self) -> Option<Vec<u16>> {
+        sid_text(self.owner).ok()
+    }
+
+    pub fn group_text(&self) -> Option<Vec<u16>> {
+        sid_text(self.group).ok()
+    }
+
+    pub fn has_group(&self) -> bool {
+        !self.group.is_null()
+    }
+
+    pub(crate) fn sids(&self) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+        let copy = |sid: Raw| {
+            if sid.is_null() {
+                Some(None)
+            } else {
+                Some(Some(unsafe { copy_sid(sid, self.extent(sid)?) }?))
+            }
+        };
+        Some((copy(self.owner)?, copy(self.group)?))
+    }
+
     pub fn read(handle: Raw) -> Option<Self> {
+        Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION).ok()
+    }
+
+    pub(crate) fn read_home(handle: Raw) -> Result<Self, DescriptorReadError> {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION)
     }
 
@@ -97,12 +183,13 @@ impl Descriptor {
             handle,
             OWNER_GROUP_DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION
                 | ATTRIBUTE_SECURITY_INFORMATION | SCOPE_SECURITY_INFORMATION,
-        )?;
+        ).ok()?;
         let (label, dynamic_access_control) = descriptor.file_sacl()?;
         Some((descriptor, label, dynamic_access_control))
     }
 
-    fn read_security(handle: Raw, security_information: u32) -> Option<Self> {
+    fn read_security(handle: Raw, security_information: u32) -> Result<Self, DescriptorReadError> {
+        use DescriptorReadError::{Invalid, System};
         let mut owner = null_mut();
         let mut group = null_mut();
         let mut acl = null_mut();
@@ -121,22 +208,38 @@ impl Descriptor {
                 &mut allocation.0,
             )
         };
-        if result != 0
-            || allocation.0.is_null()
-            || unsafe { IsValidSecurityDescriptor(allocation.0) } == 0
+        if result != 0 {
+            return Err(System(result));
+        }
+        if allocation.0.is_null()
+            || unsafe { LocalSize(allocation.0) } < 20
             || unsafe { GetSecurityDescriptorControl(allocation.0, &mut control, &mut revision) }
                 == 0
-            || (!acl.is_null() && unsafe { IsValidAcl(acl) } == 0)
         {
-            return None;
+            return Err(Invalid);
         }
-        Some(Self {
+        let descriptor = Self {
+            size: unsafe { LocalSize(allocation.0) },
             owner,
             group,
             acl,
             control,
-            _allocation: allocation,
-        })
+            allocation,
+        };
+        for sid in [owner, group] {
+            if !sid.is_null() {
+                unsafe { bounded_sid(sid, descriptor.extent(sid).ok_or(Invalid)?) }.ok_or(Invalid)?;
+            }
+        }
+        if !acl.is_null() {
+            descriptor.checked_acl_size(acl).ok_or(Invalid)?;
+            if unsafe { IsValidAcl(acl) } == 0 {
+                return Err(Invalid);
+            }
+        }
+        descriptor.check_sacl().ok_or(Invalid)?;
+        (unsafe { IsValidSecurityDescriptor(descriptor.allocation.0) } != 0)
+            .then_some(descriptor).ok_or(Invalid)
     }
 
     pub fn null_dacl(&self) -> bool {
@@ -170,19 +273,22 @@ impl Descriptor {
         })
     }
 
-    fn file_sacl(&self) -> Option<(Option<IntegrityLabel>, bool)> {
+    fn check_sacl(&self) -> Option<*const Acl> {
         let mut present = 0;
         let mut acl = null_mut();
         let mut defaulted = 0;
-        if unsafe { GetSecurityDescriptorSacl(self._allocation.0, &mut present, &mut acl, &mut defaulted) } == 0 {
+        if unsafe { GetSecurityDescriptorSacl(self.allocation.0, &mut present, &mut acl, &mut defaulted) } == 0 {
             return None;
         }
         if present == 0 || acl.is_null() {
-            return Some((None, false));
+            return Some(null());
         }
-        if unsafe { IsValidAcl(acl) } == 0 {
-            return None;
-        }
+        self.checked_acl_size(acl)?;
+        (unsafe { IsValidAcl(acl) } != 0).then_some(acl)
+    }
+
+    fn file_sacl(&self) -> Option<(Option<IntegrityLabel>, bool)> {
+        let acl = self.check_sacl()?;
         let mut label = None;
         let mut dynamic_access_control = false;
         for ace in self.aces_in(acl) {
@@ -296,13 +402,13 @@ pub fn account_text(sid: Raw) -> Option<Vec<u16>> {
     Some(domain)
 }
 
-fn token() -> Result<Handle, u32> {
+pub(crate) fn token() -> Result<Handle, u32> {
     let mut raw = null_mut();
     check(unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut raw) })?;
     unsafe { Handle::from_raw(raw) }
 }
 
-fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
+fn with_user_sid<T>(token: Raw, read: impl FnOnce(Raw, usize) -> Result<T, u32>) -> Result<T, u32> {
     let mut needed = 0;
     unsafe {
         GetTokenInformation(token, 1, null_mut(), 0, &mut needed);
@@ -310,11 +416,31 @@ fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
     if (needed as usize) < size_of::<SidAndAttributes>() {
         return Err(last_error());
     }
-    let mut storage = vec![0_usize; (needed as usize).div_ceil(size_of::<usize>())];
-    check(unsafe {
-        GetTokenInformation(token, 1, storage.as_mut_ptr().cast(), needed, &mut needed)
-    })?;
-    sid_text(unsafe { (*storage.as_ptr().cast::<SidAndAttributes>()).sid })
+    let capacity = needed;
+    let mut storage = vec![0_usize; (capacity as usize).div_ceil(size_of::<usize>())];
+    let base: Raw = storage.as_mut_ptr().cast();
+    check(unsafe { GetTokenInformation(token, 1, base, capacity, &mut needed) })?;
+    if needed > capacity || (needed as usize) < size_of::<SidAndAttributes>() {
+        return Err(1337);
+    }
+    let sid = unsafe { (*storage.as_ptr().cast::<SidAndAttributes>()).sid };
+    let extent = backing_extent(base, needed as usize, sid).ok_or(1337_u32)?;
+    unsafe { bounded_sid(sid, extent) }.ok_or(1337_u32)?;
+    read(sid, extent)
+}
+
+pub(crate) fn user_sid(token: Raw) -> Result<Vec<u16>, u32> {
+    with_user_sid(token, |sid, _| sid_text(sid))
+}
+
+pub(crate) fn token_sid_bytes(token: Raw) -> Result<Vec<u8>, u32> {
+    with_user_sid(token, |sid, extent| unsafe { copy_sid(sid, extent) }.ok_or(1337))
+}
+
+/// The SID pointer must have at least extent readable bytes.
+unsafe fn copy_sid(sid: Raw, extent: usize) -> Option<Vec<u8>> {
+    let length = unsafe { bounded_sid(sid, extent) }?;
+    Some(unsafe { std::slice::from_raw_parts(sid.cast(), length) }.to_vec())
 }
 
 #[allow(dead_code)]
@@ -346,22 +472,25 @@ pub struct TokenContext {
 pub fn context() -> Option<TokenContext> {
     let token = token().ok()?;
     let user = user_sid(token.raw()).ok()?;
+    Some(TokenContext {
+        user,
+        elevated: token_is_elevated(token.raw()).ok()?,
+    })
+}
+
+pub(crate) fn token_is_elevated(token: Raw) -> Result<bool, u32> {
     let mut elevated = 0_u32;
     let mut needed = 0;
     check(unsafe {
         GetTokenInformation(
-            token.raw(),
+            token,
             20,
             (&mut elevated as *mut u32).cast(),
             4,
             &mut needed,
         )
-    })
-    .ok()?;
-    Some(TokenContext {
-        user,
-        elevated: elevated != 0,
-    })
+    })?;
+    Ok(elevated != 0)
 }
 
 #[cfg(feature = "fixture")]
@@ -404,4 +533,31 @@ pub fn add_fixture_ace(file: Raw) -> Option<()> {
     check(unsafe { AddAccessAllowedAceEx(acl, revision, 0, READ_ATTRIBUTES, sid.0) }).ok()?;
     let status = unsafe { SetSecurityInfo(file, 1, 4, null_mut(), null_mut(), acl, null_mut()) };
     (status == 0).then_some(())
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+
+    #[test]
+    fn acl_size_must_fit_the_backing_extent() {
+        let header = [2, 0, 16, 0, 0, 0, 0, 0];
+        assert_eq!(acl_length(&header[..4], 16), None);
+        assert_eq!(acl_length(&header, 15), None);
+        assert_eq!(acl_length(&header, 16), Some(16));
+        assert_eq!(acl_length(&[2, 0, 4, 0, 0, 0, 0, 0], 16), None);
+    }
+
+    #[test]
+    fn sid_must_fit_the_reported_token_bytes() {
+        let buffer = [0_u32, 0, 0x0101, 0x05000000, 18, 0];
+        let base: Raw = buffer.as_ptr().cast_mut().cast();
+        let sid: Raw = buffer[2..].as_ptr().cast_mut().cast();
+        assert_eq!(backing_extent(base, 8, sid), None);
+        for returned in [12, 16, 19, 20, 24] {
+            let extent = backing_extent(base, returned, sid).unwrap();
+            assert_eq!(unsafe { bounded_sid(sid, extent) }, (returned >= 20).then_some(12));
+        }
+        assert_eq!(sid_length(&[1, 16, 0, 0, 0, 0, 0, 5], 24), None);
+    }
 }

@@ -41,6 +41,7 @@ function shutdownContext(approvalGate: ApprovalGate, abortCurrentTurn = () => {}
     alertsService: { stop },
     conversationLoop: { abortCurrentTurn },
     sideChatConversationLoop: { abortCurrentTurn: stop },
+    rationaleHostWiring: { stop },
     paneChatLoops: { all: () => [] },
     approvalGate,
     askUserQuestionGate: { disposeAll: stop },

@@ -1,11 +1,13 @@
 #![cfg(windows)]
 
+mod corp_ca;
 mod directory;
 mod executable_acl;
 mod facts;
 #[cfg(feature = "fixture")]
 mod faults;
 mod hold;
+mod home;
 mod pin;
 mod policy;
 mod security;
@@ -134,6 +136,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
                 2
             }
         }
+        Ok("--corp-ca-v1") if rest.is_empty() => corp_ca::run(),
         Ok("--documents-directory") if rest.is_empty() => print_documents(),
         Ok("--pin") => facts::run(rest, false),
         Ok("--dacl") => facts::run(rest, true),
@@ -142,6 +145,9 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         Ok("--hold") => hold::run(rest, hold::Options::default()),
         Ok("--hold-for-supervisor") => hold::run_for_supervisor(rest),
         Ok("--deny-acls") => facts::deny(rest),
+        #[cfg(feature = "fixture")]
+        Ok("--home-root-fixture") => home::fixture(rest),
+        Ok("--protect-home-v1") => home::protocol::run(rest),
         Ok(mode) if mode.starts_with("--dir-") => directory::run(mode, rest),
         _ if verb.starts_with(&[45, 45, 100, 105, 114, 45]) => directory::run("", rest),
         _ if rest.is_empty() && matches!(verb, [65..=90 | 97..=122, 58]) => print_mapping(verb),

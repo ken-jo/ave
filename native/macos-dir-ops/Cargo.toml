@@ -1,0 +1,29 @@
+[package]
+name = "ave-dir-ops"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+build = false
+
+[features]
+short-writes = []
+stalled-writes = []
+never-ready = []
+ignores-eof = []
+reused-file-id = []
+swap-restored = []
+swap-commit = []
+swap-rollback = ["swap-commit"]
+fail-restored = []
+copy-commit-failure = []
+copy-restore-failure = []
+copy-occupied = []
+volume-unknown = []
+
+[profile.release]
+strip = "symbols"
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

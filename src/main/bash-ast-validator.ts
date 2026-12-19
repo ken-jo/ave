@@ -1,3 +1,4 @@
+import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../permissions/windows-native-invocation.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { resolve as resolvePath } from "node:path";
 import { getPolicyHome, policyHomeAnchors } from "../shared/policy-home.js";
@@ -38,6 +39,7 @@ export class BashAstValidator {
     try {
       return withLocalityDecision(() => {
         for (const command of extractShellCommands(input)) {
+          const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
           inspectShellExecution(command, cwd, facts, {
             path() {}, // This stage owns structure; the independent path gate owns authority.
             observeDirectory: observeWindowsShellDirectories,
@@ -115,7 +117,7 @@ export class BashAstValidator {
                 });
                 refuse(download ? "curl-pipe-sh" : "subst-pipe-shell", t("be_bashAstValidator.curlPipeSh"), first);
               }
-              inspectEmbeddedShellPrograms(event);
+              if (!native?.directoryListing || !matchesWindowsNativeBashEvent(native, event)) inspectEmbeddedShellPrograms(event);
             },
           });
         }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { WINDOWS_DRIVE_FIXED } from "../shared/windows-drive-type.js";
@@ -25,6 +26,14 @@ const GLOBAL_ROOT = "\\\\.\\GLOBALROOT";
 const SYSTEM_DEVICE_MAP = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
 
 type NativeHandle = number | bigint;
+
+/** Use the managed-image hold for a shell image with an already issued identity and digest. */
+export function holdVerifiedWindowsImage(path: string, identity: string, digest: string | undefined): () => void {
+  const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+  const ffi: typeof Ffi = requireNative("koffi");
+  const root = winPath.parse(path).root;
+  return holdMxcSupervisorImage(ffi.load("kernel32.dll"), `"${path}"`, root, () => undefined, root, path, digest, identity).release;
+}
 
 /** Prove paths against the system device map and the handle's two independent volume names. */
 export function proveMxcFixedVolume(
@@ -119,6 +128,7 @@ export function holdMxcSupervisorImage(
   bootDrive: string,
   managedPythonImage?: string,
   managedPythonImageSha256?: string,
+  expectedImageIdentity?: string,
 ): MxcHeldSupervisorImage {
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
@@ -197,8 +207,13 @@ export function holdMxcSupervisorImage(
     }
     if (managedPythonImage !== undefined) {
       for (const held of handles) verifyOrdinary(held);
+      const leaf = handles[handles.length - 1];
+      if (expectedImageIdentity !== undefined) {
+        const fileId = BigInt(`0x${Buffer.from(leaf.identity.subarray(8)).reverse().toString("hex")}`);
+        if (expectedImageIdentity !== `file:${leaf.identity.readBigUInt64LE(0)}:${fileId}`) throw new MxcImagePathUnverifiedError();
+      }
       if (managedPythonImageSha256 === undefined) throw new MxcImagePathUnverifiedError();
-      assertHeldImageDigest(kernel, handles[handles.length - 1].handle, managedPythonImageSha256);
+      assertHeldImageDigest(kernel, leaf.handle, managedPythonImageSha256);
       return {
         command,
         chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),

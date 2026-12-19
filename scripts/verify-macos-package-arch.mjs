@@ -5,6 +5,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
+import { verifyReleasedMacosDirOps } from "./lib/macos-dir-ops-package.mjs";
+
 const MACH_O_MAGICS = new Set([
   0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe,
   0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca,
@@ -29,6 +31,7 @@ function verifyMacosPackageArch(app, executable) {
   const main = path.join(contents, "MacOS", executable);
   // Validate the main executable even when the rest of the app contains no Mach-O files.
   requireArm64(main);
+  verifyReleasedMacosDirOps(path.join(contents, "Resources"));
   const header = Buffer.alloc(4);
   let binaries = 1;
   for (const entry of readdirSync(contents, { recursive: true, withFileTypes: true })) {

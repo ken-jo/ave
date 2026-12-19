@@ -1,4 +1,4 @@
-// Lock: every destructive or renaming capability of the download backends lives in its identity-bound primitive (mutate_entry,
+// Lock: every destructive or renaming capability of the download backends lives in its identity-bound primitive (mutate_inner,
 // mutateEntry). The native scan forbids the capabilities themselves, not only their call spellings, in every file of both native
 // backends except the fixture allow-list. The host rule is an import graph: only browser-download-files.ts may import mutating fs names,
 // and it may reference them only inside mutateEntry. Each reviewer bypass form is a named fixture below that must turn the lock red.
@@ -17,16 +17,17 @@ const NATIVE_DIRECTORIES = ["native/windows-path-kind", "native/macos-dir-ops"] 
 // Test-only programs that model competing filesystem actors, and prose.
 const NATIVE_FIXTURES = new Set(["native/windows-path-kind/src/fixture.rs", "native/windows-path-kind/src/faults.rs", "native/windows-path-kind/README.md", "native/macos-dir-ops/README.md"]);
 const PRIMITIVES: Readonly<Record<string, readonly string[]>> = {
-  "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked("],
-  "native/macos-dir-ops/dir-ops.c": ["static enum remove_result mutate_entry(", "static void swap_file("],
+  "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked(", "unsafe fn set_entry_information("],
+  "native/macos-dir-ops/src/entry.rs": ["fn mutate_inner<"],
+  "native/macos-dir-ops/src/darwin.rs": ["pub fn rename_exclusive(", "pub fn unlink(", "pub fn swap_fixture("],
 };
 const HOST_OWNER = "src/main/browser/browser-download-files.ts";
 
 const NATIVE_RULES: readonly (readonly [string, RegExp])[] = [
   ["Rust filesystem mutation", /\b(?:remove_file|remove_dir(?:_all)?|hard_link|symlink_file|symlink_dir)\b|\.truncate\s*\(\s*true\s*\)/gu],
-  ["raw mutation call", /\b(?:unlink(?:at)?|rename(?:at2?|atx_np|x_np)?|DeleteFile\w*|MoveFile\w*|RemoveDirectory\w*|ReplaceFile\w*|NtDeleteFile|ZwDeleteFile)\s*\(/gu],
+  ["raw mutation call", /\b(?:unlink(?:at)?|rename(?:at2?|atx_np|x_np|_exclusive)?|DeleteFile\w*|MoveFile\w*|RemoveDirectory\w*|ReplaceFile\w*|NtDeleteFile|ZwDeleteFile)\s*\(/gu],
   ["CRT or library name change", /(?:\b_w?(?:unlink|remove|rename)\b|\bremove\s*\(|std::filesystem::|\bfilesystem::)/gu],
-  ["mutation name taken as a value", /(?:&\s*(?:::)?|=\s*(?:::)?)(?:_w?)?(?:unlink(?:at)?|rename(?:at2?|atx_np|x_np)?|remove|DeleteFile\w*|MoveFile\w*|RemoveDirectory\w*)\b(?!\s*\()/gu],
+  ["mutation name taken as a value", /(?:&\s*(?:::)?|=\s*(?:::)?)(?:_w?)?(?:unlink(?:at)?|rename(?:at2?|atx_np|x_np|_exclusive)?|remove|DeleteFile\w*|MoveFile\w*|RemoveDirectory\w*)\b(?!\s*\()/gu],
   ["set-information capability", /\b\w*Set\w*Information\w*\b/gu],
   ["information class type or numeric class", /\b(?:FILE_INFORMATION_CLASS|FILE_INFO_BY_HANDLE_CLASS)\b|\bFile(?:Disposition|Rename)Info\w*|\bFILE_(?:DISPOSITION|RENAME)_INFO\w*/gu],
   ["delete on close", /\b(?:FILE_DELETE_ON_CLOSE|FILE_FLAG_DELETE_ON_CLOSE)\b|\b0x0*1000\b|\b0x0*4000000\b|\b4096u?\b|\b1u?\s*<<\s*12\b/gu],
@@ -57,6 +58,9 @@ function lineOf(code: string, index: number): string {
 function nativeViolations(path: string, text: string): string[] {
   let source = text.replaceAll("\r\n", "\n");
   for (const signature of PRIMITIVES[path] ?? []) source = removeFunction(source, signature);
+  if (path === "native/macos-dir-ops/src/darwin.rs") {
+    source = source.replace(/^ {4}fn (?:renameatx_np|renameat|unlinkat)\([^;]+;/gmu, "");
+  }
   const code = source.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/\/\/[^\n]*/gu, "");
   const violations: string[] = [];
   // The security descriptor flag shares the native open option's number.
@@ -161,7 +165,7 @@ function backendSources(): Map<string, string> {
 it("keeps native name changes inside the verified entry primitives", () => {
   const sources = backendSources();
   expect([...sources.keys()]).toEqual(expect.arrayContaining([HOST_OWNER, "src/main/browser/browser-download-staging.ts",
-    "native/windows-path-kind/src/directory/mod.rs", "native/windows-path-kind/src/directory/recovery.rs", "native/macos-dir-ops/dir-ops.c"]));
+    "native/windows-path-kind/src/directory/mod.rs", "native/windows-path-kind/src/directory/recovery.rs", "native/macos-dir-ops/src/entry.rs", "native/macos-dir-ops/src/darwin.rs"]));
   expect(lockViolations(sources)).toEqual([]);
 });
 

@@ -9,6 +9,7 @@ import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { promises as dns } from "node:dns";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import * as hookRunner from "../../../hooks/script-hook-runner.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { PluginHookTrustStore } from "../../../hooks/plugin-hook-projection.js";
 import type { InstalledAgentPluginRuntime } from "../service.js";
@@ -91,16 +92,36 @@ describe("installed hook activation", () => {
     await runtime.sync([first]);
     expect(manager.size()).toBe(0);
     await expect(runtime.activate(first, [{ kind: "hook", index: 0, digest: "c".repeat(64) }])).rejects.toThrow(/does not match/);
+    expect(manager.size()).toBe(0);
     await runtime.activate(first, [{ kind: "hook", index: 0, digest: "b".repeat(64) }]);
     expect(manager.size()).toBe(1);
-    expect((await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read",
-      input: {}, sessionId: "hook", trustOrigin: "user-keyboard" })).decision).toBe("allow");
+    const [reviewed] = manager.hooksOfType("pre");
+    expect(reviewed?.owner?.generationId).toBe(first.generationId);
+    expect(reviewed?.validateTrust?.()).toBe(true);
+
+    const runChain = vi.spyOn(hookRunner, "runHookChain").mockResolvedValue({
+      decision: "allow", reason: "approved hook ran", results: [],
+    });
+    try {
+      const result = await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read",
+        input: {}, sessionId: "hook", trustOrigin: "user-keyboard" });
+      expect(runChain).toHaveBeenCalledExactlyOnceWith(
+        [expect.objectContaining({ id: reviewed?.id, hookType: "pre", command: reviewed?.command,
+          pluginOwner: reviewed?.owner, validateTrust: reviewed?.validateTrust })],
+        expect.objectContaining({ hookType: "pre", toolName: "read_file" }),
+        expect.anything(),
+      );
+      expect(result.decision).toBe("allow");
+    } finally {
+      runChain.mockRestore();
+    }
 
     const update = item("1.0.1", "d".repeat(64), "b".repeat(64));
     await runtime.sync([update]);
     expect(manager.size()).toBe(0);
     await runtime.activate(update, [{ kind: "hook", index: 0, digest: "b".repeat(64) }]);
     expect(manager.size()).toBe(1);
+    expect(manager.hooksOfType("pre")[0]?.owner?.generationId).toBe(update.generationId);
     await runtime.deactivate(update.name);
     expect(manager.size()).toBe(0);
   });

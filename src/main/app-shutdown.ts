@@ -59,6 +59,7 @@ export interface BootPluginShutdown {
 }
 let bootPluginShutdown: BootPluginShutdown | undefined;
 let bootMcpDisconnect: (() => Promise<void>) | undefined;
+let bootRationaleHostStop: (() => void) | undefined;
 let closeMarketplace: (() => Promise<void>) | undefined;
 export function registerBootPluginShutdown(shutdown: BootPluginShutdown): void {
   bootPluginShutdown = shutdown;
@@ -66,6 +67,9 @@ export function registerBootPluginShutdown(shutdown: BootPluginShutdown): void {
 // Registered once the bootstrap has an MCP manager to disconnect.
 export function registerBootMcpDisconnect(disconnect: () => Promise<void>): void {
   bootMcpDisconnect = disconnect;
+}
+export function registerBootRationaleHostStop(stop: () => void): void {
+  bootRationaleHostStop = stop;
 }
 export function registerMarketplaceShutdown(close: () => Promise<void>): void {
   let closing: Promise<void> | undefined;
@@ -203,6 +207,7 @@ async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSi
   const reason = INCOMPLETE_BOOT_SHUTDOWN_REASON;
   const failures: unknown[] = [];
   const stages = [
+    () => bootRationaleHostStop?.(),
     // Close plugin admission before MCP disconnects, then stop the runtime only after in-flight MCP calls finish.
     () => bootPluginShutdown?.closeAdmission(),
     () => bootMcpDisconnect?.(),
@@ -283,6 +288,9 @@ export async function runAppShutdownCleanup(options: {
       let subscriptionRuntimesStopped = false;
       let holderDrainAttempted = false;
       let shutdownFailure: unknown;
+      let shutdownFailed = false;
+      let holderDrainFailure: unknown;
+      let holderDrainFailed = false;
       try {
       // Release global shortcuts before async shutdown steps can hang or throw.
       shutdownHost?.desktop?.beforeShutdown();
@@ -376,8 +384,8 @@ export async function runAppShutdownCleanup(options: {
       if (signal.aborted) return;
       await releaseOsSandboxForExit(signal);
       } catch (error) {
+        shutdownFailed = true;
         shutdownFailure = error;
-        throw error;
       } finally {
         if (!subscriptionRuntimesStopped) {
           try {
@@ -391,11 +399,16 @@ export async function runAppShutdownCleanup(options: {
         // native owner through its own cleanup before the generic kill backstop.
         if (!holderDrainAttempted) {
           try { await drainMxcHolderLifetimes(); } catch (error) {
-            if (shutdownFailure !== undefined) throw new AggregateError([shutdownFailure, error], "Application and container holder cleanup failed");
-            throw error;
+            holderDrainFailed = true;
+            holderDrainFailure = error;
           }
         }
       }
+      if (holderDrainFailed) {
+        if (shutdownFailed) throw new AggregateError([shutdownFailure, holderDrainFailure], "Application and container holder cleanup failed");
+        throw holderDrainFailure;
+      }
+      if (shutdownFailed) throw shutdownFailure;
     }, cleanupTimeoutMs);
 
     if (result.status !== "completed") heldStop.abort();

@@ -6,13 +6,14 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 import {
-  assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_LINKS, LINUX_HOLDER_OPTIONAL_BINDS, LINUX_HOLDER_OPTIONS_FD,
+  assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, isLinuxLauncherExitUnverified, LINUX_HOLDER_LINKS, LINUX_HOLDER_OPTIONAL_BINDS, LINUX_HOLDER_OPTIONS_FD,
   linuxHolderReplay, parseBwrapRecord,
-  readLinuxResidentSet, startLinuxHolder, translateLinuxHolderRequest, type LinuxProcessReader,
+  readLinuxResidentSet, startLinuxHolder, translateLinuxHolderRequest, type LinuxProcessReader, waitForLinuxLauncher,
 } from "../mxc-linux-holder-launch.js";
 
 // The record the helper writes when it runs as `bwrap` (native/linux-shell-seccomp/src/main.rs `capture_record`).
@@ -224,6 +225,64 @@ describe("Linux holder bwrap record", () => {
   it("refuses recorded descriptors that are not the ones the call names", () => {
     expect(() => checkBwrapCall(parseBwrapRecord(record(call, [[10, "filter-bytes"]])), request)).toThrow("not the ones the call names");
     expect(() => checkBwrapCall(parseBwrapRecord(record(call, [...fds, [12, "x"]])), request)).toThrow("not the ones the call names");
+  });
+});
+
+describe("Linux holder launcher cancellation", () => {
+  const fakeLauncher = () => {
+    const stderr = new PassThrough();
+    const capture = new PassThrough();
+    const child = Object.assign(new ChildProcess(), {
+      stdio: [null, null, stderr, null, null, null, null, null, null, capture],
+    });
+    return { child, stderr, capture };
+  };
+  const abortError = () => new DOMException("The operation was aborted", "AbortError");
+
+  it.each(["exit", "close"] as const)("rejects with the original abort after %s", async (event) => {
+    const { child, stderr, capture } = fakeLauncher();
+    const error = abortError();
+    const observed = vi.fn();
+    const result = waitForLinuxLauncher(child).catch(observed);
+    child.emit("error", error);
+    await Promise.resolve();
+    expect(observed).not.toHaveBeenCalled();
+
+    child.emit(event, null, "SIGKILL");
+    await result;
+    expect(observed.mock.calls[0]?.[0]).toBe(error);
+    expect(isLinuxLauncherExitUnverified(error)).toBe(false);
+    if (event === "exit") {
+      expect(stderr.destroyed).toBe(true);
+      expect(capture.destroyed).toBe(true);
+    }
+  });
+
+  it("rejects by the deadline and handles a late launcher error until close", async () => {
+    vi.useFakeTimers();
+    try {
+      const { child, stderr, capture } = fakeLauncher();
+      const error = abortError();
+      const observed = vi.fn();
+      const result = waitForLinuxLauncher(child).catch(observed);
+      child.emit("error", error);
+      const deadline = TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs;
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(observed).not.toHaveBeenCalled();
+      expect(capture.destroyed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(observed.mock.calls[0]?.[0]).toBe(error);
+      await result;
+      expect(stderr.destroyed).toBe(true);
+      expect(capture.destroyed).toBe(true);
+      expect(isLinuxLauncherExitUnverified(error)).toBe(true);
+      expect(() => child.emit("error", new Error("late launcher timeout"))).not.toThrow();
+      child.emit("close", null);
+      expect(child.listenerCount("error")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

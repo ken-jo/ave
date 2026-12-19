@@ -102,7 +102,7 @@ pub(super) fn check_name(
     probe_name(directory, name, id, Some(birth), allow_reparse)
 }
 
-fn hash_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut raw = null_mut();
     let sha256 = [83, 72, 65, 50, 53, 54, 0];
     if unsafe { BCryptOpenAlgorithmProvider(&mut raw, sha256.as_ptr(), std::ptr::null(), 0) } < 0 {
@@ -283,18 +283,6 @@ pub(super) fn move_entry(
 ) -> Result<ExpectedFile, FileFailure> {
     verify_entry(directory, name, entry.raw(), expected, false)?;
     let operation = duplicate(entry.raw())?;
-    #[repr(C)]
-    struct IoStatus(usize, usize);
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtSetInformationFile(
-            file: Raw,
-            status: *mut IoStatus,
-            data: Raw,
-            len: u32,
-            class: i32,
-        ) -> i32;
-    }
     // FILE_RENAME_INFO has its UTF-16 name at byte 20 on both supported targets.
     #[repr(C)]
     struct Rename {
@@ -310,15 +298,8 @@ pub(super) fn move_entry(
         name: [0; 256],
     };
     info.name[..target.len()].copy_from_slice(target);
-    let mut status = IoStatus(0, 0);
     let result = unsafe {
-        NtSetInformationFile(
-            operation.raw(),
-            &mut status,
-            (&mut info as *mut Rename).cast(),
-            24 + info.len,
-            10,
-        )
+        set_entry_information(&operation, (&mut info as *mut Rename).cast(), 24 + info.len, 10)
     };
     if result < 0 {
         return Err(FileFailure::native(result, "NtSetInformationFile"));
@@ -867,4 +848,42 @@ pub(super) fn record(args: &[Arg], mode: RecordMode) -> Outcome<u8> {
     } else {
         Ok(done(&format!("record {}", hex(bytes))))
     }
+}
+
+pub(crate) fn move_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> Result<(), i32> {
+    // Only exclusive moves under the held parent are used by home recovery.
+    let text_bytes = name.len().checked_mul(2).filter(|bytes| *bytes <= u16::MAX as usize)
+        .ok_or(0xc0000033_u32 as i32)?;
+    let root_offset = size_of::<usize>();
+    let length_offset = root_offset * 2;
+    let text_offset = length_offset + 4;
+    let total = text_offset + text_bytes;
+    let mut storage = vec![0usize; total.div_ceil(size_of::<usize>())];
+    // Aligned, initialized storage has enough bytes for the fixed fields and the name.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), total) };
+    bytes[root_offset..length_offset].copy_from_slice(&(parent.raw() as usize).to_le_bytes());
+    bytes[length_offset..text_offset].copy_from_slice(&(text_bytes as u32).to_le_bytes());
+    for (slot, unit) in bytes[text_offset..].chunks_exact_mut(2).zip(name) {
+        slot.copy_from_slice(&unit.to_le_bytes());
+    }
+    let status = unsafe { set_entry_information(entry, storage.as_mut_ptr().cast(), total as u32, 10) };
+    if status < 0 { return Err(status); }
+    Ok(())
+}
+
+pub(crate) fn discard_home_entry(entry: &Handle) -> bool {
+    let mut flags = 0x13u32;
+    unsafe { set_entry_information(entry, (&mut flags as *mut u32).cast(), 4, 64) >= 0 }
+}
+
+// The buffer must match the native information class and remain readable for its full length.
+unsafe fn set_entry_information(entry: &Handle, data: Raw, length: u32, class: i32) -> i32 {
+    #[repr(C)]
+    struct IoStatus(usize, usize);
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSetInformationFile(entry: Raw, status: *mut IoStatus, data: Raw, length: u32, class: i32) -> i32;
+    }
+    let mut status = IoStatus(0, 0);
+    unsafe { NtSetInformationFile(entry.raw(), &mut status, data, length, class) }
 }

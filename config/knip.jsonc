@@ -138,6 +138,7 @@
   // misses it.
   "ignoreFiles": [
     "src/__tests__/support/git-fixture-env.d.mts",
+    "src/__tests__/support/posix-executable-fixture.d.mts",
     "resources/vendor/qr/encoder.d.mts",
     ".github/scripts/check-windows-workflow.d.mts",
     ".github/scripts/isolate-job-home.d.mts",

@@ -250,6 +250,7 @@ it("preserves the shell boundary report check whenever a selected suite runs", a
     "src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts",
     "src/permissions/__tests__/mxc-linux-holder-watch.test.ts",
     "src/permissions/__tests__/mxc-linux-placeholders.test.ts",
+    "src/tools/__tests__/bash-background-home.native.test.ts",
   ];
   const run = `bun() { shift 7; printf 'test: %s\\n' "$@"; }\njq() { echo 'checked report'; return 42; }\n${step.run.replace("scripts/lib/ci-test-only-selection.mjs", '"$SELECTOR"')}`;
   const cases = [[null, 42], [[suite], 0], [[boundary], 42]];

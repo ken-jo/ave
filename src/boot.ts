@@ -64,7 +64,7 @@ import { forgetTrackedPluginAuthPartitions, getTrackedPluginAuthPartitions } fro
 import { createPluginRetirementPort } from "./plugins/retired-config.js";
 import { recoverPendingPluginUninstallCleanups } from "./plugins/uninstall-lifecycle.js";
 import { drainPluginInstallLockOperations } from "./plugins/install-lifecycle.js";
-import { registerBootMcpDisconnect, registerShutdownHook, configureAppShutdownHost } from "./main/app-shutdown.js";
+import { registerBootMcpDisconnect, registerBootRationaleHostStop, registerShutdownHook, configureAppShutdownHost } from "./main/app-shutdown.js";
 
 import { type AppServices, emitEvent as emitHostEvent, onEvent } from "./boot/types.js";
 import { startWatcherTelemetryCollector } from "./boot/steps/watcher-telemetry-collector.js";
@@ -84,7 +84,8 @@ import { wireModelCatalogRefresh } from "./boot/steps/model-catalog-refresh.js";
 import { wireAnnouncementCheck, wireReleasePrep,
 } from "./boot/steps/post-boot.js";
 import { reconcileWorkspaceRoots } from "./permissions/workspace-root-reconciler.js";
-import { createLogger } from "./lib/logger.js";
+import { createCompactLogger, createLogger } from "./lib/logger.js";
+import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
@@ -178,8 +179,12 @@ export async function bootstrap(
     throw new Error("host-resources-mismatch");
   }
   configureAppShutdownHost(host);
+  markPreBoot("boot-starting");
   log.info("boot: starting...");
   const bootStarted = performance.now();
+  for (const timing of finishPreBootTiming()) {
+    createCompactLogger("ave").info(timing, "boot: pre-boot timing");
+  }
   let phaseStarted = bootStarted;
   const recordBootPhase = (phase: string): void => {
     startupSignal?.throwIfAborted();
@@ -217,7 +222,9 @@ export async function bootstrap(
   // Create protected storage boundaries before any feature writes.
   // Under the host-instance lock: the full protection (subdirectory repair, runtime-root claim, the narrow root repair) and the
   // sealed result. The pre-lock phase (createAveHomeIfAbsent, in ensureWorkspaceCwd) only ever creates a missing home.
-  const homePrivacy = ensureAveHomePrivate();
+  const homePrivacy = ensureAveHomePrivate(undefined, undefined, (step, durationMs) => {
+    log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
+  });
   setAveHomePrivacyAtBoot(homePrivacy);
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
     log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");
@@ -775,8 +782,10 @@ export async function bootstrap(
   // Permission policy P4 — Layer 6 plugin tool execution surface + delegate.
   await setupPluginToolExecutor(ctx);
 
-  // #17 follow-up — recover durable rationale authority before loop publication.
-  await wireRationaleHost(ctx);
+  // Execution-state recovery publishes rationale authority when ready. Conversation
+  // wiring and boot readiness continue while secure storage is still pending.
+  ctx.rationaleHostWiring = wireRationaleHost(ctx);
+  registerBootRationaleHostStop(() => ctx.rationaleHostWiring.stop());
 
   // §4.5 + §7: routine engine, ConversationLoop, late bindings, SubAgentRunner,
   // WorkBoardEngine/reporter, and manifest-driven plugin IPC bridges.

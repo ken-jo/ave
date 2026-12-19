@@ -21,10 +21,25 @@ ave-holder-sweep watch <label> <control>   ignore HUP/INT/TERM/PIPE, read stdin 
 ave-holder-sweep prove <label> <control>   a stale identity of one member must be refused by the check and the signal
 ```
 
-- **Membership.** For each pid from `proc_listallpids`, an audit token is built once from the pid and its pid version
-  (`PROC_PIDUNIQIDENTIFIERINFO`). The process is a member when `sandbox_check_by_audit_token` allows `mach-lookup` of
-  the label and denies it for the control name `dev.ave.holder.ctl`, which no profile allows. An unsandboxed process
-  allows both, so the control removes it.
+- **Membership.** For each pid from `proc_listallpids`, an audit token is built from the pid and its pid version
+  (`PROC_PIDUNIQIDENTIFIERINFO`). The process is a member only when `sandbox_check_by_audit_token` returns `0`
+  (allowed) for the label and `1` (explicitly denied) for the control name `dev.ave.holder.ctl`, which no profile
+  allows. The helper then reads the token again and requires the same pid version. An unsandboxed process allows both,
+  so the control removes it. An identity that changes or disappears after the checks is a definite non-member only
+  when the checks were `(0,0)`, `(1,0)` or `(1,1)`; `(0,1)` and every query error make the pass incomplete because a
+  labelled process may have handed the inherited label to a child before exiting. A listed pid whose first token read
+  fails also makes the pass incomplete for the same reason, unless `sysctl(KERN_PROC_PID)` reports the same zombie
+  pid and start time in the immediately previous pass. If that query fails, the pass remains incomplete. No stale
+  token is signalled. The sweep cannot finish until two consecutive complete passes find no member.
+- **Zombies.** A zombie cannot fork or exec, and its pid cannot be reused while it remains a zombie. Seeing the same
+  zombie incarnation in two consecutive passes therefore proves it was dead for the whole interval between them. Any
+  child it forked existed before the current pass's process list and is enumerated and checked on its own merits. The
+  first sighting still makes the pass incomplete, closing the parent-forks-child-then-exits hand-off; a chain that
+  produces a new zombie each pass can never form a clean streak.
+- **Churn.** A process-list pass normally takes only a few milliseconds. Unrelated process churn must land in the
+  narrow list-to-token window in successive passes to delay a clean result, and must keep doing so across the finite
+  50-pass bound to produce `result unclean`. This fail-closed bound prevents a labelled process from evading the sweep
+  through repeated parent-to-child hand-offs without allowing ordinary churn to block forever.
 - **Signal.** `proc_signal_with_audittoken` with the same token. The kernel refuses a token whose pid version is stale
   (`ESRCH`), so a recycled pid is never signalled.
 - **Exit.** `0` clean or proven; `3` members remained after 50 passes; `4` a member refused the signal; `5` not

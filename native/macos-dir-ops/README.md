@@ -1,6 +1,11 @@
 # Held directory operations
 
-`dir-ops.c` builds `ave-dir-ops`, the macOS helper that puts a browser
+The [permission decision tree](../../docs/architecture/permission-decision-tree.md)
+owns the approval order. The helper runs inside that approved write boundary.
+Build with `node scripts/build-macos-dir-ops.mjs` and the installed toolchain
+from `rust-toolchain.toml`. Production packages ship the arm64 helper for macOS 15.0.
+
+The pinned Rust crate builds `ave-dir-ops`, the macOS helper that puts a browser
 download where the user chose and removes staged files. Node has no
 `openat`/`renameat`/`unlinkat`, and macOS has no path that names an open
 directory, so the host cannot do these steps itself without naming files by a

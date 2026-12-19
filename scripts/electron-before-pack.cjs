@@ -13,7 +13,9 @@ module.exports = async function beforePack(context) {
     if (context.arch !== 3) throw new Error(`Unsupported macOS package architecture: ${context.arch}`);
     const arch = "arm64";
     const { buildMacosDirOps } = await import(pathToFileURL(join(__dirname, "build-macos-dir-ops.mjs")).href);
-    buildMacosDirOps({ root: context.packager.projectDir, arch });
+    const dirOps = buildMacosDirOps({ root: context.packager.projectDir, arch });
+    const { recordMacosDirOpsPackageBuild } = await import("./lib/macos-dir-ops-package.mjs");
+    recordMacosDirOpsPackageBuild({ appOutDir: context.appOutDir, build: dirOps, bundleDir: join(projectRoot, "dist", "src", "main") });
     // The holder label sweep helper, rebuilt fresh: its image must be the one the main bundle pins.
     const { buildMacosHolderSweep } = await import(pathToFileURL(join(__dirname, "build-macos-holder-sweep.mjs")).href);
     const holderSweep = buildMacosHolderSweep({ root: context.packager.projectDir, arch });

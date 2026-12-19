@@ -1,7 +1,10 @@
 #![cfg(windows)]
 #![allow(dead_code)]
 
+mod directory;
 mod facts;
+mod faults;
+mod home;
 mod hold;
 mod pin;
 mod security;
@@ -168,6 +171,8 @@ fn main() -> ExitCode {
                 on_input: report_members,
             },
         ),
+        Some((verb, rest)) if eq(verb, "--home-root-fixture") => home::fixture(rest),
+        Some((verb, rest)) if eq(verb, "--protect-home-v1") => home::protocol::run(rest),
         Some((verb, rest)) if eq(verb, "--breakaway") => try_breakaway(rest),
         _ => 2,
     };

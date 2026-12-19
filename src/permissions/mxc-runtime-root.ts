@@ -1089,6 +1089,12 @@ export function createLinuxPrivateSockets(): LinuxPrivateSockets {
 const liveRuns = new Set<string>();
 const sweptParents = new Set<string>();
 
+/** Offline runs keep their staging ownership until verified stop or completed startup unwind. */
+export function _liveMxcRunRootsForTest(runtimeRoot: string): readonly string[] {
+  const stagingParent = posixPath.join(runtimeRoot, STAGING_PARENT_NAME);
+  return [...liveRuns].filter(root => posixPath.dirname(root) === stagingParent);
+}
+
 function selfOwner(host: MxcRuntimeHost): RunOwner {
   const start = host.processStart(host.pid);
   // Without it a crash would leave a tree no later run could prove abandoned.

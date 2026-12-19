@@ -112,6 +112,7 @@ export interface ToolExecutionContext {
   /** Host-private, immutable, one-shot proof of the route selected for this exact shell action. It is created
    * after authorization and never originates in model input, plugin arguments, renderer payloads, or persisted state. */
   executionRouteGrant?: ExecutionGrant;
+  windowsNativeInvocation?: import("../permissions/windows-native-invocation.js").WindowsNativeInvocation;
   preparedShellInvocation?: import("./prepared-shell-invocation.js").PreparedShellInvocation;
   /** Host-private: the route sealed for a command typed into the user's own host terminal. `recheck` re-proves, before each write to that
    * terminal, that the route is still the host and its path-policy relaxations are the ones the permission decision saw; it throws otherwise. */

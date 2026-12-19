@@ -4,7 +4,9 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
+import { macosDirOpsCrateFiles } from "../../scripts/build-macos-dir-ops.mjs";
+import { macosDirOpsBundlePinDeclaration } from "../../scripts/lib/macos-dir-ops-package.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
 import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
 import { assertSkillScriptInventory, SKILL_SCRIPT_ENTRIES } from "../../scripts/lib/skill-script-inventory.mjs";
@@ -99,9 +101,13 @@ describe("packaged skill script inventory", () => {
     const { root, directory } = fixture();
     const context = { electronPlatformName: platform, arch: platform === "darwin" ? 3 : HOST_ARCH, packager: { projectDir: root } };
     if (platform === "darwin") {
+      vi.stubEnv("RUSTUP_HOME", process.env.RUSTUP_HOME ?? join(inject("realAccountHome"), ".rustup"));
       // The macOS package also builds its download file helper, from the fixture's copy of its sources.
-      mkdirSync(join(root, "native", "macos-dir-ops"), { recursive: true });
-      copyFileSync(join("native", "macos-dir-ops", "dir-ops.c"), join(root, "native", "macos-dir-ops", "dir-ops.c"));
+      for (const source of [...macosDirOpsCrateFiles(process.cwd()), "scripts/build-macos-dir-ops.mjs",
+        "scripts/build-macos-holder-sweep.mjs", "scripts/lib/macho-image-digest.mjs"]) {
+        mkdirSync(dirname(join(root, source)), { recursive: true });
+        copyFileSync(source, join(root, source));
+      }
       writeFileSync(join(root, "package.json"), JSON.stringify({ build: { mac: { minimumSystemVersion: "15.0" } } }));
       // And its holder label sweep helper, which must be the image the main bundle pins: the build is reproducible, so
       // the pin of this checkout's own build is the pin of the fixture's fresh one.
@@ -111,7 +117,8 @@ describe("packaged skill script inventory", () => {
       }
       if (process.platform === "darwin") {
         const pin = machoImageDigest(readFileSync(join("resources", "macos-holder-sweep", "arm64", "ave-holder-sweep")));
-        writeFileSync(join(root, "dist", "src", "main", "main.js"), `${macosHolderSweepBundlePinDeclaration(pin)}\n`);
+        const dirOps = machoImageDigest(readFileSync(join("resources", "macos-dir-ops", "arm64", "ave-dir-ops")));
+        writeFileSync(join(root, "dist", "src", "main", "main.js"), `${macosHolderSweepBundlePinDeclaration(pin)}\n${macosDirOpsBundlePinDeclaration(dirOps)}\n`);
       }
     }
     if (platform === "darwin" && process.platform !== "darwin") {

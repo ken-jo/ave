@@ -18,7 +18,7 @@ import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunc
 import { createLogger } from "../lib/logger.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
-import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
+import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { atOrUnder } from "../permissions/mxc-posix.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
@@ -29,7 +29,7 @@ import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbelt
 import { newHolderLabels } from "../permissions/holder-label-sweep.js";
 import { provenSeatbeltHolderRoute } from "../permissions/seatbelt-holder-boot.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
-import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
+import { classifyWindowsSpelling, isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
 import { getExtensionBackendPlan, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
@@ -253,8 +253,12 @@ function pathForms(paths: readonly string[]): string[] {
   const local = admitWindowsLookupPaths(paths, "mxc-launch");
   return paths.flatMap(path => {
     const lexical = winPath.normalize(path);
+    const spelling = classifyWindowsSpelling(path);
+    // Only shares without a drive alias can compare in the disjoint UNC namespace.
+    if (spelling.kind === "share" && spelling.driveAlias === undefined) return [lexical];
     const target = local.get(path)?.target;
-    return target === undefined || target.toLowerCase() === lexical.toLowerCase() ? [lexical] : [lexical, target];
+    if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
+    return target.toLowerCase() === lexical.toLowerCase() ? [lexical] : [lexical, target];
   });
 }
 
@@ -284,7 +288,8 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
     }
     const candidates = directories.map(directory => winPath.join(directory, name));
     const entries = admitWindowsLookupPaths(candidates, "mxc-launch");
-    canonical = [...entries.values()].find(entry => entry.kind === "file")?.target;
+    const first = candidates.find(path => !canSkipWindowsExecutableCandidate(entries.get(path)));
+    canonical = first === undefined ? undefined : entries.get(first)?.target;
   }
   if (canonical === undefined) throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
   if (!/\.exe$/iu.test(canonical)) {
@@ -730,11 +735,23 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
   });
   withWindowsRuntimePathFacts(() => assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths()));
+  const requestedCwd = input.cwd;
+  if (windowsHost() && requestedCwd !== undefined && classifyWindowsSpelling(requestedCwd).kind === "share") {
+    // Staging and executable-derived reads are local. A share cwd cannot supply a native directory identity.
+    const inAdmittedFolder = [...input.allowRead, ...input.allowWrite].some(root => atOrUnderOnHost(requestedCwd, root));
+    throw new MxcProcessContractError(inAdmittedFolder
+      ? "Container working directory admission changed or could not be held"
+      : `${input.label}: the working directory is outside this process's admitted folders`);
+  }
+  // A caller-named workspace needs local directory evidence even when the holder runs elsewhere.
+  if (windowsHost() && workspaceRoots.some(root => classifyWindowsSpelling(root).kind === "share")) {
+    throw new MxcProcessContractError("Container working directory admission changed or could not be held");
+  }
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
-  const cwd = input.cwd ?? staging.home;
+  const cwd = requestedCwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
   const lifetimeOwnsStaging = scoped || input.parent?.confinement === "windows-mxc";

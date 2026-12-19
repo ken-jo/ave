@@ -140,31 +140,38 @@ export interface LoopRationaleBindings {
 }
 
 export function createLoopRationaleBindings(input: {
-  readonly service: BootContext["rationaleHostService"];
+  readonly getService: () => BootContext["rationaleHostService"];
   readonly permissionManager: BootContext["permissionManager"];
   readonly hookRunner: BootContext["hookRunner"];
   readonly scriptHookManager: BootContext["scriptHookManager"];
   readonly getLoop: () => ConversationLoop;
 }): LoopRationaleBindings {
-  const service = input.service;
-  if (!service) return {};
-
   const getRationalePolicySources = () => ({
     permissionManager: input.permissionManager,
     hookRunner: input.hookRunner,
     scriptHookManager: input.scriptHookManager,
     additionalDirectories: input.getLoop().getTurnAdditionalDirectories(),
   });
-  const rationaleCoordinatorFactory = service.createCoordinatorFactory({
-    getRationalePolicyEpoch: () => captureRationalePolicyEpoch(getRationalePolicySources()),
-    getRationalePolicySnapshot: () => captureRationalePolicySnapshot(getRationalePolicySources()),
-    isSessionCurrent: (sessionId) =>
-      input.getLoop().getSessionId() === sessionId,
-  });
+  let boundService: BootContext["rationaleHostService"];
+  let boundFactory: RationaleCoordinatorFactory | undefined;
+  const currentFactory = (): RationaleCoordinatorFactory | undefined => {
+    const service = input.getService();
+    if (!service) return undefined;
+    if (service !== boundService) {
+      boundService = service;
+      boundFactory = service.createCoordinatorFactory({
+        getRationalePolicyEpoch: () => captureRationalePolicyEpoch(getRationalePolicySources()),
+        getRationalePolicySnapshot: () => captureRationalePolicySnapshot(getRationalePolicySources()),
+        isSessionCurrent: (sessionId) =>
+          input.getLoop().getSessionId() === sessionId,
+      });
+    }
+    return boundFactory;
+  };
 
   return {
-    rationaleCoordinatorFactory,
-    closeRationaleSession: (sessionId) => service.closeSession(sessionId),
+    rationaleCoordinatorFactory: (factoryInput) => currentFactory()?.(factoryInput) ?? null,
+    closeRationaleSession: (sessionId) => input.getService()?.closeSession(sessionId),
   };
 }
 
@@ -198,7 +205,6 @@ export async function wireConversation(
     approvalGate,
     hookRunner,
     scriptHookManager,
-    rationaleHostService,
     bashAstValidator,
     pluginRuntime,
     pluginOperationGrants,
@@ -298,7 +304,7 @@ export async function wireConversation(
       memoryManager.sessions.isSessionDeletionActive(sessionId) || heldByOtherLoop(sessionId, includeSelf);
   };
   const rationaleBindingsFor = (getLoop: () => ConversationLoop) => createLoopRationaleBindings({
-    service: rationaleHostService,
+    getService: () => ctx.rationaleHostService,
     permissionManager,
     hookRunner,
     scriptHookManager,

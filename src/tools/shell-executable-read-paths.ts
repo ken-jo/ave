@@ -4,7 +4,7 @@ import { hostScriptInvocationReadPaths } from "../main/host-script-runtime.js";
 import { basename, delimiter, isAbsolute, sep } from "node:path";
 
 import { caseFoldForMatch, isSensitivePath } from "../permissions/sensitive-paths.js";
-import { admitWindowsLookupPaths, observeWindowsShellDirectories, windowsObligationsApply, type AdmittedObligation } from "../permissions/admitted-obligation.js";
+import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate, observeWindowsShellDirectories, windowsObligationsApply, type AdmittedObligation } from "../permissions/admitted-obligation.js";
 import { staticShellWord } from "../shared/shell-analysis.js";
 import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
 import { stripCommandPath } from "../shared/shell-effective-command.js";
@@ -71,8 +71,9 @@ function lookupExecutable(name: string, path: string, cwd: string | null, all = 
     const batch = admitWindowsLookupPaths(candidates, "preview");
     const found: ExecutablePath[] = [];
     for (const candidate of candidates) {
+      if (canSkipWindowsExecutableCandidate(batch.get(candidate))) continue;
       const executable = executablePath(candidate, batch);
-      if (!executable) continue;
+      if (!executable) return [];
       found.push(executable);
       if (!all) break;
     }

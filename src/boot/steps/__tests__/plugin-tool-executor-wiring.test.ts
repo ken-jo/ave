@@ -663,6 +663,7 @@ it.each(["host-shutdown", "scope-before-quit", "refusal-before-quit"] as const)(
     alertsService: { stop },
     conversationLoop: { abortCurrentTurn: stop },
     sideChatConversationLoop: { abortCurrentTurn: stop },
+    rationaleHostWiring: { stop },
     paneChatLoops: { all: () => [] },
     askUserQuestionGate: { disposeAll: stop },
     mcpGovernance: { stopPolicyRefresh: stop },

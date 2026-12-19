@@ -321,6 +321,58 @@ function launcherRefusal(log: string): string {
   return lines.at(-1)?.slice("Error: ".length) ?? "the launcher refused the request";
 }
 
+const unverifiedLauncherExits = new WeakSet<Error>();
+
+export function isLinuxLauncherExitUnverified(error: unknown): boolean {
+  return error instanceof Error && unverifiedLauncherExits.has(error);
+}
+
+export function waitForLinuxLauncher(child: ChildProcess): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    let childError: Error | undefined;
+    let exited = false;
+    let finished = false;
+    let deadline: NodeJS.Timeout | undefined;
+
+    const finish = (code: number | null, destroyStdio: boolean, exitUnverified = false) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      child.off("exit", onExit);
+      if (childError === undefined) {
+        resolve(code);
+        return;
+      }
+      if (exitUnverified) unverifiedLauncherExits.add(childError);
+      if (destroyStdio) {
+        for (const stream of child.stdio) stream?.destroy();
+      }
+      reject(childError);
+    };
+
+    const onExit = () => {
+      exited = true;
+      if (childError !== undefined) finish(null, true);
+    };
+    const onClose = (code: number | null) => {
+      child.off("error", onError);
+      finish(code, false);
+    };
+    const onError = (error: Error) => {
+      if (childError !== undefined) return;
+      childError = error;
+      // Abort can arrive after exit while a descendant still holds a pipe open.
+      if (exited) finish(null, true);
+      else deadline = setTimeout(() => finish(null, true, true), TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
+    };
+
+    // Successful translation still needs the complete capture. A failed spawn can report close without exit.
+    child.once("exit", onExit);
+    child.once("close", onClose);
+    child.on("error", onError);
+  });
+}
+
 /**
  * Runs the launcher once against a staged request with the capture folder first on its PATH, and returns the checked
  * call. The launcher's own exit status must be 0, and it must have made exactly one launch call.
@@ -351,10 +403,7 @@ export async function translateLinuxHolderRequest(input: {
     if (!overflowed) chunks.push(chunk);
   });
   child.stderr?.resume();
-  const code = await new Promise<number | null>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", resolve);
-  });
+  const code = await waitForLinuxLauncher(child);
   input.signal?.throwIfAborted();
   if (overflowed) throw new LinuxHolderRequestRejected(`the bwrap record exceeds ${RECORD_LIMIT} bytes`);
   const bytes = Buffer.concat(chunks);

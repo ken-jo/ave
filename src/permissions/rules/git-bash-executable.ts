@@ -1,22 +1,15 @@
-import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, readSync } from "node:fs";
 import { win32 } from "node:path";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { analyzeShell } from "../../shared/shell-analysis.js";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
-import { matchesWindowsConfigurationFacts } from "../../shared/windows-configuration-handles.js";
-import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { isPlainWindowsPathComponent } from "../../shared/windows-path-spelling.js";
-import { stripExtendedPathPrefix } from "../sandbox-path-spelling.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
 import { verifiedShellExecution, type VerifiedShellCommand } from "../verified-shell-command.js";
 import { literalShellWord } from "./shell-exfiltration.js";
 
-export interface ShellExecutableIdentity {
-  readonly path: string;
-  readonly identity: string;
-  readonly sha256?: string;
-}
+import { containsExecutableRoot, proveExecutable, sameShellExecutable, type ShellExecutableIdentity } from "./windows-shell-executable.js";
+
+export { sameShellExecutable, type ShellExecutableIdentity } from "./windows-shell-executable.js";
 
 interface GitBashLookup {
   readonly command: string;
@@ -33,7 +26,6 @@ export interface GitBashExecutableProof extends GitBashLookup {
   readonly program: string;
 }
 
-const MAX_HASH_BYTES = 64 * 1024 * 1024;
 const MAX_PATH_ENTRIES = 256;
 const STARTUP_ENV = /^(?:BASH_ENV|ENV|BASHOPTS|SHELLOPTS|BASH_FUNC_.*)$/i;
 const BARE_PROGRAM = /^[a-z0-9][a-z0-9_-]*(?:\.exe)?$/i;
@@ -45,11 +37,6 @@ export function isShellExecutableIdentity(value: unknown): value is ShellExecuta
     && typeof identity === "string"
     && (sha256 === undefined ? /^(?:file:\d+:\d+|sha256:[0-9a-f]{64})$/.test(identity)
       : /^file:\d+:\d+$/.test(identity) && typeof sha256 === "string" && /^[0-9a-f]{64}$/.test(sha256));
-}
-
-export function sameShellExecutable(a: ShellExecutableIdentity | undefined, b: ShellExecutableIdentity): boolean {
-  return a !== undefined && win32.normalize(a.path).toLowerCase() === win32.normalize(b.path).toLowerCase()
-    && a.identity === b.identity && b.sha256 !== undefined && a.sha256 === b.sha256;
 }
 
 export function gitBashExecutableCurrent(proof: GitBashExecutableProof): boolean {
@@ -144,7 +131,7 @@ function resolveProgram(program: string, lookup: GitBashLookup): ShellExecutable
       if (!isSafeAbsolutePath(path)) throw new Error("Unverifiable executable path");
       const route = admitLocalRoute(path, { projectMissing: true, rejectDanglingLink: true });
       const physical = route.physical;
-      if (physical === undefined || route.followedLink || writeRoots.some(root => contains(root, path) || contains(root, physical))) {
+      if (physical === undefined || route.followedLink || writeRoots.some(root => containsExecutableRoot(root, path) || containsExecutableRoot(root, physical))) {
         throw new Error("Unverifiable executable location");
       }
       return { path, route };
@@ -163,47 +150,4 @@ function isSafeAbsolutePath(path: string): boolean {
   if (drivePath === undefined) return false;
   const components = drivePath.replace(/[\\/]$/, "");
   return components === "" || components.split(/[\\/]/u).every(isPlainWindowsPathComponent);
-}
-
-function contains(root: string, path: string): boolean {
-  const relative = win32.relative(root, path);
-  return relative !== ".." && !relative.startsWith("..\\") && !win32.isAbsolute(relative);
-}
-
-function proveExecutable(path: string, verdict: ReturnType<typeof admitLocalRoute>["verdict"], writeRoots: readonly string[]): ShellExecutableIdentity | undefined {
-  const fd = localFs.open(verdict, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    const before = fstatSync(fd, { bigint: true });
-    if (!before.isFile() || before.size > BigInt(MAX_HASH_BYTES)) return undefined;
-    const sha256 = hashExecutable(fd, before.size);
-    if (sha256 === undefined) return undefined;
-    const after = fstatSync(fd, { bigint: true });
-    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) return undefined;
-
-    // Pin the name afresh while the hashed handle is still open.
-    const [facts] = pinWindowsPaths([path]);
-    if (facts?.exists !== true || facts.directory || facts.canonical === null || facts.volumeSerial === null
-        || facts.fileId === null || BigInt(facts.fileId) === 0n || admitWindowsReparse(facts, "grant") !== true
-        || !matchesWindowsConfigurationFacts(before, { path, facts, changeTimeRequired: true })) return undefined;
-    const target = stripExtendedPathPrefix(facts.canonical);
-    if (win32.relative(path, target) !== "" || writeRoots.some(root => contains(root, target))) return undefined;
-
-    // The matched pathname pin also carries the full-width identity stored in existing rules.
-    const identity = `file:${BigInt(facts.volumeSerial)}:${BigInt(facts.fileId)}`;
-    return Object.freeze({ path: target, identity, sha256 });
-  } finally { closeSync(fd); }
-}
-
-function hashExecutable(fd: number, size: bigint): string | undefined {
-  const hash = createHash("sha256");
-  const buffer = Buffer.allocUnsafe(64 * 1024);
-  let total = 0;
-  for (;;) {
-    const bytes = readSync(fd, buffer, 0, buffer.length, null);
-    if (bytes === 0) break;
-    total += bytes;
-    if (total > MAX_HASH_BYTES) return undefined;
-    hash.update(buffer.subarray(0, bytes));
-  }
-  return size === BigInt(total) ? hash.digest("hex") : undefined;
 }

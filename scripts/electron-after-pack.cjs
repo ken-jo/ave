@@ -177,6 +177,8 @@ module.exports = async function afterPack(context) {
     throw new Error(`Unsupported macOS package architecture: ${context.arch}`);
   }
   if (context.electronPlatformName === "darwin") {
+    const { assertPackagedMacosDirOps } = await import("./lib/macos-dir-ops-package.mjs");
+    assertPackagedMacosDirOps(context.appOutDir, electronResourcesDir(context));
     const { assertPackagedMacosHolderSweep } = await import("./lib/macos-holder-sweep-package.mjs");
     assertPackagedMacosHolderSweep(context.appOutDir, electronResourcesDir(context), "arm64");
   }

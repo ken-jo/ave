@@ -1,15 +1,15 @@
-// Node TLS does not inherit OS trust like Chromium; all platform readers feed one certificate filter. Keep the user-supplied common name out of script
-// text: pass it by environment or argv, never interpolation.
+// All platform readers feed the same certificate selector before Node TLS receives any extra trust anchors.
 import { execFile } from "node:child_process";
-import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
-import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createLogger } from "../lib/logger.js";
 import type { CorpCaConfig } from "../shared/corp-ca-config.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { windowsSystemRoot } from "../shared/windows-system-path.js";
+import { withWindowsPathKindHelper } from "./windows-path-kind-launcher.js";
 
 const log = createLogger("corp-ca");
 const execFileAsync = promisify(execFile);
@@ -117,43 +117,74 @@ async function readMacosTrustStore(lookup: CorpCaLookup): Promise<string> {
   ]);
 }
 
-// Read the configured name from environment and compare literal CN substrings; wildcard matching would interpret user-supplied pattern characters.
-const WINDOWS_EXPORT_SCRIPT = `
-$ErrorActionPreference = 'Stop'
-$needle = $env:AVE_CORP_CA_QUERY
-if ([string]::IsNullOrWhiteSpace($needle)) { exit 0 }
-$stores = @(
-  'Cert:\\LocalMachine\\Root',
-  'Cert:\\LocalMachine\\CA',
-  'Cert:\\CurrentUser\\Root',
-  'Cert:\\CurrentUser\\CA'
-)
-foreach ($store in $stores) {
-  if (-not (Test-Path $store)) { continue }
-  foreach ($cert in (Get-ChildItem -Path $store -ErrorAction SilentlyContinue)) {
-    $cn = ($cert.Subject -split ',') |
-      Where-Object { $_.Trim().StartsWith('CN=', 'OrdinalIgnoreCase') } |
-      ForEach-Object { $_.Trim().Substring(3) }
-    if (-not $cn) { continue }
-    $hit = $false
-    foreach ($value in $cn) {
-      if ($value.ToLowerInvariant().Contains($needle.ToLowerInvariant())) { $hit = $true }
-    }
-    if (-not $hit) { continue }
-    Write-Output '-----BEGIN CERTIFICATE-----'
-    Write-Output ([Convert]::ToBase64String($cert.RawData, 'InsertLineBreaks'))
-    Write-Output '-----END CERTIFICATE-----'
-  }
+function hasCompleteDer(der: Buffer): boolean {
+  if (der.length < 2 || der[0] !== 0x30) return false;
+  const length = der.readUInt8(1);
+  if (length < 0x80) return der.length === 2 + length;
+  const lengthBytes = length & 0x7f;
+  if (lengthBytes === 0 || lengthBytes > 3 || der.length < 2 + lengthBytes || der[2] === 0) return false;
+  const contentBytes = der.readUIntBE(2, lengthBytes);
+  return contentBytes >= 0x80 && der.length === 2 + lengthBytes + contentBytes;
 }
-`;
+
+function validateWindowsReply(stdout: Buffer, stderr: Buffer): string {
+  if (stdout.length > MAX_SOURCE_BYTES) throw new Error("Windows CA reply exceeds its byte limit");
+  const digest = createHash("sha256").update(stdout).digest("hex");
+  if (!stderr.equals(Buffer.from(`CA1 ${stdout.length} ${digest}\n`))) {
+    throw new Error("Invalid Windows CA completion record");
+  }
+  // Latin-1 keeps every byte distinct so high-bit bytes cannot masquerade as ASCII.
+  const pem = stdout.toString("latin1");
+  const begin = `${PEM_BEGIN}\r\n`;
+  const end = `${PEM_END}\r\n`;
+  const blocks = pem.split(end);
+  if (blocks.pop() !== "") throw new Error("Incomplete Windows CA PEM");
+  for (const block of blocks) {
+    if (!block.startsWith(begin) || !block.endsWith("\r\n")) throw new Error("Invalid Windows CA PEM");
+    const body = block.slice(begin.length);
+    const der = Buffer.from(body, "base64");
+    const canonical = der.toString("base64").match(/.{1,76}/gu)?.join("\r\n");
+    if (canonical === undefined || body !== `${canonical}\r\n` || !hasCompleteDer(der)
+      || !new X509Certificate(der).raw.equals(der)) {
+      throw new Error("Invalid Windows CA certificate");
+    }
+  }
+  return pem;
+}
 
 async function readWindowsTrustStore(lookup: CorpCaLookup): Promise<string> {
-  // `-NoProfile -NonInteractive` so a user profile script cannot change what comes back, and the name travels as data, never as script text.
-  return await runTrustStoreTool(
-    win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"),
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_EXPORT_SCRIPT],
-    windowsPowerShellEnv({ ...process.env, AVE_CORP_CA_QUERY: lookup.commonName }),
-  );
+  windowsSystemRoot();
+  try {
+    const request = Buffer.from(lookup.commonName, "utf16le");
+    return await withWindowsPathKindHelper(helper => new Promise<string>((resolve, reject) => {
+      const child = execFile(helper, ["--corp-ca-v1"], {
+        encoding: "buffer",
+        timeout: TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs,
+        maxBuffer: MAX_SOURCE_BYTES,
+        windowsHide: true,
+      }, (error, stdout, stderr) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        try {
+          resolve(validateWindowsReply(stdout, stderr));
+        } catch (cause) {
+          reject(cause);
+        }
+      });
+      if (!child.stdin) {
+        child.kill();
+        reject(new Error("Windows CA request pipe unavailable"));
+        return;
+      }
+      child.stdin.once("error", reject);
+      child.stdin.end(request);
+    }));
+  } catch {
+    log.warn("Windows certificate trust store lookup failed");
+    return "";
+  }
 }
 
 // Where distributions keep trust anchors. Bundles first (one file, everything the system trusts), then the drop-in directories an administrator or an

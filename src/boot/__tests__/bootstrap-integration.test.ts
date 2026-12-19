@@ -65,6 +65,7 @@ vi.mock("../../main/app-shutdown.js", () => ({
   configureAppShutdownHost: vi.fn(),
   registerBootPluginShutdown: vi.fn(),
   registerBootMcpDisconnect: vi.fn(),
+  registerBootRationaleHostStop: vi.fn(),
   registerShutdownHook: vi.fn((name: string) => {
     (h.captured["shutdownHooks"] as string[]).push(name);
   }),
@@ -159,12 +160,14 @@ vi.mock("../routine.js", () => ({
 }));
 
 vi.mock("../steps/rationale-host-wiring.js", () => ({
-  wireRationaleHost: vi.fn(async (ctx) => {
-    ctx.rationaleHostService = {
-      createCoordinatorFactory: vi.fn(() => vi.fn()),
-      closeSession: vi.fn(),
-      shutdown: vi.fn(),
+  wireRationaleHost: vi.fn((ctx) => {
+    ctx.rationaleHostService = undefined;
+    const wiring = {
+      settled: new Promise<void>(() => {}),
+      stop: vi.fn(),
     };
+    h.captured.rationaleHostWiring = wiring;
+    return wiring;
   }),
 }));
 
@@ -980,7 +983,17 @@ describe("bootstrap() integration lock", () => {
     expect(onSandboxStatusChanged).toHaveBeenCalledExactlyOnceWith(reproveUnattendedStages);
   });
 
-  it("keeps rationale interactive while wiring the subscription runtime across execution loops", () => {
+  it("reaches ready assembly while rationale execution state remains pending", () => {
+    const wiring = h.captured.rationaleHostWiring as {
+      settled: Promise<void>;
+      stop: ReturnType<typeof vi.fn>;
+    };
+    expect(wiring.settled).toBeInstanceOf(Promise);
+    expect(wiring.stop).not.toHaveBeenCalled();
+    expect(services.conversationLoop).toBeDefined();
+  });
+
+  it("keeps rationale dynamically available while wiring the subscription runtime across execution loops", () => {
     const mainDeps = h.captured["mainConversationDeps"] as {
       rationaleCoordinatorFactory?: unknown;
       closeRationaleSession?: unknown;

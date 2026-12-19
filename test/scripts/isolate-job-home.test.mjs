@@ -25,7 +25,7 @@ describe("job home isolation", () => {
       HOME: "C:\\ave-ci-abc123\\home", USERPROFILE: "C:\\ave-ci-abc123\\home",
       AVE_HOME: "C:\\ave-ci-abc123\\home\\.ave", TMPDIR: "C:\\ave-ci-abc123\\tmp",
       TEMP: "C:\\ave-ci-abc123\\tmp", TMP: "C:\\ave-ci-abc123\\tmp",
-      AVE_TEST_TMP_ROOT: "C:\\ave-ci-abc123\\home\\.ave-test-tmp",
+      AVE_TEST_TMP_ROOT: "C:\\ave-ci-abc123\\home\\ave-test-tmp",
       LOCALAPPDATA: "C:\\ave-ci-abc123\\home\\local-app-data", APPDATA: "C:\\ave-ci-abc123\\home\\app-data",
       AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "1:2:3",
     });
@@ -266,13 +266,13 @@ function provenReceipts(identity, manifest = MANIFEST) {
 // Mirrors the hosted failure: 19 branch and 79 leaf directories, 5,121 files, directory depth 8.
 function writeRealisticJobTree(localRoot) {
   for (const branch of [
-    "home/.ave/cache/models/example/blobs/sha256", "home/.ave-test-tmp", "home/local-app-data/example",
+    "home/.ave/cache/models/example/blobs/sha256", "home/ave-test-tmp", "home/local-app-data/example",
     "home/app-data/example", "tmp/example/target/release/deps", "tmp/example/target/release/build/example",
   ]) mkdirSync(join(localRoot, ...branch.split("/")), { recursive: true });
   let leaf = 0;
   for (const [branch, count] of [
     ["home/.ave/cache/models/example/blobs/sha256", 40], ["tmp/example/target/release/deps", 20],
-    ["tmp/example/target/release/build/example", 10], ["home/.ave-test-tmp", 3],
+    ["tmp/example/target/release/build/example", 10], ["home/ave-test-tmp", 3],
     ["home/local-app-data/example", 3], ["home/app-data/example", 3],
   ]) {
     for (let i = 0; i < count; i++, leaf++) {

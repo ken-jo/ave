@@ -1,4 +1,5 @@
-import type { ExecFileOptions } from "node:child_process";
+import type { ChildProcess, ExecFileOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import type { ListenOptions, Server } from "node:net";
@@ -11,12 +12,15 @@ import type { PosixFilesystemGrants, PosixPolicyLookups } from "../mxc-posix.js"
 import type { ProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { UNIX_SOCKET_PATH_MAX } from "../egress-invocation-listener.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
+import { waitForLinuxLauncher } from "../mxc-linux-holder-launch.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _probeLinuxHolderRouteForTest, _runLinuxCanaryForTest, _runLinuxHolderCanaryForTest } from "../mxc-linux.js";
 
 const hooks = vi.hoisted(() => ({
   start: vi.fn(), validate: vi.fn(), recordHolder: vi.fn(), release: vi.fn(), warn: vi.fn(),
   beforeProxyBind: vi.fn<(path: string) => void>(),
   afterProxyClose: vi.fn<() => void>(),
+  beforeTranslate: vi.fn<() => void>(),
   dryRunShell: vi.fn<(path: string) => Promise<void>>(), enforceSocketBudget: false,
   checkedCalls: [] as (readonly string[])[],
   connect: vi.fn(), realSockets: false, ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
@@ -122,6 +126,7 @@ vi.mock("../mxc-linux-holder-launch.js", async importOriginal => {
     // canary's rows reach nothing above the socket directory; how the pinned launcher orders a socket nested in a
     // masked directory is measured by the native suite, not here.
     translateLinuxHolderRequest: async ({ requestPath, request }: { requestPath: string; request: Request }) => {
+      hooks.beforeTranslate();
       const { readonlyPaths, readwritePaths, deniedPaths } = request.filesystem;
       const words = [
         "--new-session", "--unshare-user", "--unshare-pid", "--die-with-parent", "--unshare-net", "--tmpfs", "/tmp",
@@ -356,6 +361,40 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     await expect(_runLinuxHolderCanaryForTest(root, route)).rejects.toBe(cleanupError);
     expect(hooks.release).not.toHaveBeenCalled();
     expect(existsSync(join(root, "holder-marker"))).toBe(true);
+    expect(await readdir(root)).toContainEqual(expect.stringMatching(/^holder-canary-/u));
+  });
+
+  it.each([false, true])("preserves an unverified launcher error through a failing cleanup (aborted: %s)", async (aborted) => {
+    const launcherError = new Error("launcher exit unverified");
+    const cleanupError = new Error("proxy cleanup failed");
+    const child = Object.assign(new EventEmitter(), { stdio: [] }) as unknown as ChildProcess;
+    vi.useFakeTimers();
+    try {
+      const rejected = expect(waitForLinuxLauncher(child)).rejects.toBe(launcherError);
+      child.emit("error", launcherError);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
+      await rejected;
+      child.emit("close");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const controller = new AbortController();
+    hooks.beforeTranslate.mockImplementationOnce(() => {
+      if (aborted) controller.abort(new Error("probe aborted"));
+      throw launcherError;
+    });
+    hooks.afterProxyClose.mockImplementationOnce(() => { throw cleanupError; });
+    const result = _probeLinuxHolderRouteForTest(root, route, controller.signal);
+    if (aborted) {
+      await expect(result).rejects.toBe(launcherError);
+    } else {
+      const outcome = await result;
+      expect(outcome.support).toEqual({ state: "unavailable", reason: "holder-start-failed" });
+      expect(outcome.cause).toBe(launcherError);
+    }
+    expect(launcherError).toHaveProperty("suppressed.errors", [cleanupError]);
+    expect(hooks.release).not.toHaveBeenCalled();
     expect(await readdir(root)).toContainEqual(expect.stringMatching(/^holder-canary-/u));
   });
 

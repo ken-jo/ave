@@ -10,7 +10,7 @@ vi.mock("electron", () => ({
 }));
 
 describe("createLoopRationaleBindings", () => {
-  it("creates distinct main and side factories with live policy and session scope", () => {
+  it("creates distinct main and side factories with live policy and session scope", async () => {
     const mainFactory = vi.fn() as unknown as RationaleCoordinatorFactory;
     const sideFactory = vi.fn() as unknown as RationaleCoordinatorFactory;
     const scopes: Array<{
@@ -40,7 +40,7 @@ describe("createLoopRationaleBindings", () => {
       getTurnAdditionalDirectories: () => sideDirectories,
     } as unknown as ConversationLoop;
     const shared = {
-      service,
+      getService: () => service,
       permissionManager: {
         getPolicyEpoch: () => "permission-1",
         getRationaleReviewerRouteGeneration: () => 0,
@@ -58,12 +58,16 @@ describe("createLoopRationaleBindings", () => {
       getLoop: () => sideLoop,
     });
 
-    expect(main.rationaleCoordinatorFactory).toBe(mainFactory);
-    expect(side.rationaleCoordinatorFactory).toBe(sideFactory);
+    expect(typeof main.rationaleCoordinatorFactory).toBe("function");
+    expect(typeof side.rationaleCoordinatorFactory).toBe("function");
     expect(main.rationaleCoordinatorFactory).not.toBe(
       side.rationaleCoordinatorFactory,
     );
+    await main.rationaleCoordinatorFactory?.({} as never);
+    await side.rationaleCoordinatorFactory?.({} as never);
     expect(createCoordinatorFactory).toHaveBeenCalledTimes(2);
+    expect(mainFactory).toHaveBeenCalledOnce();
+    expect(sideFactory).toHaveBeenCalledOnce();
 
     expect(scopes[0]!.isSessionCurrent("main-1")).toBe(true);
     expect(scopes[0]!.isSessionCurrent("side-1")).toBe(false);
@@ -84,15 +88,21 @@ describe("createLoopRationaleBindings", () => {
     expect(closeSession).toHaveBeenNthCalledWith(2, "side-1");
   });
 
-  it("returns no injectable authority for routine or subagent deps that omit the service", () => {
+  it("uses the unavailable path while pending and the recovered service afterwards", async () => {
+    let service: RationaleHostService | undefined;
+    const factory = vi.fn(() => "available") as unknown as RationaleCoordinatorFactory;
+    const createCoordinatorFactory = vi.fn(() => factory);
     const bindings = createLoopRationaleBindings({
-      service: undefined,
+      getService: () => service,
       permissionManager: {} as never,
       hookRunner: {} as never,
       scriptHookManager: {} as never,
-      getLoop: vi.fn(),
+      getLoop: () => ({ getSessionId: () => "main", getTurnAdditionalDirectories: () => [] }) as never,
     });
 
-    expect(bindings).toEqual({});
+    expect(await bindings.rationaleCoordinatorFactory?.({} as never)).toBeNull();
+    service = { createCoordinatorFactory } as unknown as RationaleHostService;
+    expect(await bindings.rationaleCoordinatorFactory?.({} as never)).toBe("available");
+    expect(createCoordinatorFactory).toHaveBeenCalledOnce();
   });
 });

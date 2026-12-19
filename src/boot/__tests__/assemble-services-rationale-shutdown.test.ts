@@ -37,8 +37,10 @@ describe("assembleAppServices rationale shutdown", () => {
       paneChatLoops: {
         all: () => [{ abortCurrentTurn: mark("pane-abort-1") }, { abortCurrentTurn: mark("pane-abort-2") }],
       },
-      rationaleHostService: {
-        shutdown: () => {
+      rationaleHostService: undefined,
+      rationaleHostWiring: {
+        settled: Promise.resolve(),
+        stop: () => {
           order.push("rationale");
           throw new Error("rationale shutdown failed");
         },
