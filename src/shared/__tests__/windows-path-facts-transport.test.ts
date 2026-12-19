@@ -1451,8 +1451,8 @@ describe("Windows desktop facts lease", () => {
     expect(child.closed).toBe(true);
   });
 
-  it("discards a successful reply received after a real main-thread stall and uses the full one-shot budget", async () => {
-    const { facts, worker, read } = await setup();
+  it.each(["queued", "in flight"])("discards a %s reply after a real main-thread stall and uses the full one-shot budget", async timing => {
+    const { facts, child, worker, read } = await setup();
     const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
     const actual = await vi.importActual<typeof import("../tool-timeout-policy.js")>("../tool-timeout-policy.js");
     vi.spyOn(TOOL_TIMEOUT_POLICY, "windowsAclRequestMs", "get").mockReturnValue(actual.TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
@@ -1465,11 +1465,23 @@ describe("Windows desktop facts lease", () => {
       const receive = vi.spyOn(hostPort.messages, "shift");
       vi.spyOn(hostPort, "postMessage").mockImplementationOnce(message => { port.messages.push({ message }); });
       const wait = Atomics.wait;
-      vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
-        port.emit("message", port.messages.shift()?.message);
+      const stall = () => {
         const stalledAt = performance.now();
         wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_020);
         expect(performance.now() - stalledAt).toBeGreaterThanOrEqual(10_000);
+      };
+      if (timing === "in flight") {
+        const respond = child.respond;
+        child.respond = frame => {
+          expect(child.write).toHaveBeenCalledTimes(2);
+          expect(publish).not.toHaveBeenCalled();
+          stall();
+          respond(frame);
+        };
+      }
+      vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
+        port.emit("message", port.messages.shift()?.message);
+        if (timing === "queued") stall();
         return "ok";
       });
       expect(read()[0]?.exists).toBe(false);
@@ -1477,6 +1489,10 @@ describe("Windows desktop facts lease", () => {
       expect(receive.mock.results[0]?.value).toMatchObject({ message: { kind: "facts", id: 2 } });
       expect(execute).toHaveBeenCalledOnce();
       expect(execute.mock.calls[0]?.[2].timeout).toBe(15_000);
+      expect(facts.withWindowsDesktopPathFacts(() =>
+        facts.readWindowsDesktopPathFacts(helper, ["--pin", DIRECTORY.canonical], 1024, Buffer.from, imageIdentity))).toBeUndefined();
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledOnce();
     } finally {
       await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     }

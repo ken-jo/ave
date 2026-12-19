@@ -151,6 +151,8 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
         stop({ kind: "timeout" });
         return;
       }
+      // Expiry seals admission and receipt. One admitted read may finish late;
+      // the host discards that reply and the helper otherwise waits on stdin.
       if (pipe.write(request.frame)) {
         while (pending) {
           const bytes = pipe.read();
