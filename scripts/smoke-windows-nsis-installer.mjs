@@ -24,6 +24,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import {
@@ -2141,12 +2142,89 @@ export async function waitForExactUninstallRegistrationRemoved(
   );
 }
 
-async function installAndDiscover(installer, timeoutMs) {
-  await runProcess(installer, ["/S", "/allusers"], { timeoutMs });
+async function installAndDiscover(installer, timeoutMs, hosted) {
+  const extraction = hosted ? observeHostedGitExtraction(timeoutMs) : null;
+  try {
+    await runProcess(installer, ["/S", "/allusers"], { timeoutMs });
+  } finally {
+    extraction?.close();
+  }
+  if (extraction) await extraction.verify();
   const machineInstall = await waitForMachineInstall(30_000);
   machineInstall.runtimeShortcutProvenance =
     await assertInstalledSurface(machineInstall);
   return machineInstall;
+}
+
+function observeHostedGitExtraction(timeoutMs) {
+  const script = "install-windows-git.ps1";
+  const exe = "ave-git-arch.exe";
+  const observedHelpers = new Set();
+  const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
+  const probes = new Map();
+  const watchers = [];
+  const errors = [];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    const watcher = watch(root, { recursive: true }, (_event, name) => {
+      if (!name) return;
+      const file = basename(name).toLowerCase();
+      if (file !== script && file !== exe) return;
+      const directory = dirname(join(root, name));
+      if (dirname(directory).toLowerCase() !== root.toLowerCase()) return;
+      if (file === exe && existsSync(join(directory, exe))) observedHelpers.add(directory);
+      if (file !== script || probes.has(directory) || !existsSync(join(directory, script))) return;
+      const probe = runProcess(powershellExecutable(), [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+        fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+        "-ExtractionDirectory", directory,
+      ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
+      probes.set(directory, probe.then(() => null, error => error));
+    });
+    watcher.on("error", error => errors.push(error));
+    watchers.push(watcher);
+  }
+  return {
+    close() {
+      for (const watcher of watchers) watcher.close();
+    },
+    async verify() {
+      if (errors.length) throw new AggregateError(errors, "Could not observe NSIS extraction");
+      if (probes.size !== 1) throw new Error(`Expected one observed NSIS Git extraction directory, found ${probes.size}`);
+      for (const [directory, probe] of probes) {
+        const error = await probe;
+        if (error) throw error;
+        if (!observedHelpers.has(directory)) throw new Error("NSIS Git architecture helper extraction was not observed");
+        for (const file of [script, exe]) {
+          if (existsSync(join(directory, file))) throw new Error(`NSIS Git extraction left ${file} in ${directory}`);
+        }
+      }
+      process.stdout.write("[windows-installer-smoke] verified extracted Git helper cleanup after setup completed\n");
+    },
+  };
+}
+
+function assertHostedGitPlacement({ installDir }) {
+  const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
+  const gitDir = join(installDir, "git");
+  // Match the pinned archive layout checked by build/install-windows-git.ps1.
+  for (const name of [
+    "cmd/git.exe",
+    join(prefix, "bin", "git-remote-https.exe"),
+  ]) {
+    const file = join(gitDir, name);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size === 0) throw new Error(`Invalid installed Git file: ${file}`);
+  }
+  const gitCoreDir = join(gitDir, prefix, "libexec", "git-core");
+  if (!lstatSync(gitCoreDir).isDirectory()) throw new Error(`Invalid installed Git directory: ${gitCoreDir}`);
+  const residue = readdirSync(installDir).filter(name =>
+    name === "git.partial" || /^MinGit-.*\.zip$/iu.test(name));
+  if (residue.length) throw new Error(`Git staging residue: ${residue.join(", ")}`);
+  const resources = join(installDir, "resources", "windows-path-kind", process.arch);
+  const helpers = readdirSync(resources).sort();
+  deepStrictEqual(helpers, ["ave-owner-claim.exe", "ave-path-kind.exe"]);
+  process.stdout.write("[windows-installer-smoke] verified MinGit layout and cleanup\n");
 }
 
 async function assertHostedInstallAcl(machineInstall) {
@@ -2460,8 +2538,12 @@ async function runInstallerPass(
     state.machineInstall = await installAndDiscover(
       installer,
       options.installTimeoutMs,
+      Boolean(hostedProfile),
     );
-    if (hostedProfile) await assertHostedInstallAcl(state.machineInstall);
+    if (hostedProfile) {
+      assertHostedGitPlacement(state.machineInstall);
+      await assertHostedInstallAcl(state.machineInstall);
+    }
 
     let launchError = null;
     if (launchInstalledApp) {

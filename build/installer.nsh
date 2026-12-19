@@ -18,6 +18,20 @@
 !macroend
 
 !ifndef BUILD_UNINSTALLER
+!ifdef APP_64
+  !ifdef APP_ARM64
+    !error "The Git architecture helper requires a single package architecture"
+  !endif
+  !define AVE_GIT_ARCH_MACHINE "x64"
+!else ifdef APP_ARM64
+  !define AVE_GIT_ARCH_MACHINE "arm64"
+!else
+  !error "The Git architecture helper requires an x64 or arm64 package"
+!endif
+!define AVE_GIT_ARCH_DIR "${BUILD_RESOURCES_DIR}\.ave-git-arch-${AVE_GIT_ARCH_MACHINE}"
+!system 'node "${PROJECT_DIR}\scripts\lib\windows-git-arch-package.mjs" "${AVE_GIT_ARCH_MACHINE}" "${BUILD_RESOURCES_DIR}"' = 0
+!define /file AVE_GIT_ARCH_SHA256 "${AVE_GIT_ARCH_DIR}\ave-git-arch.sha256"
+
 ; Marketplace sources are git repositories. Like Hermes Agent's installer, fetch the pinned official MinGit release
 ; at install time instead of shipping it; build/install-windows-git.ps1 checks its sha256 and places only a verified
 ; copy at $INSTDIR\git. Non-fatal: without it the app uses a system git or says none is usable. customRemoveFiles
@@ -28,7 +42,11 @@ Function aveInstallMarketplaceGit
   Push $R8
   Push $R9
   InitPluginsDir
+  SetOverwrite try
+  ClearErrors
   File /oname=$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT} "${BUILD_RESOURCES_DIR}\${AVE_GIT_INSTALL_SCRIPT}"
+  SetOverwrite lastused
+  IfErrors ave_git_extract_failed
   ; The installer is x86: pick native PowerShell through IsWow64Process2, as the notification cleanup does.
   StrCpy $R6 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   StrCpy $R7 "0"
@@ -45,15 +63,27 @@ Function aveInstallMarketplaceGit
     Goto ave_git_done
 
   ave_git_use_sysnative:
+  ; Extract the helper through the same File instruction as the script above.
+  ; IfErrors handles a returned error flag. A fatal write error inside File aborts setup before this guard.
+  SetOverwrite try
+  ClearErrors
+  File /oname=$PLUGINSDIR\ave-git-arch.exe "${AVE_GIT_ARCH_DIR}\ave-git-arch.exe"
+  SetOverwrite lastused
+  IfErrors ave_git_extract_failed
   StrCpy $R6 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   DetailPrint "Ave: downloading git for marketplaces (official MinGit release, sha256-pinned)…"
-  nsExec::ExecToLog '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR"'
+  nsExec::ExecToLog '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR" -GitArchSha256 "${AVE_GIT_ARCH_SHA256}"'
   Pop $R7
   ; Plain StrCmp: this file is included before LogicLib, so ${If} is unavailable inside a Function.
-  StrCmp $R7 "0" ave_git_done
+  StrCmp $R7 "0" ave_git_done ave_git_query_failed
+
+  ave_git_extract_failed:
+    StrCpy $R7 "1"
+  ave_git_query_failed:
     DetailPrint "Ave: git was not installed (exit $R7); marketplaces will use a system git if one is installed. Reinstall while online to retry."
 
   ave_git_done:
+  Delete "$PLUGINSDIR\ave-git-arch.exe"
   Delete "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}"
   Pop $R9
   Pop $R8

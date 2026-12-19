@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -82,7 +83,8 @@ const X64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mj
 const X64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch x64 --fixture";
 const ARM64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mjs arm64";
 const ARM64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture";
-const ARM64_INSTALL = "bun install --frozen-lockfile --ignore-scripts --production";
+const ARM64_INSTALL = "bun install --frozen-lockfile --ignore-scripts";
+const ARM64_GIT_FIXTURE = "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64";
 const ARM64_TEST = "node scripts/test-windows-path-kind.mjs";
 const ARM64_SELECTION = "needs.build.outputs.windows_arm64_path_kind";
 const ARM64_AGGREGATE = [
@@ -399,7 +401,7 @@ function checkPreparationCache(job) {
   }
   const upload = find("Upload the checked Windows native helpers");
   const artifacts = upload?.with?.path?.split(/\r?\n/u).map(line => line.trim()) ?? [];
-  for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe"]) {
+  for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe", "ave-git-arch.exe"]) {
     if (!artifacts.includes(`ave/resources/windows-path-kind/x64/${name}`)) {
       throw new Error(`Windows native preparation must publish ${name} with the producing receipt`);
     }
@@ -496,8 +498,8 @@ export function checkHelperExecutionOrder(jobId, steps) {
 
 function checkArm64PathKindJob(jobs) {
   const arm64 = jobs[ARM64_JOB];
-  if (arm64?.["runs-on"] !== "windows-11-arm" || arm64.needs !== "build"
-    || arm64.if !== `${ARM64_SELECTION} == 'true'` || arm64["continue-on-error"] !== undefined
+  if (arm64?.["runs-on"] !== "windows-11-arm" || !isDeepStrictEqual(arm64.needs, ["build", PREPARATION_JOB])
+    || arm64.if !== "always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'" || arm64["continue-on-error"] !== undefined
     || jobs.build?.outputs?.windows_arm64_path_kind !==
       "${{ (github.event_name == 'pull_request' && steps.jobs.outputs.windows_arm64_path_kind == 'true') || " +
       "(github.event_name == 'push' && github.ref == 'refs/heads/main') || " +
@@ -507,8 +509,8 @@ function checkArm64PathKindJob(jobs) {
   if (arm64["timeout-minutes"] !== PATH_KIND_TIMEOUT_MINUTES) {
     throw new Error(`${ARM64_JOB}: expected a 30-minute timeout`);
   }
-  const [checkout, node, bun, isolate, install, rust, launcher, test, cleanup] = arm64.steps ?? [];
-  if (arm64.steps?.length !== 9
+  const [checkout, node, bun, isolate, install, rust, launcher, artifact, test, cleanup] = arm64.steps ?? [];
+  if (arm64.steps?.length !== 10
     || !checkout?.uses?.startsWith("actions/checkout@") || checkout.with?.path !== "ave"
     || checkout.with?.["persist-credentials"] !== false
     || !node?.uses?.startsWith("actions/setup-node@") || node.with?.["node-version"] !== "24"
@@ -516,12 +518,19 @@ function checkArm64PathKindJob(jobs) {
     || bun?.uses !== "./ave/.github/actions/setup-bun" || bun.with?.["bun-version-file"] !== "ave/.bun-version"
     || isolate?.run !== SETUP_COMMAND || isolate.shell !== "bash"
     || install?.run !== ARM64_INSTALL || rust?.run !== ARM64_RUST_INSTALL || launcher?.run !== ARM64_BUILD
+    || artifact?.if !== "needs.windows-native-preparation.result == 'success' && needs.windows-native-preparation.outputs.path_kind_receipt_sha256 != ''"
+    || !artifact.uses?.startsWith("actions/download-artifact@")
+    || artifact.with?.name !== "windows-native-helpers" || artifact.with?.path !== "ave/resources"
+    || test?.env?.AVE_WINDOWS_PATH_KIND_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}"
+    || test.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}"
+    || test.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}"
     || test?.run?.trimEnd() !== [ARM64_PATH_KIND_BUILD,
-      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_TEST}`].join("\n")
+      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_TEST}`,
+      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_GIT_FIXTURE}`].join("\n")
     || [install, rust, launcher, test].some(step => step["working-directory"] !== "ave" || step.shell !== "powershell")
     || cleanup?.run !== `${SETUP_COMMAND} --cleanup` || cleanup.shell !== "powershell"
     || cleanup.if !== "always() && env.AVE_CI_JOB_ROOT != ''"
-    || arm64.steps.some(step => step["continue-on-error"] !== undefined || (step !== cleanup && step.if !== undefined))) {
+    || arm64.steps.some(step => step["continue-on-error"] !== undefined || (step !== cleanup && step !== artifact && step.if !== undefined))) {
     throw new Error(`${ARM64_JOB}: expected arm64 setup, contained path-kind test and job-root cleanup`);
   }
   const aggregate = jobs["build-and-test"];

@@ -1,10 +1,11 @@
 # Ave NSIS customInstall: download the official MinGit release, check it against the pinned size and sha256, and place it at <InstallDir>\git,
 # where src/marketplace/git/installer-git.ts finds it. Fail-closed: an unverified download is deleted and nothing is placed. The installer logs the
 # exit code and continues; the app then uses a system git or says none is usable.
-#   0 placed   2 download failed   3 size or sha256 mismatch   4 extract or layout failed   5 unsupported architecture
+#   0 placed   1 architecture query failed   2 download failed   3 size or sha256 mismatch   4 extract or layout failed   5 unsupported architecture
 param(
   [Parameter(Mandatory)][string]$InstallDir,
-  [Parameter(Mandatory)][string]$DownloadDir
+  [Parameter(Mandatory)][string]$DownloadDir,
+  [Parameter(Mandatory)][string]$GitArchSha256
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -18,32 +19,51 @@ $Assets = @{
   ARM64 = @{ Name = 'MinGit-2.56.0.4-arm64.zip'; Size = 37980967; Sha256 = '70f7649f78088c1db1d2f3571ca46a04d5bef06e4e9d56d8ed7f9829e8c6c4db'; Prefix = 'clangarm64' }
 }
 
-# Query the native machine so an emulated process selects the host's asset.
-Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-public static class AveGitArchitecture {
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
-    public static ushort NativeMachine() {
-        ushort processMachine, nativeMachine;
-        if (!IsWow64Process2(new IntPtr(-1), out processMachine, out nativeMachine)) {
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        }
-        return nativeMachine;
+# Resolve the embedded helper relative to this script and deny writes and deletes through execution.
+# The extraction ACL probe tolerates DELETE and FILE_DELETE_CHILD on the leaf
+# because the read-only helper handle omits FILE_SHARE_DELETE from hashing through launch.
+$helper = Join-Path $PSScriptRoot 'ave-git-arch.exe'
+function Assert-OrdinaryGitHelperPath {
+  foreach ($path in @($PSScriptRoot, $helper)) {
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+      throw 'Ave Git architecture helper path contains a reparse point'
     }
+  }
 }
-'@
-$machine = [AveGitArchitecture]::NativeMachine()
-$arch = switch ($machine) {
-    0x8664 { 'AMD64' }
-    0xAA64 { 'ARM64' }
-    default { '0x{0:X4}' -f $machine }
+Assert-OrdinaryGitHelperPath
+
+# Windows PowerShell's FileStream path constructor cannot pass OPEN_REPARSE_POINT.
+# Use the framework's CreateFile binding and check the path again with the leaf held.
+$native = [IO.File].Assembly.GetType('Microsoft.Win32.Win32Native', $true)
+$createFile = $native.GetMethod('SafeCreateFile', [Reflection.BindingFlags]'Static,NonPublic,Public')
+$genericRead = [int]0x80000000
+$openReparsePoint = [int]0x00200000
+$handle = $createFile.Invoke($null, @($helper.PSObject.BaseObject, $genericRead, [IO.FileShare]::Read, $null,
+    [IO.FileMode]::Open, $openReparsePoint, [IntPtr]::Zero))
+try {
+  if ($handle.IsInvalid) { throw 'Cannot open Ave Git architecture helper' }
+  Assert-OrdinaryGitHelperPath
+  $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
+  if ($GitArchSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+      (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() -cne $GitArchSha256) {
+    throw 'Ave Git architecture helper hash mismatch'
+  }
+  $reply = @(& $helper)
+  $queryExit = $LASTEXITCODE
+} finally {
+  if ($stream) { $stream.Dispose() }
+  $handle.Dispose()
+}
+if ($reply.Count -ne 1) { throw 'Invalid Ave Git architecture query reply' }
+$arch = $reply[0]
+if ($queryExit -eq 5 -and $arch -cmatch '\A0x[0-9A-F]{4}\z' -and $arch -cnotin @('0x8664', '0xAA64')) {
+  Write-Output "Ave git: no pinned MinGit for $arch"
+  exit 5
+}
+if ($queryExit -ne 0 -or $arch -cnotin @('AMD64', 'ARM64')) {
+  throw 'Invalid Ave Git architecture query result'
 }
 $asset = $Assets[$arch]
-if (-not $asset) { Write-Output "Ave git: no pinned MinGit for $arch"; exit 5 }
 
 $url = "https://github.com/git-for-windows/git/releases/download/$Tag/$($asset.Name)"
 $zip = Join-Path $DownloadDir $asset.Name
