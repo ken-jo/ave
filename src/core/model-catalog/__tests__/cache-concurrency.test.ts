@@ -19,7 +19,7 @@ function refreshInProcess(home: string, writer: "first" | "second") {
   });
   const checkpoint = deferred<void>();
   child.once("message", (message) => {
-    if (message === (writer === "first" ? "response-held" : "lock-contended")) checkpoint.resolve();
+    if (message === "response-held") checkpoint.resolve();
   });
   let stdout = "";
   let stderr = "";
@@ -37,26 +37,24 @@ function refreshInProcess(home: string, writer: "first" | "second") {
   return { child, checkpoint: checkpoint.promise, closed };
 }
 
-it("serializes separate processes sharing one cache into a single request", async () => {
+it("skips a contended refresh while another process publishes the catalog", async () => {
   const home = mkdtempSync(join(tmpdir(), "catalog-shared-home-"));
   try {
     const first = refreshInProcess(home, "first");
-    let second: ReturnType<typeof refreshInProcess> | undefined;
     try {
       await Promise.race([first.checkpoint, first.closed.then((status) => {
         throw new Error(`first refresh exited before holding its response: ${status}`);
       })]);
-      second = refreshInProcess(home, "second");
-      // Keep the first response held until the second writer outlasts the default lock retries.
-      const attempt = await Promise.race([second.checkpoint.then(() => "lock-contended"), second.closed]);
-      expect(attempt).toBe("lock-contended");
+      const second = refreshInProcess(home, "second");
+      // Release only after the second writer exits, so it exhausts the default retries.
+      expect(await second.closed).toBe("skipped: refresh in progress elsewhere");
     } finally {
       if (first.child.connected) first.child.send("release-response");
-      // Keep the shared directory until both children close, even on failure.
-      await Promise.allSettled(second ? [first.closed, second.closed] : [first.closed]);
+      // Keep the shared directory until the first writer closes, even on failure.
+      await Promise.allSettled([first.closed]);
     }
     expect(readFileSync(join(home, "requests.log"), "utf-8").trim().split("\n")).toHaveLength(1);
-    expect([await first.closed, await second.closed]).toEqual(["updated", "fresh"]);
+    expect(await first.closed).toBe("updated");
     expect(await readCurrentModelCatalog(join(home, "cache", "model-catalog"))).toMatchObject({ ok: true });
   } finally {
     await cleanupTmpDir(home);

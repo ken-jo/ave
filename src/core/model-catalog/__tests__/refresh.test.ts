@@ -1,4 +1,5 @@
 /** Download failures must preserve the last verified cache or bundled snapshot; inspect both bytes and next-boot selection. */
+import lockfile from "proper-lockfile";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,6 +107,37 @@ async function seedGoodCopy(at = NOW): Promise<string> {
 const STALE = new Date(NOW.getTime() + MODEL_CATALOG_REFRESH_INTERVAL_MS + 1000);
 
 describe("refreshModelCatalogCache", () => {
+  it("returns the current cached hash when a background refresh is contended", async () => {
+    const sha256 = await seedGoodCopy();
+    const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
+    const lock = vi.spyOn(lockfile, "lock")
+      .mockRejectedValueOnce(Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }));
+    try {
+      expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, now: () => STALE })).toEqual({
+        status: "skipped",
+        reason: "refresh in progress elsewhere",
+        sha256,
+      });
+      expect(calls).toEqual([]);
+    } finally {
+      lock.mockRestore();
+    }
+  });
+
+  it.each([
+    { code: "EIO", message: "Lock file is already being held", force: false },
+    { code: "ELOCKED", message: "Lock file is already being held", force: true },
+  ])("keeps $code a failure when force is $force", async ({ code, message, force }) => {
+    const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
+    const lock = vi.spyOn(lockfile, "lock").mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+    try {
+      expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, force })).toEqual({ status: "failed", reason: message });
+      expect(calls).toEqual([]);
+    } finally {
+      lock.mockRestore();
+    }
+  });
+
   it("a waiting refresh does not create a missing anchor before it holds the lock", async () => {
     const anchor = join(dir, ".refresh-lock");
     const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
