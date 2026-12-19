@@ -12,7 +12,14 @@ import {
   retainNotificationRecoveryCopy, stageWindowsGitArchPackage, windowsNotificationRecoveryPath,
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
-import { windowsGitArchPath, windowsNotificationCleanupPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
+import {
+  windowsGitArchPath, windowsNotificationCleanupPath, windowsOwnerFlowProbeFixturePath,
+  windowsPathKindPath, windowsPathKindReceipt, windowsPathKindReceiptPath,
+  windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
+  windowsUninstallDialogToolsDir, windowsUninstallDialogToolsReceiptPath,
+  verifyWindowsPathKindReceipt,
+} from "../../scripts/lib/windows-path-kind-build.mjs";
+import { resolveUninstallDialogTool, stageFilteredUninstallDialogProbe } from "../../scripts/lib/windows-uninstall-dialog-tools.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
 import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "../../scripts/lib/windows-notification-recovery.mjs";
 
@@ -330,6 +337,78 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.ok(bundle.includes('__AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration }'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration }'));
+  });
+
+  it("builds standalone uninstall-dialog tools into build-evidence and keeps packaging builds product-only", (t) => {
+    const { root, runScript } = pathKindBuildFixture(t);
+    const built = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]);"
+      + "console.log(JSON.stringify(buildWindowsPathKind({ root: process.argv[2], uninstallDialogTools: true })));");
+    assert.equal(built.status, 0, built.stderr);
+    const tools = JSON.parse(built.stdout.trim());
+    const toolsDir = join(root, windowsUninstallDialogToolsDir(process.arch));
+    const toolsReceiptPath = join(root, windowsUninstallDialogToolsReceiptPath(process.arch));
+    assert.equal(tools.directory, toolsDir);
+    assert.equal(tools.receiptPath, toolsReceiptPath);
+    assert.equal(createHash("sha256").update(readFileSync(toolsReceiptPath)).digest("hex"), tools.receiptSha256);
+
+    const observer = resolveUninstallDialogTool("uninstallDialogObserver", {
+      root, arch: process.arch, expectedReceiptSha256: tools.receiptSha256,
+    });
+    assert.equal(observer.path, join(toolsDir, "ave-uninstall-dialog-observer-fixture.exe"));
+    assert.equal(observer.binarySha256, tools.uninstallDialogObserverSha256);
+    assert.throws(
+      () => stageFilteredUninstallDialogProbe("uninstallDialogObserver", root, { root, arch: process.arch, expectedReceiptSha256: tools.receiptSha256 }),
+      /must run directly without staging/u,
+    );
+
+    const stageDir = mkdtempSync(join(tmpdir(), "ave-probe-stage-"));
+    t.after(() => rmSync(stageDir, { recursive: true, force: true }));
+    const stagedOwner = stageFilteredUninstallDialogProbe("ownerFlowProbe", stageDir, {
+      root, arch: process.arch, expectedReceiptSha256: tools.receiptSha256,
+    });
+    assert.equal(stagedOwner.path, join(stageDir, "ave-owner-flow-probe-fixture.exe"));
+    assert.equal(stagedOwner.binarySha256, tools.ownerFlowProbeSha256);
+
+    // Packaging build (fixture: false, gitArch: true) must leave build-evidence untouched
+    // and never emit any of the three uninstall-dialog fixtures under resources/.
+    const packBuild = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]); buildWindowsPathKind({ root: process.argv[2], gitArch: true });");
+    assert.equal(packBuild.status, 0, packBuild.stderr);
+    assert.equal(existsSync(join(root, windowsUninstallDialogObserverFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsOwnerFlowProbeFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsUninstallDialogProbeFixturePath(process.arch))), false);
+    assert.equal(createHash("sha256").update(readFileSync(toolsReceiptPath)).digest("hex"), tools.receiptSha256);
+
+    // Product binaries must continue to reject user32.dll imports, while dialog tools allow them.
+    const packReceipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
+    const toolsReceipt = JSON.parse(readFileSync(toolsReceiptPath, "utf8"));
+    const user32Pe = pathKindPe("user32.dll", false);
+    if (process.arch === "arm64") user32Pe.writeUInt16LE(0xaa64, 68);
+    for (const [name, invocation] of [
+      ["ave-path-kind", packReceipt.invocation],
+      ["ave-owner-claim", packReceipt.ownerClaim.invocation],
+      ["ave-git-arch", packReceipt.gitArch.invocation],
+      ["ave-notification-cleanup", packReceipt.notificationCleanup.invocation],
+    ]) {
+      assert.throws(
+        () => windowsPathKindReceipt(root, process.arch, { identity: packReceipt.identity, invocation, targetDir: packReceipt.targetDir }, user32Pe, name),
+        /unapproved DLL: user32\.dll/u,
+        name,
+      );
+    }
+    for (const [name, key] of [
+      ["ave-uninstall-dialog-observer-fixture", "uninstallDialogObserver"],
+      ["ave-owner-flow-probe-fixture", "ownerFlowProbe"],
+      ["ave-uninstall-dialog-probe-fixture", "uninstallDialogProbe"],
+    ]) {
+      assert.doesNotThrow(
+        () => windowsPathKindReceipt(root, process.arch, {
+          identity: toolsReceipt.identity, invocation: toolsReceipt[key].invocation, targetDir: toolsReceipt.targetDir,
+        }, user32Pe, name),
+        name,
+      );
+    }
   });
 });
 

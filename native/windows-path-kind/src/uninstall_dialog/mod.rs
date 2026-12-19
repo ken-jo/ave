@@ -4,7 +4,7 @@ pub mod win32;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 
@@ -231,7 +231,7 @@ pub struct Observer {
     executable: String,
     owner_sid: String,
     observer_session: u32,
-    handled: HashSet<(u32, usize, &'static str)>,
+    handled: BTreeSet<(u32, usize, &'static str)>,
     pub report: Report,
 }
 
@@ -246,7 +246,7 @@ impl Observer {
             executable: normalized_executable,
             owner_sid,
             observer_session,
-            handled: HashSet::new(),
+            handled: BTreeSet::new(),
             report: Report::default(),
         })
     }

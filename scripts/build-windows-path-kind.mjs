@@ -8,8 +8,11 @@ import { parseArgs } from "node:util";
 import {
   assertWindowsPathKindInputDigests, assertWindowsPathKindInvocation, assertWindowsPathKindLinkInputs,
   assertWindowsPathKindMachine, windowsPathKindCompiler,
-  windowsGitArchPath, windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
+  windowsGitArchPath, windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
+  windowsOwnerFlowProbeFixturePath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
+  windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
+  windowsUninstallDialogToolsDir, windowsUninstallDialogToolsReceiptPath,
 } from "./lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./lib/windows-path-kind-image-digest.mjs";
 
@@ -26,12 +29,32 @@ function assertNoCargoConfig(directory) {
   }
 }
 
+const UNINSTALL_DIALOG_TOOLS = [
+  { key: "uninstallDialogObserver", name: "ave-uninstall-dialog-observer-fixture", file: "ave-uninstall-dialog-observer-fixture.exe", resourcePath: windowsUninstallDialogObserverFixturePath },
+  { key: "ownerFlowProbe", name: "ave-owner-flow-probe-fixture", file: "ave-owner-flow-probe-fixture.exe", resourcePath: windowsOwnerFlowProbeFixturePath },
+  { key: "uninstallDialogProbe", name: "ave-uninstall-dialog-probe-fixture", file: "ave-uninstall-dialog-probe-fixture.exe", resourcePath: windowsUninstallDialogProbeFixturePath },
+];
+
+function writeAtomicOutputs(outputs) {
+  const staged = outputs.map(([file, bytes]) => ({ file, bytes, temp: `${file}.${process.pid}.tmp` }));
+  try {
+    for (const { temp, bytes } of staged) writeFileSync(temp, bytes, { flag: "wx" });
+    for (const { temp, file } of staged) renameSync(temp, file);
+  } finally {
+    for (const { temp } of staged) rmSync(temp, { force: true });
+  }
+}
+
 /**
  * Builds the helper and returns its digests. With `outDir` the helper and pin fixture go to that private directory.
  * Otherwise the helper and receipt replace the checkout copies. Fixture builds also publish the hold fixture there.
  * `gitArch` builds the installer helpers: the Git architecture query and the notification cleanup helper.
+ * `uninstallDialogTools` builds only the three disposable uninstall-dialog test tools and standalone receipt
+ * under `build-evidence/uninstall-dialog-tools/<arch>/`.
  */
-export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture = false, outDir, gitArch = fixture && !outDir } = {}) {
+export function buildWindowsPathKind({
+  root = ROOT, arch = process.arch, fixture = false, outDir, gitArch = fixture && !outDir, uninstallDialogTools = false,
+} = {}) {
   if (process.platform !== "win32") throw new Error("The Windows path helper requires a Windows build");
   const identity = windowsPathKindCompiler(root, arch);
   const source = windowsPathKindSourceDigest(root);
@@ -80,6 +103,39 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
         join(targetDir, identity.target, identity.profile, "deps", `${name.replaceAll("-", "_")}.exe`));
       return build;
     };
+    if (uninstallDialogTools) {
+      if (outDir) throw new Error("uninstallDialogTools cannot be combined with outDir");
+      const toolsDir = join(root, windowsUninstallDialogToolsDir(arch));
+      const receiptPath = join(root, windowsUninstallDialogToolsReceiptPath(arch));
+      const toolsReceipt = { identity, targetDir };
+      const outputs = [];
+      for (const { key, name, file } of UNINSTALL_DIALOG_TOOLS) {
+        const toolBuild = cargo(name, ["--features", "fixture"]);
+        const toolBinary = readFileSync(output(name));
+        const audited = windowsPathKindReceipt(root, arch, toolBuild, toolBinary, name);
+        if (audited.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
+        toolsReceipt[key] = {
+          invocation: audited.invocation,
+          sourceSha256: audited.sourceSha256,
+          binarySha256: audited.binarySha256,
+        };
+        outputs.push([join(toolsDir, file), toolBinary]);
+      }
+      assertWindowsPathKindInputDigests(identity.inputs);
+      const receiptText = `${JSON.stringify(toolsReceipt)}\n`;
+      const receiptSha256 = createHash("sha256").update(receiptText).digest("hex");
+      mkdirSync(toolsDir, { recursive: true });
+      outputs.push([receiptPath, receiptText]);
+      writeAtomicOutputs(outputs);
+      return {
+        directory: toolsDir,
+        receiptPath,
+        receiptSha256,
+        uninstallDialogObserverSha256: toolsReceipt.uninstallDialogObserver.binarySha256,
+        ownerFlowProbeSha256: toolsReceipt.ownerFlowProbe.binarySha256,
+        uninstallDialogProbeSha256: toolsReceipt.uninstallDialogProbe.binarySha256,
+      };
+    }
     const build = cargo("ave-path-kind");
     const binary = readFileSync(output("ave-path-kind"));
     const receipt = windowsPathKindReceipt(root, arch, build, binary);
@@ -107,6 +163,7 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     let holdFixtureBytes;
     let claimFixtureBytes;
     let cleanupFixtureBytes;
+    const dialogToolOutputs = [];
     if (fixture) {
       cargo("ave-path-pin-test", ["--features", "fixture"]);
       fixtureBytes = readFileSync(output("ave-path-pin-test"));
@@ -119,6 +176,18 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
         claimFixtureBytes = readFileSync(output("ave-owner-claim-fixture"));
         assertWindowsPathKindMachine(claimFixtureBytes, arch);
         receipt.ownerClaimFixtureSha256 = createHash("sha256").update(claimFixtureBytes).digest("hex");
+        for (const { key, name, resourcePath } of UNINSTALL_DIALOG_TOOLS) {
+          const toolBuild = cargo(name, ["--features", "fixture"]);
+          const toolBinary = readFileSync(output(name));
+          const audited = windowsPathKindReceipt(root, arch, toolBuild, toolBinary, name);
+          if (audited.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
+          receipt[key] = {
+            invocation: audited.invocation,
+            sourceSha256: audited.sourceSha256,
+            binarySha256: audited.binarySha256,
+          };
+          dialogToolOutputs.push([join(root, resourcePath(arch)), toolBinary]);
+        }
       }
       if (gitArch) {
         cargo("ave-notification-cleanup-fixture", ["--features", "fixture"]);
@@ -169,13 +238,8 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     if (cleanupFixtureBytes) outputs.push([join(root, windowsNotificationCleanupFixturePath(arch)), cleanupFixtureBytes]);
     if (holdFixtureBytes) outputs.push([holdFixture, holdFixtureBytes]);
     if (claimFixtureBytes) outputs.push([join(root, windowsOwnerClaimFixturePath(arch)), claimFixtureBytes]);
-    const staged = outputs.map(([file, bytes]) => ({ file, bytes, temp: `${file}.${process.pid}.tmp` }));
-    try {
-      for (const { temp, bytes } of staged) writeFileSync(temp, bytes, { flag: "wx" });
-      for (const { temp, file } of staged) renameSync(temp, file);
-    } finally {
-      for (const { temp } of staged) rmSync(temp, { force: true });
-    }
+    for (const entry of dialogToolOutputs) outputs.push(entry);
+    writeAtomicOutputs(outputs);
     if (!holdFixtureBytes) return { ...evidence, helper: exe };
     const holdFixtureSha256 = createHash("sha256").update(holdFixtureBytes).digest("hex");
     return { ...evidence, helper: exe, holdFixtureSha256 };
@@ -185,11 +249,25 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { arch: { type: "string" }, fixture: { type: "boolean" }, "git-arch": { type: "boolean" } } });
-  const { binarySha256, receiptSha256, holdFixtureSha256 } = buildWindowsPathKind({ ...values, gitArch: values["git-arch"] });
-  // CI passes these through job outputs to the jobs that restore the uploaded helper.
-  if (process.env.GITHUB_OUTPUT) {
-    const fixtureOutput = holdFixtureSha256 ? `hold_fixture_sha256=${holdFixtureSha256}\n` : "";
-    appendFileSync(process.env.GITHUB_OUTPUT, `binary_sha256=${binarySha256}\nreceipt_sha256=${receiptSha256}\n${fixtureOutput}`);
+  const { values } = parseArgs({
+    options: {
+      arch: { type: "string" },
+      fixture: { type: "boolean" },
+      "git-arch": { type: "boolean" },
+      "uninstall-dialog-tools": { type: "boolean" },
+    },
+  });
+  if (values["uninstall-dialog-tools"]) {
+    const { receiptSha256 } = buildWindowsPathKind({ arch: values.arch, uninstallDialogTools: true });
+    if (process.env.GITHUB_OUTPUT) {
+      appendFileSync(process.env.GITHUB_OUTPUT, `receipt_sha256=${receiptSha256}\n`);
+    }
+  } else {
+    const { binarySha256, receiptSha256, holdFixtureSha256 } = buildWindowsPathKind({ ...values, gitArch: values["git-arch"] });
+    // CI passes these through job outputs to the jobs that restore the uploaded helper.
+    if (process.env.GITHUB_OUTPUT) {
+      const fixtureOutput = holdFixtureSha256 ? `hold_fixture_sha256=${holdFixtureSha256}\n` : "";
+      appendFileSync(process.env.GITHUB_OUTPUT, `binary_sha256=${binarySha256}\nreceipt_sha256=${receiptSha256}\n${fixtureOutput}`);
+    }
   }
 }

@@ -34,6 +34,9 @@ const GIT_ARCH = join(dirname(HOLD_FIXTURE), "ave-git-arch.exe");
 const OWNER_CLAIM_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-owner-claim-fixture.exe");
 const NOTIFICATION_CLEANUP = join(dirname(HOLD_FIXTURE), "ave-notification-cleanup.exe");
 const NOTIFICATION_CLEANUP_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-notification-cleanup-fixture.exe");
+const UNINSTALL_DIALOG_OBSERVER = join(dirname(HOLD_FIXTURE), "ave-uninstall-dialog-observer-fixture.exe");
+const OWNER_FLOW_PROBE = join(dirname(HOLD_FIXTURE), "ave-owner-flow-probe-fixture.exe");
+const UNINSTALL_DIALOG_PROBE = join(dirname(HOLD_FIXTURE), "ave-uninstall-dialog-probe-fixture.exe");
 const RECEIPT = windowsPathKindReceiptPath("x64");
 const PIN = 'channel = "1.92.0"\n';
 const RUST_INPUTS = ["native/windows-path-kind/src/main.rs", "native/windows-path-kind/Cargo.toml",
@@ -72,7 +75,7 @@ function stagePathKind(root: string, machine = 0x8664): void {
       ...["intrinsic", "liballoc", "libcore", "libstd"].map((name) => win32.join(rustlib, "etc", `${name}.natvis`)),
     ]),
     libraries: files([
-      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "oleaut32.lib", "shell32.lib", "userenv.lib", "ws2_32.lib"]
+      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "oleaut32.lib", "shell32.lib", "user32.lib", "userenv.lib", "ws2_32.lib"]
         .map((name) => win32.join(sdkImports, name)),
       ...staticCrt,
     ]),
@@ -99,9 +102,20 @@ function stagePathKind(root: string, machine = 0x8664): void {
   );
   writeFileSync(join(root, NOTIFICATION_CLEANUP), pathKindPe());
   writeFileSync(join(root, NOTIFICATION_CLEANUP_FIXTURE), "cleanup fixture");
+  const dialogTool = (target: "ave-uninstall-dialog-observer-fixture" | "ave-owner-flow-probe-fixture" | "ave-uninstall-dialog-probe-fixture", path: string) => {
+    const toolPe = pathKindPe("user32.dll", false);
+    const toolInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", target);
+    const audited = windowsPathKindReceipt(root, "x64", { identity, invocation: toolInvocation, targetDir }, toolPe, target);
+    writeFileSync(join(root, path), toolPe);
+    return audited;
+  };
+  const uninstallDialogObserver = dialogTool("ave-uninstall-dialog-observer-fixture", UNINSTALL_DIALOG_OBSERVER);
+  const ownerFlowProbe = dialogTool("ave-owner-flow-probe-fixture", OWNER_FLOW_PROBE);
+  const uninstallDialogProbe = dialogTool("ave-uninstall-dialog-probe-fixture", UNINSTALL_DIALOG_PROBE);
   writeFileSync(join(root, RECEIPT), JSON.stringify({
     ...receipt, ownerClaim, gitArch, notificationCleanup, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")),
     notificationCleanupFixtureSha256: sha256(Buffer.from("cleanup fixture")),
+    uninstallDialogObserver, ownerFlowProbe, uninstallDialogProbe,
   }));
   writeFileSync(join(root, HOLD_FIXTURE), "hold fixture");
   writeFileSync(join(root, OWNER_CLAIM), pathKindPe());
@@ -628,11 +642,12 @@ describe("Windows CI path helper restore", () => {
     const receipt = readFileSync(join(root, RECEIPT));
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
     for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH,
-      NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE]) {
+      NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE, UNINSTALL_DIALOG_OBSERVER, OWNER_FLOW_PROBE, UNINSTALL_DIALOG_PROBE]) {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture
-        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH, NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE].includes(file) ? readFileSync(join(root, file)) : "fixture");
+        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH, NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE,
+            UNINSTALL_DIALOG_OBSERVER, OWNER_FLOW_PROBE, UNINSTALL_DIALOG_PROBE].includes(file) ? readFileSync(join(root, file)) : "fixture");
     }
     rmSync(join(root, PATH_KIND));
     rmSync(join(root, RECEIPT));
@@ -687,6 +702,15 @@ describe("Windows CI path helper restore", () => {
     const result = restore(produced);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Git architecture helper is not the output of the producing build");
+    expect(existsSync(join(root, PATH_KIND))).toBe(false);
+  });
+
+  it.skipIf(process.arch !== "x64")("rejects a substituted uninstall dialog observer fixture before promotion", () => {
+    const { root, inputs, restore, produced } = restoreFixture();
+    writeFileSync(join(inputs, UNINSTALL_DIALOG_OBSERVER), "substituted observer");
+    const result = restore(produced);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("uninstall dialog observer fixture is not the output of the producing build");
     expect(existsSync(join(root, PATH_KIND))).toBe(false);
   });
 
