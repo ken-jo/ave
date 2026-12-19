@@ -1441,17 +1441,25 @@ describe("Windows desktop facts lease", () => {
     facts.retireWindowsDesktopPathFacts();
   });
 
-  it("retires a faulted generation and does one full-budget read", async () => {
-    const { facts, child, read } = await setup();
-    facts.activateWindowsDesktopPathFacts();
-    child.respond = () => { child.chunks.push(Buffer.from("wrong\r\n")); };
-    expect(read()[0]?.exists).toBe(false);
-    expect(execute).toHaveBeenCalledOnce();
-    expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
-    expect(startProcess).toHaveBeenCalledOnce();
-    await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
-    expect(child.closed).toBe(true);
-  });
+  it.each(["framing", "helper exit", "timeout", "pipe error"])(
+    "retires a generation after %s and does one full-budget read",
+    async fault => {
+      const { facts, child, read } = await setup();
+      facts.activateWindowsDesktopPathFacts();
+      child.respond = () => {
+        if (fault === "framing") child.chunks.push(Buffer.from("wrong\r\n"));
+        if (fault === "helper exit") child.killed = true;
+        if (fault === "timeout") throw Object.assign(new Error("Fixture timeout"), { code: "ETIMEDOUT" });
+        if (fault === "pipe error") throw new Error("Fixture pipe failure");
+      };
+      expect(read()[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
+      expect(startProcess).toHaveBeenCalledOnce();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      expect(child.closed).toBe(true);
+    },
+  );
 
   it.each(["queued", "in flight"])("discards a %s reply after a real main-thread stall and uses the full one-shot budget", async timing => {
     const { facts, child, worker, read } = await setup();
