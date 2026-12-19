@@ -237,8 +237,12 @@ fn content_json(file: Raw) -> Result<String, u8> {
 }
 
 fn framed_row_fits(output_size: usize, row_size: usize, first: bool) -> bool {
+    row_fits_within(MAX_REPLY, output_size, row_size, first)
+}
+
+fn row_fits_within(reply_limit: usize, output_size: usize, row_size: usize, first: bool) -> bool {
     let punctuation = usize::from(!first) + 1;
-    output_size + row_size + punctuation + STDOUT_LINE_ENDING.len() <= MAX_REPLY
+    output_size + row_size + punctuation + STDOUT_LINE_ENDING.len() <= reply_limit
 }
 
 fn file_access_row(path: &[u16]) -> Option<String> {
@@ -327,6 +331,20 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
 }
 
 fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
+    batch_with(
+        args,
+        dacl,
+        || parse_frame(&mut std::io::stdin().lock()),
+        MAX_REPLY,
+    )
+}
+
+fn batch_with(
+    args: &[Vec<u16>],
+    dacl: bool,
+    read_frame: impl FnOnce() -> Option<Vec<Vec<u16>>>,
+    reply_limit: usize,
+) -> Result<String, u8> {
     let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
@@ -351,7 +369,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         if content || !operands.is_empty() {
             return Err(2);
         }
-        parsed = parse_frame(&mut std::io::stdin().lock()).ok_or(2_u8)?;
+        parsed = read_frame().ok_or(2_u8)?;
         &parsed[..]
     } else {
         if operands.is_empty() {
@@ -377,7 +395,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         })?;
         let facts = pinned.facts.last().ok_or(4_u8)?;
         let mut row = path_row(&pinned.facts, |len| {
-            !framed || framed_row_fits(output.len(), len, first)
+            !framed || row_fits_within(reply_limit, output.len(), len, first)
         })
         .ok_or(overflow)?;
         if dacl {
@@ -432,7 +450,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
             write!(row, ",\"requestPath\":{}", json(path)).unwrap();
         }
         row.push('}');
-        if framed && !framed_row_fits(output.len(), row.len(), first) {
+        if framed && !row_fits_within(reply_limit, output.len(), row.len(), first) {
             return Err(overflow);
         }
         if !first {
@@ -712,6 +730,47 @@ mod tests {
         assert_eq!(reply_overflow_exit(true, true), 4);
         assert_eq!(reply_overflow_exit(false, false), 4);
         assert_eq!(reply_overflow_exit(false, true), 4);
+    }
+
+    #[test]
+    fn exit_6_is_only_the_reply_overflow_of_a_framed_dacl_request_without_parent() {
+        let windows = ascii(r"C:\Windows");
+        let request = |flags: &[&str], paths: Vec<Vec<u16>>, reply_limit: usize| {
+            let args: Vec<_> = flags.iter().map(|flag| ascii(flag)).collect();
+            batch_with(&args, true, || Some(paths), reply_limit)
+        };
+        let fits = request(&["--stdin"], vec![windows.clone()], MAX_REPLY)
+            .expect("DACL facts for the Windows directory");
+        let first_row_limit = fits.len() + STDOUT_LINE_ENDING.len();
+        assert!(request(&["--stdin"], vec![windows.clone()], first_row_limit).is_ok());
+        // One byte short of the reply: the request may be split.
+        assert_eq!(
+            request(&["--stdin"], vec![windows.clone()], first_row_limit - 1),
+            Err(6)
+        );
+        assert_eq!(
+            request(
+                &["--stdin"],
+                vec![windows.clone(), windows.clone()],
+                first_row_limit
+            ),
+            Err(6)
+        );
+        assert_eq!(
+            request(&["--parent", "--stdin"], vec![windows.clone()], 1),
+            Err(4)
+        );
+        assert_ne!(
+            batch_with(std::slice::from_ref(&windows), true, || None, 1),
+            Err(6)
+        );
+        // A path the helper cannot pin fails the whole request with 4, as before, even when its reply would not fit.
+        for limit in [MAX_REPLY, 1] {
+            assert_eq!(
+                request(&["--stdin"], vec![ascii("relative\\path")], limit),
+                Err(4)
+            );
+        }
     }
 
     #[test]

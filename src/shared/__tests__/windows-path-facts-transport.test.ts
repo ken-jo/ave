@@ -1286,6 +1286,15 @@ describe("Windows path facts transport", () => {
       expect(isWindowsDaclReplyOverflow(failure), `exit ${status}`).toBe(status === 6);
       expect(isWindowsPathFactsPathFailure(failure), `exit ${status}`).toBe(status === 4);
     }
+    execute.mockImplementationOnce(() => { throw Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ENOBUFS" }); });
+    let oversized: unknown;
+    try {
+      readWindowsDacls([target], { framed: { timeoutMs: 15_000 } });
+    } catch (error) {
+      oversized = error;
+    }
+    expect(isWindowsDaclReplyOverflow(oversized)).toBe(false);
+    expect(isWindowsPathFactsPathFailure(oversized)).toBe(true);
   });
 
   it("rejects oversized or lossy frames before opening the helper", () => {

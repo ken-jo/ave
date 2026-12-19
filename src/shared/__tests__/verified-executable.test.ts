@@ -551,20 +551,23 @@ describe("verified native installations", () => {
     const normal = nativeFacts.read.getMockImplementation();
     if (normal === undefined) throw new Error("windowsFixture installs the native facts");
     const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
-    const failLargeBatches = (status: number) => nativeFacts.read.mockImplementation((paths: readonly string[]) => {
-      if (paths.length > 2) throw Object.assign(new Error(`Windows path facts helper failed (exit ${status})`), { status });
+    const failLargeBatches = (failure: { status: number } | { code: string }) => nativeFacts.read.mockImplementation((paths: readonly string[]) => {
+      if (paths.length > 2) throw Object.assign(new Error("Windows path facts helper failed"), failure);
       return normal(paths);
     });
 
-    failLargeBatches(6);
+    failLargeBatches({ status: 6 });
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
 
-    // Exit 4 is a pin or descriptor failure, never a reason to read again.
-    nativeFacts.read.mockClear();
-    failLargeBatches(4);
-    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
-    const failedAt = nativeFacts.read.mock.calls.findIndex(([paths]) => paths.length > 2);
-    expect(nativeFacts.read.mock.calls).toHaveLength(failedAt + 1);
+    // Exit 4 (a pin or descriptor failure) and a reply past the transport buffer (ENOBUFS) refuse without reading again.
+    for (const failure of [{ status: 4 }, { code: "ENOBUFS" }]) {
+      nativeFacts.read.mockClear();
+      failLargeBatches(failure);
+      expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+      const failedAt = nativeFacts.read.mock.calls.findIndex(([paths]) => paths.length > 2);
+      expect(failedAt).toBeGreaterThanOrEqual(0);
+      expect(nativeFacts.read.mock.calls).toHaveLength(failedAt + 1);
+    }
 
     nativeFacts.read.mockImplementation((paths: readonly string[]) => {
       if (paths.includes(`${WINDOWS_ROOT}\\b.dll`)) throw Object.assign(new Error("Windows path facts helper failed (exit 6)"), { status: 6 });
