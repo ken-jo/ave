@@ -109,7 +109,7 @@ fn fault(args: &[Vec<u16>]) -> Option<Fault> {
     .find_map(|(name, fault)| crate::windows::eq(point, name).then_some(fault))
 }
 
-fn quote(out: &mut String, text: impl IntoIterator<Item = u16>) {
+pub(super) fn quote(out: &mut String, text: impl IntoIterator<Item = u16>) {
     out.push('"');
     for unit in text {
         match unit {

@@ -1,16 +1,19 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { z } from "zod";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { replaceStagedFile } from "../lib/atomic-file.js";
 import { parseConfigurationObject, parsePolicyDocument } from "./configuration-document.js";
-import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, isAveHomeConfigurationRefused, setAveHomeConfigurationRefusedAtBoot, verifyAveHomeConfiguration, win32SystemBinary, type AveHomePrivacy } from "./ave-home.js";
+import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, isAveHomeConfigurationRefused, setAveHomeConfigurationRefusedAtBoot, setAveHomePrivacyAtBoot, verifyAveHomeConfiguration, type AveHomePrivacy } from "./ave-home.js";
 import { withAveHomeConfigurationMigration } from "./ave-home-configuration-access.js";
-import { AVE_HOME_CONFIGURATION_RECOVERY, isWindowsHomeRootSafe, WINDOWS_HOME_BOUNDARY_SOURCE } from "./windows-home-boundary.js";
+import { AVE_HOME_CONFIGURATION_RECOVERY, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRules } from "./windows-path-facts.js";
 import { initialAveHomeTrustManifest } from "./ave-home-trust.js";
-import { windowsPowerShellEnv } from "./windows-powershell-env.js";
-import { runWindowsNative } from "./windows-native-host.js";
+import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
+import { RESTART } from "./windows-path-kind-errors.js";
+import { windowsSystemRoot } from "./windows-system-path.js";
 
 const CONFIGURATION_FILES = ["settings.json", "policy.json", "ave-secrets.json"] as const;
 
@@ -43,8 +46,10 @@ export function migrateAveHomeConfiguration(home: string, privacy?: AveHomePriva
     const sources = readRootConfigurationSources(home);
     const documents = carriedConfiguration(sources.bytes);
     const manifest = initialAveHomeTrustManifest(home, sources.present, movedConfigurationCandidate(home));
-    const result = process.platform === "win32" ? commitWindowsConfiguration(home, documents, manifest) : commitPosixConfiguration(home, documents, manifest);
-    if (result.some((diagnostic) => diagnostic.startsWith(AVE_HOME_CONFIGURATION_RECOVERY))) {
+    const { diagnostics: result, recovery } = process.platform === "win32"
+      ? commitWindowsConfiguration(home, documents, manifest)
+      : commitPosixConfigurationResult(home, documents, manifest);
+    if (recovery) {
       setAveHomeConfigurationRefusedAtBoot(home, "recovery");
       return [...sources.diagnostics, ...result];
     }
@@ -52,6 +57,19 @@ export function migrateAveHomeConfiguration(home: string, privacy?: AveHomePriva
     aveHomeConfigurationDirectory(home);
     return diagnostics;
   });
+}
+
+export function migrateAveHomeConfigurationAtBoot(privacy: AveHomePrivacy): string[] {
+  try {
+    return migrateAveHomeConfiguration(privacy.home, privacy);
+  } catch (error) {
+    if (!isWindowsPathKindHelperUnavailable(error)) throw error;
+    setAveHomePrivacyAtBoot({
+      enforcement: "none", home: privacy.home, category: "helper-unavailable", reason: RESTART,
+    });
+    setAveHomeConfigurationRefusedAtBoot(privacy.home);
+    return [];
+  }
 }
 
 const DEFAULT_DOCUMENTS = {
@@ -149,9 +167,7 @@ function cleanupRootConfiguration(home: string): string[] {
   const diagnostics: string[] = [];
   try {
     if (process.platform === "win32") {
-      const result = windowsConfigurationRequest(home);
-      if (!Array.isArray(result) || result.some((value) => typeof value !== "string")) throw new Error("Configuration cleanup returned invalid diagnostics");
-      return result;
+      return windowsConfigurationRequest(home).diagnostics;
     }
     const root = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
@@ -227,6 +243,7 @@ function cleanupRootConfiguration(home: string): string[] {
       }
     } finally { closeSync(root); }
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     diagnostics.push(`Legacy configuration cleanup failed at ${home}: ${(error as Error).message}`);
   }
   return diagnostics;
@@ -234,7 +251,7 @@ function cleanupRootConfiguration(home: string): string[] {
 
 export const _cleanupRootConfigurationForTest = cleanupRootConfiguration;
 
-function commitPosixConfiguration(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string): string[] {
+function commitPosixConfigurationResult(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string): { diagnostics: string[]; recovery: boolean } {
   const destination = join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
   const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   const homeHandle = openSync(home, directoryFlags);
@@ -261,7 +278,7 @@ function commitPosixConfiguration(home: string, documents: Record<(typeof CONFIG
       } finally { closeSync(input); }
     }
     // A `config/` that holds user files is never committed or overwritten.
-    if (recovery.length > 0) return recovery;
+    if (recovery.length > 0) return { diagnostics: recovery, recovery: true };
     const write = (name: string, bytes: string) => {
       const staged = join(destinationRoot, `.${name}.migration-${randomUUID()}`);
       try {
@@ -277,44 +294,143 @@ function commitPosixConfiguration(home: string, documents: Record<(typeof CONFIG
     write(AVE_HOME_CONFIGURATION_SOURCES, "{}");
     write(AVE_HOME_TRUST_MANIFEST, manifest);
     write(AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT);
-    return [];
+    return { diagnostics: [], recovery: false };
   } finally {
     if (directoryHandle !== undefined) closeSync(directoryHandle);
     closeSync(homeHandle);
   }
 }
 
-function windowsConfigurationRequest(home: string, commit?: { contents: string[]; manifest: string }): unknown {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
-    $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    if ($request.cleanup) { $result = [HomeDirectoryDacl]::CleanupConfiguration($request.home, $request.directory, [string[]]$request.names, $identity.User, $elevated) }
-    else {
-      $result = @([HomeDirectoryDacl]::CommitConfiguration($request.home, $request.directory, [string[]]$request.names, $identity.User, $elevated, [string[]]$request.contents, [string]$request.manifest));
-      if (-not @($result | Where-Object { $_.StartsWith('${AVE_HOME_CONFIGURATION_RECOVERY}') }).Count) {
-        try { $result += @([HomeDirectoryDacl]::CleanupConfiguration($request.home, $request.directory, [string[]]$request.names, $identity.User, $elevated)) }
-        catch { $result += ('Legacy configuration cleanup failed at ' + $request.home + ': ' + $_.Exception.GetBaseException().Message) }
-      }
+const ConfigurationIndex = z.literal([0, 1, 2]);
+const CONFIGURATION_ERRORS = {
+  home: "Configuration home protection is unverified",
+  boundary: "Configuration boundary protection is unverified",
+  committed: "Committed configuration protection is unverified",
+  marker: "Configuration migration marker is invalid",
+  "source-record": "Configuration source record is not a regular file",
+  "source-deletion": "Legacy configuration source deletion failed",
+  reparse: "Directory is a link or junction",
+  "not-directory": "Path is not a directory",
+  "invalid-path": "Directory path is invalid",
+  rename: "Repair rename failed",
+  open: "Directory permission handle could not be opened",
+  "parent-open": "Directory parent handle could not be opened",
+  attributes: "Directory attributes could not be read on the permission handle",
+  security: "Directory security could not be read",
+  enumerate: "Repair directory enumeration failed",
+  io: "Configuration file I/O failed",
+} as const;
+const ConfigurationError = {
+  reason: z.enum(Object.keys(CONFIGURATION_ERRORS) as (keyof typeof CONFIGURATION_ERRORS)[]),
+  win32: z.number().int().min(0).max(0xffffffff).optional(),
+};
+const ConfigurationReply = z.strictObject({
+  version: z.literal(1),
+  operation: z.literal("commit-home-config"),
+  rows: z.array(z.discriminatedUnion("code", [
+    z.strictObject({ code: z.literal("complete") }),
+    z.strictObject({ code: z.literal("recovery"), index: ConfigurationIndex }),
+    z.strictObject({ code: z.literal("link"), index: ConfigurationIndex }),
+    z.strictObject({ code: z.literal("delete-failed"), index: ConfigurationIndex }),
+    z.strictObject({ code: z.literal("preserved"), name: z.string()
+      .regex(/^(settings\.json|policy\.json|ave-secrets\.json)\.post-migration-[^\\/:]+$/u)
+      .refine(value => !value.includes("\0")) }),
+    z.strictObject({ code: z.literal("refused"), ...ConfigurationError }),
+    z.strictObject({ code: z.literal("cleanup-refused"), ...ConfigurationError }),
+    z.strictObject({ code: z.literal("cleanup-failed"), index: ConfigurationIndex, ...ConfigurationError }),
+  ])).max(CONFIGURATION_FILES.length + 1),
+});
+type ConfigurationRow = z.infer<typeof ConfigurationReply>["rows"][number];
+
+function decodeConfigurationReply(output: Buffer, committing: boolean): ConfigurationRow[] {
+  const text = decodeWindowsNativeReply(output);
+  if (!text.endsWith("\r\n")) throw new Error("Incomplete configuration protocol frame");
+  const json = text.slice(0, -2);
+  if (!json.startsWith('{"version":1,"operation":"commit-home-config","rows":[')) throw new Error("Missing configuration protocol header");
+  const parsed: unknown = JSON.parse(json);
+  const normalized = json.replace(/"(?:[^"\\]|\\.)*"/gu, token => JSON.stringify(JSON.parse(token)));
+  if (JSON.stringify(parsed) !== normalized) throw new Error("Invalid configuration protocol JSON");
+  const { rows } = ConfigurationReply.parse(parsed);
+  const first = rows[0]?.code;
+  if (first === undefined) throw new Error("Missing configuration results");
+  if (rows.length === 1 && (first === "complete" || first === "refused" || first === "cleanup-refused")) return rows;
+  const recovering = first === "recovery";
+  let previousIndex = -1;
+  for (const [position, row] of rows.entries()) {
+    if (recovering && row.code === "refused" && position === rows.length - 1) break;
+    const index = "index" in row ? row.index
+      : row.code === "preserved" ? CONFIGURATION_FILES.findIndex(name => row.name.startsWith(`${name}.post-migration-`))
+      : -1;
+    if (index <= previousIndex || (row.code === "recovery") !== recovering || (recovering && !committing)) {
+      throw new Error("Inconsistent configuration results");
     }
-    ConvertTo-Json -InputObject @($result) -Compress`;
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64"),
-  ], { input: script, encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...process.env,
-    AVE_DACL_REQUEST: JSON.stringify({ home, directory: AVE_HOME_CONFIGURATION_DIRECTORY, names: CONFIGURATION_FILES, cleanup: commit === undefined,
-      ...(commit === undefined ? {} : commit) }) }) }));
-  return JSON.parse(output);
+    previousIndex = index;
+  }
+  return rows;
 }
 
-function commitWindowsConfiguration(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string): string[] {
+function configurationError(row: z.infer<z.ZodObject<typeof ConfigurationError>>): string {
+  const message = CONFIGURATION_ERRORS[row.reason];
+  return row.win32 === undefined || row.reason === "reparse" || row.reason === "not-directory"
+    ? message : `${message} (${row.win32})`;
+}
+
+function windowsConfigurationPath(home: string, leaf: string): string {
+  return home.endsWith("\\") || home.endsWith("/") ? home + leaf : `${home}\\${leaf}`;
+}
+
+function windowsConfigurationRequest(home: string, commit?: { documents: string[]; manifest: string }): { diagnostics: string[]; recovery: boolean } {
+  let rows: ConfigurationRow[];
+  try {
+    assertWindowsNativeHost();
+    windowsSystemRoot();
+    const hex = (text: string) => Buffer.from(text, "utf8").toString("hex");
+    const input = JSON.stringify({
+      version: 1, operation: "commit-home-config", home: Buffer.from(home, "utf16le").toString("hex"),
+      ...(commit && { documents: commit.documents.map(hex), manifest: hex(commit.manifest) }),
+    });
+    const output = withWindowsPathKindHelper(helper => {
+      // Keep the verified image pinned through exit. The previous synchronous launch had no explicit deadline.
+      const result = spawnSync(helper, ["--commit-home-config-v1"], {
+        input, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      });
+      if (result.error || result.status !== 0 || result.signal || !result.stdout) {
+        throw new Error("Configuration helper did not complete");
+      }
+      return result.stdout;
+    });
+    rows = decodeConfigurationReply(output, commit !== undefined);
+  } catch {
+    throw windowsPathKindHelperUnavailable("Windows configuration helper did not return a verified result");
+  }
+  const diagnostics: string[] = [];
+  let recovery = false;
+  for (const row of rows) {
+    const path = "index" in row ? windowsConfigurationPath(home, CONFIGURATION_FILES[row.index]) : home;
+    switch (row.code) {
+      case "complete": break;
+      case "refused": throw new Error(configurationError(row));
+      case "cleanup-refused":
+        if (commit === undefined) throw new Error(configurationError(row));
+        diagnostics.push(`Legacy configuration cleanup failed at ${home}: ${configurationError(row)}`);
+        break;
+      case "recovery":
+        recovery = true;
+        diagnostics.push(`${AVE_HOME_CONFIGURATION_RECOVERY}: ${windowsConfigurationPath(home, `${AVE_HOME_CONFIGURATION_DIRECTORY}\\${CONFIGURATION_FILES[row.index]}`)}`);
+        break;
+      case "link": diagnostics.push(`Legacy configuration is a link or non-regular file: ${path}`); break;
+      case "delete-failed": diagnostics.push(`Legacy configuration cleanup failed: ${path}`); break;
+      case "cleanup-failed": diagnostics.push(`Legacy configuration cleanup failed: ${path}: ${configurationError(row)}`); break;
+      case "preserved": diagnostics.push(`Legacy configuration preserved at ${windowsConfigurationPath(home, row.name)}`); break;
+    }
+  }
+  return { diagnostics, recovery };
+}
+
+function commitWindowsConfiguration(home: string, documents: Record<(typeof CONFIGURATION_FILES)[number], string>, manifest: string) {
   const root = readWindowsDacls([resolve(home)])[0]!;
   if (!admitWindowsReparse(root, "evidence") || !isWindowsHomeRootSafe(root)) {
     throw new AveHomeConfigurationUntrustedError(home, "Configuration home protection is unverified");
   }
-  const result = windowsConfigurationRequest(home, { contents: CONFIGURATION_FILES.map((name) => documents[name]), manifest });
-  if (!Array.isArray(result) || result.some((value) => typeof value !== "string")) throw new Error("Configuration commit returned invalid diagnostics");
-  return result;
+  return windowsConfigurationRequest(home, { documents: CONFIGURATION_FILES.map(name => documents[name]), manifest });
 }

@@ -60,6 +60,10 @@ fn acl_rank(kind: u8, flags: u8) -> Option<u8> {
 }
 
 pub(super) fn owner_only_acl(acl: &RawAcl, user: &[u8]) -> Option<bool> {
+    configuration_acl(acl, user, false)
+}
+
+pub(super) fn configuration_acl(acl: &RawAcl, user: &[u8], allow_root_reads: bool) -> Option<bool> {
     let mut noncanonical = false;
     let mut last_rank = 0;
     let mut grants = Vec::new();
@@ -81,7 +85,7 @@ pub(super) fn owner_only_acl(acl: &RawAcl, user: &[u8]) -> Option<bool> {
         match kind {
             0 | 9 => {
                 let sid = sid_prefix(principal)?;
-                if sid != user && sid != SYSTEM {
+                if sid != user && sid != SYSTEM && !allow_root_reads {
                     return Some(false);
                 }
                 let mut rule_flags = flags & 0x1f;
@@ -117,16 +121,34 @@ pub(super) fn owner_only_acl(acl: &RawAcl, user: &[u8]) -> Option<bool> {
     }
     let (mut own, mut system) = (0, 0);
     for grant in grants {
-        if grant.mask != 0x001f01ff || grant.flags != 3 {
-            return Some(false);
-        }
+        let private = grant.mask == 0x001f01ff && grant.flags == 3;
         if grant.sid == user {
+            if !private {
+                return Some(false);
+            }
             own += 1;
-        } else {
+        } else if grant.sid == SYSTEM && private {
             system += 1;
+        } else if !allow_root_reads || grant.flags & 3 != 0 || map_generic(grant.mask) & !0x1200a9 != 0 {
+            return Some(false);
         }
     }
     Some(own == 1 && system <= 1)
+}
+
+fn map_generic(mask: u32) -> u32 {
+    let mut mapped = mask & 0x0fffffff;
+    for (generic, concrete) in [
+        (0x80000000, 0x120089),
+        (0x40000000, 0x120116),
+        (0x20000000, 0x1200a0),
+        (0x10000000, 0x1f01ff),
+    ] {
+        if mask & generic != 0 {
+            mapped |= concrete;
+        }
+    }
+    mapped
 }
 
 #[cfg(test)]

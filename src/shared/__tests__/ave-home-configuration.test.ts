@@ -4,13 +4,13 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { chmodSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { AVE_HOME_PROTECTED_DIRECTORIES, aveHomeRefusalReason, ensureAveHomePrivate, isAveHomeConfigurationRefused, win32SystemBinary, _resetAveHomePrivacyForTest } from "../ave-home.js";
-import { _cleanupRootConfigurationForTest, migrateAveHomeConfiguration } from "../ave-home-configuration.js";
+import { AVE_HOME_PROTECTED_DIRECTORIES, aveHomeRefusalReason, ensureAveHomePrivate, getAveHomePrivacyFailure, isAveHomeConfigurationRefused, isAveHomePrivacyApprovable, win32SystemBinary, _resetAveHomePrivacyForTest } from "../ave-home.js";
+import { _cleanupRootConfigurationForTest, migrateAveHomeConfiguration, migrateAveHomeConfigurationAtBoot } from "../ave-home-configuration.js";
 import { permissionSettingsPath, writePermissionSettings } from "../../permissions/permission-settings-store.js";
 import { loadPolicy, savePolicy, userPolicyPath } from "../../permissions/policy-store.js";
 import { isPathAllowed } from "../../permissions/allowed-directories.js";
@@ -25,15 +25,16 @@ beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), i
 const home = useTempPaths("ave-config-", ".ave");
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
 });
+
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, fstatSync: vi.fn(actual.fstatSync), openSync: vi.fn(actual.openSync), unlinkSync: vi.fn(actual.unlinkSync) };
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  vi.mocked(execFileSync).mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFileSync);
+  vi.mocked(spawnSync).mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).spawnSync);
   vi.mocked(unlinkSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync);
   vi.mocked(openSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).openSync);
   vi.mocked(fstatSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).fstatSync);
@@ -47,6 +48,41 @@ function fixture(): string {
   expect(ensureAveHomePrivate(dir).enforcement).not.toBe("none");
   return dir;
 }
+
+describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Windows configuration %s at boot", phase => {
+  const reply = (rows: unknown[]) => JSON.stringify({ version: 1, operation: "commit-home-config", rows });
+  it.each([
+    ["ENOENT", undefined],
+    ["corrupt reply", Buffer.from([0xff])],
+    ["ETIMEDOUT", undefined],
+    ["missing frame ending", Buffer.from(reply([{ code: "complete" }]))],
+    ["empty results", Buffer.from(`${reply([])}\r\n`)],
+    ["duplicate file", Buffer.from(`${reply([
+      { code: "link", index: 0 }, { code: "preserved", name: "settings.json.post-migration-prior" },
+    ])}\r\n`)],
+    ["out-of-order files", Buffer.from(`${reply([{ code: "link", index: 2 }, { code: "link", index: 0 }])}\r\n`)],
+  ])("denies use of the home after %s", async (failure, stdout) => {
+    const dir = fixture();
+    const privacy = ensureAveHomePrivate(dir);
+    if (phase === "cleanup") migrateAveHomeConfiguration(dir, privacy);
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const commitRequests: boolean[] = [];
+    vi.mocked(spawnSync).mockImplementation(((file, args, options) => {
+      if (args?.[0] !== "--commit-home-config-v1") return actual.spawnSync(file, args, options);
+      const request: unknown = JSON.parse(String(options?.input));
+      commitRequests.push(Object.hasOwn(request as object, "documents"));
+      if (stdout !== undefined) return { status: 0, signal: null, stdout };
+      return { status: null, signal: null, error: Object.assign(new Error(failure), { code: failure }) };
+    }) as typeof spawnSync);
+
+    expect(migrateAveHomeConfigurationAtBoot(privacy)).toEqual([]);
+    expect(commitRequests).toEqual([phase === "commit"]);
+    const privacyFailure = getAveHomePrivacyFailure();
+    expect(privacyFailure).toMatchObject({ home: dir, category: "helper-unavailable" });
+    expect(privacyFailure && isAveHomePrivacyApprovable(privacyFailure.category)).toBe(false);
+    expect(isAveHomeConfigurationRefused(dir)).toBe(true);
+  });
+});
 
 async function candidateMetadata(path: string, mode = 0o600, uid = process.getuid?.() ?? 0): Promise<void> {
   const identity = statSync(path);
@@ -83,15 +119,7 @@ function exposeConfiguration(dir: string): void {
 describe("protected home configuration", () => {
   it.each(["settings.json", "policy.json", "ave-secrets.json"])("preserves %s in a new file and deletes the original", name => {
     const dir = fixture();
-    const before = vi.mocked(execFileSync).mock.calls.length;
     expect(migrateAveHomeConfiguration(dir)).toEqual([]);
-    if (process.platform === "win32") {
-      const requests = vi.mocked(execFileSync).mock.calls.slice(before).filter(([file]) => /powershell\.exe$/i.test(String(file)));
-      expect(requests).toHaveLength(1);
-      const script = requests[0]?.[2]?.input;
-      expect(script).toContain('$result = @([HomeDirectoryDacl]::CommitConfiguration(');
-      expect(script).toContain('$result += @([HomeDirectoryDacl]::CleanupConfiguration(');
-    }
     const path = join(dir, name);
     writeFileSync(path, "outside edit");
     const original = statSync(path, { bigint: true });

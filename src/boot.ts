@@ -89,8 +89,8 @@ import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
-import { ensureAveHomePrivate, aveHome, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
-import { migrateAveHomeConfiguration } from "./shared/ave-home-configuration.js";
+import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
+import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
 import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
 import { ensureAveScratchDir, removeAveScratchDirIfEmpty } from "./shared/ave-scratch.js";
@@ -222,7 +222,7 @@ export async function bootstrap(
   // Create protected storage boundaries before any feature writes.
   // Under the host-instance lock: the full protection (subdirectory repair, runtime-root claim, the narrow root repair) and the
   // sealed result. The pre-lock phase (createAveHomeIfAbsent, in ensureWorkspaceCwd) only ever creates a missing home.
-  const homePrivacy = ensureAveHomePrivate(undefined, undefined, (step, durationMs) => {
+  let homePrivacy = ensureAveHomePrivate(undefined, undefined, (step, durationMs) => {
     log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
   });
   setAveHomePrivacyAtBoot(homePrivacy);
@@ -242,7 +242,8 @@ export async function bootstrap(
   // An unverified root has no protected config boundary to migrate into; legacy root files stay in place.
   if (homePrivacy.enforcement === "none") log.warn("boot: legacy root configuration is not migrated while home protection is unverified");
   const configurationDiagnostics = isAveHomeConfigurationOwner()
-    ? migrateAveHomeConfiguration(homePrivacy.home, homePrivacy) : [];
+    ? migrateAveHomeConfigurationAtBoot(homePrivacy) : [];
+  homePrivacy = getAveHomePrivacyFailure() ?? homePrivacy;
   recordBootPhase("configuration-migration");
   if (homePrivacy.enforcement === "none") setAveHomeConfigurationRefusedAtBoot(homePrivacy.home);
   for (const diagnostic of configurationDiagnostics) log.warn(`boot: ${diagnostic}`);

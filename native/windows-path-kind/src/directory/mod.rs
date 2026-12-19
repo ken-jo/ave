@@ -3,9 +3,14 @@ pub(crate) use recovery::hash_bytes;
 
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
-pub(crate) use recovery::{discard_home_entry, move_home_entry};
+pub(crate) use recovery::{
+    discard_home_entry, hash_config_source, move_home_entry, rename_home_entry,
+};
 
-use crate::pin::{CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects, verify_capture};
+use crate::pin::{
+    CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects,
+    verify_capture,
+};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -898,15 +903,22 @@ fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
     let capture = pin_capture(&args[0], &args[1..]).map_err(refuse_capture)?;
     let facts = &capture.pinned.facts;
     let last = facts.last().ok_or_else(stale_capture)?;
-    if facts[..facts.len() - 1].iter().any(|part| part.tag.attributes & REPARSE != 0) {
+    if facts[..facts.len() - 1]
+        .iter()
+        .any(|part| part.tag.attributes & REPARSE != 0)
+    {
         return Err(stale_capture());
     }
     if last.exists == Some(false) {
         return Err(5);
     }
-    let kind = if last.tag.attributes & REPARSE != 0 { "link" }
-        else if last.tag.attributes & DIRECTORY != 0 { "directory" }
-        else { "file" };
+    let kind = if last.tag.attributes & REPARSE != 0 {
+        "link"
+    } else if last.tag.attributes & DIRECTORY != 0 {
+        "directory"
+    } else {
+        "file"
+    };
     // A regular selection can be read on this very handle. A folder walk
     // reopens its entries, so missing IDs must be rejected at metadata admission.
     if last.id.bytes == [0; 16] && !(hold && kind == "file") {
@@ -915,14 +927,29 @@ fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
     let size = (u64::from(last.legacy.size_high) << 32) | u64::from(last.legacy.size_low);
     let index = u128::from_le_bytes(last.id.bytes);
     if !hold {
-        publish_capture(&capture, format!("{kind} {} {index} {size}\n", last.id.volume).as_bytes())?;
+        publish_capture(
+            &capture,
+            format!("{kind} {} {index} {size}\n", last.id.volume).as_bytes(),
+        )?;
         return Ok(0);
     }
     // A held selection also reports its on-disk name, read from the held handle.
-    let held = capture.pinned.handles.last().ok_or_else(stale_capture)?.raw();
-    let name: String = final_name(held).map_err(failed)?.iter()
-        .flat_map(|unit| unit.to_le_bytes()).map(|byte| format!("{byte:02x}")).collect();
-    publish_capture(&capture, format!("{kind} {} {index} {size} {name}\n", last.id.volume).as_bytes())?;
+    let held = capture
+        .pinned
+        .handles
+        .last()
+        .ok_or_else(stale_capture)?
+        .raw();
+    let name: String = final_name(held)
+        .map_err(failed)?
+        .iter()
+        .flat_map(|unit| unit.to_le_bytes())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    publish_capture(
+        &capture,
+        format!("{kind} {} {index} {size} {name}\n", last.id.volume).as_bytes(),
+    )?;
 
     // Keep the selection pinned without delete sharing until the parent
     // acknowledges it or asks for a bounded read on the held regular file.
@@ -937,7 +964,12 @@ fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
             if limit > MAX_CAPTURE_BYTES {
                 return Err(2);
             }
-            let handle = capture.pinned.handles.last().ok_or_else(stale_capture)?.raw();
+            let handle = capture
+                .pinned
+                .handles
+                .last()
+                .ok_or_else(stale_capture)?
+                .raw();
             let bytes = capture_file_bytes(handle, limit)?;
             publish_checked(&capture, &bytes, dos_device_mapping, |bytes| {
                 let output = unsafe { GetStdHandle(STDOUT) };
@@ -970,8 +1002,12 @@ fn capture_file_bytes(handle: Raw, limit: usize) -> Outcome<Vec<u8>> {
 
 fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
     let volume = number(&args[1]).ok_or(2_u8)?;
-    let index = String::from_utf16(&args[2]).ok().and_then(|text| text.parse::<u128>().ok()).ok_or(2_u8)?;
-    let capture = pin_capture(&args[0], &args[if directory { 3 } else { 4 }..]).map_err(refuse_capture)?;
+    let index = String::from_utf16(&args[2])
+        .ok()
+        .and_then(|text| text.parse::<u128>().ok())
+        .ok_or(2_u8)?;
+    let capture =
+        pin_capture(&args[0], &args[if directory { 3 } else { 4 }..]).map_err(refuse_capture)?;
     let pinned = &capture.pinned;
     let facts = pinned.facts.last().ok_or_else(stale_capture)?;
     if facts.exists != Some(true)
@@ -1051,7 +1087,11 @@ mod capture_tests {
         let executable = std::env::current_exe().unwrap();
         let path: Vec<_> = executable.as_os_str().encode_wide().collect();
         let terminal = ascii(&String::from_utf16(&path[..2]).unwrap().to_ascii_uppercase());
-        let alias = if terminal == ascii("X:") { ascii("Y:") } else { ascii("X:") };
+        let alias = if terminal == ascii("X:") {
+            ascii("Y:")
+        } else {
+            ascii("X:")
+        };
         let rebound = Cell::new(false);
         let final_queries = RefCell::new(vec![]);
         let mapping = |drive: &[u16]| {
@@ -1071,19 +1111,27 @@ mod capture_tests {
         // Model a drive prefix pointing to the executable's parent directory.
         let split = path.iter().rposition(|unit| *unit == 92).unwrap();
         let selection = [alias.clone(), path[split..].to_vec()].concat();
-        let resolve = |drive: &[u16]| mapping(drive).map(|target| {
-            if drive == alias && !rebound.get() {
-                target[..4 + split].to_vec()
-            } else {
-                target
-            }
-        });
-        let capture = pin_capture_with(&selection, |drive| resolve(drive).map_err(|_| CaptureRefusal::MappingChanged)).unwrap();
+        let resolve = |drive: &[u16]| {
+            mapping(drive).map(|target| {
+                if drive == alias && !rebound.get() {
+                    target[..4 + split].to_vec()
+                } else {
+                    target
+                }
+            })
+        };
+        let capture = pin_capture_with(&selection, |drive| {
+            resolve(drive).map_err(|_| CaptureRefusal::MappingChanged)
+        })
+        .unwrap();
         let mut bytes = [0; 2];
         read_exact(capture.pinned.handles.last().unwrap().raw(), &mut bytes).unwrap();
         assert_eq!(&bytes, b"MZ");
         rebound.set(true);
-        assert_eq!(publish_checked(&capture, &bytes, resolve, |_| panic!("stale bytes emitted")), Err(6));
+        assert_eq!(
+            publish_checked(&capture, &bytes, resolve, |_| panic!("stale bytes emitted")),
+            Err(6)
+        );
         assert_eq!(*final_queries.borrow(), [alias, terminal]);
     }
 }
