@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -356,7 +356,7 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
 test("selects the matrix architecture for the audited DMG bundle", () => {
   const job = jobs["rehearsal-smoke"];
   assert.equal(job.strategy.matrix.include.find(({ target }) => target === "mac").arch, "arm64");
-  assert.equal(job.env.INSTALLER_ARCH, "${{ matrix.arch }}");
+  assert.equal(job.env.INSTALLER_ARCH, `\${{ matrix.arch }}`);
   const launcher = read(".github/scripts/release-rehearsal-smoke.sh");
   assert.match(launcher, /mac_app="\$layout\/mac-\$INSTALLER_ARCH\/Ave\.app"/u);
   assert.match(launcher, /verify-macos-package-arch\.mjs "\$mac_app"/u);
@@ -375,7 +375,7 @@ test("downloads the Windows producer receipt without rebuilding helpers", () => 
 
 test("macOS rehearsal launches both checks directly with the tag arguments", (t) => {
   if (process.platform === "win32") return t.skip("requires a POSIX shell");
-  const fixture = mkdtempSync(join(tmpdir(), "rehearsal-mac-"));
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), "rehearsal-mac-")));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const wrapperTrace = join(fixture, "wrappers");
   for (const wrapper of ["sudo", "pfctl", "sandbox-exec"]) {
@@ -384,7 +384,7 @@ test("macOS rehearsal launches both checks directly with the tag arguments", (t)
   writeFileSync(join(fixture, "node"), '#!/bin/bash\nprintf "%s\\n" "$@"\nexit 7\n', { mode: 0o700 });
   const launcher = fileURLToPath(new URL("../../.github/scripts/release-rehearsal-smoke.sh", import.meta.url));
   const tagSteps = jobs.installers.steps;
-  const env = { PATH: fixture + ":/usr/bin:/bin", BASH_ENV: "/dev/null", HOME: fixture, WRAPPER_TRACE: wrapperTrace };
+  const env = { PATH: `${fixture}:/usr/bin:/bin`, BASH_ENV: "/dev/null", HOME: fixture, WRAPPER_TRACE: wrapperTrace };
   for (const [phase, stepName] of [["smoke", "Smoke launch packaged app"], ["escape", "Packaged escape gate"]]) {
     const tag = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", tagSteps.find(({ name }) => name === stepName).run], {
       cwd: fixture,
