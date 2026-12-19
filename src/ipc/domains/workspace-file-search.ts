@@ -47,7 +47,9 @@ async function listRoot(nativeRoot: string, now: number, withDrive: ReturnType<t
 }
 
 async function walkRoot(root: string, now: number, withDrive?: ReturnType<typeof createWindowsDriveOperation>): Promise<CachedListing> {
-  const listed = await collectFiles(root, MAX_FILES_PER_ROOT, undefined, withDrive);
+  const listed = await (withDrive
+    ? collectFiles(root, MAX_FILES_PER_ROOT, undefined, withDrive)
+    : collectFiles(root, MAX_FILES_PER_ROOT));
   const entry: CachedListing = listed.ok
     ? {
         at: now,
@@ -111,7 +113,9 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
   const folder = args.folder;
   if (folder) {
     const root = isWindows ? folder.root : resolvePathForPolicy(folder.root);
-    const listed = await collectFiles(isWindows ? folder.path : resolvePathForPolicy(folder.path), MAX_FILES_PER_ROOT, undefined, withDrive);
+    const listed = await (isWindows
+      ? collectFiles(folder.path, MAX_FILES_PER_ROOT, undefined, withDrive)
+      : collectFiles(resolvePathForPolicy(folder.path), MAX_FILES_PER_ROOT));
     if (listed.ok) {
       truncated = listed.value.truncated;
       for (const file of listed.value.files) {
