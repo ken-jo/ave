@@ -490,6 +490,23 @@ describe("verified native installations", () => {
     expect(proveWindowsInstallationIdentity("relative.exe", [WINDOWS_ROOT])).toBeNull();
   });
 
+  it("walks in one plain request per 16-path group and reads nothing after a request that throws", async () => {
+    windowsFixture();
+    declareEntries({ files: Array.from({ length: 70 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+    expect(nativeFacts.read.mock.calls.map(([paths, options]) => [paths.length, options])).toEqual([
+      [2, undefined], [1, undefined], [16, undefined], [16, undefined], [16, undefined], [16, undefined], [7, undefined],
+    ]);
+    const normal = nativeFacts.read.getMockImplementation()!;
+    nativeFacts.read.mockClear().mockImplementation((paths: readonly string[]) => {
+      if (nativeFacts.read.mock.calls.length === 5) throw Object.assign(new Error("helper timed out"), { code: "ETIMEDOUT" });
+      return normal(paths);
+    });
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+    expect(nativeFacts.read).toHaveBeenCalledTimes(5);
+  });
+
   it.each(["write", "reparse", "owner"])("refuses unsafe additional native root evidence: %s", async failure => {
     windowsFixture();
     const normal = nativeFacts.read.getMockImplementation()!;
