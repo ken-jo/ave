@@ -383,7 +383,7 @@ impl Transaction {
         let identity =
             legacy(source.raw()).map_err(Error::system("File identity is unavailable"))?;
         let prefix = ascii(&format!("{name}.post-migration-"));
-        let mut aside = None;
+        let mut backup_copy = None;
         for candidate in entries(home)?
             .into_iter()
             .filter(|entry| entry.starts_with(&prefix))
@@ -392,29 +392,37 @@ impl Transaction {
                 .matches_aside(home, &candidate, &identity, length, &mut input)
                 .unwrap_or(false)
             {
-                aside = Some(candidate);
+                backup_copy = Some(candidate);
                 break;
             }
         }
-        let aside = match aside {
+        let backup_copy = match backup_copy {
             Some(name) => name,
             None => {
-                let mut aside = prefix;
-                aside.extend(ascii(&timestamp()?));
-                let copy = open(&self.creation, home, &aside, CREATE, false, true, false)?
-                    .ok_or("Configuration aside could not be created")?;
+                let mut backup_copy = prefix;
+                backup_copy.extend(ascii(&timestamp()?));
+                let copy = open(
+                    &self.creation,
+                    home,
+                    &backup_copy,
+                    CREATE,
+                    false,
+                    true,
+                    false,
+                )?
+                .ok_or("Configuration backup copy could not be created")?;
                 let mut output = borrowed_file(&copy);
                 input.rewind().map_err(io_error)?;
                 std::io::copy(&mut *input, &mut *output).map_err(io_error)?;
                 output.flush().map_err(io_error)?;
                 output.sync_all().map_err(io_error)?;
-                aside
+                backup_copy
             }
         };
         if !discard_home_entry(&source) {
             return Err("Legacy configuration source deletion failed".into());
         }
-        Ok(Some(Row::Preserved(aside)))
+        Ok(Some(Row::Preserved(backup_copy)))
     }
 
     fn matches_aside(
@@ -442,7 +450,7 @@ impl Transaction {
         if raw.owner.as_deref() != Some(&self.user.sid)
             || acl.aces.iter().any(|ace| ace.0[1] & 16 == 0)
             || size(handle.raw()).map_err(Error::system(
-                "Configuration aside length could not be read",
+                "Configuration backup copy length could not be read",
             ))? != length
         {
             return Ok(false);
