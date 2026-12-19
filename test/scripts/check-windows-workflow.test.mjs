@@ -863,7 +863,7 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs",
+    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   ]);
   assert.equal(cleanup.if, "always() && env.AVE_CI_JOB_ROOT != ''");
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
@@ -897,7 +897,7 @@ it("registers both ARM64 disk test receipts in the manifest", async () => {
   }, {
     id: "verify-windows-folder-classification-2",
     receipt: "verify-windows-folder-classification-2.receipt",
-    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs",
+    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   }]);
   await assert.rejects(containedStepManifest("example"), /Unknown contained Windows job/u);
 });
