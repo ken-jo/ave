@@ -1051,7 +1051,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.adoptProof).not.toHaveBeenCalled();
   });
 
-  it("cancels a ready verdict and adopts nothing when another boot replaces the route before it settles", async () => {
+  it("cancels the warm-up and adopts nothing when another boot replaces the route before it settles", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: typeof MXC_OK) => void;
     h.startProbe.mockReturnValue(new Promise(resolve => { finishProbe = resolve; }));

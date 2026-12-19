@@ -261,12 +261,13 @@ export function lastWindowsInstallationProofRefusal(): WindowsInstallationProofR
 }
 
 /**
- * Its caller no longer wants this candidate proven: each pending request for it settles as no verdict, records no
- * refusal and stops holding the process open, and the worker's reply, when it comes, is dropped. A pending proof is
- * forgotten as after a transport failure, so the next request proves again.
+ * Its caller no longer wants this candidate proven: its proof, pending or settled, is forgotten, so the next request
+ * proves again. Each pending request for it settles as no verdict, records no refusal and stops holding the process
+ * open, and the worker's reply, when it comes, is dropped.
  */
 export function cancelWindowsInstallationProof(candidate: WindowsInstallation): void {
   const key = JSON.stringify([candidate.executable, candidate.roots]);
+  proofs.delete(key);
   for (const [id, request] of [...pending]) {
     if (request.key !== key) continue;
     abandoned.add(id);

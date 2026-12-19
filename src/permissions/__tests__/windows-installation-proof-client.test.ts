@@ -178,6 +178,19 @@ describe("Windows installation proof", () => {
     expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
   });
 
+  it("forgets a cancelled settled proof, so the next request walks again", async () => {
+    paths.mainDir = standInWorker(READY);
+    expect(await client.provenWindowsInstallation([installation])).toBeNull();
+    await settled();
+    expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-1");
+    client.cancelWindowsInstallationProof(installation);
+    expect(client.windowsInstallationProofState(installation)).toBeUndefined();
+    expect(await client.provenWindowsInstallation([installation])).toBeNull();
+    await settled();
+    expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-2");
+    expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
+  });
+
   it("keeps the main event loop running while the walk is busy", async () => {
     paths.mainDir = standInWorker(`const end = Date.now() + 600; while (Date.now() < end) {}
       parentPort.postMessage({ id: request.id, identity: "volume:file", elapsedMs: 600 });`);
