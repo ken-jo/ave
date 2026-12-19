@@ -194,7 +194,7 @@ const workers: BootWorker[] = [];
 let delayWorkerStart = false;
 
 const DIRECTORY = {
-  ...MISSING, exists: true, canonical: "C:/host/runtime", directory: true, attributes: 16,
+  ...MISSING, exists: true, canonical: resolve("boot home"), directory: true, attributes: 16,
   volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001",
   volumeSerialNumber: "0x0000000000000001", fileIndex: "0x0000000000000001", changeTime: "0x0000000000000001",
 };
