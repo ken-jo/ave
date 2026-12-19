@@ -93,6 +93,27 @@ describe.runIf(process.platform === "win32")("boot home protection transport", (
   const refused = [{ path: home, error: "Directory was refused", category: "future-code" },
     ...paths.slice(1).map(path => ({ path, error: "An enclosing directory was refused" }))];
 
+  it("terminates the child when the synchronous spawn times out", async () => {
+    const { spawnSync } = await vi.importActual<typeof childProcess>("node:child_process");
+    vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+    vi.spyOn(launcher, "withWindowsPathKindHelper").mockImplementation(launch => launch("node"));
+    // Shorten only the fixture deadline. The child exits on its own if the timeout fails.
+    const fixture = 'require("node:fs").writeSync(1, "started"); setTimeout(() => process.exit(0), 3500);';
+    const spawn = vi.mocked(childProcess.spawnSync).mockImplementationOnce((file, _args, options) =>
+      spawnSync(file, ["-e", fixture], { ...options, encoding: "utf8", timeout: 1200 }));
+
+    try {
+      expect(ensureAveHomePrivate(home)).toMatchObject({ enforcement: "none", category: "helper-unavailable" });
+      expect(spawn).toHaveBeenCalledOnce();
+      const result = spawn.mock.results[0]?.value;
+      expect(result).toMatchObject({ error: { code: "ETIMEDOUT" }, stdout: "started" });
+      expect(result.pid).toBeGreaterThan(0);
+      expect(() => process.kill(result.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    } finally {
+      spawn.mockClear();
+    }
+  });
+
   it.each([
     { kind: "missing helper", pinError: "ENOENT" },
     { kind: "unlaunchable helper", spawnError: "EACCES" },
