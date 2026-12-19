@@ -2,10 +2,10 @@ import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { resolve, sep } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
-import { isWindowsDaclReplyOverflow, isWindowsPathFactsPathFailure, pinWindowsPaths, readWindowsDaclGroups, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
+import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
@@ -50,8 +50,7 @@ vi.mock("../windows-boot-path-facts.js", async original => {
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity, spawnHelper } = vi.hoisted(() => ({
-  spawnHelper: vi.fn(),
+const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity } = vi.hoisted(() => ({
   execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding; timeout: number }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
   startHost: vi.fn<() => Promise<void>>(),
@@ -63,13 +62,9 @@ vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
 vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
 vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
-vi.mock("node:child_process", async original => {
-  const actual = await original<typeof import("node:child_process")>();
-  return {
-    ...actual, execFileSync: execute,
-    spawn: (...args: Parameters<typeof actual.spawn>) => (spawnHelper.getMockImplementation() ? spawnHelper(...args) : actual.spawn(...args)),
-  };
-});
+vi.mock("node:child_process", async original => ({
+  ...await original<typeof import("node:child_process")>(), execFileSync: execute,
+}));
 vi.mock("node:worker_threads", async original => ({
   ...await original<typeof import("node:worker_threads")>(),
   get Worker() { return BootWorker; },
@@ -1238,146 +1233,6 @@ describe("Windows path facts transport", () => {
     expect(() => readWindowsDacls(paths)).toThrow(/command line exceeds the process limit/);
     expect(execute).toHaveBeenCalledOnce();
   });
-
-  describe("streamed DACL groups", () => {
-    // This file's request timeout is 300 ms.
-    const groupPaths = (count: number, name: string) => Array.from({ length: count }, (_, index) => resolve(`${name}-${index}`));
-    const groupHelper = () => {
-      const stdout = Object.assign(new EventEmitter(), { destroy: vi.fn() });
-      const child = Object.assign(new EventEmitter(), {
-        stdout, exitCode: null as number | null, signalCode: null as string | null, input: undefined as Buffer | undefined,
-        kill: vi.fn(() => {
-          child.signalCode = "SIGTERM";
-          child.emit("close", null);
-          return true;
-        }),
-        stdin: { on: () => undefined, destroy: () => undefined, end: (input: Buffer) => { child.input = input; } },
-      });
-      spawnHelper.mockImplementationOnce((file: string, args: readonly string[]) => {
-        expect(file).toBe(helper);
-        expect(args).toEqual(["--dacl", "--group-times", "--stdin"]);
-        return child;
-      });
-      const line = (micros: number | string, paths: readonly string[]) => Buffer.from(
-        `${micros} ${JSON.stringify(paths.map(requestPath => ({ ...MISSING, parent: undefined, requestPath })))}\r\n`);
-      const at = (ms: number, action: () => void) => setTimeout(action, ms);
-      return {
-        child,
-        write: (ms: number, micros: number | string, paths: readonly string[]) => at(ms, () => stdout.emit("data", line(micros, paths))),
-        exit: (ms: number, code: number) => at(ms, () => {
-          child.exitCode = code;
-          child.emit("close", code);
-        }),
-      };
-    };
-    const settle = async <T>(promise: Promise<T>, ms: number) => {
-      const started = performance.now();
-      let outcome: { value?: T; error?: unknown; at: number } | undefined;
-      promise.then(value => { outcome = { value, at: performance.now() - started }; }, (error: unknown) => { outcome = { error, at: performance.now() - started }; });
-      await vi.advanceTimersByTimeAsync(ms);
-      return outcome;
-    };
-
-    beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] }); });
-    afterEach(() => {
-      vi.useRealTimers();
-      spawnHelper.mockReset();
-    });
-
-    it("reads each 16-path group of one --group-times frame as its line arrives", async () => {
-      const paths = groupPaths(37, "group");
-      const groups = [paths.slice(0, 16), paths.slice(16, 32), paths.slice(32)];
-      const { child, write, exit } = groupHelper();
-      const reading = readWindowsDaclGroups(groups);
-      write(50, 20_000, groups[0] ?? []);
-      // A line split across reads is joined before it is decoded.
-      const second = Buffer.from(`120000 ${JSON.stringify((groups[1] ?? []).map(requestPath => ({ ...MISSING, requestPath })))}\r\n`);
-      setTimeout(() => child.stdout.emit("data", second.subarray(0, 40)), 90);
-      setTimeout(() => child.stdout.emit("data", second.subarray(40)), 100);
-      write(150, 40_000, groups[2] ?? []);
-      exit(150, 0);
-      const outcome = await settle(reading, 1_000);
-      expect(outcome?.error).toBeUndefined();
-      expect(outcome?.value?.map(rows => rows.length)).toEqual([16, 16, 5]);
-      expect(outcome?.value?.flat().every(row => row.exists === false)).toBe(true);
-      expect(child.input?.readUInt32LE(4)).toBe(37);
-      expect(child.kill).not.toHaveBeenCalled();
-    });
-
-    it("holds the first group to one request timeout from the spawn, and each later one to a timeout less the measured spawn", async () => {
-      const groups = [groupPaths(16, "first"), groupPaths(16, "second"), groupPaths(3, "third")];
-      // No first group: refused one request timeout after the spawn, spawn included.
-      const hung = groupHelper();
-      const first = await settle(readWindowsDaclGroups(groups), 1_000);
-      expect(first?.at).toBe(300);
-      expect(isWindowsPathKindHelperUnavailable(first?.error)).toBe(true);
-      expect(hung.child.kill).toHaveBeenCalledOnce();
-
-      // The first group arrives at 100 ms after 40 ms of work: 60 ms of spawn and startup. The second is due 240 ms later.
-      const late = groupHelper();
-      late.write(100, 40_000, groups[0] ?? []);
-      const second = await settle(readWindowsDaclGroups(groups), 1_000);
-      expect(second?.at).toBe(340);
-      expect(second?.error).toEqual(expect.objectContaining({ code: "ETIMEDOUT" }));
-      expect(late.child.kill).toHaveBeenCalledOnce();
-
-      // Each group just within its own deadline is read, though the request runs longer than one timeout.
-      const timely = groupHelper();
-      timely.write(100, 40_000, groups[0] ?? []);
-      timely.write(339, 230_000, groups[1] ?? []);
-      timely.write(578, 230_000, groups[2] ?? []);
-      timely.exit(578, 0);
-      const read = await settle(readWindowsDaclGroups(groups), 1_000);
-      expect(read?.value?.map(rows => rows.length)).toEqual([16, 16, 3]);
-    });
-
-    it("requires the helper's exit within the last group's deadline", async () => {
-      const groups = [groupPaths(16, "exit"), groupPaths(2, "exit-last")];
-      const { child, write } = groupHelper();
-      write(100, 40_000, groups[0] ?? []);
-      write(200, 40_000, groups[1] ?? []);
-      const outcome = await settle(readWindowsDaclGroups(groups), 1_000);
-      expect(outcome?.at).toBe(340);
-      expect(outcome?.error).toEqual(expect.objectContaining({ code: "ETIMEDOUT" }));
-      expect(child.kill).toHaveBeenCalledOnce();
-    });
-
-    it("stops after a group the caller declines to read past, and returns the groups read", async () => {
-      const groups = [groupPaths(16, "stop"), groupPaths(16, "stop-next")];
-      const { child, write } = groupHelper();
-      write(100, 40_000, groups[0] ?? []);
-      const readOn = vi.fn(() => false);
-      const outcome = await settle(readWindowsDaclGroups(groups, readOn), 1_000);
-      expect(outcome?.at).toBe(100);
-      expect(outcome?.value?.map(rows => rows.length)).toEqual([16]);
-      expect(readOn).toHaveBeenCalledOnce();
-      expect(child.kill).toHaveBeenCalledOnce();
-    });
-
-    it("names only exit 6 a reply overflow, and refuses malformed or incomplete replies", async () => {
-      const groups = [groupPaths(16, "fail"), groupPaths(1, "fail-last")];
-      for (const status of [4, 6]) {
-        groupHelper().exit(10, status);
-        const outcome = await settle(readWindowsDaclGroups(groups), 1_000);
-        expect(isWindowsDaclReplyOverflow(outcome?.error), `exit ${status}`).toBe(status === 6);
-        expect(isWindowsPathFactsPathFailure(outcome?.error), `exit ${status}`).toBe(status === 4);
-      }
-      const replies: ((helperProcess: ReturnType<typeof groupHelper>) => void)[] = [
-        ({ write, exit }) => { write(10, 1_000, groups[0] ?? []); exit(10, 0); },
-        ({ write }) => write(10, "x", groups[0] ?? []),
-        ({ write }) => write(10, 1_000, groups[1] ?? []),
-        ({ write }) => write(10, 400_000, groups[0] ?? []),
-      ];
-      for (const reply of replies) {
-        reply(groupHelper());
-        const outcome = await settle(readWindowsDaclGroups(groups), 1_000);
-        expect(outcome?.error).toBeInstanceOf(Error);
-      }
-      await expect(readWindowsDaclGroups([groupPaths(3, "short"), groupPaths(3, "after")])).rejects.toThrow(/whole 16-path groups/);
-      expect(spawnHelper).toHaveBeenCalledTimes(6);
-    });
-  });
-
 
   it("rejects oversized or lossy frames before opening the helper", () => {
     const target = resolve("protected");

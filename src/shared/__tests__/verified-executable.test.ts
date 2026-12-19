@@ -1,10 +1,8 @@
-import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const filesystem = vi.hoisted(() => ({ stat: vi.fn(), entries: vi.fn(), realpath: vi.fn(), access: vi.fn() }));
 const nativeFacts = vi.hoisted(() => ({ read: vi.fn(), pin: vi.fn() }));
 const systemHelper = vi.hoisted(() => ({ exec: vi.fn() }));
-const helperProcess = vi.hoisted(() => ({ spawn: vi.fn() }));
 // The non-blocking driver observes the same fixture through its own entry points,
 // so a test can prove which driver performed each check.
 const asynchronous = vi.hoisted(() => {
@@ -27,14 +25,6 @@ const asynchronous = vi.hoisted(() => {
 });
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(), execFileSync: systemHelper.exec, execFile: asynchronous.exec,
-  spawn: helperProcess.spawn,
-}));
-vi.mock("../../main/windows-path-kind-launcher.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../main/windows-path-kind-launcher.js")>(),
-  withWindowsPathKindHelper: <T>(launch: (helper: string) => T) => launch("ave-path-kind.exe"),
-}));
-vi.mock("../windows-native-host.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../windows-native-host.js")>(), runWindowsNative: <T>(operation: () => T) => operation(),
 }));
 vi.mock("node:fs", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:fs")>(),
@@ -82,7 +72,7 @@ beforeEach(() => {
   Object.defineProperty(process, "getuid", { configurable: true, value: () => 1001 });
   Object.defineProperty(process, "geteuid", { configurable: true, value: () => 1001 });
   entries.clear();
-  for (const mock of [...Object.values(filesystem), nativeFacts.read, systemHelper.exec, helperProcess.spawn]) mock.mockReset();
+  for (const mock of [...Object.values(filesystem), nativeFacts.read, systemHelper.exec]) mock.mockReset();
   for (const mock of Object.values(asynchronous)) mock.mockClear();
   declareEntries({
     directories: ["/", "/opt", "/opt/tools", INSTALLATION, `${INSTALLATION}/lib`, "/usr", "/usr/lib", DEPENDENCIES],
@@ -101,8 +91,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
   if (ORIGINAL_UID) Object.defineProperty(process, "getuid", ORIGINAL_UID);
   else Reflect.deleteProperty(process, "getuid");
   if (ORIGINAL_EUID) Object.defineProperty(process, "geteuid", ORIGINAL_EUID);
@@ -422,163 +410,13 @@ function windowsFixture(): void {
     directories: ["C:\\", "C:\\Tools", WINDOWS_ROOT, "C:\\Libraries", WINDOWS_DEPENDENCIES],
     files: [WINDOWS_EXECUTABLE, `${WINDOWS_DEPENDENCIES}\\startup.dll`],
   });
-  listedAsFiles.clear();
-  filesystem.entries.mockImplementation((path: string, options?: { withFileTypes?: boolean }) => {
-    const names = windowsChildren(path).map(child => child.slice(path.length + 1));
-    return options?.withFileTypes
-      ? names.map(name => ({ name, isFile: () => listedAsFiles.has(`${path}\\${name}`) || entries.get(`${path}\\${name}`)?.directory !== true }))
-      : names;
-  });
-  nativeFacts.read.mockImplementation((paths: readonly string[]) => windowsRows(paths));
-}
-
-function windowsChildren(path: string): string[] {
-  return [...entries.keys()].filter(child => child.startsWith(`${path}\\`) && !child.slice(path.length + 1).includes("\\"));
-}
-
-// Entries whose parent's listing calls them plain files although they are not.
-const listedAsFiles = new Set<string>();
-const REQUEST_MS = 15_000;
-
-function windowsRows(paths: readonly string[]) {
-  return paths.map(path => ({
+  filesystem.entries.mockImplementation((path: string) => [...entries.keys()].filter(child => child.startsWith(`${path}\\`) && !child.slice(path.length + 1).includes("\\")).map(child => child.slice(path.length + 1)));
+  nativeFacts.read.mockImplementation((paths: readonly string[]) => paths.map(path => ({
     exists: true, canonical: path, directory: entries.get(path)!.directory, ancestors: [], reparseTag: 0, attributes: 0,
     volumeSerial: "system-volume", fileId: path,
     elevated: false, currentUserSid: USER,
     dacl: { owner: SYSTEM, nullDacl: false, aces: [{ type: 0, flags: 0, mask: 0x1f01ff, sid: SYSTEM }, { type: 0, flags: 0, mask: 0x1200a9, sid: USER }] },
-  }));
-}
-
-function chunks<T>(items: readonly T[]): T[][] {
-  return Array.from({ length: Math.ceil(items.length / 16) }, (_, index) => items.slice(index * 16, index * 16 + 16));
-}
-
-/** Main's one-shot request: the spawn plus every path's work, refused at the request timeout. It advances `clock`. */
-function timedWindowsHelper(spawnMs: number, workMs: (path: string) => number, clock = { now: 1_000 }) {
-  const requests: { paths: readonly string[]; options: unknown }[] = [];
-  nativeFacts.read.mockImplementation((paths: readonly string[], options?: unknown) => {
-    const tookMs = spawnMs + paths.reduce((sum, path) => sum + workMs(path), 0);
-    requests.push({ paths, options });
-    if (tookMs >= REQUEST_MS) {
-      clock.now += REQUEST_MS;
-      throw Object.assign(new Error("CLI timeout"), { code: "ETIMEDOUT" });
-    }
-    clock.now += tookMs;
-    return windowsRows(paths);
-  });
-  return requests;
-}
-
-const wireIds = new Map<string, number>();
-
-/** A row as the helper writes it for a framed request. */
-function wireRow(path: string) {
-  const id = wireIds.get(path) ?? wireIds.size + 1;
-  wireIds.set(path, id);
-  const volumeSerial = "0x0000000000000001";
-  const fileId = `0x${id.toString(16).padStart(32, "0")}`;
-  const directory = entries.get(path)?.directory === true;
-  return {
-    exists: true, canonical: path, volumeSerial, fileId, volumeSerialNumber: volumeSerial,
-    fileIndex: `0x${id.toString(16).padStart(16, "0")}`, changeTime: "0x0000000000000001", attributes: directory ? 16 : 0,
-    reparseTag: 0, reparseTarget: null, directory, ancestors: [], currentUserSid: USER, elevated: false,
-    identity: { volumeSerial, fileId }, owner: SYSTEM, protected: false, nullDacl: false,
-    aces: [{ type: 0, flags: 0, mask: 0x1f01ff, sid: SYSTEM }, { type: 0, flags: 0, mask: 0x1200a9, sid: USER }], requestPath: path,
-  };
-}
-
-function framePaths(input: Buffer): string[] {
-  const paths: string[] = [];
-  for (let offset = 8, index = 0; index < input.readUInt32LE(4); index += 1) {
-    const length = input.readUInt32LE(offset);
-    paths.push(input.toString("utf8", offset + 4, offset + 4 + length));
-    offset += 4 + length;
-  }
-  return paths;
-}
-
-interface HelperFrame {
-  readonly paths: readonly string[];
-  readonly spawnedAt: number;
-  killedAt?: number;
-  readonly arrivals: number[];
-}
-
-/**
- * The helper on the fake clock for the non-blocking walk: one-group requests are main's own (spawn plus work, refused
- * at the request timeout); a frame writes each 16-path group when its work is done. A group with a hung path is never
- * written, and the helper never exits. A frame of more than `failOver` paths exits `failCode` before writing.
- */
-function streamingWindowsHelper(spawnMs: number, workMs: (path: string) => number,
-  { hung = () => false, failOver = Infinity, failCode = 6 }: { hung?: (path: string) => boolean; failOver?: number; failCode?: number } = {}) {
-  const frames: HelperFrame[] = [];
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  timedWindowsHelper(spawnMs, workMs);
-  helperProcess.spawn.mockImplementation((_file: string, args: readonly string[]) => {
-    expect(args).toEqual(["--dacl", "--group-times", "--stdin"]);
-    const timers: NodeJS.Timeout[] = [];
-    const stdout = Object.assign(new EventEmitter(), { destroy: () => undefined });
-    const child = Object.assign(new EventEmitter(), { stdout, exitCode: null as number | null, signalCode: null as string | null });
-    const exit = (code: number | null) => {
-      for (const timer of timers) clearTimeout(timer);
-      child.exitCode = code;
-      child.emit("close", code);
-    };
-    const frame: HelperFrame = { paths: [], spawnedAt: performance.now(), arrivals: [] };
-    Object.assign(child, {
-      kill: () => {
-        frame.killedAt = performance.now();
-        child.signalCode = "SIGTERM";
-        exit(null);
-        return true;
-      },
-      stdin: {
-        on: () => undefined, destroy: () => undefined,
-        end: (input: Buffer) => {
-          const paths = framePaths(input);
-          frames.push(Object.assign(frame, { paths }));
-          if (paths.length > failOver) {
-            timers.push(setTimeout(() => exit(failCode), spawnMs));
-            return;
-          }
-          let at = spawnMs;
-          for (const group of chunks(paths)) {
-            if (group.some(hung)) return;
-            const ms = group.reduce((sum, path) => sum + workMs(path), 0);
-            at += ms;
-            timers.push(setTimeout(() => {
-              frame.arrivals.push(performance.now());
-              stdout.emit("data", Buffer.from(`${Math.round(ms * 1000)} ${JSON.stringify(group.map(wireRow))}\r\n`));
-            }, at));
-          }
-          timers.push(setTimeout(() => exit(0), at));
-        },
-      },
-    });
-    return child;
-  });
-  return frames;
-}
-
-/** Runs the fake clock until the promise settles. */
-async function onFakeClock<T>(promise: Promise<T>): Promise<T> {
-  let settled = false;
-  void promise.finally(() => { settled = true; });
-  while (!settled) await vi.advanceTimersToNextTimerAsync();
-  return promise;
-}
-
-/** Main's walk under the same helper: ancestors in order, then 16 entries per request from the end of the queue. */
-function mainProves(spawnMs: number, workMs: (path: string) => number): boolean {
-  const within = (paths: readonly string[]) => spawnMs + paths.reduce((sum, path) => sum + workMs(path), 0) < REQUEST_MS;
-  if (!within(["C:\\Tools", "C:\\"])) return false;
-  const pending = [WINDOWS_ROOT];
-  while (pending.length > 0) {
-    const batch = pending.splice(Math.max(0, pending.length - 16), 16);
-    if (!within(batch)) return false;
-    for (const path of batch) if (entries.get(path)?.directory) pending.push(...windowsChildren(path));
-  }
-  return true;
+  })));
 }
 
 describe("verified native installations", () => {
@@ -589,8 +427,7 @@ describe("verified native installations", () => {
     const verified = resolveVerifiedExecutable(candidates, "win32");
     expect(verified).toEqual({ executable: WINDOWS_EXECUTABLE, assertStillValid: expect.any(Function) });
     expect(nativeFacts.read.mock.calls.flatMap(([paths]) => paths)).toContain(`${WINDOWS_DEPENDENCIES}\\startup.dll`);
-    expect(nativeFacts.read.mock.calls.every(([paths, options]) => paths.length <= 16 && options === undefined)).toBe(true);
-    expect(helperProcess.spawn).not.toHaveBeenCalled();
+    expect(nativeFacts.read.mock.calls.every(([paths]) => paths.length <= 16)).toBe(true);
     const inspections = nativeFacts.read.mock.calls.length;
     expect(resolveVerifiedExecutable(candidates, "win32")).toBe(verified);
     expect(nativeFacts.read.mock.calls).toHaveLength(inspections);
@@ -706,140 +543,111 @@ describe("verified native installations", () => {
     expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE, installationRoots: [WINDOWS_EXECUTABLE] }], "win32")).toBeNull();
     expect(filesystem.entries).not.toHaveBeenCalled();
   });
+});
 
-  it("sends main's request per 16-path group in the blocking walk, and refuses a hung third group 15 s after the second", async () => {
+// Main's request deadline: each 16-path request, with its own spawn, must finish within one request timeout.
+const REQUEST_MS = 15_000;
+
+function windowsChildren(path: string): string[] {
+  return [...entries.keys()].filter(child => child.startsWith(`${path}\\`) && !child.slice(path.length + 1).includes("\\"));
+}
+
+/** Each request takes its own spawn plus every path's work and is refused at the request timeout. It advances `clock`. */
+function timedWindowsHelper(spawnMs: (request: number) => number, workMs: (path: string) => number, clock = { now: 1_000 }) {
+  const read = nativeFacts.read.getMockImplementation();
+  if (read === undefined) throw new Error("Expected a path facts fixture");
+  const requests: { paths: readonly string[]; options: unknown }[] = [];
+  nativeFacts.read.mockImplementation((paths: readonly string[], options?: unknown) => {
+    const tookMs = spawnMs(requests.length) + paths.reduce((sum, path) => sum + workMs(path), 0);
+    requests.push({ paths, options });
+    if (tookMs >= REQUEST_MS) {
+      clock.now += REQUEST_MS;
+      throw Object.assign(new Error("CLI timeout"), { code: "ETIMEDOUT" });
+    }
+    clock.now += tookMs;
+    return read(paths);
+  });
+  return requests;
+}
+
+/** A model of main's walk: ancestors, then entries in 16-path groups taken from the end, each its own request. */
+function mainProves(spawnMs: (request: number) => number, workMs: (path: string) => number): boolean {
+  let request = 0;
+  const within = (paths: readonly string[]) => spawnMs(request++) + paths.reduce((sum, path) => sum + workMs(path), 0) < REQUEST_MS;
+  if (!within(["C:\\Tools", "C:\\"])) return false;
+  const pending = [WINDOWS_ROOT];
+  while (pending.length > 0) {
+    const batch = pending.splice(Math.max(0, pending.length - 16), 16);
+    if (!within(batch)) return false;
+    for (const path of batch) if (entries.get(path)?.directory) pending.push(...windowsChildren(path));
+  }
+  return true;
+}
+
+describe("Windows installation request deadline", () => {
+  it("sends one request per 16-path group, and refuses a hung third group 15 s after its request started", async () => {
     windowsFixture();
     declareEntries({ files: Array.from({ length: 70 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
     const root = windowsChildren(WINDOWS_ROOT);
     const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
-    const requests = timedWindowsHelper(100, () => 0);
+    const requests = timedWindowsHelper(() => 100, () => 0);
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
     expect(requests.map(({ paths, options }) => [paths.length, options])).toEqual([
       [2, undefined], [1, undefined], [16, undefined], [16, undefined], [16, undefined], [16, undefined], [7, undefined],
     ]);
-    expect(helperProcess.spawn).not.toHaveBeenCalled();
 
     // Parents, the root and two groups take 100 ms each; the third group hangs and is refused at its own timeout.
     const clock = { now: 1_000 };
-    const hung = timedWindowsHelper(100, path => (path === root[30] ? Infinity : 0), clock);
+    const hung = timedWindowsHelper(() => 100, path => (path === root[30] ? Infinity : 0), clock);
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
     expect(hung).toHaveLength(5);
     expect(clock.now).toBe(1_000 + 4 * 100 + REQUEST_MS);
   });
 
-  it("refuses a frame's hung third group 15 s after the second group arrived, less the spawn, and reads nothing after it", async () => {
-    windowsFixture();
-    declareEntries({ files: Array.from({ length: 70 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
-    const root = windowsChildren(WINDOWS_ROOT);
-    const frames = streamingWindowsHelper(100, () => 3, { hung: path => path === root[30] });
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    const started = performance.now();
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).toBeNull();
-    expect(frames).toHaveLength(1);
-    const [frame] = frames;
-    expect(frame?.paths).toHaveLength(64);
-    // 100 ms spawn, 48 ms per group: groups arrive at 148 and 196 ms, so the third is due 15 s - 100 ms after 196 ms.
-    expect(frame?.arrivals.map(at => at - started)).toEqual([148, 196]);
-    expect((frame?.killedAt ?? Infinity) - started).toBe(196 + REQUEST_MS - 100);
-    expect(nativeFacts.read).toHaveBeenCalledTimes(2);
-  });
-
-  it("joins main's next groups while each group taken listed only files, up to four, read as one frame", async () => {
-    windowsFixture();
-    declareEntries({ files: Array.from({ length: 70 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
-    declareEntries({ directories: [`${WINDOWS_ROOT}\\lib`], files: [`${WINDOWS_ROOT}\\lib\\a.dll`] });
-    const frames = streamingWindowsHelper(0, () => 0);
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).not.toBeNull();
-    // Parents, the root, then its 72 entries: the last 16 hold lib, so they go alone, as main sent them. lib's child and
-    // the next 15 list only files, so the remaining three groups (the last of 9) join them.
-    expect(nativeFacts.read.mock.calls.map(([paths]) => paths.length)).toEqual([2, 1, 16]);
-    expect(frames.map(({ paths }) => paths.length)).toEqual([57]);
-    expect(frames[0]?.paths[15]).toBe(`${WINDOWS_ROOT}\\lib\\a.dll`);
-  });
-
-  it("stops a frame after a listed file that is a directory, and reads the groups after it again under its children", async () => {
-    windowsFixture();
-    declareEntries({ files: Array.from({ length: 30 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
-    declareEntries({ directories: [`${WINDOWS_ROOT}\\odd`], files: [`${WINDOWS_ROOT}\\odd\\x.dll`] });
-    listedAsFiles.add(`${WINDOWS_ROOT}\\odd`);
-    const frames = streamingWindowsHelper(0, () => 0);
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).not.toBeNull();
-    const root = windowsChildren(WINDOWS_ROOT);
-    expect(frames.map(({ paths }) => paths)).toEqual([
-      [...root.slice(16), ...root.slice(0, 16)],
-      [...root.slice(1, 16), `${WINDOWS_ROOT}\\odd\\x.dll`, root[0]],
-    ]);
-    expect(frames[0]?.arrivals).toHaveLength(1);
-    expect(frames[0]?.killedAt).toBeDefined();
-  });
-
-  it("splits a frame only between groups, only on the helper's reply-overflow exit", async () => {
-    windowsFixture();
-    declareEntries({ files: Array.from({ length: 63 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    const frames = streamingWindowsHelper(0, () => 0, { failOver: 16 });
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).not.toBeNull();
-    // Four groups, then halves of two, then each group as main requested it.
-    expect(frames.map(({ paths }) => paths.length)).toEqual([64, 32, 32]);
-    expect(nativeFacts.read.mock.calls.map(([paths]) => paths.length)).toEqual([2, 1, 16, 16, 16, 16]);
-
-    // Exit 4 (a pin or descriptor failure) refuses without reading again.
-    nativeFacts.read.mockClear();
-    const failed = streamingWindowsHelper(0, () => 0, { failOver: 16, failCode: 4 });
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).toBeNull();
-    expect(failed.map(({ paths }) => paths.length)).toEqual([64]);
-    expect(nativeFacts.read.mock.calls.map(([paths]) => paths.length)).toEqual([2, 1]);
-  });
-
-  it("proves what main proved when each main request took about 11 s, though one held a directory", async () => {
+  it("proves a tree whose every request takes about 11 s, though the whole walk takes far longer than one timeout", async () => {
     windowsFixture();
     declareEntries({ files: Array.from({ length: 30 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
     declareEntries({ directories: [`${WINDOWS_ROOT}\\lib`], files: [`${WINDOWS_ROOT}\\lib\\a.dll`] });
-    // 32 root entries. Main read the last 16 (lib among them), then lib's child with 15 earlier entries, then the first
-    // entry alone: about 11 s each. The last two share a frame here.
-    const root = windowsChildren(WINDOWS_ROOT);
-    const work = new Map<string | undefined, number>([[root.at(-1), 10_000], [root[0], 10_000], [root[1], 10_000]]);
-    const workMs = (path: string) => work.get(path) ?? 0;
-    expect(mainProves(1_000, workMs)).toBe(true);
-    const frames = streamingWindowsHelper(1_000, workMs);
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).not.toBeNull();
-    expect(frames.map(({ paths }) => paths.length)).toEqual([17]);
+    const workMs = () => 650;
+    expect(mainProves(() => 600, workMs)).toBe(true);
+    const clock = { now: 0 };
+    const requests = timedWindowsHelper(() => 600, workMs, clock);
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).not.toBeNull();
+    expect(requests.map(({ paths }) => paths.length)).toEqual([2, 1, 16, 16, 1]);
+    // Each 16-path request takes 600 + 16 x 650 = 11,000 ms; the walk takes 26,400 ms in all.
+    expect(clock.now).toBe(5 * 600 + 36 * 650);
   });
 
-  it("refuses what main refused when one group took 16 s, at that group's own timeout", async () => {
+  it("refuses a tree with one 16 s request at that request's timeout and reads nothing after it", async () => {
     windowsFixture();
     declareEntries({ files: Array.from({ length: 31 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
     const root = windowsChildren(WINDOWS_ROOT);
-    const workMs = (path: string) => (path === root.at(-1) ? 16_000 : path === root[0] ? 5_000 : 0);
-    expect(mainProves(100, workMs)).toBe(false);
-    const frames = streamingWindowsHelper(100, workMs);
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]))).toBeNull();
-    const [frame] = frames;
-    expect(frame?.paths).toHaveLength(32);
-    expect((frame?.killedAt ?? Infinity) - (frame?.spawnedAt ?? 0)).toBe(REQUEST_MS);
+    const workMs = (path: string) => (path === root.at(-1) ? 16_000 : 0);
+    expect(mainProves(() => 100, workMs)).toBe(false);
+    const clock = { now: 0 };
+    const requests = timedWindowsHelper(() => 100, workMs, clock);
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+    expect(requests.map(({ paths }) => paths.length)).toEqual([2, 1, 16]);
+    expect(clock.now).toBe(2 * 100 + REQUEST_MS);
   });
 
   it.each([
     { spawnMs: 400, proven: true },
     { spawnMs: 1_000, proven: false },
-  ])("counts the frame's spawn against each group as main counted its own: 14.5 s of work, $spawnMs ms spawn", async ({ spawnMs, proven }) => {
+  ])("counts each request's own spawn against its deadline: 14.5 s of work, $spawnMs ms spawn", async ({ spawnMs, proven }) => {
     windowsFixture();
     declareEntries({ files: Array.from({ length: 31 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
     const root = windowsChildren(WINDOWS_ROOT);
-    // The first 16 entries are main's second request; its work sits just under one timeout.
-    const workMs = (path: string) => (path === root[0] ? 14_500 : path === root.at(-1) ? 1_000 : 0);
-    expect(mainProves(spawnMs, workMs)).toBe(proven);
-    const frames = streamingWindowsHelper(spawnMs, workMs);
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    expect(await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])) !== null).toBe(proven);
-    expect(frames.map(({ paths }) => paths.length)).toEqual([32]);
+    const workMs = (path: string) => (path === root[0] ? 14_500 : 0);
+    expect(mainProves(() => spawnMs, workMs)).toBe(proven);
+    timedWindowsHelper(() => spawnMs, workMs);
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]) !== null).toBe(proven);
   });
 
-  it("reaches main's proof or refusal on random trees and helper timings", async () => {
+  it("reaches the outcome of main's per-request model on random trees, path costs and per-request spawn costs", async () => {
     let seed = 0x5eed;
     const random = () => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -848,8 +656,8 @@ describe("verified native installations", () => {
       return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
     };
     const integer = (limit: number) => Math.floor(random() * limit);
-    const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-    const outcomes = { proven: 0, refused: 0, joined: 0 };
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    const outcomes = { proven: 0, refused: 0 };
     for (let tree = 0; tree < 300; tree += 1) {
       windowsFixture();
       const directories = [WINDOWS_ROOT];
@@ -862,37 +670,16 @@ describe("verified native installations", () => {
       for (const directory of directories) {
         declareEntries({ files: Array.from({ length: integer(directory === WINDOWS_ROOT ? 70 : 40) }, (_, index) => `${directory}\\f${index}.dll`) });
       }
-      for (const directory of directories.slice(1)) if (random() < 0.2) listedAsFiles.add(directory);
-      const spawnMs = 50 + integer(1_500);
+      const spawns = Array.from({ length: 64 }, () => (random() < 0.1 ? 2_000 + integer(8_000) : 50 + integer(1_500)));
+      const spawnMs = (request: number) => spawns[request % spawns.length] ?? 0;
       const work = new Map([...entries.keys()].map(path => [path, random() < 0.04 ? 2_000 + integer(10_000) : integer(400)]));
       const workMs = (path: string) => work.get(path) ?? 0;
-      const frames = streamingWindowsHelper(spawnMs, workMs);
-      const proven = await onFakeClock(proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])) !== null;
+      timedWindowsHelper(spawnMs, workMs);
+      const proven = proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]) !== null;
       expect(proven, `tree ${tree}`).toBe(mainProves(spawnMs, workMs));
       outcomes[proven ? "proven" : "refused"] += 1;
-      if (frames.length > 0) outcomes.joined += 1;
     }
     expect(outcomes.proven).toBeGreaterThan(30);
     expect(outcomes.refused).toBeGreaterThan(30);
-    expect(outcomes.joined).toBeGreaterThan(100);
   });
-
-  it("asks main's 16-path requests alone while a helper session would carry them", async () => {
-    vi.doMock("../windows-boot-path-facts.js", async (importOriginal) => ({
-      ...await importOriginal<typeof import("../windows-boot-path-facts.js")>(), windowsPathFactsSessionCarriesDacl: () => true,
-    }));
-    try {
-      windowsFixture();
-      declareEntries({ files: Array.from({ length: 40 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
-      const { proveWindowsInstallationIdentityAsync } = await import("../verified-executable.js");
-      expect(await proveWindowsInstallationIdentityAsync(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
-      expect(nativeFacts.read.mock.calls.map(([paths, options]) => [paths.length, options])).toEqual([
-        [2, undefined], [1, undefined], [16, undefined], [16, undefined], [9, undefined],
-      ]);
-      expect(helperProcess.spawn).not.toHaveBeenCalled();
-    } finally {
-      vi.doUnmock("../windows-boot-path-facts.js");
-    }
-  });
-
 });

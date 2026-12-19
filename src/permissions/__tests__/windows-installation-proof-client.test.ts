@@ -247,7 +247,7 @@ describe("Windows installation proof", () => {
     client.cancelWindowsInstallationProofs(next);
   });
 
-  it("keeps no worker snapshot for a scope cancelled during the walk, and answers requests in order", async () => {
+  it("keeps no worker snapshot for a scope cancelled during the synchronous walk", async () => {
     let onMessage: ((message: unknown) => void) | undefined;
     const replies: { id: number; identity: string | null }[] = [];
     const walk = { during: (): void => undefined };
@@ -257,9 +257,8 @@ describe("Windows installation proof", () => {
       workerData: { hostResources: HOST_RESOURCES },
     }));
     vi.doMock("../../shared/verified-executable.js", () => ({
-      proveWindowsInstallationIdentityAsync: async (executable: string, _roots: readonly string[], observe: (path: string, facts: object) => void) => {
+      proveWindowsInstallationIdentity: (executable: string, _roots: readonly string[], observe: (path: string, facts: object) => void) => {
         observe(executable, {});
-        await new Promise(resolve => setTimeout(resolve, 5));
         walk.during();
         return "volume:file";
       },
@@ -270,38 +269,28 @@ describe("Windows installation proof", () => {
       await import("../rules/windows-installation-proof-worker-main.js");
       if (onMessage === undefined) throw new Error("the worker listens for requests");
       const send = onMessage;
-      const request = async (id: number, scope: number, cancelled: SharedArrayBuffer, validationOf?: number) => {
+      const request = (id: number, scope: number, cancelled: SharedArrayBuffer, validationOf?: number) => {
         send({ id, executable: installation.executable, roots: installation.roots, validationOf, scope, cancelled });
-        await vi.waitFor(() => expect(replies.at(-1)?.id).toBe(id));
         return replies.at(-1);
       };
       const flag = () => new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
 
       // Control: an uncancelled scope keeps its snapshot, so its validation reuses the walk.
       const kept = flag();
-      expect(await request(1, 1, kept)).toEqual(expect.objectContaining({ id: 1, identity: "volume:file" }));
-      expect(await request(2, 1, kept, 1)).toEqual(expect.objectContaining({ id: 2, identity: "volume:file" }));
+      expect(request(1, 1, kept)).toEqual(expect.objectContaining({ id: 1, identity: "volume:file" }));
+      expect(request(2, 1, kept, 1)).toEqual(expect.objectContaining({ id: 2, identity: "volume:file" }));
 
       // The cancel lands while the walk runs: nothing is kept, and a validation of that walk finds no snapshot.
       const cancelled = flag();
       walk.during = () => { Atomics.store(new Int32Array(cancelled), 0, 1); };
-      expect(await request(3, 2, cancelled)).toEqual(expect.objectContaining({ id: 3, identity: null }));
+      expect(request(3, 2, cancelled)).toEqual(expect.objectContaining({ id: 3, identity: null }));
       walk.during = () => undefined;
-      expect(await request(4, 2, flag(), 3)).toEqual(expect.objectContaining({ id: 4, identity: null }));
+      expect(request(4, 2, flag(), 3)).toEqual(expect.objectContaining({ id: 4, identity: null }));
 
       // A cancelled scope's kept snapshot is dropped, and no other scope reads it.
-      expect(await request(5, 3, flag(), 1)).toEqual(expect.objectContaining({ id: 5, identity: null }));
+      expect(request(5, 3, flag(), 1)).toEqual(expect.objectContaining({ id: 5, identity: null }));
       Atomics.store(new Int32Array(kept), 0, 1);
-      expect(await request(6, 1, flag(), 1)).toEqual(expect.objectContaining({ id: 6, identity: null }));
-
-      // A validation sent while a walk runs is answered after that walk has kept its snapshot.
-      const ordered = flag();
-      send({ id: 7, executable: installation.executable, roots: installation.roots, scope: 4, cancelled: ordered });
-      send({ id: 8, executable: installation.executable, roots: installation.roots, validationOf: 7, scope: 4, cancelled: ordered });
-      await vi.waitFor(() => expect(replies.at(-1)?.id).toBe(8));
-      expect(replies.slice(-2)).toEqual([
-        expect.objectContaining({ id: 7, identity: "volume:file" }), expect.objectContaining({ id: 8, identity: "volume:file" }),
-      ]);
+      expect(request(6, 1, flag(), 1)).toEqual(expect.objectContaining({ id: 6, identity: null }));
     } finally {
       vi.doUnmock("node:worker_threads");
       vi.doUnmock("../../shared/verified-executable.js");
