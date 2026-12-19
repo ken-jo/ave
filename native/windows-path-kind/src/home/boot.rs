@@ -134,13 +134,14 @@ fn transact(path: &[u16], operation: Operation<'_>) -> Result<&'static str> {
             return Ok("parent-changed");
         }
     }
+    let (access, share) = if matches!(operation, Operation::Recover) {
+        (READ_ONLY, SHARE_ALL)
+    } else {
+        (MUTABLE, PINNED_SHARE)
+    };
     let options = HomeOpen {
-        access: if matches!(operation, Operation::Recover) {
-            READ_ONLY
-        } else {
-            MUTABLE
-        },
-        share: PINNED_SHARE,
+        access,
+        share,
         disposition: if matches!(operation, Operation::Create(_)) {
             OPEN_IF
         } else {
@@ -195,6 +196,24 @@ fn protected(dir: &Handle, user: &Identity, root: bool) -> Result<bool> {
     configuration_acl(acl, &user.sid, root).ok_or("Directory security is invalid".into())
 }
 
+fn open_boot_marker(creation: &Creation, directory: &Handle, name: &str) -> Result<Option<Handle>> {
+    // Keep the verified entry and its bytes stable until disposition.
+    let options = HomeOpen {
+        access: MUTABLE,
+        share: SHARE_READ,
+        disposition: OPEN,
+        directory: false,
+        no_reparse: true,
+    };
+    creation.relative(
+        &options,
+        directory,
+        &ascii(name),
+        false,
+        "Directory permission handle could not be opened",
+    )
+}
+
 fn recover_marker(home: &Handle, creation: &Creation, user: &Identity) -> Result<&'static str> {
     if !protected(home, user, true)? {
         return Err(Error::classified(
@@ -211,16 +230,7 @@ fn recover_marker(home: &Handle, creation: &Creation, user: &Identity) -> Result
             "Configuration boundary protection is unverified",
         ));
     }
-    let Some(marker) = open(
-        creation,
-        &directory,
-        &ascii(CONFIGURATION_MARKER),
-        OPEN,
-        false,
-        true,
-        false,
-    )?
-    else {
+    let Some(marker) = open_boot_marker(creation, &directory, CONFIGURATION_MARKER)? else {
         return Ok("uncommitted");
     };
     if attributes(&marker)? & (REPARSE | DIRECTORY) != 0 {
@@ -255,15 +265,7 @@ fn acknowledge(
             "Notice boundary protection is unverified",
         ));
     }
-    if let Some(marker) = open(
-        creation,
-        &boundary,
-        &ascii(NOTICE_MARKER),
-        OPEN,
-        false,
-        true,
-        false,
-    )? {
+    if let Some(marker) = open_boot_marker(creation, &boundary, NOTICE_MARKER)? {
         if marker_matches(&marker)? && !discard_home_entry(&marker) {
             return Err("Notice acknowledgment failed".into());
         }
@@ -296,7 +298,7 @@ fn upgrade(home: &Handle, creation: &Creation, user: &Identity) -> Result<&'stat
     }
     let options = HomeOpen {
         access: WRITE_DIRECTORY_DACL,
-        share: PINNED_SHARE,
+        share: SHARE_ALL,
         disposition: OPEN,
         directory: true,
         no_reparse: true,
@@ -381,6 +383,8 @@ mod tests {
         // Verify the fixture can be renamed when no operation holds the entry.
         move_fixture_entry(&path, &moved)?;
         move_fixture_entry(&moved, &path)?;
+        std::fs::write(&path, b"changed marker bytes")?;
+        std::fs::write(&path, b"ave-home-boundary-v1")?;
 
         let user = Identity::current().unwrap();
         let creation = Creation::new(&user.sid).unwrap();
@@ -391,18 +395,16 @@ mod tests {
             BACKUP_SEMANTICS | OPEN_REPARSE,
         )
         .unwrap();
-        let marker = open(
-            &creation,
-            &parent,
-            &ascii(CONFIGURATION_MARKER),
-            OPEN,
-            false,
-            true,
-            false,
-        )
-        .unwrap()
-        .unwrap();
+        let marker = open_boot_marker(&creation, &parent, CONFIGURATION_MARKER)
+            .unwrap()
+            .unwrap();
         assert!(marker_matches(&marker).unwrap());
+        let destination = path.clone();
+        let write =
+            std::thread::spawn(move || std::fs::write(destination, b"changed marker bytes"))
+                .join()
+                .unwrap();
+        assert_eq!(write.unwrap_err().raw_os_error(), Some(32));
         // A second caller requests a rename while the verified marker is still held.
         let source = path.clone();
         let target = moved.clone();
