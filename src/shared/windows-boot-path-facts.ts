@@ -422,6 +422,12 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
   }
 }
 
+/** Whether a boot or runtime helper session, rather than a one-shot spawn, would answer an unframed --dacl request. */
+export function windowsPathFactsSessionCarriesDacl(): boolean {
+  const boot = bootPathFacts.getStore();
+  return boot?.active === true || runtimePathFactsScoped;
+}
+
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
   oneShot: (deadline: number) => T, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T | undefined {
   const [verb, ...operands] = args;

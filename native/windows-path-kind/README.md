@@ -340,6 +340,12 @@ may split that request; every other failure in that mode still returns 4.
 Account names are looked up once per SID within a request; none carry over. The host checks the count and
 each echoed operand before using the facts.
 
+`--group-times` (with `--stdin`, without `--parent` or `--content`) answers each
+run of 16 operands as its own request would: account names are looked up
+afresh per run, and the reply array ends with one more element, the elapsed
+microseconds of each run in order. The host times each run against one request
+timeout, counting the request's spawn and startup.
+
 Build both facts modes with `bun run build:windows-path-kind`
 and run `scripts/test-windows-path-kind.mjs` and the shared facts Vitest suite.
 

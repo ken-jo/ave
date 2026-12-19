@@ -242,8 +242,21 @@ function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: strin
   }
 }
 
+/** The helper ends a --group-times reply with each 16-path group's elapsed microseconds; the rows keep their shape. */
+function withoutGroupTimes(output: string, paths: number, onGroupTimes: (groupMs: readonly number[]) => void): string {
+  const reply = output.trimEnd();
+  const trailer = /,\[(\d{1,20}(?:,\d{1,20})*)\]\]$/.exec(reply);
+  const groupMs = trailer?.[1]?.split(",").map(micros => Number(micros) / 1000);
+  if (trailer === null || groupMs?.length !== Math.ceil(paths / 16) || !groupMs.every(Number.isFinite)) {
+    throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+  }
+  onGroupTimes(groupMs);
+  return `${reply.slice(0, trailer.index)}]`;
+}
+
 function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: readonly string[] = [], batch = false,
-  onSpawnTiming?: (step: string, durationMs: number) => void, framedRequest = false, timeoutMs?: number): WindowsPathFacts[] {
+  onSpawnTiming?: (step: string, durationMs: number) => void, framedRequest = false, timeoutMs?: number,
+  onGroupTimes?: (groupMs: readonly number[]) => void): WindowsPathFacts[] {
   if (paths.length === 0) return [];
   const framed = mode === "--dacl" && !flags.includes("--content") && (flags.includes("--parent") || framedRequest);
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
@@ -251,7 +264,8 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   return withPathFactsHelper(flags, (helper, identify) => {
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
     return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
-      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming,
+      output => decodeWindowsPathFacts(onGroupTimes ? withoutGroupTimes(output, operands.length, onGroupTimes) : output,
+        operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming,
       framedRequest ? timeoutMs : undefined));
   });
 }
@@ -606,13 +620,17 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
   parent?: boolean; content?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
-  /** One framed request, answered within its own timeout. */
-  framed?: { readonly timeoutMs: number };
+  /**
+   * One framed request, answered within its own timeout. With groupTimes, the helper answers each run of 16 paths as
+   * its own request would and reports how long each took.
+   */
+  framed?: { readonly timeoutMs: number; readonly groupTimes?: (groupMs: readonly number[]) => void };
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
     ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
-  ], false, options.onSpawnTiming, options.framed !== undefined, options.framed?.timeoutMs) as WindowsDaclFacts[];
+    ...(options.framed?.groupTimes ? ["--group-times"] : []),
+  ], false, options.onSpawnTiming, options.framed !== undefined, options.framed?.timeoutMs, options.framed?.groupTimes) as WindowsDaclFacts[];
 }
 
 interface WindowsIntegrityLabel {

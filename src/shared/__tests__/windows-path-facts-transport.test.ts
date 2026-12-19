@@ -1263,6 +1263,27 @@ describe("Windows path facts transport", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it("asks for group times on request and reports each group's elapsed time from the reply trailer", () => {
+    const paths = Array.from({ length: 17 }, (_, index) => resolve(`group-${index}`));
+    const reply = (trailer: string): Parameters<typeof execute.mockImplementationOnce>[0] => (_file, args, options) => {
+      expect(args).toEqual(["--dacl", "--group-times", "--stdin"]);
+      expect(options.timeout).toBe(30_000);
+      const rows = JSON.stringify(paths.map(requestPath => ({ ...MISSING, parent: undefined, requestPath })));
+      return stdoutWithEncoding(Buffer.from(`${rows.slice(0, -1)}${trailer}]\r\n`), options.encoding);
+    };
+    execute.mockImplementationOnce(reply(",[1500,250000]"));
+    const groupTimes = vi.fn();
+    const rows = readWindowsDacls(paths, { framed: { timeoutMs: 30_000, groupTimes } });
+    expect(rows).toHaveLength(paths.length);
+    expect(groupTimes).toHaveBeenCalledExactlyOnceWith([1.5, 250]);
+
+    // A missing trailer, or one that does not name every group, refuses the reply.
+    for (const trailer of ["", ",[1500]", ",[1500,2,3]", ",[-1,2]"]) {
+      execute.mockImplementationOnce(reply(trailer));
+      expect(() => readWindowsDacls(paths, { framed: { timeoutMs: 30_000, groupTimes: vi.fn() } }), trailer).toThrow();
+    }
+  });
+
   it("refuses a framed DACL request that hangs past its own timeout, as a helper timeout", () => {
     execute.mockImplementationOnce((_file, _args, options) => {
       expect(options.timeout).toBe(60_000);

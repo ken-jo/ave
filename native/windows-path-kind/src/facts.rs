@@ -14,6 +14,9 @@ const MAX_CONTENT: i64 = 1024 * 1024;
 fn reply_overflow_exit(framed: bool, parent: bool) -> u8 {
     if framed && !parent { 6 } else { 4 }
 }
+// With --group-times, each run of GROUP_PATHS operands is answered as its own request would be: account names are
+// looked up afresh, and the reply ends with each group's elapsed microseconds so the caller can time the groups.
+const GROUP_PATHS: usize = 16;
 const FILE_DACL_CONTROL_MASK: u16 = security::SE_DACL_PROTECTED | 0x0400 | 0x0100 | 0x0004;
 
 fn parse_frame(input: &mut impl Read) -> Option<Vec<Vec<u16>>> {
@@ -345,7 +348,8 @@ fn batch_with(
     read_frame: impl FnOnce() -> Option<Vec<Vec<u16>>>,
     reply_limit: usize,
 ) -> Result<String, u8> {
-    let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
+    let (mut parent, mut content, mut framed, mut access, mut group_times) =
+        (false, false, false, false, false);
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
         if !flag.starts_with(&[45, 45]) {
@@ -359,10 +363,15 @@ fn batch_with(
             access = true;
         } else if dacl && !framed && eq(flag, "--stdin") {
             framed = true;
+        } else if dacl && !group_times && eq(flag, "--group-times") {
+            group_times = true;
         } else {
             return Err(2);
         }
         operands = rest;
+    }
+    if group_times && (!framed || parent || content) {
+        return Err(2);
     }
     let parsed;
     let paths = if framed {
@@ -383,11 +392,24 @@ fn batch_with(
         String::new()
     };
     let overflow = reply_overflow_exit(framed, parent);
+    let groups = paths.len().div_ceil(GROUP_PATHS);
+    // Room for the trailing group times: a comma, brackets and up to 20 digits plus a comma per group.
+    let reply_limit = if group_times {
+        reply_limit.saturating_sub(3 + 21 * groups)
+    } else {
+        reply_limit
+    };
+    let mut group_elapsed = Vec::with_capacity(if group_times { groups } else { 0 });
+    let mut group_started = std::time::Instant::now();
     let mut output = String::from("[");
     // Account names are looked up once per SID within this request only; the cache ends with it.
     let mut account_cache = BTreeMap::new();
     for (index, path) in paths.iter().enumerate() {
         let first = index == 0;
+        if group_times && index % GROUP_PATHS == 0 {
+            account_cache.clear();
+            group_started = std::time::Instant::now();
+        }
         let pin_path = if access { pin_local } else { pin };
         let pinned = pin_path(path, content).ok_or_else(|| {
             diagnose("could not read path facts");
@@ -457,6 +479,13 @@ fn batch_with(
             output.push(',');
         }
         output.push_str(&row);
+        if group_times && (index % GROUP_PATHS == GROUP_PATHS - 1 || index + 1 == paths.len()) {
+            group_elapsed.push(group_started.elapsed().as_micros());
+        }
+    }
+    if group_times {
+        let times: Vec<_> = group_elapsed.iter().map(u128::to_string).collect();
+        write!(output, ",[{}]", times.join(",")).unwrap();
     }
     output.push(']');
     Ok(output)
@@ -771,6 +800,48 @@ mod tests {
                 Err(4)
             );
         }
+    }
+
+    #[test]
+    fn group_times_answer_each_16_path_group_as_its_own_request() {
+        let windows = ascii(r"C:\Windows");
+        let request = |flags: &[&str], paths: Vec<Vec<u16>>| {
+            let args: Vec<_> = flags.iter().map(|flag| ascii(flag)).collect();
+            batch_with(&args, true, || Some(paths), MAX_REPLY)
+        };
+        let plain = request(&["--stdin"], vec![windows.clone(); 17]).expect("DACL facts");
+        ACCOUNT_LOOKUPS.with(|count| count.set(0));
+        request(&["--stdin"], vec![windows.clone(); 16]).expect("DACL facts");
+        let one_group = ACCOUNT_LOOKUPS.with(|count| count.get());
+        ACCOUNT_LOOKUPS.with(|count| count.set(0));
+        let timed =
+            request(&["--group-times", "--stdin"], vec![windows.clone(); 17]).expect("DACL facts");
+        // The second group looks its account names up again, as a separate request would.
+        assert!(one_group > 0);
+        assert_eq!(ACCOUNT_LOOKUPS.with(|count| count.get()), 2 * one_group);
+        let (rows, times) = timed.rsplit_once(",[").expect("group times");
+        assert_eq!(format!("{rows}]"), plain);
+        let times: Vec<u128> = times
+            .strip_suffix("]]")
+            .expect("closing brackets")
+            .split(',')
+            .map(|time| time.parse().expect("microseconds"))
+            .collect();
+        assert_eq!(times.len(), 2);
+        for flags in [
+            &["--group-times"][..],
+            &["--group-times", "--parent", "--stdin"],
+            &["--group-times", "--stdin", "--group-times"],
+        ] {
+            assert_eq!(request(flags, vec![windows.clone()]), Err(2));
+        }
+        assert_eq!(
+            batch(
+                &[ascii("--group-times"), ascii("--stdin"), ascii("--content")],
+                true
+            ),
+            Err(2)
+        );
     }
 
     #[test]

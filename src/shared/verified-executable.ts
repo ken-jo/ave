@@ -4,8 +4,6 @@ import { access, lstat, readdir } from "node:fs/promises";
 import { posix, win32 } from "node:path";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import {
-  MAX_DACL_FRAME_BYTES,
-  MAX_DACL_FRAME_PATHS,
   admitWindowsReparse,
   isWindowsDaclReplyOverflow,
   mapWindowsGenericRights,
@@ -15,6 +13,7 @@ import {
   type WindowsDaclFacts,
 } from "./windows-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { windowsPathFactsSessionCarriesDacl } from "./windows-boot-path-facts.js";
 
 export interface VerifiedExecutableCandidate {
   readonly executable: string;
@@ -220,39 +219,49 @@ function verifyWindowsInstallation(candidate: string, roots: readonly string[]):
   return identity === null ? null : windowsVerifiedExecutable(candidate, identity);
 }
 
-// Main asked the helper for 16 paths per request, each under one request timeout. A frame holds at most 64 paths and
-// gets one request timeout per 16 of them (at most 60 s); no frame shares time with another. While 16 or more paths
-// wait, a frame takes only whole groups of 16, so no group of a frame has less than one request timeout.
+// Main asked the helper for 16 paths per request, each under one request timeout. A frame joins groups main would
+// have requested one after another: the group main takes next, and the one after it only while the group just taken
+// held no directory, so main would have queued nothing in between. Each group must answer within one request timeout,
+// counting the frame's spawn and startup as main's own request would count its own, so joining changes no group's
+// timeout outcome in either direction. One group, or any request a helper session would carry, is main's request.
 const INSTALLATION_GROUP_PATHS = 16;
-const MAX_INSTALLATION_FRAME_PATHS = 64;
+const MAX_INSTALLATION_FRAME_GROUPS = 4;
 
-function takeWindowsDaclBatch<T>(pending: T[], pathOf: (item: T) => string): T[] {
-  const wanted = pending.length < INSTALLATION_GROUP_PATHS ? pending.length
-    : Math.min(MAX_INSTALLATION_FRAME_PATHS, pending.length - pending.length % INSTALLATION_GROUP_PATHS);
-  let count = 0;
-  let frameBytes = 4; // u32 path count header inside the --stdin frame.
-  for (let index = pending.length - 1; index >= 0 && count < Math.min(wanted, MAX_DACL_FRAME_PATHS); index--) {
-    const item = pending[index];
-    if (item === undefined) break;
-    const entryBytes = 4 + Buffer.byteLength(pathOf(item), "utf8");
-    if (count > 0 && frameBytes + entryBytes > MAX_DACL_FRAME_BYTES) break;
-    frameBytes += entryBytes;
-    count += 1;
+function installationGroups<T>(items: readonly T[]): T[][] {
+  const groups: T[][] = [];
+  for (let offset = 0; offset < items.length; offset += INSTALLATION_GROUP_PATHS) {
+    groups.push(items.slice(offset, offset + INSTALLATION_GROUP_PATHS));
   }
-  return pending.splice(pending.length - count, count);
+  return groups;
 }
 
-function readWindowsInstallationDacls(paths: readonly string[]): readonly WindowsDaclFacts[] {
-  const timeoutMs = Math.ceil(paths.length / INSTALLATION_GROUP_PATHS) * TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+/** The frame's rows in order, and per group the time its own request would have taken (0: it was its own request). */
+function readWindowsInstallationGroups(groups: readonly (readonly string[])[]):
+  { readonly rows: readonly WindowsDaclFacts[]; readonly costMs: readonly number[] } {
+  const [only] = groups;
+  if (groups.length === 1 && only !== undefined) return { rows: readWindowsDacls(only), costMs: [0] };
+  let groupMs: readonly number[] | undefined;
+  const started = performance.now();
   try {
-    return readWindowsDacls(paths, { framed: { timeoutMs } });
+    const rows = readWindowsDacls(groups.flat(), { framed: {
+      timeoutMs: groups.length * TOOL_TIMEOUT_POLICY.windowsAclRequestMs, groupTimes: (times) => { groupMs = times; },
+    } });
+    const reported = groupMs ?? [];
+    const overheadMs = performance.now() - started - reported.reduce((sum, ms) => sum + ms, 0);
+    if (reported.length !== groups.length || !(overheadMs >= 0)) throw new Error("Windows DACL frame reported invalid group times");
+    return { rows, costMs: reported.map(ms => overheadMs + ms) };
   } catch (error) {
-    // Only the helper's reply-overflow exit splits a request, and each half gets its own timeout; any other failure
-    // refuses the walk.
-    if (paths.length <= 1 || !isWindowsDaclReplyOverflow(error)) throw error;
-    const mid = Math.floor(paths.length / 2);
-    return [...readWindowsInstallationDacls(paths.slice(0, mid)), ...readWindowsInstallationDacls(paths.slice(mid))];
+    // Only the helper's reply-overflow exit splits a frame, and only between groups.
+    if (!isWindowsDaclReplyOverflow(error)) throw error;
+    const mid = Math.ceil(groups.length / 2);
+    const first = readWindowsInstallationGroups(groups.slice(0, mid));
+    const second = readWindowsInstallationGroups(groups.slice(mid));
+    return { rows: [...first.rows, ...second.rows], costMs: [...first.costMs, ...second.costMs] };
   }
+}
+
+function withinRequestTimeouts(costMs: readonly number[]): boolean {
+  return costMs.every(ms => ms < TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
 }
 
 /**
@@ -264,30 +273,53 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
   observeEntry?: (path: string, facts: WindowsDaclFacts) => void): string | null {
   if (!hasValidInstallationRoots(candidate, roots, "win32")) return null;
   try {
-    const pendingParents = roots.flatMap(root => ancestors(win32.dirname(root), win32.dirname));
-    while (pendingParents.length > 0) {
-      const batch = takeWindowsDaclBatch(pendingParents, path => path);
-      const rows = readWindowsInstallationDacls(batch);
-      if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
+    const frameGroups = windowsPathFactsSessionCarriesDacl() ? 1 : MAX_INSTALLATION_FRAME_GROUPS;
+    const parents = roots.flatMap(root => ancestors(win32.dirname(root), win32.dirname));
+    // Main read ancestors in order, 16 at a time; none queues anything, so a frame joins up to its limit.
+    for (let offset = 0; offset < parents.length; offset += frameGroups * INSTALLATION_GROUP_PATHS) {
+      const batch = parents.slice(offset, offset + frameGroups * INSTALLATION_GROUP_PATHS);
+      const { rows, costMs } = readWindowsInstallationGroups(installationGroups(batch));
+      if (!withinRequestTimeouts(costMs) || rows.length !== batch.length
+        || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
       for (const [index, row] of rows.entries()) {
         const path = batch[index];
         if (path === undefined) return null;
         observeEntry?.(path, row);
       }
     }
-    const pending = roots.map(path => ({ path, depth: 0 }));
+    // `file`: the parent's listing named a plain file, so main would queue nothing after it.
+    const pending = roots.map(path => ({ path, depth: 0, file: false }));
     let inspected = 0;
     let executableIdentity: string | undefined;
     while (pending.length > 0) {
-      const batch = takeWindowsDaclBatch(pending, ({ path }) => path);
-      if (batch.some(({ path, depth }) => path.length > 1024 || depth > MAX_INSTALLATION_DEPTH)
-        || inspected + batch.length > MAX_INSTALLATION_ENTRIES) return null;
-      const rows = readWindowsInstallationDacls(batch.map(({ path }) => path));
-      if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, false))) return null;
+      const groups: (typeof pending)[] = [];
+      for (;;) {
+        const group = pending.splice(Math.max(0, pending.length - INSTALLATION_GROUP_PATHS), INSTALLATION_GROUP_PATHS);
+        groups.push(group);
+        if (pending.length === 0 || groups.length >= frameGroups || !group.every(({ file }) => file)) break;
+      }
+      const frame = groups.flat();
+      // Main checks the same entries before reading them, group by group, and refuses the walk on any of them.
+      if (frame.some(({ path, depth }) => path.length > 1024 || depth > MAX_INSTALLATION_DEPTH)
+        || inspected + frame.length > MAX_INSTALLATION_ENTRIES) return null;
+      const { rows, costMs } = readWindowsInstallationGroups(groups.map(group => group.map(({ path }) => path)));
+      if (rows.length !== frame.length) return null;
+      // The listing only predicted that a group held no directory. If one did, main would have read its children next:
+      // the groups after it go back unread, under those children, and their rows and times count for nothing.
+      let kept = groups.length;
+      let offset = 0;
+      for (const [index, taken] of groups.slice(0, -1).entries()) {
+        if (rows.slice(offset, offset + taken.length).some(row => row.directory)) { kept = index + 1; break; }
+        offset += taken.length;
+      }
+      for (const unread of groups.slice(kept).reverse()) pending.push(...unread);
+      const batch = groups.slice(0, kept).flat();
+      const batchRows = rows.slice(0, batch.length);
+      if (!withinRequestTimeouts(costMs.slice(0, kept)) || !batchRows.every((row) => protectedWindowsEntry(row, false))) return null;
       inspected += batch.length;
       for (let index = 0; index < batch.length; index += 1) {
         const { path, depth } = batch[index]!;
-        const row = rows[index]!;
+        const row = batchRows[index]!;
         observeEntry?.(path, row);
         if (path.toLowerCase() === candidate.toLowerCase()) {
           if (row.directory) return null;
@@ -295,7 +327,11 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
         }
         // Prove the directory before reading its entries. A writable subtree
         // never becomes startup work merely because a protected parent names it.
-        if (row.directory) for (const name of readdirSync(path)) pending.push({ path: win32.join(path, name), depth: depth + 1 });
+        if (row.directory) {
+          for (const entry of readdirSync(path, { withFileTypes: true })) {
+            pending.push({ path: win32.join(path, entry.name), depth: depth + 1, file: entry.isFile() });
+          }
+        }
       }
     }
     return executableIdentity ?? null;
