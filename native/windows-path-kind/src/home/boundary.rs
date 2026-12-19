@@ -89,12 +89,16 @@ fn repair(
     user: &Identity,
     fault: Fault,
     step: &mut &'static str,
+    verified_live: Option<Handle>,
 ) -> Result<Outcome> {
     let leaf = ascii(name);
     let pending = ascii(&format!("{name}.unprotected-recovery"));
     let complete_name = format!("{name}.unprotected-complete");
     let complete = ascii(&complete_name);
-    let mut live = open(creation, home, &leaf, OPEN, true, true, true)?;
+    let mut live = match verified_live {
+        Some(handle) => Some(handle),
+        None => open(creation, home, &leaf, OPEN, true, true, true)?,
+    };
     let mut aside = open(creation, home, &pending, OPEN, true, true, false)?;
     let mut finished = open(creation, home, &complete, OPEN, true, true, false)?;
     if aside.is_some() && finished.is_some() {
@@ -200,11 +204,24 @@ pub(super) fn transaction(
     user: &Identity,
     fault: Fault,
 ) -> Result<Outcome> {
+    transaction_with_live(home, name, creation, user, fault, None)
+}
+
+pub(super) fn transaction_with_live(
+    home: &Handle,
+    name: &str,
+    creation: &Creation,
+    user: &Identity,
+    fault: Fault,
+    verified_live: Option<Handle>,
+) -> Result<Outcome> {
     let mut step = "open";
-    let result = repair(home, name, creation, user, fault, &mut step).map_err(|mut error| {
-        error.step = Some(step);
-        error
-    })?;
+    let result = repair(home, name, creation, user, fault, &mut step, verified_live).map_err(
+        |mut error| {
+            error.step = Some(step);
+            error
+        },
+    )?;
     open(creation, home, &ascii(name), OPEN, true, true, true)?
         .ok_or("Directory does not exist")?;
     Ok(result)

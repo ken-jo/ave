@@ -1,12 +1,13 @@
 use super::{
-    admission::full_path,
+    admission::{full_path, parent_matches},
+    boundary,
     descriptor::{DACL_PROTECTED, Dacl},
     handles::*,
     identity::Identity,
     managed::configuration_acl,
     protocol::quote,
     recovery::{self, Fault},
-    root::ADMINISTRATORS,
+    root::{ADMINISTRATORS, private_acl},
     walk::{self, Counts},
 };
 use crate::{pin, windows::*};
@@ -97,6 +98,18 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
         {
             inherit(&request)
         }
+        "protect-directories"
+            if request.start < (1 << 30)
+                && request
+                    .paths
+                    .first()
+                    .is_none_or(|path| path == &request.path)
+                && request
+                    .claim
+                    .is_none_or(|index| index < request.paths.len()) =>
+        {
+            directories(&request)
+        }
         _ => return 2,
     };
     let row = result.unwrap_or_else(|error| format!(r#"["{}"]"#, error.category.text()));
@@ -136,6 +149,166 @@ fn open_legacy_home(
         true,
         "Directory permission handle could not be opened",
     )
+}
+
+fn directories(request: &Request) -> Result<String> {
+    let mut out = String::from(r#"["directories","#);
+    if request.paths.is_empty() {
+        out.push_str("[]]");
+        return Ok(out);
+    }
+    let user = Identity::current().map_err(Error::system("Windows identity is unavailable"))?;
+    let creation = Creation::new(&user.sid)?;
+    let mut rows = String::from("[");
+    let root = (|| {
+        let home = open_legacy_home(&full_path(&request.path)?, &creation, true, false)?
+            .ok_or("Directory does not exist")?;
+        let safe = root_safe(&home, &user)?;
+        if safe {
+            let workspace = walk::workspace(&home, &creation, &user.sid)?;
+            let stale = walk::scan_home(&home, &creation, &user.sid, request.budget, request.start);
+            rows.push_str(&format!(r#"[0,"root","{workspace}",{}]"#, scan_row(&stale)));
+        } else {
+            rows.push_str(r#"[0,"unverified-root"]"#);
+        }
+        Ok((home, safe))
+    })();
+    let mut refused = match &root {
+        Ok((_, safe)) => !safe,
+        Err(error) => {
+            directory_error(&mut rows, 0, error);
+            true
+        }
+    };
+    for (index, path) in request.paths.iter().enumerate().skip(1) {
+        rows.push(',');
+        if refused {
+            rows.push_str(&format!(r#"[{index},"enclosed"]"#));
+            continue;
+        }
+        let Ok((home, _)) = &root else { unreachable!() };
+        let child = (|| {
+            if !parent_matches(home, path, &creation)? {
+                return Err("Directory is outside the pinned home".into());
+            }
+            let path = full_path(path)?;
+            let leaf = path.rsplit(|unit| *unit == 92).next().unwrap_or_default();
+            let name =
+                String::from_utf16(leaf).map_err(|_| Error::from("Directory leaf is invalid"))?;
+            let claim = (!user.administrator && request.claim == Some(index))
+                .then(|| claim_runtime(home, &creation, &user, &name))
+                .transpose()
+                .map_err(|mut error| {
+                    error.category = Category::OwnerClaim;
+                    error
+                })?
+                .flatten();
+            boundary::transaction_with_live(home, &name, &creation, &user, Fault::None, claim)
+        })();
+        match child {
+            Ok(outcome) => {
+                let skipped = outcome
+                    .skipped_links
+                    .map_or("null".into(), |count| count.to_string());
+                rows.push_str(&format!(r#"[{index},"boundary",{skipped},["#));
+                for (warning_index, warning) in outcome.warnings.into_iter().enumerate() {
+                    if warning_index > 0 {
+                        rows.push(',');
+                    }
+                    let suffix = warning.error.as_ref().map(|error| format!(": {error}"));
+                    let separator = (!matches!(request.path.last(), Some(47 | 92))).then_some(92);
+                    quote(
+                        &mut rows,
+                        warning
+                            .prefix
+                            .encode_utf16()
+                            .chain(request.path.iter().copied())
+                            .chain(separator)
+                            .chain(warning.name.encode_utf16())
+                            .chain(suffix.as_deref().unwrap_or_default().encode_utf16()),
+                    );
+                }
+                rows.push_str("]]");
+            }
+            Err(error) => {
+                refused = true;
+                directory_error(&mut rows, index, &error);
+            }
+        }
+    }
+    rows.push(']');
+    out.push_str(&rows);
+    out.push(']');
+    Ok(out)
+}
+
+fn directory_error(out: &mut String, index: usize, error: &Error) {
+    out.push_str(&format!(
+        r#"[{index},"refused","{}","#,
+        error.category.text()
+    ));
+    quote(out, error.to_string().encode_utf16());
+    out.push(']');
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn SetSecurityInfo(
+        file: Raw,
+        kind: u32,
+        info: u32,
+        owner: Raw,
+        group: Raw,
+        dacl: Raw,
+        sacl: Raw,
+    ) -> u32;
+}
+
+fn claim_runtime(
+    home: &Handle,
+    creation: &Creation,
+    user: &Identity,
+    name: &str,
+) -> Result<Option<Handle>> {
+    if name != "subscription-runtimes" {
+        return Err("Runtime ownership claim boundary is invalid".into());
+    }
+    let Some(handle) = recovery::open(creation, home, &ascii(name), OPEN, true, true, true)? else {
+        return Ok(None);
+    };
+    let (_, raw) = read_descriptor(&handle)?;
+    match raw.owner.as_deref() {
+        Some(sid) if sid == user.sid => return Ok(Some(handle)),
+        Some(ADMINISTRATORS) => {}
+        _ => return Err("Directory is owned by another account".into()),
+    }
+    let mut owner = super::aligned(&user.sid);
+    let bytes = private_acl(&user.sid)
+        .serialize()
+        .ok_or("Private directory DACL is invalid")?;
+    let mut dacl = super::aligned(&bytes);
+    let status = unsafe {
+        SetSecurityInfo(
+            handle.raw(),
+            1,
+            0x80000005,
+            owner.as_mut_ptr().cast(),
+            std::ptr::null_mut(),
+            dacl.as_mut_ptr().cast(),
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(Error::system("Runtime ownership claim failed")(status));
+    }
+    let (_, raw) = read_descriptor(&handle)?;
+    if raw.owner.as_deref() != Some(&user.sid)
+        || raw.control & DACL_PROTECTED == 0
+        || !matches!(raw.dacl, Dacl::Present(acl) if configuration_acl(&acl, &user.sid, false) == Some(true))
+    {
+        return Err("Runtime ownership claim protection is unverified".into());
+    }
+    Ok(Some(handle))
 }
 
 fn root_safe(home: &Handle, user: &Identity) -> Result<bool> {
