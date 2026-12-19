@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       installer_scope:
-        description: Build candidates, validate the disposable Windows installer, or publish the dev channel from main
+        description: Build candidates, validate the disposable Windows installer, publish dev, or rehearse a release
         required: false
         default: all
         type: choice
@@ -14,6 +14,11 @@ on:
           - all
           - windows-disposable
           - dev
+          - release-rehearsal
+      candidate_version:
+        description: Proposed X.Y.Z version for release rehearsal
+        required: false
+        type: string
       skip_code_sign:
         description: Build unsigned internal installers
         required: false
@@ -39,6 +44,7 @@ jobs:
   # never controls secret injection; public tag secrets are fixed in workflow.
   release-profile:
     name: Verify the installer source and release profile
+    if: github.event_name != 'workflow_dispatch' || inputs.installer_scope != 'release-rehearsal'
     # Every job runs on a pinned GitHub-hosted image, as every workflow job
     # does (workflow-runner-policy.ts). This workflow has no fork trigger.
     runs-on: ubuntu-24.04-arm
@@ -142,7 +148,7 @@ jobs:
   dev-plan:
     name: Check the last published dev source
     needs: release-profile
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.installer_scope == 'dev')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'dev'))
     runs-on: ubuntu-24.04-arm
     environment: release
     permissions:
@@ -176,7 +182,9 @@ jobs:
     needs: [release-profile, dev-plan]
     if: >-
       !cancelled() && needs.release-profile.result == 'success'
-      && needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'
+      && needs.dev-plan.result == 'skipped'
+      && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch'
+      && (inputs.installer_scope == '' || inputs.installer_scope == 'all' || inputs.installer_scope == 'windows-disposable')))
     # Matrix builds only produce workflow artifacts. The atomic publisher owns
     # the sole contents:write permission in its separate job.
     permissions: &installer-permissions
@@ -189,7 +197,7 @@ jobs:
       # (target-arch node_modules, node-pty compiled with
       # x86_64-linux-gnu-gcc) and the arch audit below refuses any non-x64
       # binary.
-      matrix:
+      matrix: &release-matrix
         include:
           - name: macOS installer
             os: macos-15
@@ -442,7 +450,7 @@ jobs:
     name: Publish GitHub Release assets (atomic)
     needs: [release-profile, installers]
     if: >-
-      !cancelled() && github.event_name == 'push'
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag'
       && needs.release-profile.result == 'success' && needs.installers.result == 'success'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -563,8 +571,10 @@ jobs:
     needs: [release-profile, dev-plan, installers, dev-installers]
     if: >-
       !cancelled()
-      && ((github.event_name == 'push' && needs.installers.result == 'success')
-      || (github.ref == 'refs/heads/main' && needs.dev-installers.result == 'success'))
+      && ((github.event_name == 'push' && github.ref_type == 'tag'
+      && needs.release-profile.result == 'success' && needs.installers.result == 'success')
+      || (github.ref == 'refs/heads/main' && needs.dev-plan.result == 'success' && needs.dev-installers.result == 'success'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'dev'))))
     runs-on: ubuntu-24.04-arm
     environment: release
     permissions:
@@ -689,12 +699,13 @@ jobs:
 
   installer-gate:
     name: Verify installer workflow results
-    needs: [release-profile, dev-plan, installers, dev-installers, publish-release, publish-r2]
+    needs: [release-profile, dev-plan, installers, dev-installers, publish-release, publish-r2, rehearsal-source, rehearsal-installers, rehearsal-smoke, rehearsal-plan]
     if: always()
     runs-on: ubuntu-24.04-arm
     permissions: {}
     steps:
       - name: Require the jobs for this build
+        if: github.event_name != 'workflow_dispatch' || inputs.installer_scope != 'release-rehearsal'
         shell: bash
         env:
           PROFILE: ${{ needs.release-profile.result }}
@@ -720,3 +731,322 @@ jobs:
           else
             test "$INSTALLERS/$DEV_INSTALLERS/$RELEASE/$R2" = success/skipped/skipped/skipped
           fi
+      - name: Require rehearsal evidence and publisher skips
+        if: github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'release-rehearsal'
+        shell: bash
+        env:
+          PROFILE: ${{ needs.release-profile.result }}
+          DEV_PLAN: ${{ needs.dev-plan.result }}
+          INSTALLERS: ${{ needs.installers.result }}
+          DEV_INSTALLERS: ${{ needs.dev-installers.result }}
+          RELEASE: ${{ needs.publish-release.result }}
+          R2: ${{ needs.publish-r2.result }}
+          SOURCE: ${{ needs.rehearsal-source.result }}
+          BUILD: ${{ needs.rehearsal-installers.result }}
+          SMOKE: ${{ needs.rehearsal-smoke.result }}
+          PLAN: ${{ needs.rehearsal-plan.result }}
+        run: |
+          set -euo pipefail
+          test "$PROFILE/$DEV_PLAN/$INSTALLERS/$DEV_INSTALLERS/$RELEASE/$R2" = skipped/skipped/skipped/skipped/skipped/skipped
+          test "$SOURCE/$BUILD/$SMOKE/$PLAN" = success/success/success/success
+
+  rehearsal-source:
+    name: Prepare the release version patch
+    if: github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'release-rehearsal'
+    runs-on: ubuntu-24.04-arm
+    permissions: *installer-permissions
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - *installer-checkout
+      - *installer-node
+      - name: Reject invalid rehearsal requests
+        id: source
+        shell: bash
+        env:
+          INSTALLER_SCOPE: ${{ inputs.installer_scope }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          SKIP_CODE_SIGN: ${{ inputs.skip_code_sign }}
+        run: |
+          set -euo pipefail
+          version="$(node scripts/release-rehearsal-ci.mjs validate-source)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check exact tag and release collisions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir rehearsal-patch
+          tag="v$VERSION"
+          status() {
+            curl --silent --show-error --retry 6 --retry-delay 5 --retry-max-time 180 \
+              --header "Authorization: Bearer ${GH_TOKEN:?missing read token}" \
+              --header "Accept: application/vnd.github+json" --request GET \
+              --output /dev/null --write-out '%{http_code}' "https://api.github.com/repos/${GITHUB_REPOSITORY}$1"
+          }
+          test "$(status '')" = 200
+          tag_status="$(status "/git/ref/tags/$tag")"
+          release_status="$(status "/releases/tags/$tag")"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$tag" \
+            --argjson tagRef "$tag_status" --argjson releaseByTag "$release_status" \
+            '{repository: $repository, tag: $tag, tagRef: $tagRef, releaseByTag: $releaseByTag}' \
+            > rehearsal-patch/collisions.json
+          for code in "$tag_status" "$release_status"; do
+            case "$code" in
+              404) ;;
+              200) echo "::error::The candidate tag or release already exists"; exit 1 ;;
+              *) echo "::error::Inconclusive collision response ($code)"; exit 1 ;;
+            esac
+          done
+      - &rehearsal-bun
+        uses: ./.github/actions/setup-bun
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          bun-version-file: .bun-version
+          cache-mode: restore-only
+      - &rehearsal-dependencies
+        name: Install frozen dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+      - name: Generate and verify the version change
+        shell: bash
+        env:
+          INSTALLER_SCOPE: ${{ inputs.installer_scope }}
+          CANDIDATE_VERSION: ${{ steps.source.outputs.version }}
+          SKIP_CODE_SIGN: ${{ inputs.skip_code_sign }}
+        run: |
+          set -euo pipefail
+          node scripts/release-rehearsal-ci.mjs prepare
+          git diff --binary HEAD > "$RUNNER_TEMP/version-diff"
+          bun run generate:plugin-host-protocol-schema
+          bun run check:plugin-host-protocol-schema
+          git diff --binary HEAD | cmp "$RUNNER_TEMP/version-diff" -
+          node scripts/release-rehearsal-ci.mjs verify-patch
+          cat rehearsal-patch/version-pr.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the version patch and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-patch
+          path: rehearsal-patch
+          if-no-files-found: error
+          retention-days: 14
+
+  rehearsal-installers:
+    name: Rehearsal build (${{ matrix.target }})
+    needs: rehearsal-source
+    permissions: *installer-permissions
+    strategy:
+      fail-fast: false
+      matrix: *release-matrix
+    runs-on: ${{ matrix.os }}
+    defaults: *installer-defaults
+    env: *installer-env
+    steps:
+      - *installer-checkout
+      - *installer-node
+      - *installer-source
+      - *rehearsal-bun
+      - &rehearsal-patch-download
+        name: Download this run's version patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-patch
+          path: rehearsal-patch
+      - *rehearsal-dependencies
+      - &rehearsal-apply
+        name: Verify and apply the version patch
+        shell: bash
+        env:
+          CANDIDATE_VERSION: ${{ needs.rehearsal-source.outputs.version }}
+        run: node scripts/release-rehearsal-ci.mjs apply
+      - name: Cross-build and audit the Linux installers
+        if: matrix.target == 'linux'
+        uses: ./.github/actions/package-linux
+        with:
+          allow-cross-build: 'true'
+          arch: ${{ matrix.arch }}
+          skip-code-sign: 'true'
+      - *installer-path-toolchain
+      - *installer-holder-toolchain
+      - name: Build unsigned installers
+        if: matrix.target != 'linux'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INSTALLER_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(node -p process.arch)" = "$INSTALLER_ARCH"
+          node scripts/build-installers.mjs "--$INSTALLER_TARGET" --skip-code-sign --publish never --skip-native-rebuild
+      - *installer-macos-arch
+      - name: Stage only the expected assets and their digests
+        run: node scripts/release-rehearsal-ci.mjs stage "$INSTALLER_TARGET"
+      - name: Upload rehearsal assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-${{ matrix.target }}-installers
+          path: rehearsal-assets
+          if-no-files-found: error
+          retention-days: 14
+
+  rehearsal-smoke:
+    name: Rehearsal exact-artifact checks (${{ matrix.target }})
+    needs: [rehearsal-source, rehearsal-installers]
+    permissions: *installer-permissions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: mac
+          - os: ubuntu-24.04
+            target: linux
+          - os: windows-2025
+            target: win
+    runs-on: ${{ matrix.os }}
+    defaults: *installer-defaults
+    env:
+      INSTALLER_TARGET: ${{ matrix.target }}
+    steps:
+      - *installer-checkout
+      - *installer-node
+      - *installer-source
+      - *rehearsal-bun
+      - *rehearsal-dependencies
+      - *rehearsal-patch-download
+      - *rehearsal-apply
+      - name: Download this run's exact installer assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-${{ matrix.target }}-installers
+          path: rehearsal-assets
+      - name: Verify installer receipt and contents
+        run: node scripts/release-rehearsal-ci.mjs verify-assets "$INSTALLER_TARGET"
+      - name: Install Linux launch and extraction tools
+        if: matrix.target == 'linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends --no-upgrade xvfb dbus dbus-x11 gnome-keyring rpm rpm2cpio cpio
+      - name: Extract and verify candidate packages
+        id: payload
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ave-nsis-evidence" rehearsal-logs
+          bash .github/scripts/release-rehearsal-smoke.sh prepare "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/prepare.log
+      - name: Block external Windows smoke traffic
+        id: windows-network
+        if: matrix.target == 'win'
+        shell: pwsh
+        run: ./.github/scripts/release-rehearsal-windows-network.ps1
+      - name: Smoke-launch the verified package
+        run: |
+          set -euo pipefail
+          bash .github/scripts/release-rehearsal-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/smoke.log
+      - name: Run the exact package escape gate
+        if: >-
+          !cancelled() && steps.payload.outcome == 'success'
+          && (matrix.target != 'win' || steps.windows-network.outcome == 'success')
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bash .github/scripts/release-rehearsal-smoke.sh escape "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/escape.log
+      - name: Run the hosted silent NSIS check
+        if: >-
+          !cancelled() && matrix.target == 'win'
+          && steps.payload.outcome == 'success' && steps.windows-network.outcome == 'success'
+        timeout-minutes: 12
+        uses: ./.github/actions/windows-nsis-smoke
+        env:
+          AVE_RELEASE_REHEARSAL: '1'
+          AVE_REHEARSAL_VERSION: ${{ needs.rehearsal-source.outputs.version }}
+          AVE_TELEMETRY: 'off'
+          AVE_MARKETPLACE_UPDATE_CHECK: 'false'
+          AVE_REHEARSAL_INSTALLER: rehearsal-assets/files/Ave-${{ needs.rehearsal-source.outputs.version }}-windows-x64-setup.exe
+      - name: Restore Windows runner networking
+        if: always() && matrix.target == 'win'
+        shell: pwsh
+        run: ./.github/scripts/release-rehearsal-windows-network.ps1 -Restore
+      - name: Record passing gates for these exact assets
+        run: node scripts/release-rehearsal-ci.mjs pass "$INSTALLER_TARGET"
+      - name: Upload the passing smoke receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-${{ matrix.target }}-passed
+          path: rehearsal-gate/passed.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload smoke diagnostics even when launch fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-${{ matrix.target }}-diagnostics
+          path: |
+            rehearsal-logs/*.log
+            ${{ runner.temp }}/ave-nsis-evidence/smoke.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  rehearsal-plan:
+    name: Plan the release from verified rehearsal evidence
+    needs: [rehearsal-source, rehearsal-installers, rehearsal-smoke]
+    runs-on: ubuntu-24.04-arm
+    permissions: *installer-permissions
+    steps:
+      - *installer-checkout
+      - *installer-node
+      - *installer-source
+      - *rehearsal-bun
+      - *rehearsal-dependencies
+      - *rehearsal-patch-download
+      - *rehearsal-apply
+      - name: Download the mac rehearsal assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-mac-installers
+          path: rehearsal-inputs/mac
+      - name: Download the mac rehearsal gate receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-mac-passed
+          path: rehearsal-gates/mac
+      - name: Download the linux rehearsal assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-linux-installers
+          path: rehearsal-inputs/linux
+      - name: Download the linux rehearsal gate receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-linux-passed
+          path: rehearsal-gates/linux
+      - name: Download the win rehearsal assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-win-installers
+          path: rehearsal-inputs/win
+      - name: Download the win rehearsal gate receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-win-passed
+          path: rehearsal-gates/win
+      - name: Record the draft and object operation plans
+        shell: bash
+        env:
+          VERSION: ${{ needs.rehearsal-source.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/release-rehearsal-ci.mjs plan
+          virtualTag="v$VERSION"
+          node scripts/upload-release-r2.mjs --dir release-staging --tag "$virtualTag" --dry-run > rehearsal-plan/r2-dry-run.json
+          jq --exit-status --slurp '.[0] == .[1].operations' rehearsal-plan/r2-operations.json rehearsal-plan/r2-dry-run.json
+      - name: Upload both publication plans
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-publication-plan
+          path: rehearsal-plan
+          if-no-files-found: error
+          retention-days: 14

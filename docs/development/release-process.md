@@ -84,6 +84,36 @@ A future signed/notarized release requires a separate reviewed workflow and
 positive platform signature/notarization evidence. It must not be enabled by
 adding secrets to this unsigned workflow.
 
+## Rehearse a proposed release
+
+Use the **Build Installers** manual workflow on protected `main` in the release
+repository. Select `release-rehearsal`, enter a stable `candidate_version`
+greater than the version in the selected commit, and keep `skip_code_sign`
+set to `true`. The source job checks the event commit and looks up the proposed
+tag and release before building. It records the two-file version patch, its
+base and digest, the proposed tag, and the version PR text.
+
+The rehearsal uses the public tag build matrix and normal compression. Each
+platform downloads and verifies the source receipt, builds unsigned installers,
+and uploads a rehearsal-specific manifest. The smoke jobs check the exact
+installer bytes before launch. Windows checks the ZIP layout and runs the hosted
+silent NSIS pass. Linux checks the extracted DEB and launches the AppImage on
+an x64 runner. macOS mounts the DMG read-only and checks the copied arm64
+bundle. The macOS launch must reach the ordinary packaged readiness marker.
+An unsigned launch failure leaves the check red and its diagnostics available.
+
+After all smoke jobs pass, the planning job verifies their receipts and emits
+the 13-asset draft request, asset upload requests, transformed macOS feed,
+and ordered object operations. The aggregate requires both publishers, the
+dev jobs, and the regular installer matrix to report `skipped`. Rehearsal
+jobs use read-only repository access, restore-only caching, and run-scoped
+artifacts. External smoke traffic is blocked and the isolated profiles
+disable automatic update checks.
+
+Review the [hosted acceptance checklist](../references/production-release-checklist.md#release-rehearsal)
+before relying on this path. A real release starts with review and merge of
+the version PR. The protected tag then builds its own installer artifacts.
+
 ## Windows release checks
 
 The Windows matrix job prepares the native helpers, builds NSIS and ZIP
