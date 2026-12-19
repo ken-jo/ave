@@ -107,7 +107,6 @@ export interface WindowsBootPathFactsProcess {
   signalStop(): void;
   terminate(): void;
   exited(deadline: number): boolean;
-  closeJob(): void;
   close(): void;
 }
 
@@ -117,60 +116,34 @@ export interface WindowsBootPathFactsRetirement {
   readonly processes: readonly Handle[];
 }
 
-export function terminateWindowsBootPathFactsJob(job: Handle, process: Handle): void {
-  const api = getNative();
-  if (!api.terminate(job, 1)) {
-    const status = api.lastError();
-    if (api.wait(process, 0) !== WAIT_OBJECT_0) {
-      throw windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
-    }
-  }
-}
-
-function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
+export function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
   retirement: WindowsBootPathFactsRetirement): WindowsBootPathFactsProcess {
   const api = getNative();
   const { job, parents, processes } = retirement;
-  let jobCloseAttempted = false;
-  const closeHandle = (handle: Handle): void => {
-    if (!api.close(handle)) {
-      throw windowsPathKindHelperUnavailable(`Windows path facts helper handle teardown failed (Windows error ${api.lastError()})`);
-    }
-  };
-  const closeJob = (): void => {
-    if (jobCloseAttempted) return;
-    jobCloseAttempted = true;
-    closeHandle(job);
-  };
+  const fail = (step: string) => windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (${step}, Windows error ${api.lastError()})`);
+  const exited = (until: number) => processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
   return {
     handles,
     retirement,
     signalStop() {
-      if (!api.signal(handles.stopEvent)) {
-        throw windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (stop event, Windows error ${api.lastError()})`);
-      }
+      if (!api.signal(handles.stopEvent)) throw fail("stop event");
     },
     terminate() {
-      terminateWindowsBootPathFactsJob(job, handles.process);
-    },
-    exited(until) {
-      return processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
-    },
-    closeJob,
-    close() {
-      const failures: unknown[] = [];
-      try { closeJob(); } catch (error) { failures.push(error); }
-      for (const handle of [...parents, ...processes]) {
-        try {
-          closeHandle(handle);
-        } catch (error) {
-          failures.push(error);
+      let failure: Error | undefined;
+      try {
+        if (!api.terminate(job, 1)) {
+          const status = api.lastError();
+          if (!exited(0)) {
+            failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
+          }
         }
+      } finally {
+        if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
       }
-      if (failures.length) {
-        throw new AggregateError(failures, "Windows path facts helper teardown could not be confirmed", { cause: failures[0] });
-      }
+      if (failure) throw failure;
     },
+    exited,
+    close() { for (const handle of [...parents, ...processes]) api.close(handle); },
   };
 }
 

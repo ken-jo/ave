@@ -1,7 +1,7 @@
 import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";
-import { windowsBootPathFactsPipe, terminateWindowsBootPathFactsJob } from "../shared/windows-boot-path-facts-job.js";
+import { windowsBootPathFactsPipe, windowsBootPathFactsProcess, type WindowsBootPathFactsRetirement } from "../shared/windows-boot-path-facts-job.js";
 import {
-  WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
+  WindowsBootPathFactsCleanup, WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
   type WindowsBootPathFactsResult, type WindowsBootPathFactsWorkerData, type WindowsBootPathFactsCommand,
 } from "../shared/windows-boot-path-facts.js";
 const REPLY_ID_BYTES = 8;
@@ -24,19 +24,29 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
   let expiry = Infinity;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function expire(job: Extract<WindowsBootPathFactsCommand, { expiry: number }>["job"]): Promise<void> {
+  function expire(retirement: WindowsBootPathFactsRetirement): void {
     const remaining = expiry - performance.now();
     if (remaining > 0) {
-      expiryTimer = setTimeout(() => { void expire(job); }, Math.ceil(remaining));
+      expiryTimer = setTimeout(() => expire(retirement), Math.ceil(remaining));
       return;
     }
-    try {
-      stop({ kind: "timeout" });
-      terminateWindowsBootPathFactsJob(job, handles.process);
-    } finally {
-      await pipe?.drained();
+    const { index, unclaimed, worker } = WindowsBootPathFactsCleanup;
+    if (Atomics.compareExchange(state, index, unclaimed, worker) !== unclaimed) return;
+    stop({ kind: "timeout" });
+    const child = windowsBootPathFactsProcess(handles, retirement);
+    let failure: unknown;
+    try { child.signalStop(); } catch (error) { failure = error; }
+    try { child.terminate(); } catch (error) { failure ??= error; }
+    const release = () => {
+      if (!child.exited(0)) {
+        setTimeout(release, 10);
+        return;
+      }
+      child.close();
       port.close();
-    }
+      if (failure) throw failure;
+    };
+    void Promise.resolve(pipe?.drained()).then(release);
   }
 
   function finish(result: WindowsBootPathFactsResult): void {
@@ -147,7 +157,6 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
 
   port.on("message", (request: WindowsBootPathFactsCommand) => {
     if (request === "retire") {
-      stopped = true;
       clearTimeout(expiryTimer);
       const drain = pipe?.drained();
       if (drain) void drain.then(() => port.close());
@@ -157,7 +166,7 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
     if ("expiry" in request) {
       expiry = request.expiry;
       pipe?.setExpiry(expiry);
-      void expire(request.job);
+      expire(request.retirement);
       return;
     }
     if (stopped || Atomics.load(state, 0) === closed) return;
@@ -189,7 +198,7 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
         stop({ kind: "framing" });
         return;
       }
-      const status = pipe.exitStatus(Math.min(expiry, request.deadline));
+      const status = pipe.exitStatus(request.deadline);
       stop(status === 0
         ? { kind: "invalid-reply", bytes: Buffer.concat(chunks, size) }
         : { kind: "exit", status });

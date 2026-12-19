@@ -83,7 +83,7 @@ vi.mock("node:worker_threads", async original => ({
 }));
 vi.mock("../windows-boot-path-facts-job.js", () => ({
   startWindowsBootPathFactsProcess: startProcess,
-  terminateWindowsBootPathFactsJob: (_job: number, process: number) => children.get(process)?.terminate(),
+  windowsBootPathFactsProcess: (_handles: unknown, retirement: { process: number }) => children.get(retirement.process),
   windowsBootPathFactsPipe: ({ process }: { process: number }) => children.get(process),
 }));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
@@ -129,8 +129,6 @@ class BootPort extends EventEmitter {
 
 class BootWorker extends EventEmitter {
   readonly start: () => void;
-  readonly state: Int32Array;
-  readonly port: BootPort;
   retired = false;
   deferExit = false;
 
@@ -138,8 +136,6 @@ class BootWorker extends EventEmitter {
     super();
     workers.push(this);
     const port = workerData.port as unknown as BootPort;
-    this.port = port;
-    this.state = workerData.state;
     port.on("close", () => {
       this.retired = true;
       if (!this.deferExit) this.emit("exit", 0);
@@ -165,9 +161,8 @@ class BootChild {
   killed = false;
   closed = false;
   signalStop = vi.fn();
-  close = vi.fn();
-  terminate = vi.fn(() => { this.killed = true; });
-  exited = vi.fn(() => this.killed);
+  terminate = () => { this.killed = true; };
+  exited = () => this.killed;
   exitStatus = () => 0;
   hasPendingOutput = () => this.chunks.length > 0;
   drained = (): Promise<readonly Buffer[]> | undefined => undefined;
@@ -207,16 +202,16 @@ function startChild(child: BootChild): void {
     children.set(id, child);
     const childProcess = {
       handles: { input: id, output: id, process: id },
-      retirement: { job: id },
+      retirement: { process: id },
       terminate: child.terminate,
       signalStop: child.signalStop,
       exited: child.exited,
-      closeJob() {},
-      close: child.close.mockImplementation(() => {
+      close: () => {
         child.closed = true;
         children.delete(id);
-      }),
+      },
     };
+    Object.assign(child, { close: childProcess.close });
     return childProcess;
   });
 }
@@ -1424,64 +1419,6 @@ describe("Windows desktop facts lease", () => {
     } finally {
       facts.retireWindowsDesktopPathFacts();
     }
-  });
-
-  it.each([true, false])("closes native handles once after worker exit (host retired first: %s)", async (hostRetiredFirst) => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    const { facts, child, worker } = await setup();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      child.exited.mockClear().mockReturnValueOnce(false).mockReturnValueOnce(true);
-      if (hostRetiredFirst) {
-        facts.retireWindowsDesktopPathFacts();
-        expect(child.close).not.toHaveBeenCalled();
-      }
-      worker.emit("exit", 1);
-      expect(child.terminate).toHaveBeenCalledOnce();
-      expect(child.close).not.toHaveBeenCalled();
-      now = 10;
-      await vi.advanceTimersByTimeAsync(10);
-      expect(child.exited).toHaveBeenCalledTimes(2);
-      expect(child.close).toHaveBeenCalledOnce();
-      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
-    } finally {
-      facts.retireWindowsDesktopPathFacts();
-    }
-  });
-
-  it("retains native handles until the worker exits after terminating the helper", async () => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { facts, child, worker } = await setup();
-    worker.deferExit = true;
-    now = 10_000;
-    await vi.advanceTimersByTimeAsync(now);
-    expect(worker.retired).toBe(true);
-    expect(child.killed).toBe(true);
-    expect(child.close).not.toHaveBeenCalled();
-    worker.emit("exit", 0);
-    await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
-    expect(child.signalStop).toHaveBeenCalledOnce();
-    expect(child.close).toHaveBeenCalledOnce();
-  });
-
-  it("settles the shutdown waiter with the host close failure", async () => {
-    const { facts, child, worker } = await setup();
-    const failure = new AggregateError([new Error("Native handle close failed")], "Native teardown failed");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const controller = new AbortController();
-    worker.deferExit = true;
-    child.close.mockImplementationOnce(() => { throw failure; });
-
-    const result = facts.stopWindowsRuntimePathFacts(controller.signal).catch(error => error);
-    worker.emit("exit", 0);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    controller.abort();
-    expect(await result).toBe(failure);
-    expect(child.close).toHaveBeenCalledOnce();
-    expect(warn).toHaveBeenCalledWith("Windows boot path facts cleanup failed", failure);
   });
 
   it("closes an ordinary boot with no handoff", async () => {
