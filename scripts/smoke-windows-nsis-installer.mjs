@@ -42,6 +42,7 @@ import {
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
 import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import { updaterObservation } from "./lib/published-updater-observation.mjs";
 import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
 
 const packageJson = JSON.parse(
@@ -1942,7 +1943,9 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   const cleanupUserData = () => {
     if (!hostedProfile) removeTempDirBestEffort(userDataDir);
   };
-  seedRehearsalSettings(userDataDir);
+  const offerPath = process.env.AVE_PUBLISHED_UPDATER_OFFER;
+  if (offerPath && !hostedProfile) throw new Error("Updater observation requires a fresh hosted profile");
+  seedRehearsalSettings(userDataDir, { autoCheckEnabled: Boolean(offerPath) });
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
   }
@@ -1980,6 +1983,9 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
         cleanupListeners();
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
+          if (offerPath) {
+            writeFileSync(offerPath, JSON.stringify(updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER)));
+          }
           process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
           const readyAt = bootReadinessTimestamp(productionLog);
           process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);

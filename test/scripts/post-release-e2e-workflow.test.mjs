@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { parse } from "yaml";
+import { incompleteJobs } from "../../scripts/published-release-summary.mjs";
+
+const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+const workflow = parse(read(".github/workflows/post-release-e2e.yml"));
+
+test("routes only published release and explicit replay with read permissions and no publisher graph", () => {
+  assert.deepEqual(workflow.on.release, { types: ["published"] });
+  assert.deepEqual(Object.keys(workflow.on).sort(), ["release", "workflow_dispatch"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.tag.required, true);
+  assert.deepEqual(workflow.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(Object.keys(workflow.jobs).sort(), ["final", "gate", "install", "inventory"]);
+  const actions = new Set(["actions/checkout", "actions/setup-node", "actions/download-artifact", "actions/upload-artifact",
+    "./.github/actions/setup-bun", "./.github/actions/windows-nsis-smoke"]);
+  for (const job of Object.values(workflow.jobs)) {
+    assert.equal(job.environment, undefined);
+    assert.equal(job.permissions, undefined);
+    assert.equal(job["continue-on-error"], undefined);
+    for (const step of job.steps) {
+      assert.doesNotMatch(JSON.stringify(step), /secrets\.|aws cli|gh release|gh issue|git push|--publish|workflow_run|run-id|github-token/iu);
+      if (!step.uses) continue;
+      const [action, ref] = step.uses.split("@");
+      assert.ok(actions.has(action), action);
+      if (!action.startsWith("./")) assert.match(ref, /^[0-9a-f]{40}$/u);
+      if (action === "actions/checkout") assert.equal(step.with["persist-credentials"], false);
+      if (action === "actions/download-artifact") assert.equal(step.with.name, "published-inventory");
+    }
+  }
+});
+
+test("pins native OS jobs and keeps both NSIS passes ahead of the ZIP launch", () => {
+  const { install } = workflow.jobs;
+  assert.deepEqual(install.strategy.matrix.include, [
+    { os: "macos-15", target: "mac", arch: "arm64" },
+    { os: "ubuntu-24.04", target: "linux", arch: "x64" },
+    { os: "windows-2025", target: "win", arch: "x64" },
+  ]);
+  assert.equal(install.strategy["fail-fast"], false);
+  const current = install.steps.findIndex((step) => step.uses === "./.github/actions/windows-nsis-smoke");
+  const prior = install.steps.findIndex((step) => step.run?.includes('prior "$INSTALLER_TARGET"'));
+  const zip = install.steps.findIndex((step) => step.run?.includes("zip-smoke.log"));
+  assert.ok(current >= 0 && current < prior && prior < zip);
+  const adapter = read(".github/scripts/published-release-smoke.sh");
+  assert.match(adapter, /sudo apt-get install .*deb\[0\]/u);
+  assert.match(adapter, /release-rehearsal-smoke\.sh/u);
+  assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /hdiutil attach -readonly/u);
+});
+
+test("keeps read credentials scoped to metadata steps and uploads diagnostics on failure", () => {
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps) {
+      if (step.env?.GH_TOKEN) {
+        assert.notEqual(name, "install");
+        assert.match(step.run, /verify-published-release\.mjs (identify|verify|final)|published-release-summary\.mjs/u);
+      }
+    }
+  }
+  for (const job of [workflow.jobs.inventory, workflow.jobs.install, workflow.jobs.final]) {
+    assert.equal(job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@")).if, "always()");
+  }
+  assert.match(workflow.jobs.final.if, /always\(\)/u);
+});
+
+test("requires success from every job and fails missing, cancelled, skipped or red results", () => {
+  const { gate } = workflow.jobs;
+  assert.equal(gate.if, "always()");
+  assert.deepEqual(gate.needs, ["inventory", "install", "final"]);
+  const results = Object.fromEntries(gate.needs.map((job) => [job, { result: "success" }]));
+  assert.deepEqual(incompleteJobs(results), []);
+  for (const job of gate.needs) {
+    for (const result of ["cancelled", "skipped", "failure", undefined]) {
+      assert.deepEqual(incompleteJobs({ ...results, [job]: result && { result } }), [job]);
+    }
+  }
+});
