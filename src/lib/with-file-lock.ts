@@ -82,43 +82,57 @@ export class FileLockReleaseError<T> extends Error {
 
 export class FileLockContentionError extends Error {}
 
-function classifiedLockFilesystem() {
+function classifiedLockFilesystem(stale: number) {
   let failure: NodeJS.ErrnoException | undefined;
   let checkedHolder = false;
   let existingLock: NodeJS.ErrnoException | undefined;
-  let recovering = false;
+  let recovery: "vanished" | "reclaimed" | undefined;
 
-  // Retries vote by error message, and recovery mkdir skips the holder age check.
+  // Retries vote by error message, so keep the first hard failure ourselves.
   const record = (error: NodeJS.ErrnoException | null) => { failure ??= error ?? undefined; };
   return {
     fs: {
       rmdirSync,
       mkdir(path: string, done: (error: NodeJS.ErrnoException | null) => void) {
-        const recovery = recovering;
+        const retry = recovery;
         createLockDirectory(path, (error) => {
-          existingLock = !recovery && error?.code === "EEXIST" ? error : undefined;
+          existingLock = !retry && error?.code === "EEXIST" ? error : undefined;
+          if (retry === "vanished" && error?.code === "EEXIST") {
+            // The immediate retry skips the library's age check.
+            stat(path, (statError, stats) => {
+              if (statError) record(statError.code === "ENOENT" ? error : statError);
+              else if (stats.isDirectory() && stats.mtime.getTime() >= Date.now() - stale) checkedHolder = true;
+              else record(error);
+              done(error);
+            });
+            return;
+          }
           if (!existingLock) record(error);
           done(error);
         });
       },
       stat(path: string, done: (error: NodeJS.ErrnoException | null, stats: Stats) => void) {
         stat(path, (error, stats) => {
-          record(error);
+          const vanished = existingLock && error?.code === "ENOENT";
+          if (!vanished) record(error);
           if (existingLock && !error) {
             if (stats.isDirectory()) checkedHolder = true;
             else record(existingLock);
           }
-          recovering = error?.code === "ENOENT";
+          if (vanished) recovery = "vanished";
           done(error, stats);
-          recovering = false;
+          recovery = undefined;
         });
       },
       rmdir(path: string, done: (error: NodeJS.ErrnoException | null) => void) {
         rmdir(path, (error) => {
-          record(error);
-          recovering = true;
+          if (existingLock && error?.code === "ENOENT") recovery = "vanished";
+          else {
+            record(error);
+            recovery = "reclaimed";
+          }
           done(error);
-          recovering = false;
+          recovery = undefined;
         });
       },
       utimes(path: string, atime: Date, mtime: Date, done: (error: NodeJS.ErrnoException | null) => void) {
@@ -231,7 +245,10 @@ async function withCrossProcessFileLock<T>(
   let compromised: { readonly error: unknown } | undefined;
   opts.beforeCoordination?.();
   const authority = opts.beforeCoordination && admittedLockFilesystem(opts.beforeCoordination);
-  const contention = !authority && opts.classifyContention ? classifiedLockFilesystem() : undefined;
+  // Match the minimum age applied by the lock library when classifying a replacement holder.
+  const contention = !authority && opts.classifyContention
+    ? classifiedLockFilesystem(Math.max(stale || 0, 2000))
+    : undefined;
   const filesystem = authority?.fs ?? contention?.fs;
   const release = await lockfile.lock(targetPath, {
     ...(filesystem ? { fs: filesystem } : {}),
