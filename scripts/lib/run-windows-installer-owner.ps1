@@ -16,17 +16,25 @@ function Assert-ValidSmokeReceiptDigest([string]$Value) {
     throw 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256 must be a 64-character lowercase hex digest'
   }
 }
+$receiptIndex = [Array]::IndexOf($smokeEnvironmentNames, 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256')
 if ($OwnerBootstrap -or $ElevatedOwner) {
   # Alternate-credential startup constructs a new environment. Transfer only
   # the explicit disposable-smoke authorization, never the runner's secrets.
+  # Values travel as a JSON array in $smokeEnvironmentNames order: the
+  # CreateProcessWithLogonW command line is capped at 1024 characters.
   $smokeEnvironment = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SmokeEnvironmentBase64)) | ConvertFrom-Json
-  Assert-ValidSmokeReceiptDigest ([string]$smokeEnvironment.AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256)
-  foreach ($name in $smokeEnvironmentNames) { [Environment]::SetEnvironmentVariable($name, $smokeEnvironment.$name, 'Process') }
+  if ($smokeEnvironment.Count -ne $smokeEnvironmentNames.Count) { throw 'The forwarded smoke environment has the wrong shape' }
+  Assert-ValidSmokeReceiptDigest ([string]$smokeEnvironment[$receiptIndex])
+  for ($index = 0; $index -lt $smokeEnvironmentNames.Count; $index++) {
+    [Environment]::SetEnvironmentVariable($smokeEnvironmentNames[$index], $smokeEnvironment[$index], 'Process')
+  }
 } else {
-  $smokeEnvironment = @{}
-  foreach ($name in $smokeEnvironmentNames) { $smokeEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
-  Assert-ValidSmokeReceiptDigest ([string]$smokeEnvironment['AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256'])
-  $SmokeEnvironmentBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($smokeEnvironment | ConvertTo-Json -Compress)))
+  $smokeEnvironment = [object[]]::new($smokeEnvironmentNames.Count)
+  for ($index = 0; $index -lt $smokeEnvironmentNames.Count; $index++) {
+    $smokeEnvironment[$index] = [Environment]::GetEnvironmentVariable($smokeEnvironmentNames[$index], 'Process')
+  }
+  Assert-ValidSmokeReceiptDigest ([string]$smokeEnvironment[$receiptIndex])
+  $SmokeEnvironmentBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $smokeEnvironment -Compress)))
 }
 if ($env:AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE -ne '1' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
   throw 'The owner-profile harness requires an explicitly authorized hosted disposable runner'

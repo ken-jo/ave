@@ -507,4 +507,54 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
     const toolsSource = readFileSync(join(ROOT, "scripts/lib/windows-uninstall-dialog-tools.mjs"), "utf8");
     expect(toolsSource).toContain("const SHA256_RE = /^[0-9a-f]{64}$/u;");
   });
+
+  it("keeps the alternate-credential owner bootstrap command line within the CreateProcessWithLogonW limit", () => {
+    // Start-Process -Credential goes through CreateProcessWithLogonW, whose
+    // lpCommandLine is capped at 1024 characters (ERROR_INVALID_PARAMETER past it).
+    const owner = readFileSync(join(ROOT, "scripts/lib/run-windows-installer-owner.ps1"), "utf8");
+    const names = [...(owner.match(/^\$smokeEnvironmentNames = @\(([^)]*)\)$/mu)?.[1] ?? "").matchAll(/'([A-Z0-9_]+)'/gu)].map((m) => m[1]);
+    expect(names).toContain("AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256");
+    expect(owner).toContain("ConvertTo-Json -InputObject $smokeEnvironment -Compress");
+    expect(owner).toContain("-ArgumentList $command -Credential $credential -LoadUserProfile");
+
+    // Worst-case realistic hosted-runner inputs: the longest caller (smoke-packaged-app),
+    // a 10-digit RID, a long Node toolcache version, and every forwarded value set.
+    const root = "D:\\a\\ave\\ave";
+    const outputDirectory = `C:\\ProgramData\\ave-smoke-owner-${"f".repeat(32)}`;
+    const worstValue: Record<string, string> = {
+      GITHUB_ACTIONS: "true",
+      RUNNER_ENVIRONMENT: "github-hosted",
+      RUNNER_OS: "Windows",
+      AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: "1",
+      AVE_ALLOW_DESTRUCTIVE_UNINSTALL_SMOKE: "1",
+      AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256: "f".repeat(64),
+    };
+    const base64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
+    const values: Record<string, string> = {
+      $ownerScript: `${outputDirectory}\\owner.ps1`,
+      $PSCommandPath: `${outputDirectory}\\owner.ps1`,
+      $NodeExecutable: "C:\\hostedtoolcache\\windows\\node\\24.100.100\\x64\\node.exe",
+      $ArgumentsBase64: base64(JSON.stringify([
+        `${root}\\scripts\\smoke-windows-nsis-installer.mjs`, "--release-dir", `${root}\\release`, "--launch-timeout-ms", "9999999",
+      ])),
+      $WorkingDirectory: root,
+      $OutputDirectory: outputDirectory,
+      $sid: "S-1-5-21-4294967295-4294967295-4294967295-4294967295",
+      $ExpectedUserSid: "S-1-5-21-4294967295-4294967295-4294967295-4294967295",
+      $DeadlineUnixMs: "9999999999999",
+      $SmokeEnvironmentBase64: base64(JSON.stringify(names.map((name) => worstValue[name] ?? "x".repeat(64)))),
+    };
+    const commands = [...owner.matchAll(/^ {2}\$command = '([^']+)' -f (.+)$/gmu)];
+    expect(commands).toHaveLength(2);
+    const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    for (const [, format, argumentList] of commands) {
+      const args = argumentList.split(/,\s*/u).map((name) => {
+        expect(values, name).toHaveProperty([name]);
+        return values[name];
+      });
+      const command = format.replaceAll(/\{(\d)\}/gu, (_, index: string) => args[Number(index)]);
+      expect(command).not.toMatch(/\{\d\}/u);
+      expect(`"${powershell}" ${command}`.length, format.slice(0, 120)).toBeLessThanOrEqual(1024);
+    }
+  });
 });
