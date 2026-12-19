@@ -13,6 +13,9 @@ import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-hos
 // The helper's one answer about a drive: the OS has no mapping for it (native/windows-path-kind/README.md).
 const EXIT_NO_MAPPING = 1;
 
+// Steady-state exchange p99 was 0.5244 ms; round up 32 times that value and cap at 100 ms.
+const WARM_DRIVE_REQUEST_MS = Math.min(100, Math.ceil(0.5244 * 32));
+
 /** The MS-DOS device mapping of a drive (`X:`) as QueryDosDeviceW reads it, or null when the OS has none. */
 type DriveQuery = (drive: string, resourcePath?: string) => string | null;
 
@@ -43,8 +46,9 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
               // The one-shot query needs only the image already verified and held by this callback.
               return { kind: "one-shot", result: spawnOneShot(helper) } as const;
             }
-            const warmDeadline = performance.now() + budget / 2;
-            return readWindowsDriveSession(entry, helper, image, drive, warmDeadline);
+            const result = readWindowsDriveSession(entry, helper, image, drive, WARM_DRIVE_REQUEST_MS);
+            if (result.kind === "not-ready") return { kind: "one-shot", result: spawnOneShot(helper) } as const;
+            return result;
           }, resourcePath);
         } catch (error) {
           retireWindowsDriveSession();

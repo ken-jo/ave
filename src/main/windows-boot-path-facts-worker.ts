@@ -12,7 +12,7 @@ const DRIVE_HEADER_BYTES = 9;
 const DRIVE_COMPLETION_BYTES = 8;
 
 export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive }: WindowsBootPathFactsWorkerData): void {
-  const { waiting, replied, closed } = WindowsBootPathFactsState;
+  const { waiting, replied, starting, closed, startupFailed } = WindowsBootPathFactsState;
   let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
   let ready = false;
   let pending: WindowsBootPathFactsRequest | undefined;
@@ -112,6 +112,19 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
         throw new Error("Invalid Windows path facts startup frame");
       }
       offset += bytes.length;
+    }
+  }
+
+  // A drive generation advertises readiness only after its startup frame is verified.
+  if (drive && Atomics.load(state, 0) === starting) {
+    try {
+      pipe = windowsBootPathFactsPipe(handles);
+      handshake(pipe);
+      ready = true;
+      Atomics.compareExchange(state, 0, starting, replied);
+    } catch {
+      stopped = true;
+      Atomics.compareExchange(state, 0, starting, startupFailed);
     }
   }
 

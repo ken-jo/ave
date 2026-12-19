@@ -30,7 +30,7 @@ export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly byte
 type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number };
 
 // A reply or refusal wakes the synchronous caller through shared state.
-export const WindowsBootPathFactsState = { waiting: 0, replied: 1, closed: -1 } as const;
+export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
 
 export interface WindowsBootPathFactsWorkerData {
   readonly port: MessagePort;
@@ -96,6 +96,7 @@ class WindowsBootPathFactsSession {
   private start(executable: string, deadline: number, onSpawnTiming?: (step: string, durationMs: number) => void): WindowsBootPathFactsConnection | undefined {
     // requestNative holds the verified helper path across this synchronous creation.
     const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    if (this.drive) state[0] = WindowsBootPathFactsState.starting;
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsProcess | undefined;
     const spawnStarted = onSpawnTiming ? performance.now() : undefined;
@@ -178,10 +179,16 @@ class WindowsBootPathFactsSession {
     return reply;
   }
 
-  readDrive(executable: string, drive: string, deadline: number): WindowsBootPathFactsResult {
-    if (this.workerFailed || this.cleanupFailed || performance.now() >= deadline) return { kind: "startup" };
-    const connection = this.connection ?? this.start(executable, deadline);
-    if (!connection) return { kind: "startup" };
+  readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
+    if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
+    const connection = this.connection;
+    if (!connection) {
+      return { kind: this.start(executable, performance.now() + waitMs) ? "not-ready" : "startup" };
+    }
+    const state = Atomics.load(connection.state, 0);
+    if (state === WindowsBootPathFactsState.starting) return { kind: "not-ready" };
+    if (state === WindowsBootPathFactsState.startupFailed) return { kind: "startup" };
+    const deadline = performance.now() + waitMs;
     const id = ++this.nextId;
     const frame = Buffer.alloc(6);
     frame.writeUInt32LE(id);
@@ -530,7 +537,7 @@ async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
   if (driveRetirement) await raceWithAbort(driveRetirement, signal);
 }
 
-export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, deadline: number) {
+export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
   if (driveSession && (driveSession.image !== image || driveSession.executable !== executable)) {
     retireWindowsDriveSession();
     return { kind: "identity-changed" } as const;
@@ -543,13 +550,13 @@ export function readWindowsDriveSession(entry: string, executable: string, image
     if (driveScope?.faults) driveScope.replaced = true;
     driveSession = { image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
   }
-  let result: WindowsBootPathFactsResult;
+  let result: ReturnType<WindowsBootPathFactsSession["readDrive"]>;
   try {
-    result = driveSession.transport.readDrive(executable, drive, deadline);
+    result = driveSession.transport.readDrive(executable, drive, waitMs);
   } catch (error) {
     result = { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
   }
-  if (result.kind === "facts" || result.kind === "native-refusal") {
+  if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
     clearTimeout(driveIdle);
     driveIdle = setTimeout(retireWindowsDriveSession, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref();
     return result;
