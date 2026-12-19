@@ -328,6 +328,7 @@ const ConfigurationReply = z.strictObject({
   version: z.literal(1),
   operation: z.literal("commit-home-config"),
   rows: z.array(z.discriminatedUnion("code", [
+    z.strictObject({ code: z.literal("complete") }),
     z.strictObject({ code: z.literal("recovery"), index: ConfigurationIndex }),
     z.strictObject({ code: z.literal("link"), index: ConfigurationIndex }),
     z.strictObject({ code: z.literal("delete-failed"), index: ConfigurationIndex }),
@@ -343,16 +344,27 @@ type ConfigurationRow = z.infer<typeof ConfigurationReply>["rows"][number];
 
 function decodeConfigurationReply(output: Buffer, committing: boolean): ConfigurationRow[] {
   const text = decodeWindowsNativeReply(output);
-  const json = text.endsWith("\r\n") ? text.slice(0, -2) : text;
+  if (!text.endsWith("\r\n")) throw new Error("Incomplete configuration protocol frame");
+  const json = text.slice(0, -2);
   if (!json.startsWith('{"version":1,"operation":"commit-home-config","rows":[')) throw new Error("Missing configuration protocol header");
   const parsed: unknown = JSON.parse(json);
   const normalized = json.replace(/"(?:[^"\\]|\\.)*"/gu, token => JSON.stringify(JSON.parse(token)));
   if (JSON.stringify(parsed) !== normalized) throw new Error("Invalid configuration protocol JSON");
   const { rows } = ConfigurationReply.parse(parsed);
-  if ((!committing && rows.some(row => row.code === "recovery"))
-      || (rows.some(row => row.code === "recovery") && rows.some(row => row.code !== "recovery" && row.code !== "refused"))
-      || rows.some((row, index) => (row.code === "refused" || row.code === "cleanup-refused") && index !== rows.length - 1)) {
-    throw new Error("Inconsistent configuration results");
+  const first = rows[0]?.code;
+  if (first === undefined) throw new Error("Missing configuration results");
+  if (rows.length === 1 && (first === "complete" || first === "refused" || first === "cleanup-refused")) return rows;
+  const recovering = first === "recovery";
+  let previousIndex = -1;
+  for (const [position, row] of rows.entries()) {
+    if (recovering && row.code === "refused" && position === rows.length - 1) break;
+    const index = "index" in row ? row.index
+      : row.code === "preserved" ? CONFIGURATION_FILES.findIndex(name => row.name.startsWith(`${name}.post-migration-`))
+      : -1;
+    if (index <= previousIndex || (row.code === "recovery") !== recovering || (recovering && !committing)) {
+      throw new Error("Inconsistent configuration results");
+    }
+    previousIndex = index;
   }
   return rows;
 }
@@ -396,6 +408,7 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
   for (const row of rows) {
     const path = "index" in row ? windowsConfigurationPath(home, CONFIGURATION_FILES[row.index]) : home;
     switch (row.code) {
+      case "complete": break;
       case "refused": throw new Error(configurationError(row));
       case "cleanup-refused":
         if (commit === undefined) throw new Error(configurationError(row));

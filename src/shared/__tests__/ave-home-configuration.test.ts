@@ -50,25 +50,36 @@ function fixture(): string {
 }
 
 describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Windows configuration %s at boot", phase => {
-  it.each(["ENOENT", "corrupt reply", "ETIMEDOUT"])("denies use of the home after %s", async failure => {
+  const reply = (rows: unknown[]) => JSON.stringify({ version: 1, operation: "commit-home-config", rows });
+  it.each([
+    ["ENOENT", undefined],
+    ["corrupt reply", Buffer.from([0xff])],
+    ["ETIMEDOUT", undefined],
+    ["missing frame ending", Buffer.from(reply([{ code: "complete" }]))],
+    ["empty results", Buffer.from(`${reply([])}\r\n`)],
+    ["duplicate file", Buffer.from(`${reply([
+      { code: "link", index: 0 }, { code: "preserved", name: "settings.json.post-migration-prior" },
+    ])}\r\n`)],
+    ["out-of-order files", Buffer.from(`${reply([{ code: "link", index: 2 }, { code: "link", index: 0 }])}\r\n`)],
+  ])("denies use of the home after %s", async (failure, stdout) => {
     const dir = fixture();
     const privacy = ensureAveHomePrivate(dir);
     if (phase === "cleanup") migrateAveHomeConfiguration(dir, privacy);
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    let launches = 0;
+    const commitRequests: boolean[] = [];
     vi.mocked(spawnSync).mockImplementation(((file, args, options) => {
       if (args?.[0] !== "--commit-home-config-v1") return actual.spawnSync(file, args, options);
-      launches++;
-      const request = JSON.parse(String(options.input));
-      expect(Object.hasOwn(request, "documents")).toBe(phase === "commit");
-      if (failure === "corrupt reply") return { status: 0, signal: null, stdout: Buffer.from([0xff]) };
+      const request: unknown = JSON.parse(String(options?.input));
+      commitRequests.push(Object.hasOwn(request as object, "documents"));
+      if (stdout !== undefined) return { status: 0, signal: null, stdout };
       return { status: null, signal: null, error: Object.assign(new Error(failure), { code: failure }) };
     }) as typeof spawnSync);
 
     expect(migrateAveHomeConfigurationAtBoot(privacy)).toEqual([]);
-    expect(launches).toBe(1);
-    expect(getAveHomePrivacyFailure()).toMatchObject({ home: dir, category: "helper-unavailable" });
-    expect(isAveHomePrivacyApprovable(getAveHomePrivacyFailure()!.category)).toBe(false);
+    expect(commitRequests).toEqual([phase === "commit"]);
+    const privacyFailure = getAveHomePrivacyFailure();
+    expect(privacyFailure).toMatchObject({ home: dir, category: "helper-unavailable" });
+    expect(privacyFailure && isAveHomePrivacyApprovable(privacyFailure.category)).toBe(false);
     expect(isAveHomeConfigurationRefused(dir)).toBe(true);
   });
 });

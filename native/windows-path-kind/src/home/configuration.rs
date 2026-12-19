@@ -93,6 +93,9 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
     if let Err(error) = transact(request, &mut rows) {
         rows.push(Row::Failed("refused", None, error));
     }
+    if rows.is_empty() {
+        rows.push(Row::Complete);
+    }
     for (index, row) in rows.into_iter().enumerate() {
         if index != 0 {
             output.push(',');
@@ -109,6 +112,7 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
 }
 
 enum Row {
+    Complete,
     Recovery(usize),
     Link(usize),
     Preserved(Vec<u16>),
@@ -119,6 +123,7 @@ enum Row {
 impl Row {
     fn encode(self, out: &mut String) {
         match self {
+            Self::Complete => out.push_str(r#"{"code":"complete"}"#),
             Self::Recovery(index) => {
                 write!(out, r#"{{"code":"recovery","index":{index}}}"#).unwrap()
             }
