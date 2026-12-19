@@ -68,6 +68,8 @@
         "config/vitest-installer.config.mjs",
         // Loaded by the installer packager through build.afterSign.
         "scripts/electron-after-sign.cjs",
+        // Run by .github/scripts/published-release-smoke.sh in the post-release workflow.
+        "scripts/published-release-updater.mjs",
         // Run by electron-before-pack.cjs through a path (Windows builds).
         "scripts/fetch-mxc.mjs",
         "scripts/hooks/run-local-checks.mjs",
