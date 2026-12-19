@@ -1,7 +1,7 @@
 import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { randomInt } from "node:crypto";
-import { removeWindowsHomeItem, repairWindowsHomeItem } from "./windows-home-offpath.js";
+import { removeWindowsHomeItem, repairWindowsHomeItem, repairWindowsWholeHome } from "./windows-home-offpath.js";
 import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
@@ -881,11 +881,8 @@ export function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeI
 const homeRepairsInFlight = new Map<string, Promise<WindowsHomeInheritanceRepair>>();
 
 async function runWindowsHomeInheritanceRepair(home: string): Promise<WindowsHomeInheritanceRepair> {
-  const output = await runWindowsBoundary("[HomeDirectoryDacl]::RepairInheritance($request.anchor,$identity.User,$elevated,$request.budgetMs)",
-    { anchor: home }, windowsHomeRepairBudgetMs);
-  const [repaired = "", after, denied = "", failed = "", stoppedAt = ""] = output.replace(/\r?\n$/, "").split(/\r?\n/);
-  const paths = (line: string) => line.split("|").filter((path) => path.length > 0);
-  return { ...repairCounts(repaired), after: parseStaleHomeInheritance(after), denied: paths(denied), failed: paths(failed), ...(stoppedAt.length > 0 ? { stoppedAt } : {}) };
+  const budget = windowsHomeRepairBudgetMs;
+  return repairWindowsWholeHome(home, budget, Math.max(0, budget) + WINDOWS_BOUNDARY_START_MARGIN_MS);
 }
 
 /** A whole-home repair: counts, the scan after it, and by home-relative path what it could not rewrite and where it stopped. */

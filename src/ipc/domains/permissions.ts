@@ -1,3 +1,4 @@
+import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { isSecuritySettingsPatch } from "../../shared/security-settings.js";
@@ -142,6 +143,7 @@ async function homeTrustAction<T extends { ok: true; detail: Record<string, unkn
   try {
     result = await run();
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) return { ok: false, error: "helper-unavailable", message: RESTART };
     if (error instanceof AveHomeTrustReviewError) return { ok: false, error: error.code, message: error.message };
     if (error instanceof AveHomeConfigurationNotOwnerError) return { ok: false, error: "not-owner", message: error.message };
     throw error;

@@ -17,6 +17,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { isWindowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
@@ -1202,7 +1203,10 @@ export async function repairAveHomeTrustItemAccess(snapshotId: string, key: stri
   const incomplete = () => new AveHomeTrustReviewError("repair-incomplete", `Some permissions of ${row.path} could not be repaired. Close what uses it and try again.`);
   let result: ReturnType<typeof repairWindowsItemAccess>;
   try { result = repairWindowsItemAccess(trust.home, segments); }
-  catch { throw incomplete(); }
+  catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
+    throw incomplete();
+  }
   const input = listAveHomeCoveredInputs(trust.home).find((candidate) => candidate.name === row.key);
   const after = input === undefined ? undefined : windowsEvidence(trust.home, [input]);
   if (result.left > 0 || result.unfinished || after === undefined || after.withdrawn.size > 0) throw incomplete();
@@ -1215,7 +1219,10 @@ async function repairHomeInheritance(trust: ActiveTrust): Promise<void> {
   assertAveHomeRootWritable(trust.home, trust.home, "repair permissions");
   let result: WindowsHomeInheritanceRepair;
   try { result = await repairWindowsHomeInheritance(trust.home); }
-  catch { throw new AveHomeTrustReviewError("repair-incomplete", `The permissions in ${trust.home} could not be repaired. Try again.`); }
+  catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
+    throw new AveHomeTrustReviewError("repair-incomplete", `The permissions in ${trust.home} could not be repaired. Try again.`);
+  }
   reviewSnapshot = undefined;
   const named = (paths: readonly string[]) => paths.map((path) => join(trust.home, path)).join(", ");
   if (result.denied.length > 0) {
