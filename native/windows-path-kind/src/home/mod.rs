@@ -5,6 +5,8 @@ mod handles;
 #[cfg(feature = "fixture")]
 mod boundary;
 #[cfg(feature = "fixture")]
+pub(crate) mod protocol;
+#[cfg(feature = "fixture")]
 mod recovery;
 #[cfg(feature = "fixture")]
 mod walk;
