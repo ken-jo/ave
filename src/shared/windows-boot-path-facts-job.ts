@@ -103,10 +103,48 @@ function invalidFile(handle: Handle): boolean {
 
 export interface WindowsBootPathFactsProcess {
   handles: WindowsBootPathFactsHandles;
+  retirement: WindowsBootPathFactsRetirement;
   signalStop(): void;
   terminate(): void;
   exited(deadline: number): boolean;
   close(): void;
+}
+
+export interface WindowsBootPathFactsRetirement {
+  readonly job: Handle;
+  readonly parents: readonly Handle[];
+  readonly processes: readonly Handle[];
+}
+
+export function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
+  retirement: WindowsBootPathFactsRetirement): WindowsBootPathFactsProcess {
+  const api = getNative();
+  const { job, parents, processes } = retirement;
+  const fail = (step: string) => windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (${step}, Windows error ${api.lastError()})`);
+  const exited = (until: number) => processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
+  return {
+    handles,
+    retirement,
+    signalStop() {
+      if (!api.signal(handles.stopEvent)) throw fail("stop event");
+    },
+    terminate() {
+      let failure: Error | undefined;
+      try {
+        if (!api.terminate(job, 1)) {
+          const status = api.lastError();
+          if (!exited(0)) {
+            failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
+          }
+        }
+      } finally {
+        if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
+      }
+      if (failure) throw failure;
+    },
+    exited,
+    close() { for (const handle of [...parents, ...processes]) api.close(handle); },
+  };
 }
 
 /** The host creates the verified helper inside its unnamed job and retains all parent handles. */
@@ -208,28 +246,7 @@ export function startWindowsBootPathFactsProcess(executable: string, deadline: n
     processes.push(process);
     if (!api.terminateProcess(staging, 1) && api.wait(staging, 0) !== WAIT_OBJECT_0) throw fail("pipe staging teardown");
     started = true;
-    return {
-      handles: { input, output, process, stopEvent, ioEvent },
-      signalStop() {
-        if (!api.signal(stopEvent)) throw fail("stop event");
-      },
-      terminate() {
-        let failure: Error | undefined;
-        try {
-          if (!api.terminate(job, 1)) {
-            const status = api.lastError();
-            if (!exited(0)) {
-              failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
-            }
-          }
-        } finally {
-          if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
-        }
-        if (failure) throw failure;
-      },
-      exited,
-      close() { for (const handle of [...parents, ...processes]) api.close(handle); },
-    };
+    return windowsBootPathFactsProcess({ input, output, process, stopEvent, ioEvent }, { job, parents, processes });
   } catch {
     const closed = api.close(job);
     // The kill-on-close job owns all started processes. With no worker
@@ -275,6 +292,7 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
   const ioWait = handleBuffer([handles.stopEvent, handles.ioEvent]);
   const exitWait = handleBuffer([handles.stopEvent, handles.process]);
   let drain: Promise<void> | undefined;
+  let expiry = Infinity;
   const pipeResult = (ok: number, error: number) => {
     if (ok) return count.readUInt32LE();
     if (BROKEN_PIPE_ERRORS.includes(error)) return 0;
@@ -319,7 +337,7 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
         const error = api.lastError();
         if (error !== ERROR_IO_PENDING) return finish(buffer, pipeResult(0, error));
         pending = true;
-        if (api.waitAny(2, ioWait, 0, INFINITE) !== WAIT_OBJECT_0 + 1) throw new Error("Windows path facts pipe interrupted");
+        if (api.waitAny(2, ioWait, 0, expiry === Infinity ? INFINITE : timeoutUntil(expiry)) !== WAIT_OBJECT_0 + 1) throw new Error("Windows path facts pipe interrupted");
       }
       const ok = api.result(handle, overlapped, count, 0);
       const error = ok ? 0 : api.lastError();
@@ -333,6 +351,7 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
   };
   return {
     drained: () => drain,
+    setExpiry(deadline: number) { expiry = deadline; },
     read(limit = PIPE_CHUNK_BYTES): Buffer {
       return transfer(api.read, handles.output, limit,
         (buffer, size) => size ? Buffer.from(api.ffi.decode(buffer, "uint8_t", size)) : Buffer.alloc(0));

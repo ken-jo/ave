@@ -83,6 +83,7 @@ vi.mock("node:worker_threads", async original => ({
 }));
 vi.mock("../windows-boot-path-facts-job.js", () => ({
   startWindowsBootPathFactsProcess: startProcess,
+  windowsBootPathFactsProcess: (_handles: unknown, retirement: { process: number }) => children.get(retirement.process),
   windowsBootPathFactsPipe: ({ process }: { process: number }) => children.get(process),
 }));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
@@ -151,6 +152,7 @@ class BootWorker extends EventEmitter {
 }
 
 class BootChild {
+  setExpiry() {}
   chunks: Buffer[] = [Buffer.from("AVBF1\r\n")];
   write = vi.fn((frame: Uint8Array) => {
     this.respond(Buffer.from(frame));
@@ -198,8 +200,9 @@ function startChild(child: BootChild): void {
   startProcess.mockImplementationOnce(() => {
     const id = startProcess.mock.calls.length;
     children.set(id, child);
-    return {
+    const childProcess = {
       handles: { input: id, output: id, process: id },
+      retirement: { process: id },
       terminate: child.terminate,
       signalStop: child.signalStop,
       exited: child.exited,
@@ -208,6 +211,8 @@ function startChild(child: BootChild): void {
         children.delete(id);
       },
     };
+    Object.assign(child, { close: childProcess.close });
+    return childProcess;
   });
 }
 
@@ -1416,6 +1421,27 @@ describe("Windows desktop facts lease", () => {
     expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
     expect(startProcess).toHaveBeenCalledOnce();
     expect(child.closed).toBe(true);
+  });
+
+  it("discards a successful reply completed after expiry and reads once with the full budget", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { facts, child, read } = await setup();
+    try {
+      facts.activateWindowsDesktopPathFacts();
+      now = 9_999;
+      const respond = child.respond;
+      child.respond = frame => {
+        now = 10_000;
+        respond(frame);
+      };
+      expect(read()[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
+      expect(child.closed).toBe(true);
+    } finally {
+      facts.retireWindowsDesktopPathFacts();
+    }
   });
 
   it("preserves a complete refusal without a replay", async () => {
