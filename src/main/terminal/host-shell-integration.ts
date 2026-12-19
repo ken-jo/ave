@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import type { TerminalIntegrationUnavailableReason } from "../../shared/terminal-session.js";
 import type { ManualShellLaunch } from "./manual-shell.js";
 import { aveHome, readWindowsDirectoryDacls } from "../../shared/ave-home.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
 import { isOwnerOnlyDacl } from "../../shared/windows-path-facts.js";
 import { generateHostShellHooks, generatePwshHostHooks, PWSH_PROFILE_STARTUP, pwshNoncePrologue, SHELL_INTEGRATION_NONCE_FILE, shellNoncePrologue } from "./shell-integration.js";
 
@@ -122,7 +123,8 @@ function preparePwsh(
       env, nonce, marksPromptEnd: true,
       cleanup: () => rmSync(ownedDirectory, { recursive: true, force: true }),
     };
-  } catch {
+  } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     if (directory) rmSync(directory, { recursive: true, force: true });
     return native("setup-failed");
   }
@@ -135,6 +137,9 @@ function createOwnerOnlyHomeDirectory(): string {
   const home = aveHome();
   const directory = join(home, `host-terminal-${randomBytes(8).toString("hex")}`);
   const [root, descriptor] = readWindowsDirectoryDacls([home, directory], true);
+  if (root?.category === "helper-unavailable" || descriptor?.category === "helper-unavailable") {
+    throw windowsPathKindHelperUnavailable(RESTART);
+  }
   if (root?.error !== undefined || descriptor === undefined || descriptor.error !== undefined || descriptor.protected !== true
     || typeof descriptor.currentUserSid !== "string" || !isOwnerOnlyDacl(descriptor, descriptor.currentUserSid)) {
     rmSync(directory, { recursive: true, force: true });

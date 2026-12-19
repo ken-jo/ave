@@ -1,7 +1,9 @@
 import { execFile, spawnSync, type ChildProcess } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
-import type { StaleHomeScan, WindowsHomeInheritanceRepair } from "./ave-home.js";
+import type { StaleHomeScan, WindowsDirectoryDacl, WindowsHomeInheritanceRepair } from "./ave-home.js";
+import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
 import { RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
@@ -145,4 +147,50 @@ export async function scanWindowsWholeHome(anchor: string, timeout: number): Pro
   const operation = "scan-inheritance";
   const [, scan] = await runAsync(operation, request(operation, anchor, [], 0, 0, null), z.tuple([z.literal("scanned"), Scan]), timeout);
   return scanResult(scan);
+}
+
+const DirectoryCategory = z.enum(["directory-failed", "reparse-point", "invalid-owner-grant", "read-back-failed", "owner-claim-failed"]);
+const DirectoryRow = z.union([
+  z.tuple([z.literal(0), z.literal("root"), z.enum(["absent", "left", "unavailable", "clean", "rewritten"]), Scan]),
+  z.tuple([z.literal(0), z.literal("unverified-root")]),
+  z.tuple([Count, z.literal("refused"), DirectoryCategory, z.string().min(1)]),
+  z.tuple([Count, z.literal("enclosed")]),
+  z.tuple([Count, z.literal("boundary"), Count.nullable(), z.array(z.string())]),
+]);
+
+export function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string): WindowsDirectoryDacl[] {
+  const operation = "protect-directories";
+  const claim = claimableRuntimeRoot === undefined ? -1 : paths.findIndex(path => path.toLowerCase() === claimableRuntimeRoot.toLowerCase());
+  const schema = z.tuple([z.literal("directories"), z.array(DirectoryRow).length(paths.length)]).refine(([, rows]) => {
+    let refused = false;
+    return rows.every(([index, code], position) => {
+      if (index !== position) return false;
+      if (refused) return code === "enclosed";
+      if (position === 0 && code !== "root" && code !== "unverified-root" && code !== "refused") return false;
+      if (position > 0 && code !== "boundary" && code !== "refused") return false;
+      refused = code === "refused" || code === "unverified-root";
+      return true;
+    });
+  });
+  const input = request(operation, paths[0] ?? "", paths, 2_000, randomInt(0x40000000), claim < 0 ? null : claim);
+  const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+  const [, rows] = runSync(operation, input, schema, timeout);
+  return rows.map((row): WindowsDirectoryDacl => {
+    const path = paths[row[0]]!;
+    switch (row[1]) {
+      case "root": {
+        const [, , workspaceState, [count, stop, writes, findings]] = row;
+        const staleInheritance = [String(count) + " " + String(stop) + " " + Number(writes), ...findings].join("|");
+        return { path, workspaceState, staleInheritance };
+      }
+      case "unverified-root":
+        return { path };
+      case "refused":
+        return { path, category: row[2], error: "Directory " + JSON.stringify(path) + ": " + row[3] };
+      case "enclosed":
+        return { path, error: "An enclosing directory was refused" };
+      case "boundary":
+        return { path, cleanupWarnings: row[3], ...(row[2] === null ? {} : { repaired: true, skippedLinks: row[2] }) };
+    }
+  });
 }

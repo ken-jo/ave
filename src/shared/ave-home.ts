@@ -1,7 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { randomInt } from "node:crypto";
-import { removeWindowsHomeItem, repairWindowsHomeItem, repairWindowsWholeHome, scanWindowsWholeHome } from "./windows-home-offpath.js";
+import { protectWindowsDirectories, removeWindowsHomeItem, repairWindowsHomeItem, repairWindowsWholeHome, scanWindowsWholeHome } from "./windows-home-offpath.js";
 export { _resumeWindowsHomeBoundaryRunsForTest, stopWindowsHomeBoundaryRuns } from "./windows-home-offpath.js";
 import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { runWindowsNative } from "./windows-native-host.js";
@@ -820,19 +819,6 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     AVE_DACL_REQUEST: JSON.stringify({ paths, claimableRuntimeRoot, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS,
     staleScanBudgetMs: WINDOWS_HOME_STALE_SCAN_BUDGET_MS, staleScanStart: randomInt(0x40000000) }) }) } };
 }
-
-function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string): WindowsDirectoryDacl[] {
-  const output = runWindowsNative(() => {
-    const { file, args, options } = windowsDirectoryProtectionRequest(paths, claimableRuntimeRoot);
-    return execFileSync(file, args, options);
-  });
-  const results: unknown = JSON.parse(output);
-  if (!Array.isArray(results) || results.length !== paths.length) {
-    throw new Error("Directory DACL read-back returned an invalid result set");
-  }
-  return results;
-}
-
 
 /** The workspace (cwd, default workspace root, in-project write scope) is read, not protected: its entries are checked at boot. */
 function workspaceFacts(home: string, timing?: HomeProtectionTiming): Pick<WindowsDirectoryDacl, "workspaceRules" | "workspaceLink"> {
