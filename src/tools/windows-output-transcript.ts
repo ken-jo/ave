@@ -32,6 +32,7 @@ const STREAMS = ["stdout", "stderr"] as const;
 /** Bounded raw prefix with a bit per byte recording the pipe in arrival order. */
 export class WindowsOutputTranscript {
   private record?: Buffer;
+  private readonly fallbackRecords: Buffer[] = [];
   private fd?: number;
   private storedBlocks = 0;
   private storageFailed = false;
@@ -40,23 +41,27 @@ export class WindowsOutputTranscript {
   private ended = false;
   private readonly decoders: Record<Stream, WindowsOutputDecoder>;
 
-  constructor(label: string | (() => string | undefined), private readonly limit: number) {
+  constructor(
+    label: string | (() => string | undefined),
+    private readonly limit: number,
+    private readonly fallbackLimit = 0,
+  ) {
     this.decoders = { stdout: new WindowsOutputDecoder(label), stderr: new WindowsOutputDecoder(label) };
   }
 
   get length(): number { return this.observed; }
+  isTruncated(limit: number): boolean { return this.observed > Math.min(limit, this.size); }
   get needsOem(): boolean { return STREAMS.some((stream) => this.decoders[stream].needsOem); }
   get switched(): boolean { return STREAMS.some((stream) => this.decoders[stream].switched); }
 
   write(stream: Stream, chunk: Buffer): string {
     if (this.ended || chunk.length === 0) return "";
     this.observed += chunk.length;
-    const count = Math.min(chunk.length, this.limit - this.size);
-    for (let offset = 0; offset < count && !this.storageFailed;) {
+    let limit = this.storageFailed ? Math.min(this.limit, this.fallbackLimit) : this.limit;
+    for (let offset = 0; offset < chunk.length && this.size < limit;) {
       this.record ??= Buffer.alloc(RECORD_BYTES);
-      const record = this.record;
-      let used = this.size - this.storedBlocks * RAW_BLOCK_BYTES;
-      if (used === RAW_BLOCK_BYTES) {
+      if (this.size > 0 && this.size % RAW_BLOCK_BYTES === 0 && !this.storageFailed) {
+        const record = this.record;
         try {
           if (this.fd === undefined) {
             this.fd = openSpool();
@@ -71,14 +76,20 @@ export class WindowsOutputTranscript {
           }
           this.storedBlocks++;
           record.fill(0, RAW_BLOCK_BYTES);
-          used = 0;
         } catch {
-          // Keep the prefix already retained if scratch space becomes unavailable.
           this.storageFailed = true;
-          break;
+          limit = Math.min(limit, this.fallbackLimit);
+          if (this.size >= limit) break;
         }
       }
-      const copied = Math.min(count - offset, RAW_BLOCK_BYTES - used);
+      const used = this.size % RAW_BLOCK_BYTES;
+      if (this.storageFailed && used === 0) {
+        // Keep only the bounded display prefix in memory after a spool failure.
+        this.fallbackRecords.push(this.record);
+        this.record = Buffer.alloc(RECORD_BYTES);
+      }
+      const record = this.record;
+      const copied = Math.min(chunk.length - offset, limit - this.size, RAW_BLOCK_BYTES - used);
       chunk.copy(record, used, offset, offset + copied);
       if (stream === "stderr") {
         for (let index = used; index < used + copied; index++) {
@@ -108,6 +119,7 @@ export class WindowsOutputTranscript {
     if (this.fd !== undefined) closeSync(this.fd);
     this.fd = undefined;
     this.record = undefined;
+    this.fallbackRecords.length = 0;
   }
 
   private *replay(limit: number): Generator<string> {
@@ -118,7 +130,7 @@ export class WindowsOutputTranscript {
     const diskRecord = fd === undefined ? undefined : Buffer.allocUnsafe(RECORD_BYTES);
     for (let offset = 0; offset < end; offset += RAW_BLOCK_BYTES) {
       const block = offset / RAW_BLOCK_BYTES;
-      let record = memoryRecord;
+      let record = this.fallbackRecords[block - this.storedBlocks] ?? memoryRecord;
       if (fd !== undefined && diskRecord && block < this.storedBlocks) {
         record = diskRecord;
         let read = 0;

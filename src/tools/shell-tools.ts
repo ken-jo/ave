@@ -401,7 +401,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   const buffer = Buffer.alloc(OUTPUT_CAP * 4);
   const oemLookup = process.platform === "win32" ? prefetchShellOemLabel() : undefined;
   const native = oemLookup === undefined ? undefined : new WindowsOutputTranscript(() => windowsOemLabel,
-    factory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : options.retainForHandoff ? MAX_OUTPUT_CHARS * 4 : buffer.length);
+    factory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : options.retainForHandoff ? MAX_OUTPUT_CHARS * 4 : buffer.length, buffer.length);
   let size = 0;
   let truncated = false;
   let capture: ToolOutputCapture | undefined;
@@ -591,7 +591,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       const prefix = buffer.subarray(0, size);
       // An incomplete final code point belongs to the discarded suffix.
       const text = nativePreview ?? native?.text(buffer.length) ?? (truncated ? new StringDecoder("utf8").write(prefix) : prefix.toString("utf8"));
-      const clipped = native ? native.length > buffer.length : truncated;
+      const clipped = native ? native.isTruncated(buffer.length) : truncated;
       const output = formatOutput(text, clipped);
       return completion === undefined ? output : formatShellCompletion(output, text.trim().length === 0 && !clipped, completion);
     },

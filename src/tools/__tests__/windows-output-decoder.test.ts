@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { removeAveScratchDirIfEmpty } from "../../shared/ave-scratch.js";
+import * as scratch from "../../shared/ave-scratch.js";
 import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -28,7 +28,7 @@ const IPCONFIG_HEADING = Buffer.from("0d0a57696e646f777320495020b1b8bcba0d0a", "
 const OEM = "euc-kr";
 
 const roots: string[] = [];
-afterAll(() => { removeAveScratchDirIfEmpty(); });
+afterAll(() => { scratch.removeAveScratchDirIfEmpty(); });
 afterEach(async () => {
   for (const root of roots.splice(0)) await cleanupTmpDir(root);
 });
@@ -238,6 +238,27 @@ describe("Windows shell output decoding", () => {
     await output.resolveEncoding(Promise.resolve(label));
     expect(output.text(16)).toBe("\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n");
   });
+
+  it.skipIf(process.platform !== "win32").each([false, true])(
+    "keeps a 9,000-byte foreground preview when scratch is unavailable (over raw cap: %s)", async (overRawCap) => {
+      const unavailable = vi.spyOn(scratch, "ensureAveScratchDir").mockReturnValue({
+        ok: false, path: tmpdir(), reason: "unavailable",
+      });
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const collector = _createOutputCollectorForTest({ stdout, stderr });
+      try {
+        const input = "a".repeat(9000);
+        collector.collect(Buffer.from(input));
+        if (overRawCap) collector.collect(Buffer.alloc(48_000, 0x20));
+        await collector.finish(false);
+        expect(unavailable).toHaveBeenCalled();
+        expect(collector.format()).toBe(overRawCap ? `${input}\n...[truncated]...` : input);
+      } finally {
+        unavailable.mockRestore();
+      }
+    },
+  );
 
   it("omits a split OEM character at the foreground raw preview cap", () => {
     const cap = 48_000;
