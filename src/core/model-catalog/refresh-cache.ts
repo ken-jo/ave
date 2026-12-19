@@ -10,8 +10,6 @@ import { formatCatalogJson } from "./document-builder.js";
 import { MODEL_CATALOG_CACHE_MAX_ENTRIES, MODEL_CATALOG_MAX_BYTES, MODEL_CATALOG_POINTER_MAX_BYTES } from "./limits.js";
 
 const LOCK_FILE = ".refresh-lock";
-// Retry budget: 21.25 s of delays, sized to outlast the 15 s download plus publication (not a hard guarantee).
-const REFRESH_LOCK_RETRIES = 45;
 const MAX_LOCK_BYTES = 64 * 1024;
 const CHECK_FILE = ".refresh-check.json";
 const POINTER_FILE = "current.json";
@@ -98,6 +96,6 @@ export async function withModelCatalogCacheLock<T>(dir: string, work: () => Prom
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    return withFileLock(path, work, { retries: REFRESH_LOCK_RETRIES });
+    return withFileLock(path, work);
   });
 }
