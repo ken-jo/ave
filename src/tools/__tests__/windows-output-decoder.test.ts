@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { removeAveScratchDirIfEmpty } from "../../shared/ave-scratch.js";
 import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ToolOutputArtifactStore } from "../../memory/tool-output-artifact-store.js";
 import { MAX_OUTPUT_CHARS, _createOutputCollectorForTest, backgroundShellManager } from "../shell-tools.js";
@@ -15,9 +16,11 @@ import { createLiveOutputStream } from "../tool-output-progress.js";
 import { resolveOemLabel, WindowsOutputDecoder } from "../windows-output-decoder.js";
 import { WindowsOutputTranscript } from "../windows-output-transcript.js";
 
+const { queryOemPage } = vi.hoisted(() => ({ queryOemPage: vi.fn(async () => 949) }));
+
 vi.mock("../../main/windows-path-kind-launcher.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../main/windows-path-kind-launcher.js")>(),
-  queryWindowsOemCodePage: async () => 949,
+  queryWindowsOemCodePage: queryOemPage,
 }));
 
 const WHOAMI_HEADING = Buffer.from("0d0ab1d7b7ec20c1a4bab80d0a", "hex");
@@ -31,6 +34,29 @@ afterEach(async () => {
 });
 
 describe("Windows shell output decoding", () => {
+  it.skipIf(process.platform !== "win32")("waits for final decoding when reading completion after close", async () => {
+    const lookup = deferred<number>();
+    queryOemPage.mockReturnValueOnce(lookup.promise);
+    const sessionId = "native-completion";
+    const child = new EventEmitter() as ChildProcess;
+    const stdout = new PassThrough();
+    Object.assign(child, { stdout, stderr: new PassThrough(), kill: () => true });
+    const shellId = backgroundShellManager.register({ sessionId, child, command: "fixture", startedAt: "" });
+    try {
+      stdout.write(WHOAMI_HEADING);
+      child.emit("close", 0);
+      const read = backgroundShellManager.waitForOutput(sessionId, shellId, 1000, undefined, "completion")
+        .then(() => backgroundShellManager.read(sessionId, shellId));
+      const first = await Promise.race([read, new Promise<void>((resolve) => setImmediate(resolve))]);
+      expect(first).toBeUndefined();
+      lookup.resolve(949);
+      expect(await read).toMatchObject({ status: "exited", output: new TextDecoder(OEM).decode(WHOAMI_HEADING) });
+    } finally {
+      lookup.resolve(949);
+      backgroundShellManager._resetForTest();
+    }
+  });
+
   it.each([
     [WHOAMI_HEADING, "\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n"],
     [IPCONFIG_HEADING, "\r\nWindows IP \uad6c\uc131\r\n"],

@@ -762,6 +762,7 @@ interface BackgroundShellEntry {
   outputStart: number;
   spill?: BackgroundShellSpill;
   outputSettled?: boolean;
+  awaitingOutputReplay?: boolean;
   abandonSpill?: () => void;
   writeSpill?: (text: string) => void;
   outputTruncated: boolean;
@@ -1545,10 +1546,16 @@ function createManager(): BackgroundShellManager {
         entry.pin = pin;
         if (failedPin(pin)) entry.status = "failed";
         else if (entry.status === "running") entry.status = signal === null && !entry.stopRequested ? "exited" : "killed";
+        entry.awaitingOutputReplay = adoptedOutput !== undefined || native?.needsOem === true;
         observation?.finish(hostProcessOutcome(child, control, { exitCode: code,
           status: entry.status === "killed" ? "cancelled" : entry.status === "failed" || code !== 0 ? "failed" : "completed",
         }));
-        const finish = () => { entry.outputSettled = true; settled(); notify(entry); };
+        const finish = () => {
+          entry.awaitingOutputReplay = false;
+          entry.outputSettled = true;
+          settled();
+          notify(entry);
+        };
         const replaceUnreadOutput = (replay: SettledBackgroundOutput["replay"]): void => {
           if (replay === undefined || entry.readCursor !== 0) return;
           entry.outputStart = replay.outputStart;
@@ -1566,6 +1573,10 @@ function createManager(): BackgroundShellManager {
             if (native && oemLookup) {
               await native.resolveEncoding(oemLookup);
               if (native.switched) replaceUnreadOutput(native.backgroundTail(MAX_OUTPUT_CHARS));
+              if (entry.awaitingOutputReplay) {
+                entry.awaitingOutputReplay = false;
+                notify(entry);
+              }
             }
             return { capture, artifact: capture ? await native?.publish(capture, false) : undefined };
           };
@@ -1903,8 +1914,10 @@ function createManager(): BackgroundShellManager {
       const condition = backgroundOutputWaitForSchema.parse(waitFor);
       signal?.throwIfAborted();
       const entry = owned(sessionId, shellId);
-      if (!entry || delay === 0 || entry.status !== "running"
-        || (condition === "output" && entry.outputStart + entry.output.length > entry.readCursor)) return;
+      if (!entry || delay === 0) return;
+      const completionPending = () => entry.status === "running" || entry.awaitingOutputReplay;
+      if (condition === "completion" ? !completionPending()
+        : entry.status !== "running" || entry.outputStart + entry.output.length > entry.readCursor) return;
       await new Promise<void>((resolve, reject) => {
         const cleanup = (): void => {
           clearTimeout(timer);
@@ -1916,7 +1929,7 @@ function createManager(): BackgroundShellManager {
           resolve();
         };
         const wake = (): void => {
-          if (condition === "completion" && entry.status === "running" && owned(sessionId, shellId) === entry) return;
+          if (condition === "completion" && completionPending() && owned(sessionId, shellId) === entry) return;
           finish();
         };
         const abort = (): void => {
