@@ -93,6 +93,16 @@ afterEach(async () => {
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
+it.runIf(process.platform === "win32")("refuses terminal startup if its permission helper is unavailable", () => {
+  configureHostResources({ resourcePath: directory(), isPackaged: false });
+  try {
+    const shell = win32SystemBinary("WindowsPowerShell/v1.0/powershell");
+    expect(() => prepare(shell, directory())).toThrow(expect.objectContaining({ message: expect.stringContaining("Restart Ave") }));
+  } finally {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+  }
+});
+
 // zsh and bash startup, run against the real interpreters: POSIX only (Windows host terminals start COMSPEC or PowerShell).
 describe.runIf(process.platform !== "win32")("host shell startup", () => {
   it("sources real login files in order with the original startup directory and leaves HOME untouched", () => {

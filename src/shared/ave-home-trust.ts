@@ -1032,8 +1032,12 @@ export async function finishAveHomeInheritanceScan(scan: (home: string) => Promi
   const trust = active;
   if (trust === undefined || trust.inheritanceScanOpen !== true) return;
   let result: StaleHomeScan;
+  let helperFailure: unknown;
   try { result = await scan(trust.home); }
-  catch { result = { stop: "error" }; }
+  catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) helperFailure = error;
+    result = { stop: "error" };
+  }
   // A later evaluation (another boot in this process) owns the review now; this scan's finding is not about it.
   if (active !== trust) return;
   delete trust.inheritanceScanOpen;
@@ -1043,6 +1047,7 @@ export async function finishAveHomeInheritanceScan(scan: (home: string) => Promi
   reviewSnapshot = undefined;
   try { reviewChangeListener?.(); }
   catch { /* the hint is best effort; the review is re-read when it is next opened */ }
+  if (helperFailure !== undefined) throw helperFailure;
 }
 
 let reviewChangeListener: (() => void) | undefined;

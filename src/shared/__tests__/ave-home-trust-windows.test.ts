@@ -710,10 +710,10 @@ describe("stale inherited access across the home", () => {
     const second = settle(repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY));
     try {
       expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(1);
-      expect(await first).toMatchObject({ code: "repair-incomplete" });
-      expect(await second).toMatchObject({ code: "repair-incomplete" });
+      expect(await first).toMatchObject({ code: "helper-unavailable" });
+      expect(await second).toMatchObject({ code: "helper-unavailable" });
       const after = getAveHomeTrustReview();
-      expect(await settle(repairAveHomeTrustItemAccess(after?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY))).toMatchObject({ code: "repair-incomplete" });
+      expect(await settle(repairAveHomeTrustItemAccess(after?.snapshotId ?? "", AVE_HOME_INHERITANCE_KEY))).toMatchObject({ code: "helper-unavailable" });
       expect(aveHome.stopWindowsHomeBoundaryRuns()).toBe(0);
     } finally {
       _resumeWindowsHomeBoundaryRunsForTest();
@@ -725,7 +725,7 @@ describe("stale inherited access across the home", () => {
     bootWithScan(dir, { stop: "budget" });
     _setWindowsHomeScanTimeoutForTest(1);
     try {
-      await finishAveHomeInheritanceScan();
+      await expect(finishAveHomeInheritanceScan()).rejects.toMatchObject({ code: "helper-unavailable" });
     } finally {
       _setWindowsHomeScanTimeoutForTest();
     }
