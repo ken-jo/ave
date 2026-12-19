@@ -105,25 +105,33 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
   const hosted = "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)";
   const command = `
     $ErrorActionPreference = 'Stop'
+    $installingUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     function Get-Acl([string]$LiteralPath) {
       $sddl = if ($LiteralPath -eq $env:AVE_ACL_FIXTURE_ROOT) {
-        $env:AVE_ACL_FIXTURE_LEAF.Replace('INSTALLER_SID', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $env:AVE_ACL_FIXTURE_LEAF
       } elseif ($LiteralPath -eq (Split-Path -Parent $env:AVE_ACL_FIXTURE_ROOT)) {
         $env:AVE_ACL_FIXTURE_PARENT
       } else { 'O:SYG:SYD:P(A;;FA;;;SY)' }
       $acl = [Security.AccessControl.DirectorySecurity]::new()
-      $acl.SetSecurityDescriptorSddlForm($sddl)
+      $acl.SetSecurityDescriptorSddlForm($sddl.Replace('INSTALLER_SID', $installingUserSid))
       return $acl
     }
     & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
   `;
-  for (const [sddl, diagnostic, parent = "O:BAG:BAD:P(A;;FA;;;BA)"] of [
+  const protectedParent = "O:BAG:BAD:P(A;;FA;;;BA)";
+  const mutationDiagnostic = /mutation or replacement rights/u;
+  for (const [sddl, diagnostic, parent = protectedParent] of [
     [hosted, null],
     [`${hosted}(A;;0x40000;;;OW)`, null],
     [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
-    [`${hosted}(A;;0x2;;;WD)`, /mutation or replacement rights/u],
-    [`${hosted}(A;;0x40000;;;BU)`, /mutation or replacement rights/u],
-    [hosted, /mutation or replacement rights/u, hosted],
+    [`${hosted}(A;;0x2;;;WD)`, mutationDiagnostic],
+    [`${hosted}(A;;0x40000;;;BU)`, mutationDiagnostic],
+    [`${hosted}(A;;0x2;;;INSTALLER_SID)`, mutationDiagnostic],
+    [hosted, null, `${protectedParent}(A;OICI;FA;;;INSTALLER_SID)`],
+    [hosted, mutationDiagnostic, `${protectedParent}(A;;FA;;;S-1-5-21-111-222-333-1001)`],
+    ...["WD", "BU", "AU"].flatMap(sid => ["0x40", "0x10000", "0x40000"].map(mask =>
+      [hosted, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
+    )),
   ]) {
     const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
       Buffer.from(command, "utf16le").toString("base64")], {
@@ -136,7 +144,7 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
       },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, diagnostic ? 1 : 0, result.stdout + result.stderr);
+    assert.equal(result.status, diagnostic ? 1 : 0, `${sddl}\n${parent}\n${result.stdout}${result.stderr}`);
     if (diagnostic) assert.match(result.stderr, diagnostic);
   }
 });

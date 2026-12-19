@@ -64,6 +64,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
   # On ancestors those rights can permit path replacement.
   $leafMask = 0x500C0116
   $replaceMask = 0x100D0040
+  $installingUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   foreach ($entry in $chain) {
     $path = $entry.Item.FullName
     if ($entry.Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
@@ -76,9 +77,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
     if ($descriptor.Owner.Value -notin $trustedSids) {
       throw "NSIS extraction path has an untrusted owner: $path"
     }
-    $mask = if ($path -eq $directory.FullName) { $leafMask } else { $replaceMask }
     # OWNER RIGHTS applies to the owner, whose SID was checked above.
     $exemptSids = $trustedSids + 'S-1-3-4'
+    $mask = $leafMask
+    if ($path -ne $directory.FullName) {
+      $mask = $replaceMask
+      # Tolerate the installing user's TokenUser SID only on ancestors for the
+      # same-user %TEMP% parent rename limit. The leaf keeps its existing checks.
+      $exemptSids += $installingUserSid
+    }
     foreach ($ace in $descriptor.DiscretionaryAcl) {
       if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) {
         throw "Unsupported NSIS extraction DACL entry: $path"
