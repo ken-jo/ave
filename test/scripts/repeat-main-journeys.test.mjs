@@ -348,7 +348,7 @@ const APPROVAL_CASES = (status = "passed") => [
 ];
 const JOURNEY_CASES = () => [
   { file: "ui/app-launch.spec.ts", title: "app launches", status: "passed" },
-  { file: "ui/approval-bash-git-log.spec.ts", title: "bash git log", status: "passed" },
+  { file: "ui/tainted-project-read.spec.ts", title: "an explain-the-repo turn", status: "passed" },
 ];
 
 /** A complete sample in memory. `override(suiteId, iteration)` may replace a record or its files. */
@@ -432,7 +432,7 @@ test("a journey spec that registers no case on this platform is incomplete, neve
     ? { files: ({ results }) => ({ [results]: report([JOURNEY_CASES()[0]]) }) } : {}));
   const journeys = result.suites.find(({ id }) => id === "main-journeys");
   assert.equal(journeys.class, "incomplete");
-  assert.ok(journeys.rounds.every(({ reasons }) => reasons.includes("required spec ui/approval-bash-git-log.spec.ts ran no case")));
+  assert.ok(journeys.rounds.every(({ reasons }) => reasons.includes("required spec ui/tainted-project-read.spec.ts ran no case")));
 });
 
 test("exit status that disagrees with case results and inconsistent selection are incomplete", () => {

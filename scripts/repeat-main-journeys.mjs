@@ -62,7 +62,10 @@ export const SUITES = Object.freeze([
   },
   {
     id: "main-journeys", title: "Main-path journeys", kind: "playwright", deadlineMinutes: 5,
-    specs: ["ui/app-launch.spec.ts", "ui/approval-bash-git-log.spec.ts"],
+    // The chat-turn journey: a scripted loopback model, one approval card and the visible
+    // final answer. ui/approval-bash-git-log.spec.ts, the design's first pick, runs only on
+    // Windows, so it would register no case on this Linux-only sample.
+    specs: ["ui/app-launch.spec.ts", "ui/tainted-project-read.spec.ts"],
   },
 ].map((suite) => Object.freeze(suite)));
 
