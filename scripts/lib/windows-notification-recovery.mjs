@@ -6,21 +6,61 @@ import { fileURLToPath } from "node:url";
 import { windowsNotificationRecoveryPath } from "./windows-git-arch-package.mjs";
 import { windowsPathKindReceiptPath } from "./windows-path-kind-build.mjs";
 
+const SUPPORTED_ARCHES = new Set(["x64", "arm64"]);
+const TARGET_ARCH = Object.freeze({
+  "x86_64-pc-windows-msvc": "x64",
+  "aarch64-pc-windows-msvc": "arm64",
+});
+
 function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+function normalizeBuildArch(arch) {
+  if (arch === undefined || arch === null || arch === "") return undefined;
+  if (typeof arch !== "string" || !SUPPORTED_ARCHES.has(arch)) {
+    throw new Error(`notification failure recovery arch is unsupported: ${arch}`);
+  }
+  return arch;
+}
+
+function receiptArch(receipt) {
+  const target = receipt?.identity?.target;
+  if (target === undefined) return undefined;
+  const resolved = TARGET_ARCH[target];
+  if (!resolved) {
+    throw new Error(`notification failure recovery receipt target is unsupported: ${target}`);
+  }
+  return resolved;
 }
 
 // Failure recovery runs the source wrapper beside the production cleanup executable
 // that installer staging retained from the producing build, bound to that build's
 // receipt. The rehearsal receives both from the producing job. No other source.
 function resolveNotificationRecoveryHelper({ env, arch, root }) {
+  const explicitArch = normalizeBuildArch(arch);
   const rehearsal = env.AVE_RELEASE_REHEARSAL === "1";
-  const receiptPath = rehearsal ? env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT : join(root, windowsPathKindReceiptPath(arch));
-  const directory = rehearsal ? env.AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY : join(root, windowsNotificationRecoveryPath(arch));
+  if (!rehearsal && !explicitArch) {
+    throw new Error("notification failure recovery requires an explicit build arch or receipt target");
+  }
+  const receiptPath = rehearsal ? env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT : join(root, windowsPathKindReceiptPath(explicitArch));
+  const directory = rehearsal ? env.AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY : join(root, windowsNotificationRecoveryPath(explicitArch));
   if (!receiptPath || !directory) throw new Error("notification failure recovery requires the producing helper receipt and executable");
   const receipt = readFileSync(receiptPath);
+  const parsedReceipt = JSON.parse(receipt.toString("utf8"));
+  const fromReceipt = receiptArch(parsedReceipt);
+  const resolvedArch = explicitArch ?? fromReceipt;
+  if (!resolvedArch) {
+    throw new Error("notification failure recovery requires an explicit build arch or receipt target");
+  }
+  if (explicitArch && fromReceipt && explicitArch !== fromReceipt) {
+    throw new Error("notification failure recovery arch does not match the producing receipt");
+  }
   const binding = JSON.parse(readFileSync(join(directory, "binding.json"), "utf8"));
-  const sha256 = JSON.parse(receipt.toString("utf8")).notificationCleanup?.binarySha256;
+  if (binding.arch !== undefined && binding.arch !== resolvedArch) {
+    throw new Error("notification failure recovery arch does not match the retained binding");
+  }
+  const sha256 = parsedReceipt.notificationCleanup?.binarySha256;
   if (sha256Hex(receipt) !== binding.receiptSha256 || sha256 !== binding.sha256) {
     throw new Error("notification failure recovery executable is not bound to the producing receipt");
   }
@@ -36,7 +76,7 @@ function resolveNotificationRecoveryHelper({ env, arch, root }) {
 
 export function prepareNotificationRecoveryPair({
   env = process.env,
-  arch = process.arch,
+  arch,
   root = fileURLToPath(new URL("../..", import.meta.url)),
 } = {}) {
   const { helper, sha256 } = resolveNotificationRecoveryHelper({ env, arch, root });

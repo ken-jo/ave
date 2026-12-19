@@ -1188,7 +1188,14 @@ async function cleanupOwnedRuntimeNotificationArtifacts(machineInstall) {
       "refusing failure cleanup without pre-launch absence provenance",
     );
   }
-  const recovery = prepareNotificationRecoveryPair();
+  const helperRoot = join(machineInstall.installDir, "resources", "windows-path-kind");
+  const installedArches = existsSync(helperRoot)
+    ? readdirSync(helperRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && (entry.name === "x64" || entry.name === "arm64"))
+      .map((entry) => entry.name)
+    : [];
+  const arch = installedArches.length === 1 ? installedArches[0] : undefined;
+  const recovery = prepareNotificationRecoveryPair({ arch });
   try {
     await runProcess(
       powershellExecutable(),

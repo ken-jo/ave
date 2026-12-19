@@ -83,7 +83,8 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     // Staging removes the checkout helpers; hosted failure recovery uses the retained copy.
     assert.equal(existsSync(join(root, windowsNotificationCleanupPath(process.arch))), false);
     writeFileSync(receiptPath, receipt);
-    const pair = prepareNotificationRecoveryPair({ root, env: {} });
+    assert.throws(() => prepareNotificationRecoveryPair({ root, env: {} }), /explicit build arch or receipt target/u);
+    const pair = prepareNotificationRecoveryPair({ root, arch: process.arch, env: {} });
     t.after(() => rmSync(pair.directory, { recursive: true, force: true }));
     assert.equal(pair.sha256, recorded.notificationCleanup.binarySha256);
   });
@@ -407,7 +408,7 @@ describe("Windows installer Git helper staging", () => {
     // Valid retention creates the bound copy and passes re-hash.
     retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged);
     assert.equal(readFileSync(keptExe).equals(bytes), true);
-    assert.deepEqual(JSON.parse(readFileSync(bindingPath, "utf8")), { receiptSha256, sha256: digest });
+    assert.deepEqual(JSON.parse(readFileSync(bindingPath, "utf8")), { arch: "x64", receiptSha256, sha256: digest });
 
     // Post-copy re-hash mismatch in prepareNotificationRecoveryPair rejects and removes the bad pair dir.
     const originalCopy = fs.copyFileSync;
@@ -451,6 +452,100 @@ describe("Windows installer Git helper staging", () => {
       syncBuiltinESMExports();
     }
     assert.equal(copyCalled, false);
+  });
+
+  it("resolves recovery architecture from the explicit build arch or receipt and fails closed when missing", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-notification-recovery-arch-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const nonHostArch = process.arch === "arm64" ? "x64" : "arm64";
+    const nonHostTarget = nonHostArch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const bytes = Buffer.from(`cleanup binary for ${nonHostArch}`);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(staged, "ave-notification-cleanup.exe"), bytes);
+
+    const receiptPath = join(root, windowsPathKindReceiptPath(nonHostArch));
+    mkdirSync(dirname(receiptPath), { recursive: true });
+    const receipt = Buffer.from(JSON.stringify({
+      identity: { target: nonHostTarget },
+      notificationCleanup: { binarySha256: digest },
+    }));
+    writeFileSync(receiptPath, receipt);
+    const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+    retainNotificationRecoveryCopy(root, nonHostArch, receiptSha256, digest, staged);
+
+    // Omitting arch fails closed instead of defaulting to process.arch.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, env: {} }),
+      /explicit build arch or receipt target/u,
+    );
+    // Unsupported arch fails closed.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, arch: "ia32", env: {} }),
+      /arch is unsupported/u,
+    );
+    // Explicit non-host arch resolves the matching arch directory and receipt.
+    const explicitPair = prepareNotificationRecoveryPair({ root, arch: nonHostArch, env: {} });
+    t.after(() => rmSync(explicitPair.directory, { recursive: true, force: true }));
+    assert.equal(explicitPair.sha256, digest);
+
+    // Rehearsal mode resolves arch from the receipt when arch is omitted.
+    const recoveryDir = join(root, windowsNotificationRecoveryPath(nonHostArch));
+    const rehearsalEnv = {
+      AVE_RELEASE_REHEARSAL: "1",
+      AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: receiptPath,
+      AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: recoveryDir,
+    };
+    const receiptPair = prepareNotificationRecoveryPair({ env: rehearsalEnv });
+    t.after(() => rmSync(receiptPair.directory, { recursive: true, force: true }));
+    assert.equal(receiptPair.sha256, digest);
+
+    // Mismatch between explicit arch and receipt target fails closed.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ env: rehearsalEnv, arch: process.arch }),
+      /arch does not match the producing receipt/u,
+    );
+
+    // Missing arch in both call and receipt fails closed.
+    const archlessReceipt = join(root, "archless.build.json");
+    const archlessBytes = Buffer.from(JSON.stringify({ notificationCleanup: { binarySha256: digest } }));
+    writeFileSync(archlessReceipt, archlessBytes);
+    const archlessRecovery = join(root, "archless-recovery");
+    mkdirSync(archlessRecovery);
+    writeFileSync(join(archlessRecovery, "ave-notification-cleanup.exe"), bytes);
+    writeFileSync(join(archlessRecovery, "binding.json"), JSON.stringify({
+      receiptSha256: createHash("sha256").update(archlessBytes).digest("hex"),
+      sha256: digest,
+    }));
+    assert.throws(
+      () => prepareNotificationRecoveryPair({
+        env: {
+          AVE_RELEASE_REHEARSAL: "1",
+          AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: archlessReceipt,
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: archlessRecovery,
+        },
+      }),
+      /explicit build arch or receipt target/u,
+    );
+
+    // Mismatch between resolved arch and retained binding arch fails closed.
+    writeFileSync(join(archlessRecovery, "binding.json"), JSON.stringify({
+      arch: process.arch,
+      receiptSha256: createHash("sha256").update(archlessBytes).digest("hex"),
+      sha256: digest,
+    }));
+    assert.throws(
+      () => prepareNotificationRecoveryPair({
+        arch: nonHostArch,
+        env: {
+          AVE_RELEASE_REHEARSAL: "1",
+          AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: archlessReceipt,
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: archlessRecovery,
+        },
+      }),
+      /arch does not match the retained binding/u,
+    );
   });
 
   it("frees the reservation for the next build when exit cleanup is interrupted", { skip: process.platform !== "win32" }, (t) => {

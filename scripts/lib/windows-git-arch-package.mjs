@@ -119,7 +119,7 @@ export function retainNotificationRecoveryCopy(root, arch, receiptSha256, digest
     if (sha256(readFileSync(copy)) !== digest) {
       throw new Error("Windows notification cleanup recovery copy does not match the producing build");
     }
-    writeFileSync(binding, JSON.stringify({ receiptSha256, sha256: digest }), { flag: "wx" });
+    writeFileSync(binding, JSON.stringify({ arch, receiptSha256, sha256: digest }), { flag: "wx" });
     createdBinding = true;
   } catch (error) {
     if (createdBinding) rmSync(binding, { force: true });

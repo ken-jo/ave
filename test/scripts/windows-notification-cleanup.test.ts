@@ -290,14 +290,23 @@ describe.runIf(process.platform === "win32")("pinned notification cleanup launch
 });
 
 describe.runIf(process.platform === "win32")("smoke failure recovery pair", () => {
+  const defaultTarget = process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
   // Mirrors the rehearsal handoff: the producing receipt and the retained executable with its binding.
-  function handedOff(fixture: ReturnType<typeof prepareRegistryFixture>, receiptDigest: string | undefined, bound = receiptDigest) {
+  function handedOff(
+    fixture: ReturnType<typeof prepareRegistryFixture>,
+    receiptDigest: string | undefined,
+    bound = receiptDigest,
+    target: string | null = defaultTarget,
+  ) {
     const receiptDirectory = join(fixture.root, "receipt");
     const recovery = join(fixture.root, "recovery");
     mkdirSync(receiptDirectory);
     mkdirSync(recovery);
     const receipt = join(receiptDirectory, "ave-path-kind.exe.build.json");
-    writeFileSync(receipt, JSON.stringify({ notificationCleanup: receiptDigest === undefined ? undefined : { binarySha256: receiptDigest } }));
+    writeFileSync(receipt, JSON.stringify({
+      identity: target === null ? undefined : { target },
+      notificationCleanup: receiptDigest === undefined ? undefined : { binarySha256: receiptDigest },
+    }));
     copyFileSync(fixture.launcher.helper, join(recovery, "ave-notification-cleanup.exe"));
     const receiptSha256 = createHash("sha256").update(readFileSync(receipt)).digest("hex");
     writeFileSync(join(recovery, "binding.json"), JSON.stringify({ receiptSha256, sha256: bound }));
@@ -321,6 +330,18 @@ describe.runIf(process.platform === "win32")("smoke failure recovery pair", () =
   ])("refuses %s", (_label, digest, bound, message) => {
     const fixture = prepareRegistryFixture();
     expect(() => prepareNotificationRecoveryPair({ env: handedOff(fixture, digest, bound ?? digest) })).toThrow(message);
+  });
+
+  it("refuses a missing or conflicting recovery architecture", () => {
+    const fixture = prepareRegistryFixture();
+    expect(() => prepareNotificationRecoveryPair({ env: handedOff(fixture, fixture.launcher.pin, fixture.launcher.pin, null) }))
+      .toThrow("notification failure recovery requires an explicit build arch or receipt target");
+    expect(() => prepareNotificationRecoveryPair({ env: {} }))
+      .toThrow("notification failure recovery requires an explicit build arch or receipt target");
+    const conflict = prepareRegistryFixture();
+    const otherArch = process.arch === "arm64" ? "x64" : "arm64";
+    expect(() => prepareNotificationRecoveryPair({ arch: otherArch, env: handedOff(conflict, conflict.launcher.pin) }))
+      .toThrow("notification failure recovery arch does not match the producing receipt");
   });
 
   it("requires the producing receipt and executable in the rehearsal", () => {
