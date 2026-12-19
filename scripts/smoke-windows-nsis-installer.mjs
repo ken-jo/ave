@@ -2197,16 +2197,17 @@ function observeHostedGitExtraction(timeoutMs) {
 function assertHostedGitPlacement({ installDir }) {
   const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
   const gitDir = join(installDir, "git");
+  // Match the pinned archive layout checked by build/install-windows-git.ps1.
   for (const name of [
     "cmd/git.exe",
     join(prefix, "bin", "git-remote-https.exe"),
-    join(prefix, "libexec", "git-core", "git-upload-pack.exe"),
-    "usr/bin/ssh.exe",
   ]) {
     const file = join(gitDir, name);
     const info = lstatSync(file);
     if (!info.isFile() || info.size === 0) throw new Error(`Invalid installed Git file: ${file}`);
   }
+  const gitCoreDir = join(gitDir, prefix, "libexec", "git-core");
+  if (!lstatSync(gitCoreDir).isDirectory()) throw new Error(`Invalid installed Git directory: ${gitCoreDir}`);
   const residue = readdirSync(installDir).filter(name =>
     name === "git.partial" || /^MinGit-.*\.zip$/iu.test(name));
   if (residue.length) throw new Error(`Git staging residue: ${residue.join(", ")}`);
