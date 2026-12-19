@@ -39,7 +39,8 @@ type ProofEntry =
 
 /**
  * The proofs one caller asked for. No other scope sees or cancels them; cancelling the scope forgets them, ends its
- * pending requests and tells the worker, through a shared flag it reads before storing or reusing a snapshot.
+ * pending requests and stops its worker. Each such scope walks in a worker of its own, so a permission proof in the
+ * shared scope never waits behind it.
  */
 export interface WindowsInstallationProofScope {
   readonly cancelled: boolean;
@@ -49,6 +50,7 @@ class ProofScope implements WindowsInstallationProofScope {
   readonly token = nextScopeToken++;
   readonly flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   readonly proofs = new Map<string, ProofEntry>();
+  worker: Worker | undefined;
   get cancelled(): boolean {
     return Atomics.load(this.flag, 0) !== 0;
   }
@@ -66,7 +68,7 @@ const sharedScope = new ProofScope();
 const scopes = new Set<ProofScope>([sharedScope]);
 const pending = new Map<number, PendingProof>();
 // Requests their caller cancelled: the worker's late reply to one is dropped, not taken as a malformed reply.
-const abandoned = new Set<number>();
+const abandoned = new Map<number, Worker>();
 let resident: Worker | undefined;
 let nextRequestId = 0;
 let lastRefusal: WindowsInstallationProofRefusal | undefined;
@@ -116,10 +118,9 @@ function refuse(id: number, reason: WindowsInstallationProofRefusal): void {
 }
 
 function retire(worker: Worker, reason: WindowsInstallationProofRefusal): void {
-  if (resident === worker) {
-    resident = undefined;
-    abandoned.clear();
-  }
+  if (resident === worker) resident = undefined;
+  for (const scope of scopes) if (scope.worker === worker) scope.worker = undefined;
+  for (const [id, owner] of [...abandoned]) if (owner === worker) abandoned.delete(id);
   for (const [id, request] of [...pending]) if (request.worker === worker) refuse(id, reason);
   void worker.terminate();
 }
@@ -128,15 +129,20 @@ function workerEntry(): string {
   return join(mainDir, WINDOWS_INSTALLATION_PROOF_WORKER_FILE);
 }
 
-function residentWorker(): Worker {
-  if (resident !== undefined) return resident;
+/** The shared scope's resident worker, or a caller scope's own. */
+function workerFor(scope: ProofScope): Worker {
+  const current = scope === sharedScope ? resident : scope.worker;
+  if (current !== undefined) return current;
   const entry = workerEntry();
   const worker = new Worker(entry, { workerData: { hostResources: getHostResources() } });
   worker.unref();
   worker.on("message", (message: unknown) => {
     const reply = message as { id?: unknown; identity?: unknown; elapsedMs?: unknown } | null;
     const id = reply !== null && typeof reply === "object" && typeof reply.id === "number" ? reply.id : undefined;
-    if (id !== undefined && abandoned.delete(id)) return;
+    if (id !== undefined && abandoned.get(id) === worker) {
+      abandoned.delete(id);
+      return;
+    }
     const request = id === undefined ? undefined : pending.get(id);
     if (id === undefined || request === undefined || request.worker !== worker
       || !(reply?.identity === null || typeof reply?.identity === "string" && reply.identity.length > 0)
@@ -156,7 +162,8 @@ function residentWorker(): Worker {
     } else retire(worker, "worker-failed");
   });
   worker.on("exit", () => retire(worker, "worker-failed"));
-  resident = worker;
+  if (scope === sharedScope) resident = worker;
+  else scope.worker = worker;
   return worker;
 }
 
@@ -172,7 +179,7 @@ function requestProof(scope: ProofScope, installation: WindowsInstallation, vali
   }
   let worker: Worker;
   try {
-    worker = residentWorker();
+    worker = workerFor(scope);
   } catch {
     lastRefusal = "worker-unavailable";
     logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: lastRefusal }, "warn");
@@ -307,8 +314,8 @@ export function createWindowsInstallationProofScope(): WindowsInstallationProofS
 
 /**
  * Its caller no longer wants any proof of this scope: each, pending or settled, is forgotten and none starts again for
- * it. Each pending request of the scope settles as no verdict, records no refusal and stops holding the process open;
- * the worker's reply, when it comes, is dropped, and the worker keeps no snapshot for the scope.
+ * it. Each pending request of the scope settles as no verdict and records no refusal, and the scope's worker is
+ * stopped, even mid-walk; the worker keeps no snapshot for the scope.
  */
 export function cancelWindowsInstallationProofs(proofScope: WindowsInstallationProofScope): void {
   const scope = scopeOf(proofScope);
@@ -318,15 +325,21 @@ export function cancelWindowsInstallationProofs(proofScope: WindowsInstallationP
   scope.proofs.clear();
   for (const [id, request] of [...pending]) {
     if (request.scope !== scope) continue;
-    abandoned.add(id);
+    abandoned.set(id, request.worker);
     release(id, request);
     logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: "cancelled" });
     request.settle(null);
   }
+  const { worker } = scope;
+  scope.worker = undefined;
+  if (worker !== undefined) retire(worker, "worker-failed");
 }
 
 /** Stops the worker and forgets every proof; the next request proves again. */
 export function disposeWindowsInstallationProofs(): void {
-  for (const scope of scopes) scope.proofs.clear();
+  for (const scope of scopes) {
+    scope.proofs.clear();
+    if (scope.worker !== undefined) retire(scope.worker, "worker-failed");
+  }
   if (resident !== undefined) retire(resident, "worker-failed");
 }
