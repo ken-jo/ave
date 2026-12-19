@@ -2160,7 +2160,10 @@ function isHostedRunner() {
 
 // Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
 // probe runs while the pair exists, and both files must be gone after exit.
-function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, expected = 1) {
+// Refusal texts thrown by assert-windows-nsis-install-acl.ps1 -ExtractionDirectory.
+const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
+
+function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
   const observedHelpers = new Set();
   const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
   const probes = new Map();
@@ -2193,21 +2196,21 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, expect
     },
     async verify() {
       if (errors.length) throw new AggregateError(errors, `Could not observe NSIS ${label} extraction`);
-      if (probes.size !== expected) {
-        throw new Error(`Expected ${expected} observed NSIS ${label} extraction director${expected === 1 ? "y" : "ies"}, found ${probes.size}`);
-      }
+      if (probes.size !== 1) throw new Error(`Expected one observed NSIS ${label} extraction directory, found ${probes.size}`);
       for (const [directory, probe] of probes) {
         const error = await probe;
-        if (error && !existsSync(join(directory, script))) {
-          throw new Error(`NSIS ${label} extraction capture incomplete: ${directory} was removed during the ACL probe`, { cause: error });
+        if (error && EXTRACTION_ACL_REFUSAL.test(String(error.message))) {
+          throw new Error(`NSIS ${label} extraction ACL refused: ${directory}`, { cause: error });
         }
-        if (error) throw error;
+        if (error) {
+          throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete`, { cause: error });
+        }
         if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
         for (const file of [script, exe]) {
           if (existsSync(join(directory, file))) throw new Error(`NSIS ${label} extraction left ${file} in ${directory}`);
         }
       }
-      process.stdout.write(`[windows-installer-smoke] verified ${expected} extracted ${label} helper pair(s) cleaned up after exit\n`);
+      process.stdout.write(`[windows-installer-smoke] verified extracted ${label} helper cleanup after exit\n`);
     },
   };
 }

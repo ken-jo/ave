@@ -326,7 +326,13 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).toContain("observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs)");
     const observer = smoke.slice(smoke.indexOf("function observeHostedHelperExtraction("), smoke.indexOf("function assertHostedGitPlacement("));
     expect(observer).toContain('"-ExtractionDirectory", directory');
-    expect(observer).toMatch(/capture incomplete[\s\S]*if \(error\) throw error;[\s\S]*was not observed[\s\S]*extraction left/);
+    expect(observer).toMatch(/EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
+    const acl = readRepoFile("scripts/lib/assert-windows-nsis-install-acl.ps1");
+    const refusal = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+    expect(refusal).toBeDefined();
+    const pattern = new RegExp((refusal ?? "").slice(1, -2), "u");
+    for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/g)) expect(pattern.test(text), text).toBe(true);
+    expect(pattern.test("Cannot find path because it does not exist.")).toBe(false);
   });
 
   it("compares the exact toast default before changing it and verifies restoration", () => {
