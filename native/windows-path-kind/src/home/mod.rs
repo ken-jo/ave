@@ -1,17 +1,18 @@
 mod admission;
-mod handles;
+pub(crate) mod boot;
 mod boundary;
 pub(crate) mod configuration;
-pub(crate) mod protocol;
-mod recovery;
-mod walk;
+mod descriptor;
+mod handles;
+mod identity;
 mod inheritance;
 mod managed;
-mod descriptor;
-mod identity;
+pub(crate) mod protocol;
+mod recovery;
 mod root;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 fn aligned(bytes: &[u8]) -> Vec<u32> {
     bytes
@@ -55,7 +56,8 @@ fn fixture_output(args: &[Vec<u16>]) -> handles::Result<String> {
         r#""sid":"{}","administrator":{},"elevated":{}"#,
         String::from_utf16_lossy(&user.sid_text),
         user.administrator,
-        user.elevation().map_or_else(|_| "null".into(), |value| value.to_string())
+        user.elevation()
+            .map_or_else(|_| "null".into(), |value| value.to_string())
     );
     if matches!(args, [mode] if eq(mode, "identity")) {
         return Ok(format!("{{{token}}}"));
@@ -69,7 +71,9 @@ fn fixture_output(args: &[Vec<u16>]) -> handles::Result<String> {
     }
     let fault = match options {
         [] => recovery::Fault::None,
-        [option] if repair && eq(option, "simulate-unlanded-write") => recovery::Fault::UnlandedRootWrite,
+        [option] if repair && eq(option, "simulate-unlanded-write") => {
+            recovery::Fault::UnlandedRootWrite
+        }
         _ => return Err("Unknown home fixture option".into()),
     };
     let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").ok_or("AVE_TEST_TMP_ROOT is required")?;

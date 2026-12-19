@@ -454,6 +454,16 @@ describe("updateSplashStatus", () => {
     expect(win.webContents.executeJavaScript).not.toHaveBeenCalled();
   });
 
+  it("shows the existing helper restart instruction in the startup window", async () => {
+    const win = splashWindow();
+    getMainWindow.mockReturnValue(win);
+    await loadBootstrapSplash(win as unknown as MainWindow, "en");
+    updateSplashStatus("shellExecution.homePrivacyHelperUnavailable");
+    expect(win.webContents.executeJavaScript).toHaveBeenCalledWith(
+      expect.stringContaining(JSON.stringify(translate("en", "shellExecution.homePrivacyHelperUnavailable"))),
+    );
+  });
+
   it("updates the loaded splash in its own language and stops after navigation", async () => {
     const win = splashWindow();
     getMainWindow.mockReturnValue(win);

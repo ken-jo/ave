@@ -5,7 +5,8 @@ mod directory;
 mod drive_session;
 mod executable_acl;
 mod facts;
-#[cfg(feature = "fixture")]
+#[cfg(any(test, feature = "fixture"))]
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
 mod faults;
 mod hold;
 mod home;
@@ -158,6 +159,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         #[cfg(feature = "fixture")]
         Ok("--home-root-fixture") => home::fixture(rest),
         Ok("--protect-home-v1") => home::protocol::run(rest),
+        Ok("--home-boot-v1") => home::boot::run(rest),
         Ok("--commit-home-config-v1") => home::configuration::run(rest),
         Ok(mode) if mode.starts_with("--dir-") => directory::run(mode, rest),
         _ if verb.starts_with(&[45, 45, 100, 105, 114, 45]) => directory::run("", rest),

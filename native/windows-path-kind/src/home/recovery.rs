@@ -95,7 +95,11 @@ pub(super) fn has_marker(creation: &Creation, directory: &Handle, name: &str) ->
     let Some(marker) = open(creation, directory, &ascii(name), OPEN, false, true, false)? else {
         return Ok(false);
     };
-    if attributes(&marker)? & (REPARSE | DIRECTORY) != 0 {
+    marker_matches(&marker)
+}
+
+pub(super) fn marker_matches(marker: &Handle) -> Result<bool> {
+    if attributes(marker)? & (REPARSE | DIRECTORY) != 0 {
         return Ok(false);
     }
     if size(marker.raw()).map_err(Error::system("Repair marker size could not be read"))?

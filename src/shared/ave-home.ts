@@ -1,6 +1,7 @@
 import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { randomInt } from "node:crypto";
+import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -10,6 +11,7 @@ import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { windowsPowerShellEnv } from "./windows-powershell-env.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { RESTART } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { win32SystemBinary, windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
@@ -391,27 +393,7 @@ export function verifyAveHomeConfiguration(home: string, recoverInvalidMarker: b
       // Only invalid marker contents require the mutating recovery helper.
       // Missing and valid markers already have a native read-only verdict.
       // Configuration loaders and mutations pin their boundaries again before use.
-      const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-        $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-        Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-        $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-        $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-        try {
-          $committed=[HomeDirectoryDacl]::RecoverConfigurationCommit($request.path,$identity.User,$elevated);
-          @{ committed=$committed } | ConvertTo-Json -Compress
-        } catch {
-          @{ reason=$_.Exception.InnerException.Message } | ConvertTo-Json -Compress
-        }`;
-      const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-        "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64"),
-      ], { input: script, encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...process.env,
-        AVE_DACL_REQUEST: JSON.stringify({ path: home }) }) }));
-      const result = JSON.parse(output) as { committed?: unknown; reason?: unknown };
-      if (typeof result.reason === "string") throw new Error(result.reason);
-      if (typeof result.committed !== "boolean") throw new Error("Invalid boundary verification result");
-      return result.committed;
+      return runWindowsHomeBoot(home, { operation: "recover-configuration-marker" }, ["committed", "uncommitted"]) === "committed";
     }
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     const root = openSync(home, flags);
@@ -453,6 +435,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
       } finally { closeSync(directory); }
     } finally { closeSync(root); }
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     throw new AveHomeConfigurationUntrustedError(config, error instanceof Error ? error.message : "Verification failed");
   }
 }
@@ -1026,19 +1009,7 @@ export function acknowledgeHomeBoundaryRepair(home: string, path: string): void 
   if (process.platform !== "win32") return;
   const name = AVE_HOME_PROTECTED_DIRECTORIES.find((entry) => join(home, entry) === path);
   if (name === undefined) throw new Error("Repair notice boundary is invalid");
-  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    [HomeDirectoryDacl]::AcknowledgeRepair($request.home,$request.name,$identity.User,$elevated);`;
-  runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
-    input: script, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, name }) }),
-  }));
+  runWindowsHomeBoot(home, { operation: "acknowledge-home-repair", name }, ["acknowledged"]);
 }
 
 let bootHomePrivacy: AveHomePrivacy | undefined;
@@ -1055,6 +1026,11 @@ export function setAveHomePrivacyRefusalReporter(reporter: (message: string) => 
 export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
   bootHomePrivacy = Object.freeze(structuredClone(privacy));
   homePrivacyWriteFailure = undefined;
+}
+
+export function sealAveHomeHelperUnavailable(home: string): void {
+  setAveHomePrivacyAtBoot({ enforcement: "none", home, category: "helper-unavailable", reason: RESTART });
+  setAveHomeConfigurationRefusedAtBoot(home);
 }
 
 /** The failed path is safe to show; command diagnostics stay in the host log. */
@@ -1135,10 +1111,10 @@ const DEFAULT_CREATE_RUNTIME: AveHomeCreateRuntime = {
 
 /** The native relative open reports target absence only on a verified parent handle. */
 export function createWindowsPrivateDirectory(path: string, parentIdentity?: string): "verified" | "target-absent" {
-  const { file, args, options } = windowsHomeCreateRequest(path, parentIdentity);
-  const result = runWindowsNative(() => execFileSync(file, args, options)).trim();
-  if (result === "verified" || (result === "target-absent" && parentIdentity !== undefined)) return result;
-  throw new Error("Private directory creation reported an unexpected result");
+  const result = runWindowsHomeBoot(path, { operation: "create-private-directory", parent: parentIdentity },
+    parentIdentity === undefined ? ["verified"] : ["verified", "target-absent", "parent-changed"]);
+  if (result === "parent-changed") throw new Error("Directory parent identity changed");
+  return result;
 }
 
 /**
@@ -1160,50 +1136,7 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
  * it already has both entries); any other shape is left. `elevated` is the token fact the caller's proof read, so both accept
  * the same owners. */
 export function upgradeLegacyPrivateDirectory(path: string, elevated: boolean): "upgraded" | "unchanged" | "homes-invalid" {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = $env:AVE_DACL_ELEVATED -eq '1';
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    [HomeDirectoryDacl]::UpgradeLegacyRoot($env:AVE_DACL_TARGET, $identity.User, $elevated)`;
-  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
-  ], { input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path, AVE_DACL_ELEVATED: elevated ? "1" : "0" }) })).trim();
-  if (output !== "upgraded" && output !== "unchanged" && output !== "homes-invalid") {
-    throw new Error("Private directory upgrade reported an unexpected result");
-  }
-  return output;
-}
-
-/** Create-only: OpenHome with the create disposition and the owner-only descriptor, then a read-only RootSafe check. */
-function windowsHomeCreateRequest(home: string, parentIdentity?: string) {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
-    $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = ([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    if ($null -eq $request.parentIdentity) {
-      $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true);
-    } else {
-      $homeHandle = [HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true, $false, $request.parentIdentity);
-      if ($null -eq $homeHandle) { [Console]::Write('target-absent'); return }
-    }
-    try {
-      if (-not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($homeHandle), $identity.User, $elevated, $request.readOnlyRights)) { throw 'Home protection is unverified after create' }
-      [Console]::Write('verified');
-    } finally { $homeHandle.Dispose() }`;
-  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
-  return { file: win32SystemBinary("WindowsPowerShell/v1.0/powershell"), args: [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
-  ], options: { input: script, encoding: "utf-8" as const, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
-    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ home, parentIdentity, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS }) }) } };
+  return runWindowsHomeBoot(path, { operation: "upgrade-legacy-directory", elevated }, ["upgraded", "unchanged", "homes-invalid"]);
 }
 
 /**

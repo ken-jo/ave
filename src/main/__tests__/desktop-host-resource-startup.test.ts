@@ -146,7 +146,7 @@ describe("desktop host resource startup", () => {
     // Execute the entry's early statements without its app-wide startup side effects.
     const source = readFileSync(new URL("../../main.ts", import.meta.url), "utf8");
     const lastImport = '} from "./main/app-state.js";';
-    const earlyBoot = "runEarlyBootEnv();";
+    const earlyBoot = "runEarlyBootEnv(launchCwd === null);";
     const start = source.indexOf(lastImport);
     const end = source.indexOf(earlyBoot, start);
     expect(start).toBeGreaterThanOrEqual(0);

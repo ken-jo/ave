@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { AveHomeCreateRuntime, AveHomePrivacyRuntime, WindowsDirectoryDacl } from "../../shared/ave-home.js";
+import { windowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const USER = "S-1-5-21-1004336348-11-77-1417";
@@ -15,6 +16,7 @@ const inherited = (sid: string) => ({ sid, accessControlType: 0, fileSystemRight
 
 let createdByHelper: Set<string>;
 let createFails = false;
+let transportFailure: Error | undefined;
 /** The temp directory grants other accounts access, so mkdtemp inherits it (POSIX stand-in for an inherited %TEMP% DACL). */
 let looseTemp = false;
 const madeTemp: string[] = [];
@@ -27,6 +29,7 @@ const createRuntime = (): AveHomeCreateRuntime => ({
   exists: (path) => existsSync(path),
   create: (home) => {
     order.push("create");
+    if (transportFailure) throw transportFailure;
     if (createFails) throw new Error("helper failed");
     mkdirSync(home, { recursive: true });
     createdByHelper.add(home);
@@ -67,6 +70,9 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+vi.mock("electron", () => ({ app: {}, protocol: {}, shell: {} }));
+vi.mock("../e2e-window-policy.js", () => ({ configureE2eWindowPolicy: vi.fn() }));
+
 describe("the pre-lock AVE_HOME write of a process start", () => {
   let parent: string;
   let home: string;
@@ -80,6 +86,7 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     vi.stubEnv("SystemRoot", "C:\\Windows");
     createdByHelper = new Set();
     createFails = false;
+    transportFailure = undefined;
     looseTemp = false;
     order.length = 0;
     fullProtection.mockClear();
@@ -117,15 +124,50 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     mkdirSync(join(home, "secrets")); // a second start on a home that now needs subdirectory work
     ensureWorkspaceCwd();
     expect(fullProtection).not.toHaveBeenCalled();
-    // The native create request (Windows-only to execute): its script after the helper source may open and read, never repair.
-    const { readFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    const source = readFileSync(new URL("../../shared/ave-home.ts", import.meta.url), "utf8");
-    const request = source.slice(source.indexOf("function windowsHomeCreateRequest("), source.indexOf("/** Windows needs an explicit owner-only inheritable DACL"));
-    const body = request.slice(request.indexOf("'@;"));
-    expect(body).toContain("[HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true)");
-    for (const mutation of ["[HomeDirectoryDacl]::Repair(", "[HomeDirectoryDacl]::ClaimRuntimeRoot("]) {
-      expect(body).not.toContain(mutation);
-    }
+
+  });
+
+  it("seals the unavailable home for desktop startup before opening a workspace", async () => {
+    const { ensureWorkspaceCwd } = await import("../ensure-workspace-cwd.js");
+    const { getAveHomePrivacyFailure, isAveHomeConfigurationRefused } = await import("../../shared/ave-home.js");
+    transportFailure = windowsPathKindHelperUnavailable("No reply");
+    const tempCount = madeTemp.length;
+    expect(ensureWorkspaceCwd(true)).toBeUndefined();
+    expect(getAveHomePrivacyFailure()).toMatchObject({ home, category: "helper-unavailable", reason: "Restart Ave; if it persists, reinstall Ave." });
+    expect(isAveHomeConfigurationRefused(home)).toBe(true);
+    expect(madeTemp).toHaveLength(tempCount);
+    expect(process.cwd()).toBe(prevCwd);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it.each(["--exec", "--set-secret=test-key"])("refuses %s before dispatch when the home helper is unavailable", async flag => {
+    const { runEarlyBootEnv } = await import("../early-boot-env.js");
+    const { execModeRequested } = await import("../exec-mode-request.js");
+    const { parseExecFlags } = await import("../exec-mode.js");
+    const { getAveHomePrivacyFailure, isAveHomeConfigurationRefused } = await import("../../shared/ave-home.js");
+    const { translate } = await import("../../i18n/index.js");
+    const fs = await import("node:fs");
+    const stderr = vi.spyOn(fs, "writeSync").mockReturnValue(0);
+    const stopped = new Error("Process exited");
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw stopped; });
+    const dispatch = vi.fn();
+    const argv = ["ave", flag];
+    expect(parseExecFlags(argv, prevCwd)).toHaveProperty("secret");
+    transportFailure = windowsPathKindHelperUnavailable("No reply");
+    const tempCount = madeTemp.length;
+
+    expect(() => {
+      runEarlyBootEnv(!execModeRequested(argv));
+      dispatch();
+    }).toThrow(stopped);
+    expect(stderr).toHaveBeenCalledWith(2, `${translate("en", "shellExecution.homePrivacyHelperUnavailable")}\n`);
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(getAveHomePrivacyFailure()).toMatchObject({ home, category: "helper-unavailable" });
+    expect(isAveHomeConfigurationRefused(home)).toBe(true);
+    expect(madeTemp).toHaveLength(tempCount);
+    expect(process.cwd()).toBe(prevCwd);
+    expect(existsSync(home)).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("spawns nothing once the home exists", async () => {

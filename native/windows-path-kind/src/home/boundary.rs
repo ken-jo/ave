@@ -42,7 +42,7 @@ fn owner_only(raw: &Snapshot, user: &Identity) -> Result<bool> {
     owner_only_acl(acl, &user.sid).ok_or_else(|| Error::from("Directory security is invalid"))
 }
 
-fn add_system(handle: &Handle, user: &Identity) -> Result<()> {
+pub(super) fn add_system(handle: &Handle, user: &Identity) -> Result<()> {
     let (_, raw) = read_descriptor(handle)?;
     let Dacl::Present(mut acl) = raw.dacl else {
         return Err("Private directory has no DACL".into());

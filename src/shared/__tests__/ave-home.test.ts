@@ -10,7 +10,8 @@ import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
 import { permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import * as windowsPathKindLauncher from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import * as windowsNativeHost from "../windows-native-host.js";
 
@@ -36,7 +37,7 @@ function nativeDescriptor(path: string, owner = OWNER_SID): windowsPathFacts.Win
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync), spawnSync: vi.fn(actual.spawnSync) };
 });
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -52,6 +53,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   vi.mocked(execFileSync).mockReset().mockImplementation(actual.execFileSync);
+  vi.mocked(spawnSync).mockReset().mockImplementation(actual.spawnSync);
 });
 
 describe("homeInheritanceDiagnostics", () => {
@@ -83,40 +85,48 @@ describe("configuration marker recovery", () => {
       if (!row.dacl) throw new Error("Configuration facts need a directory DACL");
       return unsafeDirectory && path.endsWith("config") ? { ...row, dacl: { ...row.dacl, protected: false } } : row;
     }));
-    vi.mocked(execFileSync).mockImplementation(() => { throw new Error("Unexpected configuration recovery subprocess"); });
+    vi.spyOn(windowsNativeHost, "assertWindowsNativeHost").mockImplementation(() => {});
+    vi.mocked(spawnSync).mockImplementation(() => { throw new Error("Unexpected configuration recovery subprocess"); });
     return home;
   }
 
   it("avoids a recovery subprocess for an absent marker", () => {
     const home = configurationFacts(null);
     expect(verifyAveHomeConfiguration(home, true)).toBe(false);
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
   it("avoids a recovery subprocess for a valid marker", () => {
     const home = configurationFacts(AVE_HOME_CONFIGURATION_MARKER_CONTENT);
     expect(verifyAveHomeConfiguration(home, true)).toBe(true);
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
-  it("uses the existing pinned recovery operation for invalid marker content", () => {
+  it("recovers invalid content through the native writer", () => {
     const home = configurationFacts("invalid marker");
-    vi.mocked(execFileSync).mockReturnValue(JSON.stringify({ committed: false }));
+    const helper = "fixture-helper";
+    // Simulate helper discovery with the subprocess so this fixture needs no Windows binary.
+    vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch(helper));
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0, signal: null, pid: 1, stderr: Buffer.alloc(0), output: [],
+      stdout: Buffer.from('{"version":1,"operation":"recover-configuration-marker","rows":["uncommitted","complete"]}\r\n'),
+    });
     expect(verifyAveHomeConfiguration(home, true)).toBe(false);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(execFileSync).mock.calls[0]?.[2]?.input).toContain("RecoverConfigurationCommit");
+    expect(spawnSync).toHaveBeenCalledWith(helper, ["--home-boot-v1"], expect.objectContaining({
+      input: JSON.stringify({ version: 1, operation: "recover-configuration-marker", path: Buffer.from(home, "utf16le").toString("hex") }),
+    }));
   });
 
   it("refuses an unprotected configuration without entering recovery", () => {
     const home = configurationFacts(null, true);
     expect(() => verifyAveHomeConfiguration(home, true)).toThrow(/boundary protection is unverified/);
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 
   it("keeps read-only verification strict for invalid content", () => {
     const home = configurationFacts("invalid marker");
     expect(() => verifyAveHomeConfiguration(home)).toThrow(/marker content is invalid/);
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
   });
 });
 
