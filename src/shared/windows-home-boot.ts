@@ -42,9 +42,9 @@ export function runWindowsHomeBoot<const Code extends string>(
     });
     response = decodeWindowsNativeReply(output);
     const codes = [...expected, ...Object.keys(REFUSALS)];
-    const code = codes.find(code => response === JSON.stringify({
+    const code = codes.find(code => response === `${JSON.stringify({
       version: 1, operation, rows: [code, "complete"],
-    }) + "\r\n");
+    })}\r\n`);
     if (code === undefined) throw new Error("Invalid Windows home helper reply");
     response = code;
   } catch {

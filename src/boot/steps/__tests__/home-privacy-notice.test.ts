@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { windowsPathKindHelperUnavailable } from "../../../shared/windows-path-kind-errors.js";
 
 const warn = vi.hoisted(() => vi.fn());
 const acknowledge = vi.hoisted(() => vi.fn());
@@ -148,4 +149,15 @@ it("keeps boot repair and configuration records until the real renderer subscrib
   expect(contents.send).toHaveBeenCalledTimes(4);
   expect(contents.send.mock.calls.slice(0, 2)).toEqual(contents.send.mock.calls.slice(2));
   expect(show).toHaveBeenCalledTimes(2);
+});
+
+it("propagates a missing acknowledgement reply after the repair notice is delivered", () => {
+  const { show, notificationService } = notificationFixture();
+  const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
+  const unavailable = windowsPathKindHelperUnavailable("No acknowledgement reply");
+  acknowledge.mockImplementationOnce(() => { throw unavailable; });
+  expect(() => notifyHomeBoundaryRepairs({
+    enforcement: "win32-dacl", home: "/fixture", sid: "fixture", repairs: ["/fixture/keys"],
+  }, { host, notificationService })).toThrow(unavailable);
+  expect(show).toHaveBeenCalledOnce();
 });

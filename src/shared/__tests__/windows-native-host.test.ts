@@ -1,12 +1,12 @@
 import { getBuiltinModule } from "node:process";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { openSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
-vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFileSync: vi.fn() }));
+vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFileSync: vi.fn(), spawnSync: vi.fn() }));
 vi.mock("node:fs", async original => {
   const actual = await original<typeof import("node:fs")>();
   return { ...actual, openSync: vi.fn(actual.openSync) };
@@ -100,7 +100,6 @@ describe("native host capture", () => {
       () => readDacls([home]),
       () => owner.verifyAveHomeConfiguration(home, true),
       () => owner.readWindowsDirectoryDacls([home], true),
-      () => owner.acknowledgeHomeBoundaryRepair(home, join(home, "secrets")),
       () => handles.openWindowsConfigurationHandles([]),
     ]) {
       expect(entry).toThrow(MESSAGE);
@@ -112,6 +111,8 @@ describe("native host capture", () => {
     try {
       const { isWindowsPathKindHelperUnavailable } = await import("../windows-path-kind-errors.js");
       expect(isWindowsPathKindHelperUnavailable(captureError(() => configuration.migrateAveHomeConfiguration(home)))).toBe(true);
+      expect(isWindowsPathKindHelperUnavailable(captureError(() => owner.acknowledgeHomeBoundaryRepair(home, join(home, "secrets"))))).toBe(true);
+      expect(spawnSync).not.toHaveBeenCalled();
     } finally { access.setAveHomeConfigurationOwner(undefined); }
     expect(execFileSync).not.toHaveBeenCalled();
     expect(openSync).not.toHaveBeenCalled();

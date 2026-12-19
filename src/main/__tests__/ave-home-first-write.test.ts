@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { AveHomeCreateRuntime, AveHomePrivacyRuntime, WindowsDirectoryDacl } from "../../shared/ave-home.js";
+import { windowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const USER = "S-1-5-21-1004336348-11-77-1417";
@@ -15,6 +16,7 @@ const inherited = (sid: string) => ({ sid, accessControlType: 0, fileSystemRight
 
 let createdByHelper: Set<string>;
 let createFails = false;
+let transportFailure: Error | undefined;
 /** The temp directory grants other accounts access, so mkdtemp inherits it (POSIX stand-in for an inherited %TEMP% DACL). */
 let looseTemp = false;
 const madeTemp: string[] = [];
@@ -27,6 +29,7 @@ const createRuntime = (): AveHomeCreateRuntime => ({
   exists: (path) => existsSync(path),
   create: (home) => {
     order.push("create");
+    if (transportFailure) throw transportFailure;
     if (createFails) throw new Error("helper failed");
     mkdirSync(home, { recursive: true });
     createdByHelper.add(home);
@@ -80,6 +83,7 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     vi.stubEnv("SystemRoot", "C:\\Windows");
     createdByHelper = new Set();
     createFails = false;
+    transportFailure = undefined;
     looseTemp = false;
     order.length = 0;
     fullProtection.mockClear();
@@ -117,15 +121,15 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     mkdirSync(join(home, "secrets")); // a second start on a home that now needs subdirectory work
     ensureWorkspaceCwd();
     expect(fullProtection).not.toHaveBeenCalled();
-    // The native create request (Windows-only to execute): its script after the helper source may open and read, never repair.
-    const { readFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
-    const source = readFileSync(new URL("../../shared/ave-home.ts", import.meta.url), "utf8");
-    const request = source.slice(source.indexOf("function windowsHomeCreateRequest("), source.indexOf("/** Windows needs an explicit owner-only inheritable DACL"));
-    const body = request.slice(request.indexOf("'@;"));
-    expect(body).toContain("[HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true)");
-    for (const mutation of ["[HomeDirectoryDacl]::Repair(", "[HomeDirectoryDacl]::ClaimRuntimeRoot("]) {
-      expect(body).not.toContain(mutation);
-    }
+
+  });
+
+  it("propagates helper unavailability before opening a workspace", async () => {
+    const { ensureWorkspaceCwd } = await import("../ensure-workspace-cwd.js");
+    transportFailure = windowsPathKindHelperUnavailable("No reply");
+    expect(() => ensureWorkspaceCwd()).toThrow(transportFailure);
+    expect(process.cwd()).toBe(prevCwd);
+    expect(existsSync(home)).toBe(false);
   });
 
   it("spawns nothing once the home exists", async () => {

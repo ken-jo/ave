@@ -355,3 +355,65 @@ fn upgrade(home: &Handle, creation: &Creation, user: &Identity) -> Result<&'stat
     }
     Ok("upgraded")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_verification_holds_the_entry_through_disposition() -> std::io::Result<()> {
+        let Some(scratch) = std::env::var_os("AVE_TEST_TMP_ROOT") else {
+            return Ok(());
+        };
+        let scratch = std::path::PathBuf::from(scratch);
+        assert!(scratch.is_absolute());
+        let fixture = scratch.join(format!(
+            "boot-marker-{}-{}",
+            std::process::id(),
+            super::super::recovery::unique_suffix().unwrap()
+        ));
+        std::fs::create_dir(&fixture)?;
+        let path = fixture.join(CONFIGURATION_MARKER);
+        let moved = fixture.join("moved-marker");
+        std::fs::write(&path, b"ave-home-boundary-v1")?;
+
+        // Verify the fixture can be renamed when no operation holds the entry.
+        std::fs::rename(&path, &moved)?;
+        std::fs::rename(&moved, &path)?;
+
+        let user = Identity::current().unwrap();
+        let creation = Creation::new(&user.sid).unwrap();
+        let parent = open_absolute(
+            &fixture.to_string_lossy().encode_utf16().collect::<Vec<_>>(),
+            0x00100001,
+            PINNED_SHARE,
+            BACKUP_SEMANTICS | OPEN_REPARSE,
+        )
+        .unwrap();
+        let marker = open(
+            &creation,
+            &parent,
+            &ascii(CONFIGURATION_MARKER),
+            OPEN,
+            false,
+            true,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(marker_matches(&marker).unwrap());
+        // A second caller requests a rename while the verified marker is still held.
+        let source = path.clone();
+        let target = moved.clone();
+        let rename = std::thread::spawn(move || std::fs::rename(source, target))
+            .join()
+            .unwrap();
+        assert_eq!(rename.unwrap_err().raw_os_error(), Some(32));
+        assert!(discard_home_entry(&marker));
+        drop(marker);
+        assert!(!path.exists());
+        assert!(!moved.exists());
+        drop(parent);
+        std::fs::remove_dir(fixture)
+    }
+}
