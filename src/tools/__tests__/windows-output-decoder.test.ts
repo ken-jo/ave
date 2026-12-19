@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import * as scratch from "../../shared/ave-scratch.js";
-import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES, type ToolOutputArtifactInfo } from "../../shared/tool-output-artifact.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ToolOutputArtifactStore } from "../../memory/tool-output-artifact-store.js";
 import { MAX_OUTPUT_CHARS, _createOutputCollectorForTest, backgroundShellManager } from "../shell-tools.js";
@@ -54,6 +54,83 @@ describe("Windows shell output decoding", () => {
     } finally {
       lookup.resolve(949);
       backgroundShellManager._resetForTest();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")("keeps the live cursor when completing a decoded background read", async () => {
+    const sessionId = "native-live-cursor";
+    const child = new EventEmitter() as ChildProcess;
+    const stdout = new PassThrough();
+    Object.assign(child, { stdout, stderr: new PassThrough(), kill: () => true });
+    const shellId = backgroundShellManager.register({ sessionId, child, command: "fixture", startedAt: "" });
+    try {
+      await afterQueuedCallbacks();
+      stdout.write("\u2713");
+      expect(backgroundShellManager.read(sessionId, shellId)?.output).toBe("\u2713");
+      stdout.write(WHOAMI_HEADING);
+      stdout.write("tail");
+      const completion = backgroundShellManager.waitForOutput(sessionId, shellId, 1000, undefined, "completion");
+      child.emit("close", 0);
+      await completion;
+      expect(backgroundShellManager.read(sessionId, shellId)).toMatchObject({
+        status: "exited", output: `${new TextDecoder(OEM).decode(WHOAMI_HEADING)}tail`,
+      });
+      expect(backgroundShellManager.read(sessionId, shellId)?.output).toBe("");
+    } finally {
+      backgroundShellManager._resetForTest();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")("returns the decoded handoff replay before artifact publication", async () => {
+    const sessionId = "native-handoff-replay";
+    const child = new EventEmitter() as ChildProcess;
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    Object.assign(child, { stdout, stderr, kill: () => true });
+    const artifact = deferred<ToolOutputArtifactInfo>();
+    const publication = deferred<{ artifact: ToolOutputArtifactInfo }>();
+    const capture = {
+      captureId: "handoff-output", append: () => true, waitForDrain: async () => {},
+      finish: vi.fn(() => artifact.promise),
+    };
+    const collector = _createOutputCollectorForTest({ stdout, stderr }, { retainForHandoff: true, captureFactory: () => capture });
+    const replay = collector.backgroundReplay;
+    if (replay === undefined) throw new Error("Missing native replay");
+    stdout.on("data", collector.collect);
+    stdout.write("\u2713");
+    const initial = collector.handoffSnapshot();
+    const shellId = backgroundShellManager.register({
+      sessionId, child, command: "fixture", startedAt: "", captureOutput: false,
+      initialOutput: initial.output, initialOutputStart: initial.outputStart, initialOutputTruncated: initial.truncated,
+      adoptedOutput: { replay, publication: publication.promise },
+    });
+    collector.handOffOutput((chunk) => backgroundShellManager.appendOutput(sessionId, shellId, chunk));
+    const bytes = Buffer.concat([Buffer.from("\u2713"), WHOAMI_HEADING, Buffer.alloc(12_000, 0x61)]);
+    stdout.write(bytes.subarray(Buffer.byteLength("\u2713")));
+    vi.useFakeTimers();
+    let finished: Promise<Record<string, unknown>> | undefined;
+    try {
+      const read = vi.fn(() => backgroundShellManager.read(sessionId, shellId));
+      const completion = backgroundShellManager.waitForOutput(sessionId, shellId, 1000, undefined, "completion").then(read);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(read).not.toHaveBeenCalled();
+      collector.finishBackground();
+      child.emit("close", 0);
+      finished = collector.finish(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capture.finish).toHaveBeenCalledOnce();
+      const readBeforeDeadline = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await completion).toMatchObject({ status: "exited", output: new TextDecoder(OEM).decode(bytes) });
+      expect(readBeforeDeadline).toBe(1);
+    } finally {
+      artifact.resolve({ version: 1, captureId: capture.captureId, status: "unavailable", capturedBytes: 0, observedBytes: 0, capturedChars: 0 });
+      if (finished) {
+        await finished;
+        publication.resolve({ artifact: await artifact.promise });
+      }
+      backgroundShellManager._resetForTest();
+      vi.useRealTimers();
     }
   });
 
@@ -225,7 +302,7 @@ describe("Windows shell output decoding", () => {
     expect(handedOff.mock.calls.flat().join("")).toBe(tail);
     expect(observed.mock.calls.flat().join("")).toBe(`start${tail}`);
     expect(finish).toHaveBeenCalledOnce();
-    expect(collector.finalBackgroundOutput()?.output).toBe(`start${tail}`);
+    expect((await collector.backgroundReplay)?.output).toBe(`start${tail}`);
   });
 
   it("finalizes in OEM when lookup resolves after the invalid bytes arrived", async () => {

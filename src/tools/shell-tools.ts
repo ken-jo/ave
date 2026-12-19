@@ -416,7 +416,10 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   let observationFinished = false;
   let nativeFinish: Promise<Record<string, unknown>> | undefined;
   let nativePreview: string | undefined;
-  let nativeBackgroundOutput: ReturnType<WindowsOutputTranscript["backgroundTail"]> | undefined;
+  let resolveBackgroundReplay: ((replay: BackgroundOutputReplay | undefined) => void) | undefined;
+  const backgroundReplay = native && options.retainForHandoff
+    ? new Promise<BackgroundOutputReplay | undefined>((resolve) => { resolveBackgroundReplay = resolve; })
+    : undefined;
   const observe = (stream: "stdout" | "stderr", chunk: Buffer): void => {
     if (observationFinished || !options.observation) return;
     const text = observationDecoders[stream].write(chunk);
@@ -525,10 +528,10 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
             finalized = true;
             await native.resolveEncoding(oemLookup);
             nativePreview = native.text(buffer.length);
-            const metadata = capture ? { outputArtifact: await native.publish(capture, interrupted) } : {};
-            if (options.retainForHandoff && native.switched) nativeBackgroundOutput = native.backgroundTail(MAX_OUTPUT_CHARS);
-            return metadata;
+            resolveBackgroundReplay?.(native.switched ? native.backgroundTail(MAX_OUTPUT_CHARS) : undefined);
+            return capture ? { outputArtifact: await native.publish(capture, interrupted) } : {};
           } finally {
+            resolveBackgroundReplay?.(undefined);
             native.dispose();
           }
         })();
@@ -575,10 +578,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       if (rest.length > 0) options.observation.write(rest);
       options.observation.finish(outcome);
     },
-    usesNativeDecoding: native !== undefined,
-    finalBackgroundOutput() {
-      return nativeBackgroundOutput;
-    },
+    backgroundReplay,
     abandonCapture(): void { capture?.abandon?.(); },
     handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
       return { output: handoffOutput, outputStart: handoffStart, truncated: handoffStart > 0 };
@@ -879,10 +879,16 @@ interface MutableBrokerSessionCleanup {
   readonly outcomes: Map<string, BrokerBackgroundCleanupOutcome>;
 }
 
+type BackgroundOutputReplay = ReturnType<WindowsOutputTranscript["backgroundTail"]>;
+
 interface SettledBackgroundOutput {
-  replay?: ReturnType<WindowsOutputTranscript["backgroundTail"]>;
   capture?: ToolOutputCapture;
   artifact?: ToolOutputArtifactInfo;
+}
+
+interface AdoptedBackgroundOutput {
+  replay: Promise<BackgroundOutputReplay | undefined>;
+  publication: Promise<SettledBackgroundOutput>;
 }
 
 export interface BackgroundShellManager {
@@ -899,7 +905,7 @@ export interface BackgroundShellManager {
     initialOutputStart?: number;
     initialOutputTruncated?: boolean;
     outputCaptureFactory?: BoundOutputCaptureFactory;
-    adoptedOutput?: Promise<SettledBackgroundOutput>;
+    adoptedOutput?: AdoptedBackgroundOutput;
     observation?: AgentTerminalObservationLease;
     control?: HostShellControl;
     /** The working-directory hold's report, read once the child closes. */
@@ -1556,11 +1562,16 @@ function createManager(): BackgroundShellManager {
           settled();
           notify(entry);
         };
-        const replaceUnreadOutput = (replay: SettledBackgroundOutput["replay"]): void => {
-          if (replay === undefined || entry.readCursor !== 0) return;
-          entry.outputStart = replay.outputStart;
-          entry.outputTruncated = replay.truncated;
-          entry.output = replay.output;
+        const completeOutputReplay = (replay: BackgroundOutputReplay | undefined): void => {
+          if (replay !== undefined && entry.readCursor === 0) {
+            entry.outputStart = replay.outputStart;
+            entry.outputTruncated = replay.truncated;
+            entry.output = replay.output;
+          }
+          if (entry.awaitingOutputReplay) {
+            entry.awaitingOutputReplay = false;
+            notify(entry);
+          }
         };
         if (native && !native.needsOem && !capture && !adoptedOutput) {
           native.dispose();
@@ -1569,19 +1580,17 @@ function createManager(): BackgroundShellManager {
         }
         if (adoptedOutput || (native && oemLookup)) {
           const finalize = async (): Promise<SettledBackgroundOutput> => {
-            if (adoptedOutput) return adoptedOutput;
+            if (adoptedOutput) {
+              completeOutputReplay(await adoptedOutput.replay);
+              return adoptedOutput.publication;
+            }
             if (native && oemLookup) {
               await native.resolveEncoding(oemLookup);
-              if (native.switched) replaceUnreadOutput(native.backgroundTail(MAX_OUTPUT_CHARS));
-              if (entry.awaitingOutputReplay) {
-                entry.awaitingOutputReplay = false;
-                notify(entry);
-              }
+              completeOutputReplay(native.switched ? native.backgroundTail(MAX_OUTPUT_CHARS) : undefined);
             }
             return { capture, artifact: capture ? await native?.publish(capture, false) : undefined };
           };
           void finalize().then((output) => {
-            replaceUnreadOutput(output.replay);
             if (output.capture && output.artifact && output.artifact.status !== "unavailable") {
               entry.spill = backgroundShellSpill(output.capture, output.artifact);
             }
@@ -3819,9 +3828,10 @@ async function spawnWithTimeout(
     const lifetime = watchShellLifetime(child, timeoutSeconds, signal, undefined, held);
     let backgrounded = false;
     let resolveAdoptedOutput!: (output: SettledBackgroundOutput | PromiseLike<SettledBackgroundOutput>) => void;
-    const adoptedOutput = outputCollector.usesNativeDecoding
-      ? new Promise<SettledBackgroundOutput>((resolve) => { resolveAdoptedOutput = resolve; })
-      : undefined;
+    const adoptedOutput = outputCollector.backgroundReplay === undefined ? undefined : {
+      replay: outputCollector.backgroundReplay,
+      publication: new Promise<SettledBackgroundOutput>((resolve) => { resolveAdoptedOutput = resolve; }),
+    };
     const taskId = randomUUID();
     const startedAt = new Date().toISOString();
     if (sessionId !== undefined && !waitForClose) foregroundShellTasks.set(taskId, {
@@ -3888,7 +3898,7 @@ async function spawnWithTimeout(
           const capture = outputCollector.outputCapture();
           try {
             const metadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
-            resolveAdoptedOutput({ replay: outputCollector.finalBackgroundOutput(), capture,
+            resolveAdoptedOutput({ capture,
               artifact: normalizeToolOutputArtifactInfo(metadata.outputArtifact) ?? undefined });
           } catch (error) {
             capture?.abandon?.();
