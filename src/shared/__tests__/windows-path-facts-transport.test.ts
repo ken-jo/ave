@@ -1519,8 +1519,12 @@ describe("Windows drive session", () => {
     const child = driveChild();
     try {
       expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      verifyHelper.mockClear().mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+        throw windowsPathKindHelperUnavailable("Windows folder classifier could not be verified again");
+      });
       imageIdentity.mockImplementationOnce(() => { throw new Error("Could not identify the Windows executable"); });
       expect(check(() => facts.queryDriveIdentity("D:"))).toEqual({ local: true });
+      expect(verifyHelper).toHaveBeenCalledOnce();
       expect(child.write).toHaveBeenCalledOnce();
       expect(child.closed).toBe(true);
       expect(spawnDrive).toHaveBeenCalledOnce();

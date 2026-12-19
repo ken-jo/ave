@@ -21,37 +21,43 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   const entry = /^[A-Z]:$/u.test(drive) ? windowsDriveSessionEntry() : undefined;
   let identityFailure: unknown;
   let fault: WindowsBootPathFactsFailure["kind"] | undefined;
-  if (entry !== undefined) {
-    const warm = runWindowsNative(() => {
-      try {
-        return withWindowsPathKindHelper((helper, identify) => {
-          let image: string | undefined;
-          try {
-            image = identify?.();
-          } catch (error) {
-            identityFailure = error;
-          }
-          if (image === undefined) {
-            retireWindowsDriveSession();
-            return undefined;
-          }
-          const warmDeadline = performance.now() + budget / 2;
-          return readWindowsDriveSession(entry, helper, image, drive, warmDeadline);
-        }, resourcePath);
-      } catch (error) {
-        retireWindowsDriveSession();
-        throw error;
-      }
-    });
-    if (warm?.kind === "facts") return decodeMapping(warm.bytes, drive, 0);
-    if (warm?.kind === "native-refusal") return null;
-    if (warm && warm.kind !== "identity-changed" && warm.kind !== "retired") fault = warm.kind;
-  }
+  // Image verification finishes before the one-shot spawn timeout starts.
+  const spawnOneShot = (helper: string) => spawnSync(helper, [drive], {
+    windowsHide: true, shell: false, timeout: budget, encoding: "buffer",
+  });
+
   try {
-    // Image verification finishes before the one-shot spawn timeout starts.
-    const result = runWindowsNative(() => withWindowsPathKindHelper(helper => spawnSync(helper, [drive], {
-      windowsHide: true, shell: false, timeout: budget, encoding: "buffer",
-    }), resourcePath));
+    let oneShot: ReturnType<typeof spawnOneShot> | undefined;
+    if (entry !== undefined) {
+      const warm = runWindowsNative(() => {
+        try {
+          return withWindowsPathKindHelper((helper, identify) => {
+            let image: string | undefined;
+            try {
+              image = identify?.();
+            } catch (error) {
+              identityFailure = error;
+            }
+            if (image === undefined) {
+              retireWindowsDriveSession();
+              // The one-shot query needs only the image already verified and held by this callback.
+              return { kind: "one-shot", result: spawnOneShot(helper) } as const;
+            }
+            const warmDeadline = performance.now() + budget / 2;
+            return readWindowsDriveSession(entry, helper, image, drive, warmDeadline);
+          }, resourcePath);
+        } catch (error) {
+          retireWindowsDriveSession();
+          throw error;
+        }
+      });
+      if (warm.kind === "facts") return decodeMapping(warm.bytes, drive, 0);
+      if (warm.kind === "native-refusal") return null;
+      if (warm.kind === "one-shot") oneShot = warm.result;
+      else if (warm.kind !== "identity-changed" && warm.kind !== "retired") fault = warm.kind;
+    }
+
+    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(spawnOneShot, resourcePath));
     if (result.error) {
       // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
       const { code } = result.error as NodeJS.ErrnoException;
