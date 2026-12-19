@@ -83,12 +83,6 @@ function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launc
 // Unbundled source modules under unit tests carry no pin.
 const pinned = (): boolean => typeof __AVE_WINDOWS_PATH_KIND_SHA256__ !== "undefined";
 
-const imageMismatches = new WeakSet<object>();
-
-export function isWindowsPathKindHelperImageMismatch(error: unknown): boolean {
-  return typeof error === "object" && error !== null && imageMismatches.has(error);
-}
-
 function assertBuiltHelper(bytes: Buffer, expected = __AVE_WINDOWS_PATH_KIND_SHA256__): void {
   let digest: string | undefined;
   try {
@@ -97,9 +91,7 @@ function assertBuiltHelper(bytes: Buffer, expected = __AVE_WINDOWS_PATH_KIND_SHA
     digest = undefined;
   }
   if (digest === undefined || digest !== expected) {
-    const error = windowsPathKindHelperUnavailable(`Windows folder classifier does not match this build of Ave. ${REPAIR}`);
-    imageMismatches.add(error);
-    throw error;
+    throw windowsPathKindHelperUnavailable(`Windows folder classifier does not match this build of Ave. ${REPAIR}`);
   }
 }
 

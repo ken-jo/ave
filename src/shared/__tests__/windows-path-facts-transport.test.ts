@@ -1470,23 +1470,22 @@ describe("Windows drive session", () => {
   });
 
 
-  it.each([false, true])("keeps helper verification failures authoritative (image mismatch: %s)", async imageMismatch => {
+  it("keeps the first verification failure when the next image would verify", async () => {
     const facts = await setup();
-    const launcher = await import("../../main/windows-path-kind-launcher.js");
-    const mismatch = vi.spyOn(launcher, "isWindowsPathKindHelperImageMismatch").mockReturnValue(imageMismatch);
     const check = facts.createWindowsDriveOperation();
     const child = driveChild();
     const error = windowsPathKindHelperUnavailable("Windows folder classifier verification failed");
     try {
       expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
-      verifyHelper.mockImplementation(() => { throw error; });
-      expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({ local: false, unavailable: error });
-      expect(verifyHelper).toHaveBeenCalledTimes(imageMismatch ? 3 : 2);
+      verifyHelper.mockImplementationOnce(() => { throw error; });
+      const result = check(() => facts.queryDriveIdentity("C:"));
+      expect(result).toMatchObject({ local: false });
+      expect(result.local ? undefined : result.unavailable).toBe(error);
+      expect(verifyHelper).toHaveBeenCalledTimes(2);
       expect(child.closed).toBe(true);
       expect(spawnDrive).not.toHaveBeenCalled();
       expect(facts.windowsDriveSessionStats.discardedFaults).toBe(0);
     } finally {
-      mismatch.mockRestore();
       vi.unstubAllGlobals();
     }
   });

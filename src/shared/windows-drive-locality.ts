@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
-  isWindowsPathKindHelperImageMismatch, isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
+  isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper,
 } from "../main/windows-path-kind-launcher.js";
 import {
@@ -26,23 +26,22 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   let fault: WindowsBootPathFactsFailure["kind"] | undefined;
   if (entry !== undefined) {
     const warm = runWindowsNative(() => {
-      let imageVerified = false;
       try {
         return withWindowsPathKindHelper((helper, identify) => {
-          imageVerified = true;
-          const image = identify?.();
-          if (image === undefined) {
-            retireWindowsDriveSession();
-            return undefined;
+          let image: string | undefined;
+          try {
+            image = identify?.();
+          } catch (error) {
+            if (isWindowsPathKindHelperUnavailable(error)) throw error;
+            throw windowsPathKindHelperUnavailable("Windows folder classifier identity could not be verified");
           }
+          if (image === undefined) throw windowsPathKindHelperUnavailable("Windows folder classifier identity could not be verified");
           // Reserve half the original budget for a fresh one-shot observation.
           return readWindowsDriveSession(entry, helper, image, drive, deadline - budget / 2);
         }, resourcePath);
       } catch (error) {
         retireWindowsDriveSession();
-        if (!imageVerified && !isWindowsPathKindHelperImageMismatch(error)) throw error;
-        // The CLI re-verifies the current image after an image or identity mismatch.
-        return undefined;
+        throw error;
       }
     });
     if (warm?.kind === "facts") return decodeMapping(warm.bytes, drive, 0);
