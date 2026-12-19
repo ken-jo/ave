@@ -1407,6 +1407,45 @@ describe("Windows drive session", () => {
   );
 
 
+  it("preserves a matched startup failure after the worker closes the generation", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const child = driveChild();
+    child.chunks = [Buffer.from("AVBF1\r\n")];
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      expect(warn).toHaveBeenCalledWith(expect.any(String), "startup");
+      expect(spawnDrive).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects a matched success when the worker generation has closed", async () => {
+    const facts = await setup();
+    const { WindowsBootPathFactsState } = await import("../windows-boot-path-facts.js");
+    const check = facts.createWindowsDriveOperation();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce((state: Int32Array | BigInt64Array) => {
+      if (!(state instanceof Int32Array)) throw new TypeError("Expected 32-bit drive state");
+      Atomics.store(state, 0, WindowsBootPathFactsState.closed);
+      return "not-equal";
+    });
+    driveChild();
+    spawnDrive.mockReturnValue({ status: 1 });
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({ local: false, absent: true });
+      expect(warn).toHaveBeenCalledWith(expect.any(String), "framing");
+      expect(spawnDrive).toHaveBeenCalledOnce();
+    } finally {
+      wait.mockRestore();
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("treats a complete absent reply as an answer and queries again on the next observation", async () => {
     const facts = await setup();
     const check = facts.createWindowsDriveOperation();

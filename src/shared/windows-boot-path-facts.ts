@@ -188,7 +188,8 @@ class WindowsBootPathFactsSession {
     frame.write(drive, 4, "ascii");
     windowsDriveSessionStats.requests++;
     const reply = this.exchange(connection, { id, frame, maxBytes: 64 * 1024, deadline }, error => { throw error; });
-    if (Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
+    if ((reply.kind === "facts" || reply.kind === "native-refusal")
+      && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
     return reply;
   }
 
