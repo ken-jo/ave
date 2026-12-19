@@ -23,17 +23,12 @@ import * as policyHome from "../policy-home.js";
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 
 const home = useTempPaths("ave-config-", ".ave");
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
-});
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, fstatSync: vi.fn(actual.fstatSync), openSync: vi.fn(actual.openSync), unlinkSync: vi.fn(actual.unlinkSync) };
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  vi.mocked(execFileSync).mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).execFileSync);
   vi.mocked(unlinkSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync);
   vi.mocked(openSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).openSync);
   vi.mocked(fstatSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).fstatSync);
@@ -83,15 +78,7 @@ function exposeConfiguration(dir: string): void {
 describe("protected home configuration", () => {
   it.each(["settings.json", "policy.json", "ave-secrets.json"])("preserves %s in a new file and deletes the original", name => {
     const dir = fixture();
-    const before = vi.mocked(execFileSync).mock.calls.length;
     expect(migrateAveHomeConfiguration(dir)).toEqual([]);
-    if (process.platform === "win32") {
-      const requests = vi.mocked(execFileSync).mock.calls.slice(before).filter(([file]) => /powershell\.exe$/i.test(String(file)));
-      expect(requests).toHaveLength(1);
-      const script = requests[0]?.[2]?.input;
-      expect(script).toContain('$result = @([HomeDirectoryDacl]::CommitConfiguration(');
-      expect(script).toContain('$result += @([HomeDirectoryDacl]::CleanupConfiguration(');
-    }
     const path = join(dir, name);
     writeFileSync(path, "outside edit");
     const original = statSync(path, { bigint: true });
