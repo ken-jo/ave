@@ -1,5 +1,4 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs, {
   copyFileSync,
   existsSync,
@@ -11,7 +10,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   verifyWindowsPathKindReceipt,
@@ -27,15 +26,12 @@ import {
   resolveUninstallDialogTool,
   stageFilteredUninstallDialogProbe,
 } from "../../scripts/lib/windows-uninstall-dialog-tools.mjs";
+import { contentHash as sha256 } from "../../src/__tests__/support/content-hash.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const DISPOSABLE_GATE_ERROR = "Dialog automation requires an explicitly authorized disposable hosted runner";
 const READY_MARKER = "AVE_UNINSTALL_DIALOG_OBSERVER_READY";
 const NULL_AUTHORITY_SID = "S-1-0-0";
-
-function sha256(bytes: Buffer): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -121,7 +117,7 @@ function stageStandaloneToolsFixture() {
     windowsOwnerFlowProbeFixturePath(arch),
     windowsUninstallDialogProbeFixturePath(arch),
   ]) {
-    copyFileSync(join(ROOT, relativePath), join(toolsDir, relativePath.split(/[\\/]/u).at(-1)!));
+    copyFileSync(join(ROOT, relativePath), join(toolsDir, basename(relativePath)));
   }
   const standaloneReceipt = {
     identity: sourceReceipt.identity,
@@ -422,5 +418,53 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
         expectedReceiptSha256: receiptSha256,
       }),
     ).toThrow();
+  });
+
+  it("keeps tool resolution lazy behind the disposable gate and holds a no-share-delete handle for pinned probes", () => {
+    const smoke = readFileSync(join(ROOT, "scripts/smoke-windows-nsis-installer.mjs"), "utf8");
+    const observeBlock = smoke.slice(
+      smoke.indexOf("export async function observeUninstallDialogs("),
+      smoke.indexOf("function requireUninstallerExit("),
+    );
+    expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeGreaterThan(-1);
+    expect(observeBlock.indexOf('resolveUninstallDialogTool("uninstallDialogObserver"')).toBeGreaterThan(
+      observeBlock.indexOf("assertDisposableSmokeGate()"),
+    );
+    expect(smoke.split("resolveUninstallDialogTool(")).toHaveLength(2);
+
+    for (const probeFile of [
+      "test/scripts/probes/windows-owner-flow.mjs",
+      "test/scripts/probes/windows-uninstall-dialogs.mjs",
+    ]) {
+      const source = readFileSync(join(ROOT, probeFile), "utf8");
+      expect(source).not.toContain("Add-Type");
+      expect(source.indexOf('process.argv.includes("--owner")')).toBeLessThan(
+        source.indexOf("stageFilteredUninstallDialogProbe("),
+      );
+      expect(source).toContain('"-ExpectedSha256", probe.binarySha256');
+    }
+
+    const ownerScript = readFileSync(join(ROOT, "scripts/lib/run-windows-installer-owner.ps1"), "utf8");
+    expect(ownerScript).toContain("AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256");
+    expect(ownerScript).toContain("SafeCreateFile");
+    expect(ownerScript).toContain("[IO.FileShare]::Read");
+    expect(ownerScript).toContain("0x00200000");
+
+    // Verify PowerShell 5.1 syntax of both updated harness scripts without executing them.
+    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    for (const psFile of [
+      join(ROOT, "scripts/lib/run-windows-installer-owner.ps1"),
+      join(ROOT, "scripts/lib/run-limited-windows-process.ps1"),
+    ]) {
+      const parse = spawnSync(
+        powershell,
+        [
+          "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+          `$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${psFile.replaceAll("'", "''")}', [ref]$null, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }`,
+        ],
+        { encoding: "utf8", windowsHide: true },
+      );
+      expect(parse.status, parse.stderr).toBe(0);
+    }
   });
 });

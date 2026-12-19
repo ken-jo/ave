@@ -84,14 +84,30 @@ describe("uninstall dialog observations", () => {
     expect(smoke).toMatch(/assertUserDataTargetsExist\(\);\s+assertUninstallDialogReport/);
     expect(smoke).toContain("dataState");
     expect(smoke).not.toContain("guiReply");
-    const observer = readRepoFile("scripts/lib/windows-uninstall-dialog-observer.cs");
-    expect(observer).toContain("SetWinEventHook");
-    expect(observer).toContain("QueryFullProcessImageName");
-    expect(observer).toContain("identity.User.Value == ownerSid");
-    expect(observer).toContain('answer = data ? "No" : "OK"');
-    expect(observer).toContain('IsWindowVisible(child)');
-    expect(observer).toContain('IsWindowEnabled(button)');
-    expect(observer).not.toContain("Thread.Sleep");
+    const observerMod = readRepoFile("native/windows-path-kind/src/uninstall_dialog/mod.rs");
+    const observerWin32 = readRepoFile("native/windows-path-kind/src/uninstall_dialog/win32.rs");
+    const tools = readRepoFile("scripts/lib/windows-uninstall-dialog-tools.mjs");
+    const ownerFlowProbe = readRepoFile("test/scripts/probes/windows-owner-flow.mjs");
+    const dialogProbe = readRepoFile("test/scripts/probes/windows-uninstall-dialogs.mjs");
+    expect(observerWin32).toContain("SetWinEventHook");
+    expect(observerWin32).toContain("QueryFullProcessImageNameW");
+    expect(observerWin32).toContain("OpenProcessToken");
+    expect(observerMod).toContain("sid == self.owner_sid");
+    expect(observerMod).toContain('if data { "No" } else { "OK" }');
+    expect(observerMod).toContain("if data { IDNO } else { IDOK }");
+    expect(observerWin32).toContain("IsWindowVisible");
+    expect(observerWin32).toContain("IsWindowEnabled");
+    expect(observerMod).not.toContain("thread::sleep");
+    expect(observerWin32).not.toContain("thread::sleep");
+    expect(ownerFlowProbe).not.toContain("Add-Type");
+    expect(dialogProbe).not.toContain("Add-Type");
+    expect(tools).toContain("resolveUninstallDialogTool");
+    expect(tools).toContain("stageFilteredUninstallDialogProbe");
+    const observeBlock = smoke.slice(smoke.indexOf("export async function observeUninstallDialogs("), smoke.indexOf("function requireUninstallerExit("));
+    expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeLessThan(observeBlock.indexOf('resolveUninstallDialogTool("uninstallDialogObserver"'));
+    expect(smoke.split("resolveUninstallDialogTool(")).toHaveLength(2);
+    expect(ownerFlowProbe.indexOf('process.argv.includes("--owner")')).toBeLessThan(ownerFlowProbe.indexOf("stageFilteredUninstallDialogProbe("));
+    expect(dialogProbe.indexOf('process.argv.includes("--owner")')).toBeLessThan(dialogProbe.indexOf("stageFilteredUninstallDialogProbe("));
   });
 });
 
@@ -1882,14 +1898,19 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(workflow).not.toContain("--skip-windows-installer-smoke");
     expect(workflow.match(/^ {6}AVE_ALLOW_(DISPOSABLE_WINDOWS_INSTALLER|DESTRUCTIVE_UNINSTALL)_SMOKE: .*$/gmu)).toHaveLength(1);
     const guard = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
-    expect(workflow).toContain("name: Verify native owner token flow\n        if: " + guard
-      + "\n        run: node test/scripts/probes/windows-owner-flow.mjs");
-    expect(workflow).toContain("name: Verify native uninstall dialog automation\n        if: " + guard
-      + "\n        run: node test/scripts/probes/windows-uninstall-dialogs.mjs");
+    const receiptEnv = `        env:\n          AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256: \${{ steps.uninstall-dialog-tools-build.outputs.receipt_sha256 }}`;
+    expect(workflow).toContain(`name: Build Windows uninstall dialog test tools\n        id: uninstall-dialog-tools-build\n        if: ${guard}\n        run: node scripts/build-windows-path-kind.mjs --arch x64 --uninstall-dialog-tools`);
+    expect(workflow).toContain(`name: Verify native owner token flow\n        if: ${guard}\n        run: node test/scripts/probes/windows-owner-flow.mjs\n${receiptEnv}`);
+    expect(workflow).toContain(`name: Verify native uninstall dialog automation\n        if: ${guard}\n        run: node test/scripts/probes/windows-uninstall-dialogs.mjs\n${receiptEnv}`);
+    expect(workflow).toContain(`name: Smoke launch packaged app\n        if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')\n        run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"\n${receiptEnv}`);
 
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
     expect(smoke).toContain("assertDisposableSmokeGate()");
+    const owner = readRepoFile("scripts/lib/run-windows-installer-owner.ps1");
+    expect(owner).toContain("AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256");
+    expect(owner).toContain("SafeCreateFile");
+    expect(owner).toContain("[IO.FileShare]::Read");
   });
 });
 

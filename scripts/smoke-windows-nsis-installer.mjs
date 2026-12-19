@@ -14,6 +14,7 @@ import { deepStrictEqual } from "node:assert";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
+import { resolveUninstallDialogTool } from "./lib/windows-uninstall-dialog-tools.mjs";
 import {
   copyFileSync,
   existsSync,
@@ -2422,23 +2423,25 @@ export function assertUninstallDialogReport(report, { gui }) {
 
 export async function observeUninstallDialogs({ executable, ownerSid, timeoutMs, launch }) {
   assertDisposableSmokeGate();
+  const observerTool = resolveUninstallDialogTool("uninstallDialogObserver", {
+    arch: process.arch,
+    expectedReceiptSha256: process.env.AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256,
+  });
   const directory = mkdtempSync(join(tmpdir(), "ave-uninstall-dialogs-"));
   const finishedPath = join(directory, "finished");
   const reportPath = join(directory, "report.json");
-  const requestPath = join(directory, "request.json");
   const deadlineUnixMs = Date.now() + timeoutMs;
-  writeFileSync(requestPath, JSON.stringify({
-    executable, ownerSid, finishedPath, deadlineUnixMs,
-  }));
   let ready;
   const readiness = new Promise(resolveReady => { ready = resolveReady; });
   let output = "";
-  const observer = runProcess(powershellExecutable(), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-File", fileURLToPath(new URL("./lib/observe-windows-uninstall-dialogs.ps1", import.meta.url)),
-    "-RequestPath", requestPath, "-ReportPath", reportPath,
+  const observer = runProcess(observerTool.path, [
+    "--executable", executable,
+    "--owner-sid", ownerSid,
+    "--finished-path", finishedPath,
+    "--deadline-unix-ms", String(deadlineUnixMs),
+    "--report-path", reportPath,
   ], {
-    timeoutMs, env: windowsPowerShellEnv(),
+    timeoutMs,
     onStdout(chunk) {
       output += chunk.toString("utf8");
       if (output.includes("AVE_UNINSTALL_DIALOG_OBSERVER_READY")) ready();
