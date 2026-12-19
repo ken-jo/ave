@@ -3,9 +3,10 @@ import { verifyMxcSupervisorRuntime } from "./lib/mxc-sdk-integrity.mjs";
 import { assertPackagedMxcSdk } from "./lib/mxc-sdk-packaging.mjs";
 // Launch the unpacked artifact to catch production dependency pruning failures before publication.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   prepareElectronLaunchArgs,
@@ -275,7 +276,39 @@ function assertUpgradeProbe(probe) {
   }
 }
 
-async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo) {
+const TERMINATION_WINDOW_MS = 2_000;
+
+function signalProcessGroup(pgid, signal) {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function waitForProcessGroupExit(pgid) {
+  const deadline = performance.now() + TERMINATION_WINDOW_MS;
+  while (signalProcessGroup(pgid, 0)) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    await delay(Math.min(25, remaining));
+  }
+  return true;
+}
+
+async function stopAppImageGroup(pgid, label) {
+  signalProcessGroup(pgid, "SIGTERM");
+  if (await waitForProcessGroupExit(pgid)) return;
+  signalProcessGroup(pgid, "SIGKILL");
+  if (!await waitForProcessGroupExit(pgid)) {
+    throw new Error(`AppImage process group still present after SIGKILL (${label})`);
+  }
+  throw new Error(`AppImage process group required SIGKILL (${label})`);
+}
+
+export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false) {
   const args = smokeArgs(process.platform, env, macSignatureInfo);
   const logSnapshot = snapshotProductionLogs(env.AVE_HOME);
   const launchedAt = Date.now();
@@ -287,13 +320,23 @@ async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatur
     let killTimer = null;
     const child = spawn(executable, args, {
       env,
+      ...(ownsProcessGroup ? { detached: true } : {}),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
     const timer = setTimeout(() => {
       timedOut = true;
+      if (ownsProcessGroup) {
+        void stopAppImageGroup(child.pid, label).then(() => {
+          finish(child.exitCode, child.signalCode);
+        }).catch(reject).finally(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+        });
+        return;
+      }
       child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+      killTimer = setTimeout(() => child.kill("SIGKILL"), TERMINATION_WINDOW_MS);
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk) => {
@@ -309,7 +352,22 @@ async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatur
       if (killTimer) clearTimeout(killTimer);
       reject(err);
     });
-    child.on("exit", (code, signal) => {
+    if (ownsProcessGroup) {
+      child.on("close", (code, signal) => {
+        // The wrapper can close its pipes while descendants still own the profile.
+        if (timedOut) return;
+        try {
+          if (!signalProcessGroup(child.pid, 0)) finish(code, signal);
+        } catch (error) {
+          clearTimeout(timer);
+          reject(error);
+        }
+      });
+    } else {
+      child.on("exit", finish);
+    }
+
+    function finish(code, signal) {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
 
@@ -334,7 +392,7 @@ async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatur
       }
       process.stdout.write(`[packaged-smoke] app exited cleanly (${label})\n`);
       resolvePromise();
-    });
+    }
   });
 }
 
@@ -353,7 +411,7 @@ function assertWindowsPerMachineMarkerAbsent(executable) {
   }
 }
 
-async function launchSmoke(executable, timeoutMs) {
+async function launchSmoke(executable, timeoutMs, ownsProcessGroup) {
   assertWindowsPerMachineMarkerAbsent(executable);
   const smokeTempRoot = process.platform === "win32" ? tmpdir() : "/tmp";
   const userDataDir = mkdtempSync(join(smokeTempRoot, "ave-packaged-smoke-"));
@@ -376,11 +434,11 @@ async function launchSmoke(executable, timeoutMs) {
 
   try {
     seedRehearsalSettings(userDataDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo);
+    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup);
     assertPackagedFirstLaunchSeed(aveHomeDir);
     assertProductionLogFile(aveHomeDir);
     const probe = prepareUpgradeProbe(aveHomeDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo);
+    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup);
     assertUpgradeProbe(probe);
     process.stdout.write("[packaged-smoke] first-launch seed and upgrade .new smoke passed\n");
   } finally {
@@ -444,10 +502,13 @@ async function main() {
   if (target === "win" && installerSmokeEnabled) {
     await runWindowsInstallerSmoke(releaseDir, timeoutMs);
   }
-  await launchSmoke(appImage ?? executable, timeoutMs);
+  const ownsProcessGroup = Boolean(appImage) && process.env.AVE_RELEASE_REHEARSAL === "1";
+  await launchSmoke(appImage ?? executable, timeoutMs, ownsProcessGroup);
 }
 
-main().catch((err) => {
-  process.stderr.write(`[packaged-smoke] FAILED: ${err.message}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch((err) => {
+    process.stderr.write(`[packaged-smoke] FAILED: ${err.message}\n`);
+    process.exit(1);
+  });
+}

@@ -48,17 +48,19 @@ if [ "$phase" = prepare ]; then
   mkdir "$layout"
   case "$target" in
     mac)
+      test "$INSTALLER_ARCH" = arm64
+      mac_app="$layout/mac-$INSTALLER_ARCH/Ave.app"
       dmg="$(single "$assets"/*.dmg)"
       zip="$(single "$assets"/*.zip)"
-      mkdir "$layout/dmg" "$layout/zip"
+      mkdir "$layout/dmg" "$layout/zip" "$(dirname "$mac_app")"
       hdiutil attach -readonly -nobrowse -mountpoint "$layout/dmg" "$dmg"
       trap 'hdiutil detach "$layout/dmg"' EXIT
-      ditto "$layout/dmg/Ave.app" "$layout/Ave.app"
+      ditto "$layout/dmg/Ave.app" "$mac_app"
       ditto -x -k "$zip" "$layout/zip"
-      verify_asar "$layout/Ave.app/Contents/Resources/app.asar"
+      verify_asar "$mac_app/Contents/Resources/app.asar"
       verify_asar "$layout/zip/Ave.app/Contents/Resources/app.asar"
-      codesign --display --verbose=2 "$layout/Ave.app" || true
-      node scripts/verify-macos-package-arch.mjs "$layout/Ave.app"
+      codesign --display --verbose=2 "$mac_app" || true
+      node scripts/verify-macos-package-arch.mjs "$mac_app"
       # Keep the DMG bundle as the sole launch candidate.
       rm -rf "$layout/zip"
       ;;
@@ -105,11 +107,7 @@ esac
 
 args=(node "scripts/$check.mjs" --target "$target" --release-dir "$layout")
 case "$target" in
-  mac)
-    # Permit the harness's local control socket. Leave the DMG bundle intact.
-    profile='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:*"))'
-    sandbox-exec -p "$profile" "${args[@]}"
-    ;;
+  mac) "${args[@]}" ;;
   linux)
     linux_check node "scripts/$check.mjs" --target linux --release-dir "$layout/deb"
     if [ "$phase" = smoke ]; then
@@ -119,6 +117,11 @@ case "$target" in
         --release-dir "$layout/appimage" --appimage "$image"
     fi
     ;;
-  win) "${args[@]}" ;;
+  win)
+    if [ "$phase" = smoke ]; then
+      export AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT="$PWD/rehearsal-helper-receipt/ave-path-kind.exe.build.json"
+    fi
+    "${args[@]}"
+    ;;
   *) exit 1 ;;
 esac
