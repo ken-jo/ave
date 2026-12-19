@@ -17,6 +17,7 @@ function Assert-ValidSmokeReceiptDigest([string]$Value) {
   }
 }
 $receiptIndex = [Array]::IndexOf($smokeEnvironmentNames, 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256')
+if ($receiptIndex -lt 0) { throw 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256 is missing from the forwarded smoke environment names' }
 if ($OwnerBootstrap -or $ElevatedOwner) {
   # Alternate-credential startup constructs a new environment. Transfer only
   # the explicit disposable-smoke authorization, never the runner's secrets.

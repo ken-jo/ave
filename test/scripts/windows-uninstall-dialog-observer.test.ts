@@ -507,7 +507,9 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
     const toolsSource = readFileSync(join(ROOT, "scripts/lib/windows-uninstall-dialog-tools.mjs"), "utf8");
     expect(toolsSource).toContain("const SHA256_RE = /^[0-9a-f]{64}$/u;");
   });
+});
 
+describe("Windows installer owner bootstrap command line", () => {
   it("keeps the alternate-credential owner bootstrap command line within the CreateProcessWithLogonW limit", () => {
     // Start-Process -Credential goes through CreateProcessWithLogonW, whose
     // lpCommandLine is capped at 1024 characters (ERROR_INVALID_PARAMETER past it).
@@ -515,6 +517,7 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
     const names = [...(owner.match(/^\$smokeEnvironmentNames = @\(([^)]*)\)$/mu)?.[1] ?? "").matchAll(/'([A-Z0-9_]+)'/gu)].map((m) => m[1]);
     expect(names).toContain("AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256");
     expect(owner).toContain("ConvertTo-Json -InputObject $smokeEnvironment -Compress");
+    expect(owner).toContain("if ($receiptIndex -lt 0) { throw");
     expect(owner).toContain("-ArgumentList $command -Credential $credential -LoadUserProfile");
 
     // Worst-case realistic hosted-runner inputs: the longest caller (smoke-packaged-app),
