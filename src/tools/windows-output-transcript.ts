@@ -52,7 +52,8 @@ export class WindowsOutputTranscript {
     this.observed += chunk.length;
     const count = Math.min(chunk.length, this.limit - this.size);
     for (let offset = 0; offset < count && !this.storageFailed;) {
-      const record = this.record ??= Buffer.alloc(RECORD_BYTES);
+      this.record ??= Buffer.alloc(RECORD_BYTES);
+      const record = this.record;
       let used = this.size - this.storedBlocks * RAW_BLOCK_BYTES;
       if (used === RAW_BLOCK_BYTES) {
         try {
@@ -111,19 +112,22 @@ export class WindowsOutputTranscript {
   private *replay(limit: number): Generator<string> {
     const end = Math.min(limit, this.size);
     const decoders = { stdout: this.decoders.stdout.replay(), stderr: this.decoders.stderr.replay() };
-    const diskRecord = this.storedBlocks > 0 ? Buffer.allocUnsafe(RECORD_BYTES) : undefined;
+    const memoryRecord = this.record;
+    const fd = this.fd;
+    const diskRecord = fd === undefined ? undefined : Buffer.allocUnsafe(RECORD_BYTES);
     for (let offset = 0; offset < end; offset += RAW_BLOCK_BYTES) {
       const block = offset / RAW_BLOCK_BYTES;
-      let record = this.record!;
-      if (block < this.storedBlocks) {
-        record = diskRecord!;
+      let record = memoryRecord;
+      if (fd !== undefined && diskRecord && block < this.storedBlocks) {
+        record = diskRecord;
         let read = 0;
         while (read < RECORD_BYTES) {
-          const size = readSync(this.fd!, record, read, RECORD_BYTES - read, block * RECORD_BYTES + read);
+          const size = readSync(fd, record, read, RECORD_BYTES - read, block * RECORD_BYTES + read);
           if (size === 0) throw new Error("Shell output scratch record is incomplete");
           read += size;
         }
       }
+      if (!record) throw new Error("Shell output replay was disposed");
       const boundary = Math.min(end - offset, RAW_BLOCK_BYTES);
       const isStderr = (index: number) => (record[RAW_BLOCK_BYTES + (index >>> 3)] & (1 << (index & 7))) !== 0;
       let text = "";

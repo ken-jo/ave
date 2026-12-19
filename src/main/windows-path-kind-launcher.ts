@@ -50,7 +50,8 @@ export function resolveWindowsPathKindHelper(resourcePath = getHostResources().r
 let windowsOemCodePage: Promise<number | undefined> | undefined;
 
 export function queryWindowsOemCodePage(): Promise<number | undefined> {
-  return windowsOemCodePage ??= readWindowsOemCodePage().catch(() => undefined);
+  windowsOemCodePage ??= readWindowsOemCodePage().catch(() => undefined);
+  return windowsOemCodePage;
 }
 
 async function readWindowsOemCodePage(): Promise<number> {

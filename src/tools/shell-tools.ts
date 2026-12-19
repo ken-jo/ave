@@ -375,8 +375,11 @@ let windowsOemLabel: string | undefined;
 let windowsOemLookup: Promise<string | undefined> | undefined;
 
 function prefetchShellOemLabel(): Promise<string | undefined> {
-  return windowsOemLookup ??= Promise.resolve().then(queryWindowsOemCodePage)
-    .then((page) => windowsOemLabel = resolveOemLabel(() => page ?? 0), () => undefined);
+  windowsOemLookup ??= Promise.resolve().then(queryWindowsOemCodePage).then((page) => {
+    windowsOemLabel = resolveOemLabel(() => page ?? 0);
+    return windowsOemLabel;
+  }, () => undefined);
+  return windowsOemLookup;
 }
 
 interface OutputCollectorOptions {
@@ -512,7 +515,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     },
     async finish(interrupted: boolean): Promise<Record<string, unknown>> {
       if (native && oemLookup) {
-        return nativeFinish ??= (async () => {
+        nativeFinish ??= (async () => {
           try {
             if (probeFilter && !finalized) collectNative("stderr", probeFilter.flush());
             sendText(native.end());
@@ -527,6 +530,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
             native.dispose();
           }
         })();
+        return nativeFinish;
       }
       if (probeFilter !== undefined && !finalized && !backgroundOutput) collectStderrBytes(probeFilter.flush());
       live?.close();
@@ -591,6 +595,8 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     },
   };
 }
+
+export { createOutputCollector as _createOutputCollectorForTest };
 
 /** Checked output cannot be validated while its child may still read metadata. */
 function checkedShellClose(child: ChildProcess, required: boolean, held?: HeldWindowsRun): Promise<void> | undefined {
@@ -6405,7 +6411,7 @@ async function spawnPowerShellInMxc(
         let completed: SpawnResult = { output: "", isError: true, metadata };
         const failures = await runReleaseSteps([
           async () => {
-            const artifactMetadata = await output.finish(watch.timedOut || watch.aborted || exitSignal !== null);
+            const artifactMetadata = await output?.finish(watch.timedOut || watch.aborted || exitSignal !== null) ?? {};
             const backendError = watch.aborted || watch.timedOut ? undefined : parseMxcLauncherBackendError(code, shellDiagnostics, stdoutBytes);
             const backendCause = backendError === undefined ? "" : `${mxcLauncherBackendCause(backendError.hresult)}\n`;
             if (backendError !== undefined) {
@@ -6420,7 +6426,8 @@ async function spawnPowerShellInMxc(
             }
             // The refusals recorded under this call's token outlive its release.
             const exitCode = watch.timedOut || watch.aborted || failedPin(pin) || exitSignal !== null ? undefined : code;
-            const formatted = watch.output(output!.format(
+            if (!output) throw new Error("PowerShell output collector was not initialized");
+            const formatted = watch.output(output.format(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,

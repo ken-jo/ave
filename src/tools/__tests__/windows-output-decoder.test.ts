@@ -1,14 +1,16 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { StringDecoder } from "node:string_decoder";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { removeAveScratchDirIfEmpty } from "../../shared/ave-scratch.js";
 import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ToolOutputArtifactStore } from "../../memory/tool-output-artifact-store.js";
-import { MAX_OUTPUT_CHARS, backgroundShellManager } from "../shell-tools.js";
+import { MAX_OUTPUT_CHARS, _createOutputCollectorForTest, backgroundShellManager } from "../shell-tools.js";
 import { createLiveOutputStream } from "../tool-output-progress.js";
 import { resolveOemLabel, WindowsOutputDecoder } from "../windows-output-decoder.js";
 import { WindowsOutputTranscript } from "../windows-output-transcript.js";
@@ -23,6 +25,7 @@ const IPCONFIG_HEADING = Buffer.from("0d0a57696e646f777320495020b1b8bcba0d0a", "
 const OEM = "euc-kr";
 
 const roots: string[] = [];
+afterAll(() => { removeAveScratchDirIfEmpty(); });
 afterEach(async () => {
   for (const root of roots.splice(0)) await cleanupTmpDir(root);
 });
@@ -43,25 +46,25 @@ describe("Windows shell output decoding", () => {
   it.each([
     [437, 0x9b, "\u00a2"],
     [850, 0x9b, "\u00f8"],
-    [852, 0x9b, "\u0165"],
+    [852, 0x9b, "\u0164"],
     [866, 0x9b, "\u042b"],
   ])("decodes a representative high byte in OEM page %i", (page, byte, expected) => {
     const label = resolveOemLabel(() => page);
-    expect(label).toBeDefined();
-    const output = new WindowsOutputTranscript(label!, 2);
-    expect(output.write("stdout", Buffer.of(byte, 0x21))).toBe(expected + "!");
-    expect(output.text(2)).toBe(expected + "!");
+    if (!label) throw new Error("Expected a supported OEM page");
+    const output = new WindowsOutputTranscript(label, 2);
+    expect(output.write("stdout", Buffer.of(byte, 0x21))).toBe(`${expected}!`);
+    expect(output.text(2)).toBe(`${expected}!`);
   });
 
   it("preserves split UTF-8 sequences independently on the two pipes", () => {
     const utf8 = Buffer.from("\u{1f680}");
     const output = new WindowsOutputTranscript(OEM, 32);
     expect(output.write("stdout", utf8.subarray(0, 2))).toBe("");
-    expect(output.write("stderr", Buffer.from("err"))).toBe("err");
+    expect(output.write("stderr", WHOAMI_HEADING)).toBe("\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n");
     expect(output.write("stdout", utf8.subarray(2))).toBe("\u{1f680}");
     expect(output.end()).toBe("");
-    expect(output.switched).toBe(false);
-    expect(output.text(32)).toBe("err\u{1f680}");
+    expect(output.switched).toBe(true);
+    expect(output.text(32)).toBe("\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n\u{1f680}");
   });
 
   it("keeps delivered progress and publishes the final replay in the same encoding as the result", async () => {
@@ -157,11 +160,97 @@ describe("Windows shell output decoding", () => {
           expect(result?.truncated).toBe(true);
           expect(result?.output).toBe(artifact?.slice(-MAX_OUTPUT_CHARS));
         } else {
-          expect(result?.output).toBe("err\n" + new TextDecoder(OEM).decode(WHOAMI_HEADING) + "outside the retained prefix");
+          expect(result?.output).toBe(`err\n${new TextDecoder(OEM).decode(WHOAMI_HEADING)}outside the retained prefix`);
         }
       }
     } finally {
       backgroundShellManager._resetForTest();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")("reassembles the same stream across observation and the live collector handoff", async () => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const observed = vi.fn<(text: string) => void>();
+    const finish = vi.fn();
+    const progress = vi.fn<(text: string) => void>();
+    const handedOff = vi.fn<(text: string) => void>();
+    const collector = _createOutputCollectorForTest({ stdout, stderr }, {
+      retainForHandoff: true,
+      progress: { write: progress, end() {} },
+      observation: { write: observed, finish, signal: new AbortController().signal, bindEgress() {}, releaseHeldOutput() {}, revoke() {} },
+    });
+    // Let the mocked async lookup resolve before asserting live OEM output.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    stdout.on("data", collector.collect);
+    stderr.on("data", collector.collectStderr);
+    const utf8 = Buffer.from("\u{1f680}");
+    stdout.write(Buffer.from("start"));
+    stdout.write(utf8.subarray(0, 2));
+    expect(collector.handoffSnapshot().output).toBe("start");
+    collector.handOffOutput(handedOff);
+    stderr.write(WHOAMI_HEADING);
+    stdout.write(utf8.subarray(2));
+    collector.finishBackground();
+    collector.finishObservation({ kind: "ran", status: "completed", exitCode: 0 });
+    await collector.finish(false);
+    const tail = "\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n\u{1f680}";
+    expect(progress.mock.calls.flat().join("")).toBe("start");
+    expect(handedOff.mock.calls.flat().join("")).toBe(tail);
+    expect(observed.mock.calls.flat().join("")).toBe(`start${tail}`);
+    expect(finish).toHaveBeenCalledOnce();
+    expect(collector.finalBackgroundOutput()?.output).toBe(`start${tail}`);
+  });
+
+  it("finalizes in OEM when lookup resolves after the invalid bytes arrived", async () => {
+    let label: string | undefined;
+    const output = new WindowsOutputTranscript(() => label, 16);
+    const initial = output.write("stderr", WHOAMI_HEADING);
+    expect(initial).toBe(WHOAMI_HEADING.toString("utf8"));
+    output.end();
+    label = OEM;
+    await output.resolveEncoding(Promise.resolve(label));
+    expect(output.text(16)).toBe("\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n");
+  });
+
+  it("omits a split OEM character at the foreground raw preview cap", () => {
+    const cap = 48_000;
+    const output = new WindowsOutputTranscript(OEM, cap);
+    try {
+      output.write("stdout", Buffer.alloc(cap - 1, 0x61));
+      output.write("stdout", Buffer.of(0xb1));
+      output.write("stdout", Buffer.of(0xd7));
+      output.end();
+      expect(output.text(cap)).toBe("a".repeat(cap - 1));
+    } finally {
+      output.dispose();
+    }
+  });
+
+  it.each(["raw", "encoded"] as const)("omits a split character at the %s artifact byte cap", async (cap) => {
+    const output = new WindowsOutputTranscript(OEM, MAX_TOOL_RESULT_ARTIFACT_BYTES);
+    const decoder = new StringDecoder("utf8");
+    const finish = vi.fn();
+    let tail = "";
+    try {
+      const padding = Buffer.alloc(8192, 0x61);
+      const prefix = MAX_TOOL_RESULT_ARTIFACT_BYTES - (cap === "raw" ? 1 : 2);
+      for (let offset = 0; offset < prefix; offset += padding.length) {
+        output.write("stdout", padding.subarray(0, prefix - offset));
+      }
+      output.write("stdout", Buffer.of(0xb1, 0xd7));
+      output.end();
+      await output.publish({
+        captureId: "fixture",
+        append(bytes) { tail = (tail + decoder.write(Buffer.from(bytes))).slice(-8); return true; },
+        waitForDrain: async () => {},
+        finish,
+      }, false);
+      expect(tail).toBe("aaaaaaaa");
+      expect(output.backgroundTail(8)).toMatchObject({ output: tail, truncated: true });
+      expect(finish).toHaveBeenCalledWith(false, true);
+    } finally {
+      output.dispose();
     }
   });
 
