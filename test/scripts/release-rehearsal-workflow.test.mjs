@@ -363,6 +363,8 @@ test("scopes Windows smoke egress to candidate programs and records uninstall di
   assert.match(restore.run, /-Restore .*network\.log/u);
   assert.match(diagnostics.with.path, /rehearsal-logs\/\*\.log/u);
   const network = read(".github/scripts/release-rehearsal-windows-network.ps1");
+  assert.match(network, /Get-ChildItem -LiteralPath \$directory -Filter '\*\.exe' -File -Recurse/u);
+  assert.match(network, /\$program = \$exe\.FullName/u);
   assert.match(network, /New-NetFirewallRule .* -Program \$program /u);
   assert.match(network, /Get-NetFirewallApplicationFilter/u);
   assert.match(network, /Get-Process -Name Runner\.Listener, Runner\.Worker/u);
@@ -371,8 +373,6 @@ test("scopes Windows smoke egress to candidate programs and records uninstall di
   assert.match(installer, /reportRehearsalUninstall\("uninstall-before"\)/u);
   assert.match(installer, /reportRehearsalUninstall\("uninstall-after"\)/u);
   assert.match(installer, /reportRehearsalNetwork\(phase, "-Status"\)/u);
-  const gitInstall = read("build/install-windows-git.ps1");
-  assert.match(gitInstall, /if \(\$env:AVE_RELEASE_REHEARSAL -eq '1'\) \{[^}]+exit 0\s+\}[\s\S]+Invoke-WebRequest/u);
 });
 
 test("selects the matrix architecture for the audited DMG bundle", () => {

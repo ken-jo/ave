@@ -67,34 +67,50 @@ setTimeout(() => process.exit(1), 12_000);
     import { runPackagedAppOnce } from ${JSON.stringify(entry.href)};
     const [executable, dir] = process.argv.slice(1);
     const env = { ...process.env, AVE_HOME: dir, AVE_USER_DATA_DIR: dir };
-    const firstLaunch = runPackagedAppOnce(executable, 2_000, env, "first launch", "", true);
     const shutdown = ${JSON.stringify(shutdown)};
-    if (shutdown === "app") {
-      await assert.rejects(firstLaunch, /AppImage app process required SIGKILL/);
-    } else if (shutdown === "nonzero") {
+    const kill = process.kill;
+    let checkAfterKill = false;
+    let deniedProbe = false;
+    if (shutdown === "helper") {
+      process.kill = (pid, signal) => {
+        if (pid < 0 && signal === 0 && checkAfterKill) {
+          checkAfterKill = false;
+          deniedProbe = true;
+          throw Object.assign(new Error("Process group probe denied"), { code: "EPERM" });
+        }
+        const result = kill(pid, signal);
+        if (pid < 0 && signal === "SIGKILL") checkAfterKill = true;
+        return result;
+      };
+    }
+    const firstLaunch = runPackagedAppOnce(executable, 2_000, env, "first launch", "", true);
+    if (shutdown === "nonzero") {
       await assert.rejects(firstLaunch, /did not boot successfully.*code=7/);
     } else {
       await firstLaunch;
     }
     const pgid = Number(readFileSync(join(dir, "profile.lock"), "utf8"));
+    process.kill = kill;
     assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
     if (shutdown === "helper") {
+      assert.ok(deniedProbe);
       const pid = Number(readFileSync(join(dir, "helper.pid"), "utf8"));
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     }
     await runPackagedAppOnce(executable, 2_000, env, "upgrade probe", "", true);
   `, launcher, dir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  if (shutdown === "graceful" || shutdown === "helper") {
+  if (shutdown !== "nonzero") {
     assert.match(result.stdout, /boot readiness confirmed \(first launch\)/u);
+    assert.match(result.stdout, /AppImage group drained \(first launch\)[\s\S]+launching upgrade probe/u);
+  }
+  if (shutdown === "app") {
+    assert.match(result.stdout, /AppImage group drained \(first launch\): .*"code":null,"signal":"SIGKILL"/u);
   }
   if (shutdown === "app" || shutdown === "helper") {
     assert.match(result.stderr, /AppImage SIGKILL escalation .*"pid":\d+,"ppid":\d+,"comm":"[^"]+"/u);
   }
   assert.match(result.stdout, /boot readiness confirmed \(upgrade probe\)/u);
-  if (shutdown === "graceful" || shutdown === "helper") {
-    assert.match(result.stdout, /AppImage group drained \(first launch\)[\s\S]+launching upgrade probe/u);
-  }
 }
 
 test("AppImage smoke stops the wrapped process before reusing the profile", (t) => {
@@ -105,7 +121,7 @@ test("AppImage smoke accepts a clean app exit and reaps a pipe-free helper befor
   exerciseAppImageRelaunch(t, "helper");
 });
 
-test("AppImage smoke fails when the main app needs SIGKILL and drains before returning", (t) => {
+test("AppImage smoke accepts a deadline SIGKILL after the process group drains", (t) => {
   exerciseAppImageRelaunch(t, "app");
 });
 

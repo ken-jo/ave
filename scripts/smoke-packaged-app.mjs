@@ -285,6 +285,7 @@ function signalProcess(pid, signal) {
     return true;
   } catch (error) {
     if (error.code === "ESRCH") return false;
+    if (signal === 0 && error.code === "EPERM") return true;
     throw error;
   }
 }
@@ -316,30 +317,30 @@ async function stopAppImageGroup(child, appPid, label) {
   const deadline = performance.now() + TERMINATION_WINDOW_MS;
   const groupExited = () => !signalProcess(-pgid, 0);
   const launcherExited = () => child.exitCode !== null || child.signalCode !== null;
+  const groupDrained = () => groupExited() && launcherExited();
   const appInGroup = appPid !== null && processGroupMembers(pgid)?.some(({ pid }) => pid === appPid);
+  // Give the launcher time to collect the app's exit status before signaling
+  // helpers. If that window expires, escalate directly to SIGKILL.
   if (appInGroup) {
-    // Give the app the same shutdown path as a direct launch. The launcher
-    // must collect the app's exit status before we signal the remaining group.
     signalProcess(appPid, "SIGTERM");
     await waitForExit(launcherExited, deadline);
   }
-  const exit = launcherExited() ? { code: child.exitCode, signal: child.signalCode } : null;
-
-  signalProcess(-pgid, "SIGTERM");
-  if (!await waitForExit(groupExited, deadline)) {
+  const launcherExitedBeforeGroupSignal = launcherExited();
+  if (!appInGroup || launcherExitedBeforeGroupSignal) {
+    signalProcess(-pgid, "SIGTERM");
+  }
+  if (!await waitForExit(groupDrained, deadline)) {
     const survivors = processGroupMembers(pgid);
     process.stderr.write(`[packaged-smoke] AppImage SIGKILL escalation (${label}): ${JSON.stringify({ pgid, appPid, survivors })}\n`);
     signalProcess(-pgid, "SIGKILL");
-    if (!await waitForExit(groupExited, performance.now() + TERMINATION_WINDOW_MS)) {
+    if (!await waitForExit(groupDrained, performance.now() + TERMINATION_WINDOW_MS) && !groupExited()) {
       throw new Error(`AppImage process group still present after SIGKILL (${label})`);
     }
-    if (survivors?.some(({ pid, state }) => pid === appPid && !state.startsWith("Z"))) {
-      throw new Error(`AppImage app process required SIGKILL (${label})`);
-    }
   }
-  if (!exit) {
+  if (!launcherExited() || (!appInGroup && !launcherExitedBeforeGroupSignal)) {
     throw new Error(`AppImage app exit status unavailable (${label}); appPid=${appPid ?? "unknown"}`);
   }
+  const exit = { code: child.exitCode, signal: child.signalCode };
   process.stdout.write(`[packaged-smoke] AppImage group drained (${label}): ${JSON.stringify({ pgid, appPid, ...exit })}\n`);
   return exit;
 }

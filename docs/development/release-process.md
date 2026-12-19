@@ -114,9 +114,10 @@ dev jobs, and the regular installer matrix to report `skipped`. Rehearsal
 jobs use read-only repository access, restore-only caching, and run-scoped
 artifacts. Linux launch checks run in a loopback-only network namespace.
 Windows blocks non-loopback traffic for executables in the extracted ZIP and
-the installed app directory. The installer skips its optional Git download
-during rehearsal. macOS runs both launch checks directly, as the tag build
-does. Smoke profiles disable automatic update checks.
+the installed app directory. The installer uses system PowerShell to download
+Git, as it does in the shared hosted installer smoke. macOS runs both launch
+checks directly, as the tag build does. Smoke profiles disable automatic update
+checks.
 
 Review the [hosted acceptance checklist](../references/production-release-checklist.md#release-rehearsal)
 before relying on this path. A real release starts with review and merge of
