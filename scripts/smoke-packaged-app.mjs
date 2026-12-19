@@ -279,6 +279,7 @@ function assertUpgradeProbe(probe) {
 }
 
 const TERMINATION_WINDOW_MS = 2_000;
+const PROCESS_POLL_INTERVAL_MS = 25;
 const execFileAsync = promisify(execFile);
 
 function signalProcess(pid, signal) {
@@ -298,7 +299,7 @@ async function waitForExit(hasExited, deadline) {
   while (!hasExited()) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return false;
-    await delay(Math.min(25, remaining));
+    await delay(Math.min(PROCESS_POLL_INTERVAL_MS, remaining));
   }
   return true;
 }
@@ -332,19 +333,21 @@ async function belongsToProcessGroup(pid, pgid) {
   }
 }
 
-async function stopAppImageGroup(child, appPid, label) {
+async function stopAppImageGroup(child, appPid, label, exitedEarly) {
   const pgid = child.pid;
   const deadline = performance.now() + TERMINATION_WINDOW_MS;
   const groupExited = () => !signalProcess(-pgid, 0);
   const launcherExited = () => child.exitCode !== null || child.signalCode !== null;
   const groupDrained = () => groupExited() && launcherExited();
-  const appSignaled = appPid !== null && await belongsToProcessGroup(appPid, pgid) && signalProcess(appPid, "SIGTERM");
+  // This CI-only smoke accepts the residual PID-reuse window. Group membership
+  // is rechecked immediately before the signal, and Node has no pidfd signalling.
+  const appSignaled = !exitedEarly && appPid !== null && await belongsToProcessGroup(appPid, pgid) && signalProcess(appPid, "SIGTERM");
   // Give the launcher time to collect the app's exit status before signaling
   // helpers. If that window expires, escalate directly to SIGKILL.
   if (appSignaled) {
     await waitForExit(launcherExited, deadline);
   }
-  if (!appSignaled || launcherExited()) {
+  if ((!appSignaled || launcherExited()) && (!exitedEarly || !groupExited())) {
     signalProcess(-pgid, "SIGTERM");
   }
   if (!await waitForExit(groupDrained, deadline)) {
@@ -357,7 +360,7 @@ async function stopAppImageGroup(child, appPid, label) {
       throw new Error(`AppImage process group still present after SIGKILL (${label})`);
     }
   }
-  if (!launcherExited() || !appSignaled) {
+  if (!launcherExited() || appPid === null || (!exitedEarly && !appSignaled)) {
     throw new Error(`AppImage app exit status unavailable (${label}); appPid=${appPid ?? "unknown"}`);
   }
   const exit = { code: child.exitCode, signal: child.signalCode };
@@ -381,16 +384,25 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    let appPid = null;
+    let readinessCheck;
+    let appImageStopping = false;
+    const readinessPoll = ownsProcessGroup
+      ? setInterval(observeAppImageReadiness, PROCESS_POLL_INTERVAL_MS)
+      : null;
+    const outputClosed = ownsProcessGroup
+      ? new Promise((resolveClose) => child.once("close", resolveClose))
+      : null;
+
     const timer = setTimeout(() => {
+      if (appImageStopping) {
+        destroyOutput();
+        return;
+      }
       timedOut = true;
       if (ownsProcessGroup) {
-        const appPid = bootReadinessPid(readProductionLogsSince(env.AVE_HOME, logSnapshot), launchedAt, child.pid);
-        void stopAppImageGroup(child, appPid, label).then(({ code, signal }) => {
-          finish(code, signal);
-        }).catch(reject).finally(() => {
-          child.stdout.destroy();
-          child.stderr.destroy();
-        });
+        observeAppImageReadiness();
+        stopAppImage(false);
         return;
       }
       child.kill("SIGTERM");
@@ -407,22 +419,54 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
     });
     child.on("error", (err) => {
       clearTimeout(timer);
+      clearInterval(readinessPoll);
       if (killTimer) clearTimeout(killTimer);
       reject(err);
     });
     if (ownsProcessGroup) {
-      child.on("close", (code, signal) => {
-        // The wrapper can close its pipes while descendants still own the profile.
-        if (timedOut) return;
-        try {
-          if (!signalProcess(-child.pid, 0)) finish(code, signal);
-        } catch (error) {
-          clearTimeout(timer);
-          reject(error);
-        }
+      child.on("exit", () => {
+        if (!timedOut) stopAppImage(true);
       });
     } else {
       child.on("exit", finish);
+    }
+
+    function observeAppImageReadiness() {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null || readinessCheck) return;
+      let candidate;
+      try {
+        candidate = bootReadinessPid(readProductionLogsSince(env.AVE_HOME, logSnapshot), launchedAt, child.pid);
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          clearInterval(readinessPoll);
+          process.stderr.write(`[packaged-smoke] could not read AppImage readiness (${label}): ${error.message}\n`);
+        }
+        return;
+      }
+      if (candidate === null) return;
+      clearInterval(readinessPoll);
+      readinessCheck = belongsToProcessGroup(candidate, child.pid).then((member) => {
+        if (member && child.exitCode === null && child.signalCode === null) appPid = candidate;
+      });
+    }
+
+    function stopAppImage(exitedEarly) {
+      appImageStopping = true;
+      clearInterval(readinessPoll);
+      void (async () => {
+        await readinessCheck;
+        const { code, signal } = await stopAppImageGroup(child, appPid, label, exitedEarly);
+        if (exitedEarly) await outputClosed;
+        finish(code, signal);
+      })().catch(reject).finally(() => {
+        clearTimeout(timer);
+        destroyOutput();
+      });
+    }
+
+    function destroyOutput() {
+      child.stdout.destroy();
+      child.stderr.destroy();
     }
 
     function finish(code, signal) {
@@ -430,7 +474,7 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
       if (killTimer) clearTimeout(killTimer);
 
       const launchLog = readProductionLogsSince(env.AVE_HOME, logSnapshot);
-      const ready = reachedBootReadiness(launchLog);
+      const ready = ownsProcessGroup ? appPid !== null : reachedBootReadiness(launchLog);
       const readyAt = bootReadinessTimestamp(launchLog);
       process.stdout.write(`[packaged-smoke] startup timing (${label}): ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
       const logTail = launchLog.slice(-4_000) || "(no production log entries from this launch)";

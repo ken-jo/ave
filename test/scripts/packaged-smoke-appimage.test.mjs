@@ -21,6 +21,9 @@ test("the packaged smoke CLI runs through a symlink", (t) => {
 
 function exerciseAppImageRelaunch(t, shutdown) {
   if (process.platform === "win32") return t.skip("requires POSIX process groups");
+  const launchBudgetMs = 2_000;
+  const fixtureLifetimeMs = 12_000;
+  const exitsEarly = shutdown.startsWith("early-");
   const dir = mkdtempSync(join(tmpdir(), "smoke-wrapper-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const launcher = join(dir, "launcher.cjs");
@@ -49,16 +52,18 @@ const shutdown = hasPreviousLock ? "graceful" : ${JSON.stringify(shutdown)};
 process.on("SIGTERM", () => {
   if (shutdown !== "app") process.exit(shutdown === "nonzero" ? 7 : 0);
 });
-if (shutdown === "helper" || shutdown === "denied-kill") {
-  const helper = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(1), 12_000)"], { stdio: "ignore" });
+if (shutdown === "helper" || shutdown === "denied-kill" || shutdown === "early-valid") {
+  const ignoreTerm = shutdown === "early-valid" ? "" : "process.on('SIGTERM', () => {});";
+  const helper = spawn(process.execPath, ["-e", ignoreTerm + "setTimeout(() => process.exit(1), ${fixtureLifetimeMs})"], { stdio: "ignore" });
   writeFileSync(join(process.env.AVE_HOME, "helper.pid"), String(helper.pid));
 }
 const logs = join(process.env.AVE_HOME, "logs");
 mkdirSync(logs, { recursive: true });
-appendFileSync(join(logs, "ave-2026-12-19.log"), JSON.stringify({ pid: shutdown === "wrapper" ? Number(process.argv[2]) : process.pid, time: shutdown === "stale" ? 1 : Date.now(), msg: "boot: ready (1 tools, 0 plugins, 0 mcp)" }) + "\\n");
+appendFileSync(join(logs, "ave-2026-12-19.log"), JSON.stringify({ pid: shutdown.endsWith("wrapper") ? Number(process.argv[2]) : process.pid, time: shutdown.endsWith("stale") ? 1 : Date.now(), msg: "boot: ready (1 tools, 0 plugins, 0 mcp)" }) + "\\n");
+if (shutdown.startsWith("early-")) setTimeout(() => process.exit(0), ${launchBudgetMs});
 process.stdin.resume();
 // Bound the fixture lifetime even if its supervisor fails to signal it.
-setTimeout(() => process.exit(1), 12_000);
+setTimeout(() => process.exit(1), ${fixtureLifetimeMs});
 `);
   const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
     import assert from "node:assert/strict";
@@ -93,7 +98,7 @@ setTimeout(() => process.exit(1), 12_000);
         return result;
       };
     }
-    const firstLaunch = runPackagedAppOnce(executable, 2_000, env, "first launch", "", true);
+    const firstLaunch = runPackagedAppOnce(executable, ${exitsEarly ? fixtureLifetimeMs : launchBudgetMs}, env, "first launch", "", true);
     if (shutdown === "denied-kill") {
       try {
         await assert.rejects(firstLaunch, /process group still present after SIGKILL/);
@@ -103,7 +108,7 @@ setTimeout(() => process.exit(1), 12_000);
         kill(-pgid, "SIGKILL");
       }
     } else {
-      if (shutdown === "stale" || shutdown === "wrapper") {
+      if (shutdown.endsWith("stale") || shutdown.endsWith("wrapper")) {
         await assert.rejects(firstLaunch, /app exit status unavailable/);
       } else if (shutdown === "nonzero") {
         await assert.rejects(firstLaunch, /did not boot successfully.*code=7/);
@@ -113,18 +118,23 @@ setTimeout(() => process.exit(1), 12_000);
       const pgid = Number(readFileSync(join(dir, "profile.lock"), "utf8"));
       process.kill = kill;
       assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
-      if (shutdown === "helper") {
-        assert.ok(deniedTerm && deniedProbe);
+      if (shutdown === "helper" || shutdown === "early-valid") {
+        if (shutdown === "helper") assert.ok(deniedTerm && deniedProbe);
         const pid = Number(readFileSync(join(dir, "helper.pid"), "utf8"));
         assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
       }
-      await runPackagedAppOnce(executable, 2_000, env, "upgrade probe", "", true);
+      await runPackagedAppOnce(executable, ${launchBudgetMs}, env, "upgrade probe", "", true);
     }
   `, launcher, dir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  if (["graceful", "helper", "app"].includes(shutdown)) {
+  if (["graceful", "helper", "app", "early-valid"].includes(shutdown)) {
     assert.match(result.stdout, /boot readiness confirmed \(first launch\)/u);
     assert.match(result.stdout, /AppImage group drained \(first launch\)[\s\S]+launching upgrade probe/u);
+  }
+  if (shutdown === "early-valid") {
+    assert.match(result.stdout, /app exited cleanly \(first launch\)/u);
+  } else if (exitsEarly) {
+    assert.doesNotMatch(result.stdout, /boot readiness confirmed \(first launch\)/u);
   }
   if (shutdown === "app") {
     assert.match(result.stdout, /AppImage group drained \(first launch\): .*"code":null,"signal":"SIGKILL"/u);
@@ -161,6 +171,18 @@ test("AppImage smoke rejects readiness recorded before this launch", (t) => {
 
 test("AppImage smoke rejects readiness attributed to the wrapper", (t) => {
   exerciseAppImageRelaunch(t, "wrapper");
+});
+
+test("AppImage smoke rejects stale readiness on clean early exit", (t) => {
+  exerciseAppImageRelaunch(t, "early-stale");
+});
+
+test("AppImage smoke rejects wrapper readiness on clean early exit", (t) => {
+  exerciseAppImageRelaunch(t, "early-wrapper");
+});
+
+test("AppImage smoke accepts validated readiness on clean early exit after draining the group", (t) => {
+  exerciseAppImageRelaunch(t, "early-valid");
 });
 
 test("AppImage smoke fails when group signals are denied and the group survives", (t) => {
