@@ -1509,6 +1509,41 @@ describe("Windows drive session", () => {
   });
 
 
+  it("recovers from a file ID lookup failure through the verified one-shot query", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    const child = driveChild();
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      imageIdentity.mockImplementationOnce(() => { throw new Error("Could not identify the Windows executable"); });
+      expect(check(() => facts.queryDriveIdentity("D:"))).toEqual({ local: true });
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(child.closed).toBe(true);
+      expect(spawnDrive).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retains the native file ID failure when the one-shot query also fails", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    const native = new Error("Could not identify the Windows executable");
+    imageIdentity.mockImplementationOnce(() => { throw native; });
+    spawnDrive.mockReturnValue({ error: Object.assign(new Error("unavailable"), { code: "ENOENT" }) });
+    try {
+      const result = check(() => facts.queryDriveIdentity("D:"));
+      expect(result).toMatchObject({
+        local: false, absent: false,
+        unavailable: { message: "the Windows folder classifier for D: gave no answer (ENOENT)", code: "ENOENT" },
+      });
+      expect(result.local ? undefined : result.unavailable?.cause).toBe(native);
+      expect(spawnDrive).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the first verification failure when the next image would verify", async () => {
     const facts = await setup();
     const check = facts.createWindowsDriveOperation();
