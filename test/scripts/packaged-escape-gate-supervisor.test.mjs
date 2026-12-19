@@ -65,12 +65,13 @@ const [fixture, mode, directory] = process.argv.slice(2);
 if (fixture === "--worker-fixture") await childFixture(mode, directory);
 else if (fixture === "--supervisor-fixture") await supervisorFixture(mode, directory);
 else if (fixture === "--redaction-fixture") {
-  const [releaseDir, otherValue] = process.argv.slice(3);
+  const [releaseDir, otherValue, trailingValue] = process.argv.slice(3);
   process.exitCode = await runWithGateLog(async (write) => {
     const home = join(homedir(), "private", "control.log");
     write(Buffer.from(`streamed path=${home.slice(0, 5)}`));
     write(Buffer.from(`${home.slice(5)}\n`));
     write(`release=${releaseDir}, option=${otherValue}\n`);
+    write(`before [${releaseDir}${trailingValue}] after\n`);
     write("pid=76543, worker=65432\n");
     throw new Error(`release=${resolve(releaseDir)}\n`
       + JSON.stringify({ hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir(), releaseDir }));
@@ -90,24 +91,44 @@ else if (fixture === "--posix-worker") {
   });
 }
 else {
-  for (const releaseDir of [String.raw`C:\Private pid=123 Builds\Ave\release`, "pid", "worker"]) {
+  for (const [releaseDir, trailingValue] of [
+    ["pid", "=941"],
+    ["worker", "=941"],
+    [String.raw`C:\Private pid=123 Builds\Ave\release`, ""],
+    ["pid=123 Private Builds", ""],
+    ["Restricted Notes pid", "=941"],
+    ["Confidential Archive", ""],
+  ]) {
     test(`CI diagnostics redact paths and logger identity but the local failure retains them (${releaseDir})`, async () => {
       const directory = mkdtempSync(join(tmpdir(), "ave-escape-redaction-"));
       try {
         const otherValue = "private option value";
-        const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture", releaseDir, otherValue], {
+        const result = spawnSync(process.execPath, [
+          fileURLToPath(import.meta.url), "--redaction-fixture", releaseDir, otherValue, trailingValue,
+        ], {
           env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
           encoding: "utf8", timeout: 8_000, windowsHide: true,
         });
         assert.equal(result.status, 1, result.stderr);
-        assert.match(result.stdout, /pid=<redacted>, worker=<redacted>/);
         assert.match(result.stdout, /streamed path=<home>[\\/]/);
         assert.match(result.stdout, /"home":"<home>/);
         assert.match(result.stdout, /"temp":"<temp>"/);
-        assert.match(result.stdout, /release=<argument>, option=<argument>/);
-        assert.match(result.stdout, /FAILED: release=<argument>/);
-        assert.match(result.stdout, /"releaseDir":"<argument>"/);
-        assert(!result.stdout.includes("Builds"));
+        const output = result.stdout.replaceAll("<argument>", "<redacted>");
+        const embedded = /before \[([^\n]*)\] after/.exec(output);
+        assert(embedded, "CI output must preserve the text surrounding the embedded argument");
+        const payload = embedded[1].replaceAll("<redacted>", "");
+        // Every substring of length three or more contains a three-character substring.
+        for (let index = 0; index <= releaseDir.length - 3; index += 1) {
+          assert(!payload.includes(releaseDir.slice(index, index + 3)), "CI output contains an argument fragment");
+        }
+        assert.doesNotMatch(payload, /\d/);
+        assert.equal(embedded[1], trailingValue ? "<redacted>=<redacted>" : "<redacted>");
+        const pidField = releaseDir === "pid" ? "<redacted>" : "pid";
+        const workerField = releaseDir === "worker" ? "<redacted>" : "worker";
+        assert(output.split("\n").includes(`${pidField}=<redacted>, ${workerField}=<redacted>`));
+        assert.match(output, /release=<redacted>, option=<redacted>/);
+        assert.match(output, /FAILED: release=<redacted>/);
+        assert.match(output, /"releaseDir":"<redacted>"/);
         for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "failure.log"]) {
           assert(!result.stdout.includes(privateText), "CI output contains private diagnostic text");
         }

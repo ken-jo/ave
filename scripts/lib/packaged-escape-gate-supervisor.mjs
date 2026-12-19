@@ -30,14 +30,12 @@ function createDiagnosticRedactor(args) {
     const equals = arg.indexOf("=");
     return equals < 0 ? [] : [arg.slice(equals + 1)];
   });
-  const argumentPatterns = [...new Set(values.filter(Boolean))]
-    .sort((left, right) => right.length - left.length)
-    .map((value) => `(?<![\\w-])${escapeRegExp(value)}(?![\\w-])`);
-  const sensitiveValues = new RegExp([
-    /\b(hostname|pid|worker|control|probe)=(?:"[^"]*"|[^\s,;\]]+)/.source,
-    /("(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?)/.source,
-    ...argumentPatterns,
-  ].join("|"), "giu");
+  const sensitivePatterns = [
+    /(?=\b(?:hostname|pid|worker|control|probe)=("[^"]*"|[^\s,;\]]+))/dgiu,
+    /(?=("(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?))/dgiu,
+    ...[...new Set(values.filter(Boolean))].map((value) =>
+      new RegExp(`(?=(?<![\\w-])(${escapeRegExp(value)})(?![\\w-]))`, "dgiu")),
+  ];
   const roots = [
     [tmpdir(), "<temp>"],
     [process.env.RUNNER_TEMP, "<temp>"],
@@ -55,10 +53,23 @@ function createDiagnosticRedactor(args) {
   const identityPatterns = [...identities].filter(Boolean).map((identity) =>
     new RegExp(`(?<![\\w-])${escapeRegExp(identity)}(?![\\w-])`, "giu"));
   return (message) => {
-    let result = message.replace(sensitiveValues, (_match, fieldName, jsonField) => {
-      if (fieldName) return `${fieldName}=<redacted>`;
-      return jsonField ? "" : "<argument>";
-    });
+    // Lookaheads capture spans without consuming input, including overlapping occurrences.
+    const spans = sensitivePatterns.flatMap((pattern) =>
+      Array.from(message.matchAll(pattern), (match) => match.indices[1]));
+    spans.sort(([left], [right]) => left - right);
+    const merged = [];
+    for (const [start, end] of spans) {
+      const previous = merged.at(-1);
+      if (previous && start <= previous[1]) previous[1] = Math.max(previous[1], end);
+      else merged.push([start, end]);
+    }
+    let result = "";
+    let cursor = 0;
+    for (const [start, end] of merged) {
+      result += `${message.slice(cursor, start)}<redacted>`;
+      cursor = end;
+    }
+    result += message.slice(cursor);
     for (const [pattern, placeholder] of pathRoots) result = result.replace(pattern, placeholder);
     // Other absolute paths can appear in a custom release directory or a stack trace.
     result = result.replace(/(?<![\w<>:/\\])(?:file:\/\/+|[a-z]:[\\/]|\\\\|\/)[^\s"'<>|,;)}\]]+/gi, "<path>");
