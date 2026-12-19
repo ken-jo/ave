@@ -278,6 +278,7 @@ impl Transaction {
             return Err("Configuration boundary protection is unverified".into());
         }
         let mut absent = [false; NAMES.len()];
+        let mut verified_documents = Vec::new();
         for (index, name) in NAMES.iter().enumerate() {
             let Some(handle) = self.open_read(&destination, &ascii(name), false, SHARE_READ)?
             else {
@@ -288,6 +289,8 @@ impl Transaction {
                 || read_bytes(&handle)? != documents[index]
             {
                 rows.push(Row::Recovery(index));
+            } else {
+                verified_documents.push(handle);
             }
         }
         if !rows.is_empty() {
@@ -304,6 +307,7 @@ impl Transaction {
         if !has_marker(&self.creation, &destination, MARKER)? {
             return Err("Configuration migration marker is invalid".into());
         }
+        drop(verified_documents);
         Ok(())
     }
 
@@ -388,21 +392,20 @@ impl Transaction {
         let identity =
             legacy(source.raw()).map_err(Error::system("File identity is unavailable"))?;
         let prefix = ascii(&format!("{name}.post-migration-"));
-        let mut backup_copy = None;
+        let mut reusable_copy = None;
         for candidate in entries(home)?
             .into_iter()
             .filter(|entry| entry.starts_with(&prefix))
         {
-            if self
-                .matches_aside(home, &candidate, &identity, length, &mut input)
-                .unwrap_or(false)
+            if let Ok(Some(handle)) =
+                self.open_matching_backup_copy(home, &candidate, &identity, length, &mut input)
             {
-                backup_copy = Some(candidate);
+                reusable_copy = Some((candidate, handle));
                 break;
             }
         }
-        let backup_copy = match backup_copy {
-            Some(name) => name,
+        let (backup_copy, copy_handle) = match reusable_copy {
+            Some(copy) => copy,
             None => {
                 let mut backup_copy = prefix;
                 backup_copy.extend(ascii(&timestamp()?));
@@ -421,36 +424,37 @@ impl Transaction {
                 std::io::copy(&mut *input, &mut *output).map_err(io_error)?;
                 output.flush().map_err(io_error)?;
                 output.sync_all().map_err(io_error)?;
-                backup_copy
+                (backup_copy, copy)
             }
         };
         if !discard_home_entry(&source) {
             return Err("Legacy configuration source deletion failed".into());
         }
+        drop(copy_handle);
         Ok(Some(Row::Preserved(backup_copy)))
     }
 
-    fn matches_aside(
+    fn open_matching_backup_copy(
         &self,
         home: &Handle,
         candidate: &[u16],
         source: &Legacy,
         length: i64,
         input: &mut std::fs::File,
-    ) -> Result<bool> {
+    ) -> Result<Option<Handle>> {
         let Some(handle) = self.open_read(home, candidate, false, SHARE_READ)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if attributes(&handle)? & (REPARSE | DIRECTORY) != 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let id = legacy(handle.raw()).map_err(Error::system("File identity is unavailable"))?;
         if id.links != 1 || (id.volume == source.volume && id.index() == source.index()) {
-            return Ok(false);
+            return Ok(None);
         }
         let (_, raw) = read_descriptor(&handle)?;
         let Dacl::Present(acl) = raw.dacl else {
-            return Ok(false);
+            return Ok(None);
         };
         if raw.owner.as_deref() != Some(&self.user.sid)
             || acl.aces.iter().any(|ace| ace.0[1] & 16 == 0)
@@ -458,7 +462,7 @@ impl Transaction {
                 "Configuration backup copy length could not be read",
             ))? != length
         {
-            return Ok(false);
+            return Ok(None);
         }
         input.rewind().map_err(io_error)?;
         let mut prior = borrowed_file(&handle);
@@ -470,11 +474,11 @@ impl Transaction {
             input.read_exact(&mut current[..count]).map_err(io_error)?;
             prior.read_exact(&mut old[..count]).map_err(io_error)?;
             if current[..count] != old[..count] {
-                return Ok(false);
+                return Ok(None);
             }
             remaining -= count as i64;
         }
-        Ok(true)
+        Ok(Some(handle))
     }
 }
 
