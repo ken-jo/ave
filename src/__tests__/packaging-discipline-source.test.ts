@@ -2833,6 +2833,9 @@ it("builds the native path classifier before the Windows permission boundaries",
     "ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe",
     "ave/resources/windows-path-kind/x64/ave-owner-claim.exe",
     "ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-uninstall-dialog-observer-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-owner-flow-probe-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-uninstall-dialog-probe-fixture.exe",
   ]));
   const classifier = steps.findIndex(step => step.name === "Verify and configure the shared test inputs");
   const regressions = steps.findIndex(step => step.name === "Run Windows regressions");
