@@ -35,6 +35,30 @@ function isDirectCall(node: ts.Node): boolean {
   return ts.isCallExpression(node.parent) && node.parent.expression === node;
 }
 
+function containsRowCall(node: ts.Node): boolean {
+  return (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ROW_APIS.includes(node.expression.text))
+    || ts.forEachChild(node, child => containsRowCall(child) || undefined) === true;
+}
+
+function auditedRowApi(callback: ts.Expression): string | undefined {
+  if (!ts.isArrowFunction(callback) || callback.parameters.length !== 0 || !ts.isCallExpression(callback.body)) return;
+  const { expression, arguments: args, questionDotToken } = callback.body;
+  if (questionDotToken || !ts.isIdentifier(expression) || !ROW_APIS.includes(expression.text)) return;
+
+  const [paths, options] = args;
+  if (!paths || ts.isSpreadElement(paths) || containsRowCall(paths) || args.length > 2) return;
+  if (!options) return expression.text;
+  if (!ts.isObjectLiteralExpression(options)) return;
+  if (options.properties.length === 0) return expression.text;
+  const [option] = options.properties;
+  if (options.properties.length !== 1 || !ts.isPropertyAssignment(option) || !ts.isIdentifier(option.name)) return;
+
+  const audited = expression.text === "pinWindowsPaths"
+    ? option.name.text === "batch" && option.initializer.kind === ts.SyntaxKind.FalseKeyword
+    : option.name.text === "access" && option.initializer.kind === ts.SyntaxKind.TrueKeyword;
+  if (audited) return expression.text;
+}
+
 it("keeps desktop path facts borrowing on the audited return paths", () => {
   const transportCalls: string[] = [];
   const borrowingCalls: string[] = [];
@@ -85,9 +109,9 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
         } else if (name === BOUNDARY) {
           const call = node.parent;
           const callback = ts.isCallExpression(call) && call.expression === node && call.arguments.length === 1 && call.arguments[0];
-          const row = callback && ts.isArrowFunction(callback) && ts.isCallExpression(callback.body) && callback.body.expression;
-          if (row && ts.isIdentifier(row) && ROW_APIS.includes(row.text)) borrowingCalls.push(`${site} -> ${row.text}`);
-          else unaudited.push(site);
+          const row = callback && auditedRowApi(callback);
+          if (row) borrowingCalls.push(`${site} -> ${row}`);
+          else unaudited.push(`${site}: ${call.getText()}`);
         } else if (ROW_APIS.includes(name) && !isDirectCall(node) && !ts.isTypeQueryNode(node.parent)) {
           unaudited.push(`${site}: ${name}`);
         } else if (file === ROWS && name === "requestNative") {
