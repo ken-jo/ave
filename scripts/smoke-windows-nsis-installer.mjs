@@ -851,6 +851,23 @@ async function runPowerShellJson(script, env, processState) {
   return parseJsonProcessResult(result, "PowerShell");
 }
 
+async function reportRehearsalNetwork(phase, args, env) {
+  const script = fileURLToPath(new URL("../.github/scripts/release-rehearsal-windows-network.ps1", import.meta.url));
+  const status = await runPowerShellJson(`& $env:AVE_REHEARSAL_NETWORK_SCRIPT ${args}`, {
+    AVE_REHEARSAL_NETWORK_SCRIPT: script,
+    ...env,
+  });
+  process.stdout.write(`[windows-installer-smoke] ${phase}: ${JSON.stringify(status)}\n`);
+}
+
+async function reportRehearsalUninstall(phase) {
+  try {
+    await reportRehearsalNetwork(phase, "-Status");
+  } catch (error) {
+    process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} ${phase}: network snapshot failed: ${error.message}\n`);
+  }
+}
+
 async function shortcutInfo(shortcutPath) {
   if (!existsSync(shortcutPath)) return null;
   return runPowerShellJson(
@@ -1932,6 +1949,9 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   seedRehearsalSettings(userDataDir);
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
+    await reportRehearsalNetwork("installed app firewall", "-AppDirectory $env:AVE_REHEARSAL_APP_DIRECTORY", {
+      AVE_REHEARSAL_APP_DIRECTORY: dirname(executable),
+    });
   }
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
@@ -2251,10 +2271,20 @@ async function runCopiedUninstaller(
     copyFileSync(machineInstall.uninstaller, worker);
     const workerArgs = [...args, `_?=${machineInstall.installDir}`];
     if (!filtered) {
-      const result = await runProcess(worker, workerArgs, {
-        cwd: reportRoot, argv0: `"${worker}"`, timeoutMs, allowNonZero: true,
-        windowsVerbatimArguments: true, processState,
-      });
+      const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
+      if (rehearsal) await reportRehearsalUninstall("uninstall-before");
+      let result;
+      try {
+        result = await runProcess(worker, workerArgs, {
+          cwd: reportRoot, argv0: `"${worker}"`, timeoutMs, allowNonZero: true,
+          windowsVerbatimArguments: true, processState,
+        });
+      } finally {
+        if (rehearsal) {
+          process.stdout.write(`[windows-installer-smoke] ${new Date().toISOString()} uninstall worker result: ${JSON.stringify({ code: result?.code, signal: result?.signal, ...processState })}\n`);
+          await reportRehearsalUninstall("uninstall-after");
+        }
+      }
       workerExited = processState.exitedNormally;
       requireUninstallerExit(result, expectedExit, "elevated owner uninstall");
       return;
@@ -2413,6 +2443,7 @@ async function runInstallerPass(
   options,
   { keepAppData, launchInstalledApp, gui, deleteAppData, toastRefusalRoute, hostedProfile },
 ) {
+  const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
   const state = {
     keepAppData,
     machineInstall: null,
@@ -2439,6 +2470,7 @@ async function runInstallerPass(
         );
       } catch (error) {
         launchError = error;
+        if (rehearsal) process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} installed app launch failed before uninstall: ${error.message}\n`);
       }
       if (state.runningApp) {
         await state.runningApp.stop();
@@ -2498,6 +2530,7 @@ async function runInstallerPass(
     hostedOperationTimeout(Infinity);
     if (hostedProfile) process.stdout.write("[windows-installer-smoke] default and isolated user-data sentinels preserved\n");
   } catch (error) {
+    if (rehearsal) process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} pass failed before cleanup: ${error.message}\n`);
     // The smoke budget has expired. Cleanup uses its own operation limits.
     hostedDeadline = undefined;
     if (state.discardRunner) throw error;

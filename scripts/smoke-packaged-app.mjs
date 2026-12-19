@@ -22,6 +22,7 @@ import { assertWindowsPathKindForSmoke } from "./lib/windows-path-kind-package.m
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import { TOAST_PROBE_OVERHEAD_MS } from "./smoke-windows-nsis-installer.mjs";
 import {
+  bootReadinessPid,
   bootReadinessTimestamp,
   launchSucceeded,
   readProductionLogsSince,
@@ -278,9 +279,9 @@ function assertUpgradeProbe(probe) {
 
 const TERMINATION_WINDOW_MS = 2_000;
 
-function signalProcessGroup(pgid, signal) {
+function signalProcess(pid, signal) {
   try {
-    process.kill(-pgid, signal);
+    process.kill(pid, signal);
     return true;
   } catch (error) {
     if (error.code === "ESRCH") return false;
@@ -288,9 +289,8 @@ function signalProcessGroup(pgid, signal) {
   }
 }
 
-async function waitForProcessGroupExit(pgid) {
-  const deadline = performance.now() + TERMINATION_WINDOW_MS;
-  while (signalProcessGroup(pgid, 0)) {
+async function waitForExit(hasExited, deadline) {
+  while (!hasExited()) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return false;
     await delay(Math.min(25, remaining));
@@ -298,14 +298,50 @@ async function waitForProcessGroupExit(pgid) {
   return true;
 }
 
-async function stopAppImageGroup(pgid, label) {
-  signalProcessGroup(pgid, "SIGTERM");
-  if (await waitForProcessGroupExit(pgid)) return;
-  signalProcessGroup(pgid, "SIGKILL");
-  if (!await waitForProcessGroupExit(pgid)) {
-    throw new Error(`AppImage process group still present after SIGKILL (${label})`);
+function processGroupMembers(pgid) {
+  const table = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8" });
+  if (table.status !== 0) {
+    process.stderr.write(`[packaged-smoke] could not inspect AppImage process group ${pgid}: ${table.error?.message ?? table.stderr.trim()}\n`);
+    return null;
   }
-  throw new Error(`AppImage process group required SIGKILL (${label})`);
+  return table.stdout.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/u.exec(line);
+    if (!match || Number(match[3]) !== pgid) return [];
+    return [{ pid: Number(match[1]), ppid: Number(match[2]), comm: match[5], state: match[4] }];
+  });
+}
+
+async function stopAppImageGroup(child, appPid, label) {
+  const pgid = child.pid;
+  const deadline = performance.now() + TERMINATION_WINDOW_MS;
+  const groupExited = () => !signalProcess(-pgid, 0);
+  const launcherExited = () => child.exitCode !== null || child.signalCode !== null;
+  const appInGroup = appPid !== null && processGroupMembers(pgid)?.some(({ pid }) => pid === appPid);
+  if (appInGroup) {
+    // Give the app the same shutdown path as a direct launch. The launcher
+    // must collect the app's exit status before we signal the remaining group.
+    signalProcess(appPid, "SIGTERM");
+    await waitForExit(launcherExited, deadline);
+  }
+  const exit = launcherExited() ? { code: child.exitCode, signal: child.signalCode } : null;
+
+  signalProcess(-pgid, "SIGTERM");
+  if (!await waitForExit(groupExited, deadline)) {
+    const survivors = processGroupMembers(pgid);
+    process.stderr.write(`[packaged-smoke] AppImage SIGKILL escalation (${label}): ${JSON.stringify({ pgid, appPid, survivors })}\n`);
+    signalProcess(-pgid, "SIGKILL");
+    if (!await waitForExit(groupExited, performance.now() + TERMINATION_WINDOW_MS)) {
+      throw new Error(`AppImage process group still present after SIGKILL (${label})`);
+    }
+    if (survivors?.some(({ pid, state }) => pid === appPid && !state.startsWith("Z"))) {
+      throw new Error(`AppImage app process required SIGKILL (${label})`);
+    }
+  }
+  if (!exit) {
+    throw new Error(`AppImage app exit status unavailable (${label}); appPid=${appPid ?? "unknown"}`);
+  }
+  process.stdout.write(`[packaged-smoke] AppImage group drained (${label}): ${JSON.stringify({ pgid, appPid, ...exit })}\n`);
+  return exit;
 }
 
 export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false) {
@@ -327,8 +363,9 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
     const timer = setTimeout(() => {
       timedOut = true;
       if (ownsProcessGroup) {
-        void stopAppImageGroup(child.pid, label).then(() => {
-          finish(child.exitCode, child.signalCode);
+        const appPid = bootReadinessPid(readProductionLogsSince(env.AVE_HOME, logSnapshot));
+        void stopAppImageGroup(child, appPid, label).then(({ code, signal }) => {
+          finish(code, signal);
         }).catch(reject).finally(() => {
           child.stdout.destroy();
           child.stderr.destroy();
@@ -357,7 +394,7 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
         // The wrapper can close its pipes while descendants still own the profile.
         if (timedOut) return;
         try {
-          if (!signalProcessGroup(child.pid, 0)) finish(code, signal);
+          if (!signalProcess(-child.pid, 0)) finish(code, signal);
         } catch (error) {
           clearTimeout(timer);
           reject(error);

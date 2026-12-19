@@ -353,6 +353,28 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.match(summary.run, /jq .*\.collisions\.draftVisibility.*publication\.json >> "\$GITHUB_STEP_SUMMARY"/u);
 });
 
+test("scopes Windows smoke egress to candidate programs and records uninstall diagnostics", () => {
+  const steps = jobs["rehearsal-smoke"].steps;
+  const block = steps.find((step) => step.id === "windows-network");
+  const restore = steps.find((step) => step.run?.includes(" -Restore"));
+  const diagnostics = steps.find((step) => step.with?.name?.endsWith("-diagnostics"));
+  assert.match(block.run, /-AppDirectory rehearsal-layout\/win-unpacked/u);
+  assert.equal(restore.if, "always() && matrix.target == 'win'");
+  assert.match(restore.run, /-Restore .*network\.log/u);
+  assert.match(diagnostics.with.path, /rehearsal-logs\/\*\.log/u);
+  const network = read(".github/scripts/release-rehearsal-windows-network.ps1");
+  assert.match(network, /New-NetFirewallRule .* -Program \$program /u);
+  assert.match(network, /Get-NetFirewallApplicationFilter/u);
+  assert.match(network, /Get-Process -Name Runner\.Listener, Runner\.Worker/u);
+  const installer = read("scripts/smoke-windows-nsis-installer.mjs");
+  assert.match(installer, /-AppDirectory \$env:AVE_REHEARSAL_APP_DIRECTORY/u);
+  assert.match(installer, /reportRehearsalUninstall\("uninstall-before"\)/u);
+  assert.match(installer, /reportRehearsalUninstall\("uninstall-after"\)/u);
+  assert.match(installer, /reportRehearsalNetwork\(phase, "-Status"\)/u);
+  const gitInstall = read("build/install-windows-git.ps1");
+  assert.match(gitInstall, /if \(\$env:AVE_RELEASE_REHEARSAL -eq '1'\) \{[^}]+exit 0\s+\}[\s\S]+Invoke-WebRequest/u);
+});
+
 test("selects the matrix architecture for the audited DMG bundle", () => {
   const job = jobs["rehearsal-smoke"];
   assert.equal(job.strategy.matrix.include.find(({ target }) => target === "mac").arch, "arm64");

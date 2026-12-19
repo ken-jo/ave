@@ -960,7 +960,7 @@ jobs:
         id: windows-network
         if: matrix.target == 'win'
         shell: pwsh
-        run: ./.github/scripts/release-rehearsal-windows-network.ps1
+        run: ./.github/scripts/release-rehearsal-windows-network.ps1 -AppDirectory rehearsal-layout/win-unpacked | Tee-Object -FilePath rehearsal-logs/network.log
       - name: Smoke-launch the verified package
         run: |
           set -euo pipefail
@@ -986,7 +986,7 @@ jobs:
       - name: Restore Windows runner networking
         if: always() && matrix.target == 'win'
         shell: pwsh
-        run: ./.github/scripts/release-rehearsal-windows-network.ps1 -Restore
+        run: ./.github/scripts/release-rehearsal-windows-network.ps1 -Restore | Tee-Object -FilePath rehearsal-logs/network.log -Append
       - name: Record passing gates for these exact assets
         run: node scripts/release-rehearsal-ci.mjs pass "$INSTALLER_TARGET"
       - name: Upload the passing smoke receipt

@@ -1,11 +1,15 @@
 # Ave NSIS customInstall: download the official MinGit release, check it against the pinned size and sha256, and place it at <InstallDir>\git,
 # where src/marketplace/git/installer-git.ts finds it. Fail-closed: an unverified download is deleted and nothing is placed. The installer logs the
 # exit code and continues; the app then uses a system git or says none is usable.
-#   0 placed   2 download failed   3 size or sha256 mismatch   4 extract or layout failed   5 unsupported architecture
+#   0 placed or rehearsal skipped the download   2 download failed   3 size or sha256 mismatch   4 extract or layout failed   5 unsupported architecture
 param(
   [Parameter(Mandatory)][string]$InstallDir,
   [Parameter(Mandatory)][string]$DownloadDir
 )
+if ($env:AVE_RELEASE_REHEARSAL -eq '1') {
+  Write-Output 'Ave git: offline release rehearsal skipped the download'
+  exit 0
+}
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell's own modules only; a PowerShell 7 PSModulePath must not supply these cmdlets.
