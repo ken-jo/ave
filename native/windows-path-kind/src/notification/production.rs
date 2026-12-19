@@ -525,3 +525,37 @@ impl Platform for Production {
         Ok(open_key(HKEY_CURRENT_USER, path, view, writable)?.map(|key| ViewKey { key, view }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Production;
+    use crate::notification::tests::TempDir;
+    use crate::notification::Platform;
+
+    // A real shell link read through the production COM adapter; only the file is written.
+    #[test]
+    fn reads_a_real_shortcut_through_the_shell() {
+        let dir = TempDir::new("real-shortcut");
+        let path = format!("{}\\Ave fixture.lnk", dir.path);
+        let target = format!("{}\\Ave.exe", dir.path);
+        let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AVE_LINK); \
+            $s.TargetPath = $env:AVE_TARGET; $s.WorkingDirectory = $env:AVE_DIR; $s.Arguments = '--flag \"two words\"'; \
+            $s.Description = 'Ave fixture'; $s.Save()";
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
+            .env("AVE_LINK", &path)
+            .env("AVE_TARGET", &target)
+            .env("AVE_DIR", &dir.path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let record = Production::default().shortcut_record(&path).unwrap();
+        assert!(record.target.eq_ignore_ascii_case(&target), "{}", record.target);
+        assert!(record.working_directory.eq_ignore_ascii_case(&dir.path), "{}", record.working_directory);
+        assert_eq!(record.arguments, "--flag \"two words\"");
+        assert_eq!(record.description, "Ave fixture");
+        assert_eq!(record.app_user_model_id, "");
+        assert_eq!(record.toast_clsid, "");
+    }
+}

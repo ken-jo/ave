@@ -15,7 +15,7 @@ pub mod transaction;
 #[cfg(any(test, feature = "fixture"))]
 pub mod memory;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::ffi::OsString;
 
