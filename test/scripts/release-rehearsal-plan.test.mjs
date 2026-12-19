@@ -93,6 +93,7 @@ test("plans the exact public inventory and every stable object operation offline
   assert.deepEqual(result.inventory.byPlatform.win.installers, [`${stem}windows-x64-setup.exe`, `${stem}win-x64.zip`]);
   assert.deepEqual(result.inventory.byPlatform.linux.installers, [`${stem}linux-x86_64.AppImage`, `${stem}linux-amd64.deb`, `${stem}linux-x86_64.rpm`]);
   assert.equal(result.inventory.checksums, "SHA256SUMS");
+  assert.equal(Object.hasOwn(result.inventory, "macFeed"), false);
   const operations = result.inventory.r2.operations;
   assert.deepEqual(operations.map(({ key }) => key), [
     ...installers.concat(blockmaps).map((suffix) => `releases/${stem}${suffix}`),
@@ -250,6 +251,21 @@ test("preserves the publisher's feed bytes and rejects quoted, conflicting and d
   writeFileSync(path, `${original}minimumSystemVersion: 24.0.0\n"minimumSystemVersion": 24.0.0\n`);
   checksums(dir);
   failure(run(args), /keys must be unique/u);
+});
+
+test("rejects staged feeds with an incorrect Darwin floor", (t) => {
+  const dir = stage(t);
+  const path = join(dir, "latest-mac.yml");
+  const original = readFileSync(path, "utf8");
+  const args = [...ARGS, "--dir", dir];
+
+  writeFileSync(path, `${original}minimumSystemVersion: 24.0.0\n  extra\n`);
+  checksums(dir);
+  failure(run(args), /minimumSystemVersion must equal 24\.0\.0/u);
+
+  writeFileSync(path, `${original}minimumSystemVersion: 23.0.0\n`);
+  checksums(dir);
+  failure(run(args), /must contain one minimumSystemVersion: 24\.0\.0 field/u);
 });
 
 test("runs only version and fixed object reads through the isolated Git process", () => {

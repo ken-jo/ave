@@ -117,6 +117,6 @@ export function releaseInventory({ packageJson, workflow, version, profile, read
   return {
     tag, byPlatform, feeds, files, checksums: CHECKSUM_FILE,
     r2: { feedUrl: r2.channel.feedUrl, operations: r2.operations },
-    macFeed: readFeed ? r2.macFeed : undefined,
+    macFeed: r2.macFeed,
   };
 }

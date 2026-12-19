@@ -268,11 +268,14 @@ function verifyFeed(name, feed, rule, version, digests) {
   }
 }
 
-function verifyMacFeedFloor(feed) {
+function verifyMacFeedFloor(feed, expectedFloor) {
   if (!feed || typeof feed !== "object" || Array.isArray(feed)) fail("latest-mac.yml must be a YAML mapping");
   const floors = Object.keys(feed).filter((key) => key.replace(/[\s_-]/gu, "").toLowerCase() === "minimumsystemversion");
   if (floors.length !== 1 || floors[0] !== "minimumSystemVersion") {
     fail("latest-mac.yml must contain one minimumSystemVersion field");
+  }
+  if (feed.minimumSystemVersion !== expectedFloor) {
+    fail(`latest-mac.yml minimumSystemVersion must equal ${expectedFloor}`);
   }
 }
 
@@ -345,7 +348,7 @@ async function main() {
   const profile = options["--profile"];
   const workflow = parse(readBase(WORKFLOW_PATH));
   const input = { packageJson, workflow, version, profile };
-  const inventory = releaseInventory(input);
+  const { macFeed: plannedMacFeed, ...inventory } = releaseInventory(input);
   const bump = planVersionBump(baseSha, packageText, packageJson.version, version, readBase(SCHEMA_PATH));
   const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
   if (options["--receipt"]) verifyReceipt(bump.receipt, readJson(options["--receipt"]));
@@ -354,7 +357,10 @@ async function main() {
   const parseFeed = (text) => parse(text, { uniqueKeys: true });
   const staged = options["--dir"] ? await verifyStaging(options["--dir"], inventory, version, parseFeed) : undefined;
   const release = staged ? releaseInventory({ ...input, readFeed: staged.readFeed }) : inventory;
-  if (staged) verifyMacFeedFloor(parseFeed(release.macFeed));
+  if (staged) {
+    // The unstaged plan uses the publisher's floor mapping with synthetic feed bytes.
+    verifyMacFeedFloor(parseFeed(release.macFeed), parseFeed(plannedMacFeed).minimumSystemVersion);
+  }
   const draft = {
     repository,
     tag: release.tag,
