@@ -83,7 +83,8 @@ const X64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mj
 const X64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch x64 --fixture";
 const ARM64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mjs arm64";
 const ARM64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture";
-const ARM64_INSTALL = "bun install --frozen-lockfile --ignore-scripts --production";
+const ARM64_INSTALL = "bun install --frozen-lockfile --ignore-scripts";
+const ARM64_GIT_FIXTURE = "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs";
 const ARM64_TEST = "node scripts/test-windows-path-kind.mjs";
 const ARM64_SELECTION = "needs.build.outputs.windows_arm64_path_kind";
 const ARM64_AGGREGATE = [
@@ -524,7 +525,8 @@ function checkArm64PathKindJob(jobs) {
     || test.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}"
     || test.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}"
     || test?.run?.trimEnd() !== [ARM64_PATH_KIND_BUILD,
-      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_TEST}`].join("\n")
+      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_TEST}`,
+      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_GIT_FIXTURE}`].join("\n")
     || [install, rust, launcher, test].some(step => step["working-directory"] !== "ave" || step.shell !== "powershell")
     || cleanup?.run !== `${SETUP_COMMAND} --cleanup` || cleanup.shell !== "powershell"
     || cleanup.if !== "always() && env.AVE_CI_JOB_ROOT != ''"

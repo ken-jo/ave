@@ -1694,10 +1694,10 @@ jobs:
       - name: Isolate home and temp directories on the system volume
         shell: bash
         run: node ave/.github/scripts/isolate-job-home.mjs
-      - name: Install workflow parser dependencies
+      - name: Install disk fixture and workflow parser dependencies
         working-directory: ave
         shell: powershell
-        run: bun install --frozen-lockfile --ignore-scripts --production
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Install the pinned path helper toolchain
         working-directory: ave
         shell: powershell
@@ -1723,6 +1723,8 @@ jobs:
           node scripts/build-windows-path-kind.mjs --arch arm64 --fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs
       - name: Remove isolated system-volume job directory
         if: always() && env.AVE_CI_JOB_ROOT != ''
         shell: powershell

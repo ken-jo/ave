@@ -803,20 +803,21 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.equal(artifact.with.name, "windows-native-helpers");
   assert.equal(artifact.with.path, "ave/resources");
   assert.equal(isolate.run, "node ave/.github/scripts/isolate-job-home.mjs");
-  assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts --production");
+  assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts");
   assert.equal(rust.run, "node .github/scripts/install-windows-path-kind-rust.mjs arm64");
   assert.equal(build.run, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64");
   assert.deepEqual(test.run.trimEnd().split("\n"), [
     "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs",
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs",
   ]);
   assert.equal(cleanup.if, "always() && env.AVE_CI_JOB_ROOT != ''");
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
 });
 
 it("reads the contained-step manifest without development-only packages", () => {
-  // The arm64 path-kind job installs with --production before the launcher reads its contained-step manifest.
   const { dependencies = {}, devDependencies = {} } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   const devOnly = Object.keys(devDependencies).filter(name => !Object.hasOwn(dependencies, name));
   const guard = `
@@ -834,13 +835,17 @@ it("reads the contained-step manifest without development-only packages", () => 
   assert.equal(result.status, 0, result.stderr);
 });
 
-it("registers only the arm64 job's path-kind receipt in its manifest", async () => {
+it("registers both ARM64 disk test receipts in the manifest", async () => {
   const { containedStepManifest } = await import("../../.github/scripts/run-in-job.mjs");
   const manifest = await containedStepManifest(ARM64_JOB);
   assert.deepEqual(manifest, [{
     id: "verify-windows-folder-classification-1",
     receipt: "verify-windows-folder-classification-1.receipt",
     invocation: "node scripts/test-windows-path-kind.mjs",
+  }, {
+    id: "verify-windows-folder-classification-2",
+    receipt: "verify-windows-folder-classification-2.receipt",
+    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs",
   }]);
   await assert.rejects(containedStepManifest("example"), /Unknown contained Windows job/u);
 });
