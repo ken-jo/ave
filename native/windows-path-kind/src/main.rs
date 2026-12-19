@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+mod corp_ca;
 mod directory;
 mod executable_acl;
 mod facts;
@@ -136,6 +137,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
                 2
             }
         }
+        Ok("--corp-ca-v1") if rest.is_empty() => corp_ca::run(),
         Ok("--documents-directory") if rest.is_empty() => print_documents(),
         Ok("--pin") => facts::run(rest, false),
         Ok("--dacl") => facts::run(rest, true),

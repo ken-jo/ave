@@ -1,8 +1,10 @@
 // Fixtures use real throwaway certificates so subject parsing cannot pass through PEM-text matching alone.
+import { createHash, X509Certificate } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   countCertificates,
   extractCorporateCa,
@@ -19,6 +21,19 @@ import {
 } from "../../__tests__/support/corp-ca-fixtures.js";
 import { DEFAULT_CORP_CA_COMMON_NAME } from "../../shared/corp-ca-common-name.js";
 import { withPlantedProgram } from "../../__tests__/support/planted-program.js";
+
+const mocks = vi.hoisted(() => ({ execFile: vi.fn(), launch: vi.fn(), warn: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  mocks.execFile.mockImplementation(original.execFile);
+  return { ...original, execFile: mocks.execFile };
+});
+vi.mock("../windows-path-kind-launcher.js", () => ({ withWindowsPathKindHelper: mocks.launch }));
+vi.mock("../../lib/logger.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../lib/logger.js")>();
+  return { ...original, createLogger: (name: string) => name === "corp-ca"
+    ? { warn: mocks.warn, info: vi.fn() } : original.createLogger(name) };
+});
 
 const CORP_CN = DEFAULT_CORP_CA_COMMON_NAME;
 // The distinctive first line of CORP_CA_PEM's base64, for identity checks.
@@ -169,12 +184,14 @@ describe("extractCorporateCa", () => {
   const lookup = { commonName: CORP_CN, debugLog: false };
 
   it("refuses a Windows trust-store launch without a system root even with a planted PATH", async () => {
+    mocks.launch.mockClear();
     const planted = await mkdtemp(join(tmpdir(), "ave-ca-shell-"));
-    await writeFile(join(planted, "powershell.exe"), "planted");
+    await writeFile(join(planted, "ave-path-kind.exe"), "planted");
     vi.stubEnv("PATH", planted);
     for (const name of ["SystemRoot", "SYSTEMROOT", "windir", "WINDIR"]) vi.stubEnv(name, undefined);
     try {
       await expect(extractCorporateCa(lookup, "win32")).rejects.toThrow(/system root/i);
+      expect(mocks.launch).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
       await rm(planted, { recursive: true, force: true });
@@ -207,5 +224,114 @@ describe.runIf(process.platform !== "win32")("trust store tool lookup", () => {
       expect(await extractCorporateCa({ commonName: DEFAULT_CORP_CA_COMMON_NAME, debugLog: false }, "darwin")).toBeNull();
       expect(planted.ran()).toBe(false);
     });
+  });
+});
+
+describe("Windows certificate trust store reader", () => {
+  const lookup = { commonName: CORP_CN, debugLog: false };
+  const helper = "C:\\resources\\ave-path-kind.exe";
+  const first = nativePem(new X509Certificate(CORP_CA_PEM).raw);
+  const second = nativePem(new X509Certificate(CORP_CA_G2_PEM).raw);
+  const complete = Buffer.from(first + second);
+  const read = () => extractCorporateCa(lookup, "win32");
+
+  function nativePem(der: Buffer): string {
+    const body = der.toString("base64").match(/.{1,76}/gu)?.join("\r\n");
+    return ["-----BEGIN CERTIFICATE-----", body, "-----END CERTIFICATE-----", ""].join("\r\n");
+  }
+
+  function completion(stdout: Buffer): Buffer {
+    return Buffer.from(`CA1 ${stdout.length} ${createHash("sha256").update(stdout).digest("hex")}\n`);
+  }
+
+  function respond(stdout: Buffer, stderr = completion(stdout), error: Error | null = null) {
+    const input = new EventEmitter();
+    const end = vi.fn(() => queueMicrotask(() => callback(error, stdout, stderr)));
+    let callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void;
+    mocks.execFile.mockImplementationOnce((_file, _args, _options, finish: typeof callback) => {
+      callback = finish;
+      return { stdin: Object.assign(input, { end }) };
+    });
+    return end;
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    mocks.execFile.mockClear();
+    mocks.warn.mockClear();
+    mocks.launch.mockReset().mockImplementation((launch: (file: string) => unknown) => {
+      expect(mocks.execFile).not.toHaveBeenCalled();
+      const result = launch(helper);
+      expect(mocks.execFile).toHaveBeenCalledOnce();
+      return result;
+    });
+  });
+
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("launches inside the helper lock and awaits the UTF-16LE request and complete reply", async () => {
+    const end = respond(complete);
+    const pending = read();
+    expect(mocks.launch).toHaveBeenCalledOnce();
+    expect(mocks.execFile).toHaveBeenCalledWith(helper, ["--corp-ca-v1"], {
+      encoding: "buffer", timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
+    }, expect.any(Function));
+    expect(end).toHaveBeenCalledWith(Buffer.from(CORP_CN, "utf16le"));
+    expect(await pending).toBe(`${first.slice(0, -2)}\n${second.slice(0, -2)}\n`);
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it("returns no certificates for a complete empty reply", async () => {
+    respond(Buffer.alloc(0));
+    expect(await read()).toBeNull();
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing helper", "pin mismatch"])("returns none when the pinned launcher reports %s", async (failure) => {
+    mocks.launch.mockImplementationOnce(() => { throw new Error(`${failure} private path`); });
+    expect(await read()).toBeNull();
+    expect(mocks.execFile).not.toHaveBeenCalled();
+    expect(mocks.warn.mock.calls).toEqual([["Windows certificate trust store lookup failed"]]);
+  });
+
+  it.each([
+    ["spawn failure", "ENOENT"],
+    ["timeout", "ETIMEDOUT"],
+    ["overflow", "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"],
+    ["nonzero exit", 4],
+  ])("discards stdout on %s", async (_failure, code) => {
+    respond(complete, completion(complete), Object.assign(new Error("private path and stdout"), { code }));
+    expect(await read()).toBeNull();
+    expect(mocks.execFile).toHaveBeenCalledOnce();
+    expect(mocks.warn.mock.calls).toEqual([["Windows certificate trust store lookup failed"]]);
+  });
+
+  it("discards stdout on a broken request pipe", async () => {
+    const input = new EventEmitter();
+    mocks.execFile.mockImplementationOnce(() => ({
+      stdin: Object.assign(input, {
+        end: () => input.emit("error", new Error("private request pipe")),
+      }),
+    }));
+    expect(await read()).toBeNull();
+    expect(mocks.warn.mock.calls).toEqual([["Windows certificate trust store lookup failed"]]);
+  });
+
+  it.each([
+    ["missing completion", complete, Buffer.alloc(0)],
+    ["extra stderr", complete, Buffer.concat([completion(complete), Buffer.from("\n")])],
+    ["wrong byte count", complete, Buffer.from(completion(complete).toString().replace(/CA1 \d+/u, "CA1 0"))],
+    ["wrong digest", complete, completion(Buffer.alloc(complete.length))],
+    ["truncation between two valid certificates", Buffer.from(first), completion(complete)],
+    ["incomplete PEM after a valid certificate", Buffer.from(`${first}-----BEGIN CERTIFICATE-----\r\n`), undefined],
+    ["noncanonical Base64 after a valid certificate", Buffer.from(first + second.replace(/\r\n/u, "\r\n ")), undefined],
+    ["invalid DER after a valid certificate", Buffer.from(first + nativePem(Buffer.from([0x30, 0x01, 0x00]))), undefined],
+    ["trailing DER data after a valid certificate", Buffer.from(first + nativePem(Buffer.concat([
+      new X509Certificate(CORP_CA_G2_PEM).raw, Buffer.from([0]),
+    ]))), undefined],
+  ] as const)("discards the whole reply on %s", async (_failure, stdout, stderr) => {
+    respond(stdout, stderr);
+    expect(await read()).toBeNull();
+    expect(mocks.warn.mock.calls).toEqual([["Windows certificate trust store lookup failed"]]);
   });
 });

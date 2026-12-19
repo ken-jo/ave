@@ -1,4 +1,5 @@
 mod recovery;
+pub(crate) use recovery::hash_bytes;
 
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::{NameIdentity, discard_home_entry, move_home_entry};
