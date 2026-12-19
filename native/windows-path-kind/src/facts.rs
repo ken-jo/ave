@@ -123,11 +123,25 @@ fn label_json(label: Option<security::IntegrityLabel>) -> String {
     }
 }
 
+/// A resolved account name is reused for its SID within one request; a failed lookup is tried again each time.
+fn cached_account(
+    cache: &mut BTreeMap<String, String>,
+    sid: &str,
+    lookup: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if let Some(account) = cache.get(sid) {
+        return Some(account.clone());
+    }
+    let account = lookup()?;
+    cache.insert(sid.to_owned(), account.clone());
+    Some(account)
+}
+
 fn descriptor_json(
     handle: Raw,
     facts: &Facts,
     access: bool,
-    account_cache: &mut BTreeMap<String, Option<String>>,
+    account_cache: &mut BTreeMap<String, String>,
 ) -> Option<String> {
     let (security, sacl) = if access {
         let (descriptor, label, dynamic_access_control) = Descriptor::read_file_access(handle)?;
@@ -169,14 +183,9 @@ fn descriptor_json(
         let (sid, account) = if let Some(offset) = offset {
             let sid = ace.sid(offset)?;
             let sid_json = json(&security::sid_text(sid).ok()?);
-            let account_json = account_cache
-                .entry(sid_json.clone())
-                .or_insert_with(|| {
-                    #[cfg(test)]
-                    tests::ACCOUNT_LOOKUPS.with(|count| count.set(count.get() + 1));
-                    security::account_text(sid).map(|text| json(&text))
-                })
-                .clone();
+            let account_json = cached_account(account_cache, &sid_json, || {
+                security::account_text(sid).map(|text| json(&text))
+            });
             (sid_json, account_json)
         } else {
             ("null".into(), None)
@@ -676,27 +685,37 @@ mod tests {
         assert_eq!(json(&ascii("é\\\n")), "\"é\\\\\\u000a\"");
     }
 
-    thread_local! {
-        pub(super) static ACCOUNT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
     #[test]
-    fn account_names_are_cached_within_one_request_only() {
-        let paths = [ascii(r"C:\Windows"), ascii(r"C:\Windows\System32")];
-        let lookups = || {
-            ACCOUNT_LOOKUPS.with(|count| count.set(0));
-            let output = batch(&paths, true).expect("DACL facts for the Windows directory");
-            (ACCOUNT_LOOKUPS.with(|count| count.get()), output)
+    fn account_names_are_cached_only_when_resolved_and_only_within_one_request() {
+        let mut lookups = 0;
+        let mut request = BTreeMap::new();
+        let mut resolve = |cache: &mut BTreeMap<String, String>, sid: &str, name: Option<&str>| {
+            cached_account(cache, sid, || {
+                lookups += 1;
+                name.map(str::to_owned)
+            })
         };
-        let (first, first_output) = lookups();
-        let (second, second_output) = lookups();
-        let ace_sids = first_output.matches(r#""sid":"S-"#).count();
-        assert!(
-            first > 0 && first < ace_sids,
-            "{first} lookups for {ace_sids} ACE SIDs"
+        // A resolved name is looked up once per SID; a failed lookup is tried again for every ACE.
+        assert_eq!(
+            resolve(&mut request, "S-1-5-18", Some("SYSTEM")).as_deref(),
+            Some("SYSTEM")
         );
-        // A second request looks every SID up again: nothing carries over between requests.
-        assert_eq!(second, first);
-        assert_eq!(second_output, first_output);
+        assert_eq!(
+            resolve(&mut request, "S-1-5-18", None).as_deref(),
+            Some("SYSTEM")
+        );
+        assert_eq!(resolve(&mut request, "S-1-5-32-544", None), None);
+        assert_eq!(
+            resolve(&mut request, "S-1-5-32-544", Some("Administrators")).as_deref(),
+            Some("Administrators")
+        );
+        // A new request starts empty.
+        let mut next = BTreeMap::new();
+        assert_eq!(
+            resolve(&mut next, "S-1-5-18", Some("SYSTEM")).as_deref(),
+            Some("SYSTEM")
+        );
+        drop(resolve);
+        assert_eq!(lookups, 4);
     }
 }
