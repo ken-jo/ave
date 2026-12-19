@@ -14,7 +14,7 @@ import {
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
 import { windowsGitArchPath, windowsNotificationCleanupPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
-import { prepareNotificationRecoveryPair } from "../../scripts/lib/windows-notification-recovery.mjs";
+import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "../../scripts/lib/windows-notification-recovery.mjs";
 
 function pathKindBuildFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "ave-windows-job-"));
@@ -545,6 +545,53 @@ describe("Windows installer Git helper staging", () => {
         },
       }),
       /arch does not match the retained binding/u,
+    );
+
+    // Installed-tree fallback: uses installed tree when present, falls back to explicit
+    // build arch / installer path / receipt target when absent, and fails closed when none exist.
+    const installDir = join(root, "installed-app");
+    mkdirSync(join(installDir, "resources", "windows-path-kind", nonHostArch), { recursive: true });
+    assert.equal(resolveNotificationRecoveryArch({ installDir }), nonHostArch);
+    rmSync(installDir, { recursive: true, force: true });
+
+    // Once the installed tree is gone, explicit build arch, installer path, or receipt target resolve it.
+    const archFromBuild = resolveNotificationRecoveryArch({ installDir, buildArch: nonHostArch });
+    assert.equal(archFromBuild, nonHostArch);
+    const pairFromBuild = prepareNotificationRecoveryPair({ root, arch: archFromBuild, env: {} });
+    t.after(() => rmSync(pairFromBuild.directory, { recursive: true, force: true }));
+    assert.equal(pairFromBuild.sha256, digest);
+
+    const archFromInstaller = resolveNotificationRecoveryArch({
+      installDir,
+      installerPath: `C:\\release\\Ave-1.2.3-windows-${nonHostArch}-setup.exe`,
+    });
+    assert.equal(archFromInstaller, nonHostArch);
+    const pairFromInstaller = prepareNotificationRecoveryPair({ root, arch: archFromInstaller, env: {} });
+    t.after(() => rmSync(pairFromInstaller.directory, { recursive: true, force: true }));
+    assert.equal(pairFromInstaller.sha256, digest);
+
+    const archFromReceipt = resolveNotificationRecoveryArch({ installDir, receiptPath });
+    assert.equal(archFromReceipt, nonHostArch);
+    const pairFromReceipt = prepareNotificationRecoveryPair({ root, arch: archFromReceipt, env: {} });
+    t.after(() => rmSync(pairFromReceipt.directory, { recursive: true, force: true }));
+    assert.equal(pairFromReceipt.sha256, digest);
+
+    // Conflicting sources fail closed.
+    assert.throws(
+      () => resolveNotificationRecoveryArch({
+        installDir,
+        buildArch: process.arch,
+        installerPath: `C:\\release\\Ave-1.2.3-windows-${nonHostArch}-setup.exe`,
+      }),
+      /architecture sources disagree/u,
+    );
+
+    // When the installed tree is absent and no fallback source provides an arch, recovery fails closed.
+    const missingArch = resolveNotificationRecoveryArch({ installDir, installerPath: "C:\\release\\custom-setup.exe" });
+    assert.equal(missingArch, undefined);
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, arch: missingArch, env: {} }),
+      /explicit build arch or receipt target/u,
     );
   });
 

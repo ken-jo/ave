@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsNotificationRecoveryPath } from "./windows-git-arch-package.mjs";
 import { windowsPathKindReceiptPath } from "./windows-path-kind-build.mjs";
@@ -32,6 +32,45 @@ function receiptArch(receipt) {
     throw new Error(`notification failure recovery receipt target is unsupported: ${target}`);
   }
   return resolved;
+}
+
+function installedTreeArch(installDir) {
+  if (!installDir) return undefined;
+  const helperRoot = join(installDir, "resources", "windows-path-kind");
+  if (!existsSync(helperRoot)) return undefined;
+  const arches = readdirSync(helperRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && SUPPORTED_ARCHES.has(entry.name))
+    .map((entry) => entry.name);
+  if (arches.length > 1) {
+    throw new Error(`notification failure recovery found multiple installed architectures: ${arches.join(", ")}`);
+  }
+  return arches[0];
+}
+
+function installerPathArch(installerPath) {
+  if (typeof installerPath !== "string" || installerPath.length === 0) return undefined;
+  const match = /-windows-(x64|arm64)-setup\.exe$/iu.exec(basename(installerPath));
+  return match ? match[1].toLowerCase() : undefined;
+}
+
+export function resolveNotificationRecoveryArch({
+  installDir,
+  buildArch,
+  installerPath,
+  receiptPath,
+} = {}) {
+  const fromTree = installedTreeArch(installDir);
+  const fromBuild = normalizeBuildArch(buildArch);
+  const fromInstaller = installerPathArch(installerPath);
+  const fromReceipt = receiptPath && existsSync(receiptPath)
+    ? receiptArch(JSON.parse(readFileSync(receiptPath, "utf8")))
+    : undefined;
+  const candidates = [fromTree, fromBuild, fromInstaller, fromReceipt].filter(Boolean);
+  const unique = new Set(candidates);
+  if (unique.size > 1) {
+    throw new Error(`notification failure recovery architecture sources disagree: ${[...unique].join(", ")}`);
+  }
+  return candidates[0];
 }
 
 // Failure recovery runs the source wrapper beside the production cleanup executable

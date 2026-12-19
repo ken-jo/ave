@@ -44,7 +44,7 @@ import {
 } from "./lib/electron-launch-options.mjs";
 import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
 import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
-import { prepareNotificationRecoveryPair } from "./lib/windows-notification-recovery.mjs";
+import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "./lib/windows-notification-recovery.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -1188,13 +1188,12 @@ async function cleanupOwnedRuntimeNotificationArtifacts(machineInstall) {
       "refusing failure cleanup without pre-launch absence provenance",
     );
   }
-  const helperRoot = join(machineInstall.installDir, "resources", "windows-path-kind");
-  const installedArches = existsSync(helperRoot)
-    ? readdirSync(helperRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && (entry.name === "x64" || entry.name === "arm64"))
-      .map((entry) => entry.name)
-    : [];
-  const arch = installedArches.length === 1 ? installedArches[0] : undefined;
+  const arch = resolveNotificationRecoveryArch({
+    installDir: machineInstall.installDir,
+    buildArch: machineInstall.arch,
+    installerPath: machineInstall.installerPath,
+    receiptPath: process.env.AVE_RELEASE_REHEARSAL === "1" ? process.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT : undefined,
+  });
   const recovery = prepareNotificationRecoveryPair({ arch });
   try {
     await runProcess(
@@ -2153,6 +2152,11 @@ async function installAndDiscover(installer, timeoutMs, hosted) {
   const machineInstall = await waitForMachineInstall(30_000);
   machineInstall.runtimeShortcutProvenance =
     await assertInstalledSurface(machineInstall);
+  machineInstall.installerPath = installer;
+  machineInstall.arch = resolveNotificationRecoveryArch({
+    installDir: machineInstall.installDir,
+    installerPath: installer,
+  });
   return machineInstall;
 }
 
@@ -2520,6 +2524,7 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
       const entries = await productUninstallEntries("HKLM");
       if (entries.length > 0) {
         state.machineInstall = resolveMachineInstall(entries);
+        state.machineInstall.installerPath = state.installer;
         notes.push(`discovered ${state.machineInstall.installDir} for cleanup`);
       }
     });
@@ -2582,6 +2587,7 @@ async function runInstallerPass(
 ) {
   const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
   const state = {
+    installer,
     keepAppData,
     machineInstall: null,
     runningApp: null,
