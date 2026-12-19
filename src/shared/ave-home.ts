@@ -1,3 +1,4 @@
+import { retireWindowsDesktopPathFacts, withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
 import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
@@ -122,7 +123,7 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
     let root: WindowsDaclFacts | undefined;
     try {
-      [root] = readWindowsDacls([resolve(home)], { access: true });
+      [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: true }));
     } catch {
       const error = homeOperationUnavailable();
       homePrivacyWriteFailure = { enforcement: "none", home, category: "helper-unavailable", reason: error.message };
@@ -141,6 +142,7 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
     } catch {
       homePrivacyWriteFailure = { enforcement: "none", home, category: "read-back-failed", reason: "Home root DACL could not be read" };
     }
+    retireWindowsDesktopPathFacts();
   }
   if (aveHomeRefusalReason(home) === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, action, "recovery");
   throw new WindowsAveHomeDaclRefusedError(path, action);
@@ -645,6 +647,7 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
+  if (protect) retireWindowsDesktopPathFacts();
   if (protect && paths[0] && !bootRepair) {
     let root: WindowsDaclFacts;
     try {
@@ -792,6 +795,7 @@ export function removeWindowsItemNoFollow(anchor: string, segments: readonly str
  * and allows the parent no longer passes down leave each directory on the way, the item and its tree. Links are never followed.
  */
 export function repairWindowsItemAccess(anchor: string, segments: readonly string[]): { rewritten: number; left: number; unfinished: boolean } {
+  retireWindowsDesktopPathFacts();
   return repairWindowsHomeItem(anchor, segments, WINDOWS_HOME_INHERITANCE_BUDGET_MS);
 }
 
@@ -800,6 +804,7 @@ export function repairWindowsItemAccess(anchor: string, segments: readonly strin
  * the inherited allows its parent no longer passes down. Explicit entries, owners, the root and protected subtrees stay.
  */
 export function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeInheritanceRepair> {
+  retireWindowsDesktopPathFacts();
   // One repair per home at a time: a second request joins the running one rather than racing it over the same entries.
   const key = resolve(home);
   const running = homeRepairsInFlight.get(key);
@@ -1084,8 +1089,14 @@ export function setAveHomePrivacyRefusalReporter(reporter: (message: string) => 
 
 /** Boot publishes this once before confinement starts; folder permission repairs require a restart. */
 export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
+  retireWindowsDesktopPathFacts();
   bootHomePrivacy = Object.freeze(structuredClone(privacy));
   homePrivacyWriteFailure = undefined;
+}
+
+export function getWindowsDesktopHomeSeal(): { home: string; rootIdentity: string } | undefined {
+  if (bootHomePrivacy?.enforcement !== "win32-dacl" || bootHomePrivacy.rootIdentity === undefined) return undefined;
+  return { home: resolve(bootHomePrivacy.home), rootIdentity: bootHomePrivacy.rootIdentity };
 }
 
 export function sealAveHomeHelperUnavailable(home: string): void {
@@ -1303,6 +1314,7 @@ export function ensureAveHomePrivate(
     }
     return { enforcement: "posix-mode", home };
   }
+  retireWindowsDesktopPathFacts();
   let path = home;
   let category: AveHomePrivacyFailureCategory = "directory-failed";
   const repairs: string[] = [];

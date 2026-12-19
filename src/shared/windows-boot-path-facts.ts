@@ -65,6 +65,9 @@ interface WindowsBootPathFactsConnection {
 class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
   private cleanupFailed = false;
+  private desktopDrain: WindowsBootPathFactsConnection | undefined;
+  private desktopNeedsEof = false;
+  private desktopDrainWait: Promise<void> | undefined;
   private driveTeardown: Promise<void> | undefined;
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
   private shutdownSignal: AbortSignal | undefined;
@@ -75,9 +78,10 @@ class WindowsBootPathFactsSession {
   private identity: string | undefined;
   private refused = false;
   private workerFailed = false;
+  private desktopFaulted = false;
 
   constructor(private readonly entry: string, private readonly assertCurrent?: () => void,
-    private readonly runtime = false, private readonly drive = false) {}
+    private readonly runtime = false, private readonly drive = false, private readonly desktop = false) {}
 
   private get ownsHelper(): boolean {
     return this.runtime || this.assertCurrent !== undefined;
@@ -134,6 +138,10 @@ class WindowsBootPathFactsSession {
     }
     const stopped = () => {
       if (this.connection !== connection) return;
+      if (desktopLease?.session === this) {
+        retireWindowsDesktopPathFacts();
+        return;
+      }
       if (this.ownsHelper || this.drive) this.workerFailed = true;
       this.stop(0, !this.drive);
     };
@@ -141,8 +149,10 @@ class WindowsBootPathFactsSession {
       worker.once("exit", code => {
         connection.workerExited = true;
         if ((this.ownsHelper || this.drive) && code !== 0) this.workerFailed = true;
-        if (connection.childExited) this.release(connection);
-        else stopped();
+        if (this.connection === connection) stopped();
+        else if (connection.childExited) {
+          this.release(connection);
+        }
         this.retiringWorkers.delete(worker);
         resolve();
       });
@@ -158,7 +168,7 @@ class WindowsBootPathFactsSession {
   }
 
   private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
-    failTransport: (error: Error) => never): WindowsBootPathFactsReply {
+    failTransport: (error: Error) => never, checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
     const { id, deadline } = request;
     const { port, state } = connection;
     const { waiting, replied, closed } = WindowsBootPathFactsState;
@@ -172,9 +182,14 @@ class WindowsBootPathFactsSession {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return failTransport(requestFailure({ kind: "timeout" }));
     const wait = Atomics.wait(state, 0, waiting, remaining);
-    if (wait === "timed-out" || performance.now() >= deadline) return failTransport(requestFailure({ kind: "timeout" }));
+    if (!checkDeadlineOnReceipt && (wait === "timed-out" || performance.now() >= deadline)) {
+      return failTransport(requestFailure({ kind: "timeout" }));
+    }
     this.assertCurrent?.();
     const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
+    if (checkDeadlineOnReceipt && (performance.now() >= deadline || (!reply && wait === "timed-out"))) {
+      return failTransport(requestFailure({ kind: "timeout" }));
+    }
     if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
     return reply;
   }
@@ -247,6 +262,10 @@ class WindowsBootPathFactsSession {
       }
       let connection: WindowsBootPathFactsConnection | undefined;
       try {
+        if (!this.connection && this.desktop && !this.ownsHelper) {
+          this.executable = executable;
+          this.identity = desktopImageIdentity(identify);
+        }
         connection = this.connection ?? this.start(executable, deadline, onSpawnTiming);
       } catch (error) {
         transportFault = error;
@@ -287,10 +306,120 @@ class WindowsBootPathFactsSession {
     }
   }
 
+  // End boot-scope admission while keeping this connection alive for the desktop.
+  transferToDesktop(): boolean {
+    const connection = this.connection;
+    if (!connection || this.desktopFaulted || this.nextId === 0 || this.identity === undefined || this.cleanupFailed
+      || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return false;
+    try { if (connection.child.exited(0)) return false; } catch { return false; }
+    this.active = false;
+    return true;
+  }
+
+  async retireDesktop(): Promise<void> {
+    const connection = this.connection;
+    if (!connection) return;
+    this.connection = undefined;
+    this.desktopDrain = connection;
+    Atomics.store(connection.state, 0, WindowsBootPathFactsState.closed);
+    Atomics.notify(connection.state, 0);
+
+    const errors: unknown[] = [];
+    try {
+      connection.child.closeJob();
+    } catch (error) {
+      errors.push(error);
+      this.desktopNeedsEof = true;
+    }
+    try { connection.child.signalStop(); } catch (error) { errors.push(error); }
+    if (!connection.workerExited) {
+      try { connection.port.postMessage("retire" satisfies WindowsBootPathFactsCommand); } catch (error) { errors.push(error); }
+    }
+    await this.drainDesktopHandles(errors);
+    if (errors.length) throw new AggregateError(errors, "Windows desktop path facts teardown failed");
+  }
+
+  private async drainDesktopHandles(errors: unknown[]): Promise<void> {
+    const connection = this.desktopDrain;
+    if (!connection) return;
+    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.shutdownCleanupMs;
+    const poll = async (confirmed: () => boolean, message: string): Promise<boolean> => {
+      try {
+        while (!confirmed()) {
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) throw new Error(message);
+          await new Promise<void>(resolve => setTimeout(resolve, Math.min(TOOL_TIMEOUT_POLICY.processGroupExitPollMs, remaining)));
+        }
+        return true;
+      } catch (error) {
+        errors.push(error);
+        return false;
+      }
+    };
+    const drainWorker = async () => {
+      const drained = await poll(() => connection.workerExited, "Windows path facts worker drain was not confirmed");
+      if (drained && this.desktopNeedsEof) {
+        // The worker no longer borrows stdin. EOF lets an idle helper exit
+        // even if the kill-on-close job handle could not be closed.
+        this.desktopNeedsEof = false;
+        try { connection.child.closeInput(); } catch (error) { errors.push(error); }
+      }
+      return drained;
+    };
+    const [childExited, workerExited] = await Promise.all([
+      poll(() => connection.child.exited(0), "Windows path facts helper exit was not confirmed"),
+      drainWorker(),
+    ]);
+    if (!childExited || !workerExited) return;
+    this.desktopDrain = undefined;
+    try { connection.port.close(); } catch (error) { errors.push(error); }
+    try {
+      connection.child.closeAfterExit();
+    } catch (error) {
+      if (error instanceof AggregateError) errors.push(...error.errors);
+      else errors.push(error);
+    }
+  }
+
+  drainDesktop(retired: Promise<void>): Promise<void> {
+    this.desktopDrainWait ??= (async () => {
+      const errors: unknown[] = [];
+      try { await retired; } catch (error) {
+        if (error instanceof AggregateError) errors.push(...error.errors);
+        else errors.push(error);
+        await this.drainDesktopHandles(errors);
+      }
+      if (errors.length) throw new AggregateError(errors, "Windows desktop path facts teardown failed");
+    })();
+    return this.desktopDrainWait;
+  }
+
+  readDesktop(executable: string, args: readonly string[], maxBytes: number, expiry: number, identify?: () => string) {
+    const connection = this.connection;
+    if (!connection || this.executable !== executable || this.identity !== desktopImageIdentity(identify)
+      || this.connection !== connection || this.nextId >= 0xffffffff
+      || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return undefined;
+    const argv = Buffer.from(args.join("\0"), "utf16le");
+    const frame = Buffer.allocUnsafe(8 + argv.length);
+    const id = ++this.nextId;
+    frame.writeUInt32LE(argv.length);
+    frame.writeUInt32LE(id, 4);
+    argv.copy(frame, 8);
+    try {
+      const deadline = Math.min(expiry, performance.now() + WINDOWS_DESKTOP_EXCHANGE_MS);
+      const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, error => { throw error; }, true);
+      if (this.connection !== connection) return undefined;
+      return reply.kind === "facts" || reply.kind === "native-refusal" ? reply : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private stop(deadline: number, confirmSynchronously = true): boolean {
     const connection = this.connection;
     if (!connection) return false;
     this.connection = undefined;
+    if (this.desktop) this.desktopFaulted = true;
     try {
       return this.stopConnection(connection, deadline, confirmSynchronously);
     } catch (error) {
@@ -315,10 +444,11 @@ class WindowsBootPathFactsSession {
     const confirmExit = (until: number): boolean => {
       if (!connection.child.exited(until)) {
         if (!this.shutdownSignal?.aborted) {
-          setTimeout(() => {
+          const timer = setTimeout(() => {
             if (this.shutdownSignal?.aborted) return;
             try { confirmExit(0); } catch (error) { this.recordCleanupFailure(error); }
-          }, 10).unref();
+          }, 10);
+          timer.unref();
         }
         return false;
       }
@@ -381,6 +511,94 @@ let runtimePathFacts: WindowsBootPathFactsSession | undefined;
 let runtimePathFactsScoped = false;
 let runtimePathFactsClosed = false;
 
+const WINDOWS_DESKTOP_LEASE_MS = 10_000;
+// Bound the speculative exchange independently of the full one-shot budget.
+const WINDOWS_DESKTOP_EXCHANGE_MS = 100;
+
+interface DesktopHomeSeal {
+  readonly home: string;
+  readonly rootIdentity: string;
+}
+
+interface DesktopPathFactsLease {
+  readonly session: WindowsBootPathFactsSession;
+  readonly seal: DesktopHomeSeal;
+  readonly expiry: number;
+  readonly timer: NodeJS.Timeout;
+  active: boolean;
+}
+
+let desktopLease: DesktopPathFactsLease | undefined;
+let desktopRetirement: { session: WindowsBootPathFactsSession; released: Promise<void> } | undefined;
+let desktopRead: { lease?: DesktopPathFactsLease } | undefined;
+
+function desktopImageIdentity(identify?: () => string): string | undefined {
+  try { return identify?.(); } catch { return undefined; }
+}
+
+export function activateWindowsDesktopPathFacts(): void {
+  if (desktopLease && !runtimePathFactsClosed) desktopLease.active = true;
+}
+
+export function retireWindowsDesktopPathFacts(): void {
+  const lease = desktopLease;
+  if (!lease) return;
+  desktopLease = undefined;
+  clearTimeout(lease.timer);
+  const released = lease.session.retireDesktop();
+  desktopRetirement = { session: lease.session, released };
+  void released.catch(error => console.warn("Windows desktop path facts teardown failed", error));
+}
+
+export function withWindowsDesktopPathFacts<T>(read: () => T): T {
+  if (desktopRead) return read();
+  const observation: { lease?: DesktopPathFactsLease } = {};
+  let result: T;
+  desktopRead = observation;
+  try {
+    result = read();
+  } finally {
+    desktopRead = undefined;
+  }
+  // The callback has finished collecting rows and closing the pinned helper.
+  const lease = observation.lease;
+  if (lease && performance.now() >= lease.expiry) {
+    if (desktopLease === lease) retireWindowsDesktopPathFacts();
+    return read();
+  }
+  return result;
+}
+
+export function windowsDesktopPathFactsHome(): DesktopHomeSeal | undefined {
+  return desktopRead ? desktopLease?.seal : undefined;
+}
+
+export function readWindowsDesktopPathFacts<T>(executable: string, args: readonly string[], maxBytes: number,
+  decode: (bytes: Uint8Array) => T, identify?: () => string): T | undefined {
+  const [verb, ...operands] = args;
+  const paths = verb === "--dacl" && operands[0] === "--access" ? operands.slice(1) : operands;
+  if ((verb !== "--pin" && verb !== "--dacl") || !paths.length || paths.some(arg => arg.startsWith("--"))) {
+    throw new Error("Unsupported Windows desktop path facts request");
+  }
+  const lease = desktopLease;
+  const observation = desktopRead;
+  if (!observation || runtimePathFactsClosed || !lease?.active) return undefined;
+  if (performance.now() >= lease.expiry) {
+    retireWindowsDesktopPathFacts();
+    return undefined;
+  }
+  if (paths.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
+  const reply = lease.session.readDesktop(executable, args, maxBytes, lease.expiry, identify);
+  if (reply === undefined) {
+    retireWindowsDesktopPathFacts();
+    return undefined;
+  }
+  if (reply.kind === "native-refusal") throw requestFailure(reply);
+  const result = decode(reply.bytes);
+  observation.lease = lease;
+  return result;
+}
+
 /** Keep the worker and job across synchronous holder observations. The check still owns every read. */
 export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry()): T {
   if (process.platform !== "win32" || entry === undefined) return check();
@@ -398,7 +616,9 @@ export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindow
 
 export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
   runtimePathFactsClosed = true;
-  const results = await Promise.allSettled([runtimePathFacts?.close(signal), stopWindowsDriveSession(signal)]);
+  retireWindowsDesktopPathFacts();
+  const results = await Promise.allSettled([runtimePathFacts?.close(signal), stopWindowsDriveSession(signal),
+    desktopRetirement && raceWithAbort(desktopRetirement.session.drainDesktop(desktopRetirement.released), signal)]);
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
@@ -455,12 +675,26 @@ export function createWindowsPinScope(signal?: AbortSignal, assertOwner?: () => 
   return new WindowsPinScope(signal, assertOwner, entry);
 }
 
-export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Promise<T>): Promise<T> {
-  const session = new WindowsBootPathFactsSession(entry);
+export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Promise<T>,
+  desktopSeal?: (result: T) => DesktopHomeSeal | undefined): Promise<T> {
+  const session = new WindowsBootPathFactsSession(entry, undefined, false, false, desktopSeal !== undefined);
+  let transferred = false;
   try {
-    return await bootPathFacts.run(session, boot);
+    const result = await bootPathFacts.run(session, boot);
+    const seal = !runtimePathFactsClosed && !desktopLease && !desktopRetirement ? desktopSeal?.(result) : undefined;
+    if (seal && process.platform === "win32") {
+      const expiry = performance.now() + WINDOWS_DESKTOP_LEASE_MS;
+      if (session.transferToDesktop()) {
+        const timer = setTimeout(() => {
+          if (desktopLease?.session === session) retireWindowsDesktopPathFacts();
+        }, WINDOWS_DESKTOP_LEASE_MS).unref();
+        desktopLease = { session, seal, expiry, timer, active: false };
+        transferred = true;
+      }
+    }
+    return result;
   } finally {
-    await session.close();
+    if (!transferred) await session.close();
   }
 }
 

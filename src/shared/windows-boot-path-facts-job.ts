@@ -103,10 +103,69 @@ function invalidFile(handle: Handle): boolean {
 
 export interface WindowsBootPathFactsProcess {
   handles: WindowsBootPathFactsHandles;
+  closeJob(): void;
+  closeInput(): void;
+  closeAfterExit(): void;
   signalStop(): void;
   terminate(): void;
   exited(deadline: number): boolean;
   close(): void;
+}
+
+interface WindowsBootPathFactsRetirement {
+  readonly job: Handle;
+  readonly parents: readonly Handle[];
+  readonly processes: readonly Handle[];
+}
+
+function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
+  retirement: WindowsBootPathFactsRetirement): WindowsBootPathFactsProcess {
+  const api = getNative();
+  const { job, parents, processes } = retirement;
+  const fail = (step: string) => windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (${step}, Windows error ${api.lastError()})`);
+  const exited = (until: number) => processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
+  const closeHandle = (handle: Handle, label: string): void => {
+    if (!api.close(handle)) {
+      throw windowsPathKindHelperUnavailable(`Windows path facts helper ${label} could not be closed (Windows error ${api.lastError()})`);
+    }
+  };
+  let inputCloseAttempted = false;
+  return {
+    handles,
+    closeJob() { closeHandle(job, "job"); },
+    closeInput() {
+      if (inputCloseAttempted) return;
+      inputCloseAttempted = true;
+      closeHandle(handles.input, "handle");
+    },
+    closeAfterExit() {
+      const errors: unknown[] = [];
+      for (const handle of [...parents, ...processes]) {
+        if (inputCloseAttempted && handle === handles.input) continue;
+        try { closeHandle(handle, "handle"); } catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "Windows path facts helper handles could not be closed");
+    },
+    signalStop() {
+      if (!api.signal(handles.stopEvent)) throw fail("stop event");
+    },
+    terminate() {
+      let failure: Error | undefined;
+      try {
+        if (!api.terminate(job, 1)) {
+          const status = api.lastError();
+          if (!exited(0)) {
+            failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
+          }
+        }
+      } finally {
+        if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
+      }
+      if (failure) throw failure;
+    },
+    exited,
+    close() { for (const handle of [...parents, ...processes]) api.close(handle); },
+  };
 }
 
 /** The host creates the verified helper inside its unnamed job and retains all parent handles. */
@@ -208,28 +267,7 @@ export function startWindowsBootPathFactsProcess(executable: string, deadline: n
     processes.push(process);
     if (!api.terminateProcess(staging, 1) && api.wait(staging, 0) !== WAIT_OBJECT_0) throw fail("pipe staging teardown");
     started = true;
-    return {
-      handles: { input, output, process, stopEvent, ioEvent },
-      signalStop() {
-        if (!api.signal(stopEvent)) throw fail("stop event");
-      },
-      terminate() {
-        let failure: Error | undefined;
-        try {
-          if (!api.terminate(job, 1)) {
-            const status = api.lastError();
-            if (!exited(0)) {
-              failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
-            }
-          }
-        } finally {
-          if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
-        }
-        if (failure) throw failure;
-      },
-      exited,
-      close() { for (const handle of [...parents, ...processes]) api.close(handle); },
-    };
+    return windowsBootPathFactsProcess({ input, output, process, stopEvent, ioEvent }, { job, parents, processes });
   } catch {
     const closed = api.close(job);
     // The kill-on-close job owns all started processes. With no worker

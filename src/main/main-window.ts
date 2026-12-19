@@ -1,3 +1,4 @@
+import { retireWindowsDesktopPathFacts } from "../shared/windows-boot-path-facts.js";
 import { resolveAppearanceScheme } from "../ui/renderer/theme/resolve-theme.js";
 import { onEvent } from "../boot/types.js";
 import type { SafeThemePayload } from "../shared/host-theme-replay.js";
@@ -330,8 +331,12 @@ export async function showStartupSplash(win: MainWindow): Promise<void> {
   }
 }
 
-export async function loadMainInterface(win: MainWindow, reason: string) {
-  if (win.isDestroyed()) return;
+export async function loadInitialMainInterface(win: MainWindow, reason: string): Promise<void> {
+  if (!await loadMainInterface(win, reason)) retireWindowsDesktopPathFacts();
+}
+
+export async function loadMainInterface(win: MainWindow, reason: string): Promise<boolean> {
+  if (win.isDestroyed()) return false;
   try {
     // A secondary window's renderer is told so through the document URL (the primary loads the bare index, exactly as before multi-window). Crash recovery
     // reloads through here too, so the role is re-derived each time.
@@ -343,8 +348,10 @@ export async function loadMainInterface(win: MainWindow, reason: string) {
     setPendingRendererReload(false);
     showMainWindowAfterLoad(win);
     log.info({ reason }, "main interface loaded");
+    return true;
   } catch (err) {
     log.error({ reason, err }, "failed to load index.html");
+    return false;
   }
 }
 

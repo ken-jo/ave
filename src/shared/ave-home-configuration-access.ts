@@ -1,3 +1,4 @@
+import { withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { sameFileIdentity } from "../lib/file-identity.js";
@@ -190,7 +191,7 @@ const windowsReadCertificates = new Map<string, WindowsReadBoundary>();
 
 function configurationEntryExists(path: string): boolean {
   if (process.platform === "win32") {
-    const row = pinWindowsPaths([path])[0]!;
+    const row = withWindowsDesktopPathFacts(() => pinWindowsPaths([path]))[0]!;
     if (!admitWindowsReparse(row, "evidence")) throw new Error("Configuration path is a link or is unverified");
     return row.exists === true;
   }
@@ -242,7 +243,7 @@ function windowsBoundaryHolds(boundary: WindowsReadBoundary, rows: readonly Wind
   const moved = boundary.verifiedDacls.some((dacl, index) => dacl !== null && rows[index]!.changeTime !== boundary.directories[index]!.changeTime);
   if (!moved) return true;
   // The DACL walk holds each component's handle through capture, so its rows name the objects these DACLs belong to.
-  const fresh = readWindowsDacls([boundary.root, boundary.directory]);
+  const fresh = withWindowsDesktopPathFacts(() => readWindowsDacls([boundary.root, boundary.directory]));
   if (!sameObjects(fresh) || !boundary.verifiedDacls.every((dacl, index) => dacl === null || dacl === windowsDaclDigest(fresh[index]!.dacl))) return false;
   // The same objects with the same DACLs: these facts are the new baseline the certificate's handles compare against.
   boundary.directories = fresh.slice(0, 2);
@@ -251,7 +252,7 @@ function windowsBoundaryHolds(boundary: WindowsReadBoundary, rows: readonly Wind
 }
 
 function windowsBoundaryIdentity(boundary: WindowsReadBoundary): string {
-  return windowsBoundarySnapshot(boundary, pinWindowsPaths([boundary.root, boundary.directory])).identity;
+  return windowsBoundarySnapshot(boundary, withWindowsDesktopPathFacts(() => pinWindowsPaths([boundary.root, boundary.directory]))).identity;
 }
 
 /** The object keys of a boundary identity: each certified directory without its ChangeTime, then the ancestors. */
@@ -295,7 +296,7 @@ function observeOwnerDirectoryMutation(directory: string): () => void {
   });
   return () => {
     for (const { boundary, before } of snapshots) {
-      const rows = pinWindowsPaths([boundary.root, boundary.directory, boundary.path]);
+      const rows = withWindowsDesktopPathFacts(() => pinWindowsPaths([boundary.root, boundary.directory, boundary.path]));
       const snapshot = windowsBoundarySnapshot(boundary, rows);
       const after = snapshot.identity.split("|");
       const changed = homeKey(boundary.root) === key ? 0 : 1;
@@ -331,7 +332,7 @@ function windowsReadBoundary(path: string, seen: { present: boolean }): WindowsR
     if (handles !== undefined) return { ...cached, handles };
   }
   const paths = [root, directory, path];
-  const rows = readWindowsDacls(paths);
+  const rows = withWindowsDesktopPathFacts(() => readWindowsDacls(paths));
   const snapshot = windowsBoundarySnapshot({ protectedDirectory }, rows);
   const boundary: WindowsReadBoundary = {
     key, ...snapshot, root, directory, protectedDirectory, path, directories: rows.slice(0, 2), file: rows[2]!,
@@ -347,7 +348,7 @@ function windowsReadBoundary(path: string, seen: { present: boolean }): WindowsR
   if (protectedDirectory && (!directoryFacts!.dacl?.protected || !isOwnerOnlyDacl({
     ownerSid: directoryFacts!.dacl.owner, elevated: directoryFacts!.elevated, rules: windowsOwnerRules(directoryFacts!.dacl),
   }, directoryFacts!.currentUserSid))) throw new Error("Configuration boundary protection is unverified");
-  if (!windowsBoundaryHolds(boundary, pinWindowsPaths([root, directory]))) throw new Error("Configuration boundary changed during verification");
+  if (!windowsBoundaryHolds(boundary, withWindowsDesktopPathFacts(() => pinWindowsPaths([root, directory])))) throw new Error("Configuration boundary changed during verification");
   boundary.file = rows[2]!;
   if (boundary.cacheable) windowsReadCertificates.set(key, boundary);
   return boundary;
@@ -399,7 +400,8 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
         throw new Error("Configuration boundary changed during read");
       }
     } else if (boundary !== undefined) {
-      const rows = pinWindowsPaths([boundary.root, boundary.directory, path]);
+      const { root, directory } = boundary;
+      const rows = withWindowsDesktopPathFacts(() => pinWindowsPaths([root, directory, path]));
       const current = rows[2]!;
       if (!admitWindowsReparse(current, "evidence") || current.exists !== true || current.directory
         || windowsObjectKey(current) !== windowsObjectKey(boundary.file) || current.changeTime !== boundary.file.changeTime

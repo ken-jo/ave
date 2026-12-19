@@ -54,6 +54,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
   if (options.cancelled) controller.abort();
   const quit = vi.fn();
   const showProviderError = vi.fn<typeof showProviderSettingsStartupError>(async () => false);
+  const retireWindowsDesktopPathFacts = vi.fn();
   const context = {
     isAppQuitRequested: () => options.quitting ?? false,
     resourceStartupController: controller,
@@ -66,6 +67,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
     log: { error: vi.fn() },
     bootstrapErrorForLog: (error: unknown) => error,
     showConfigurationBootError,
+    retireWindowsDesktopPathFacts,
     require: (path: string) => {
       expect(path).toBe("./main/provider-settings-startup-error.js");
       return { showProviderSettingsStartupError: showProviderError };
@@ -73,7 +75,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
     app: { quit, getPath: () => join(import.meta.dirname, "fixture-home"), getLocale: () => "en" },
   };
   const handle = runInNewContext(script, context) as (error: unknown) => Promise<void>;
-  return { handle, quit, showProviderError, context, controller };
+  return { handle, quit, showProviderError, context, controller, retireWindowsDesktopPathFacts };
 }
 
 describe("configuration boot refusal", () => {
@@ -149,6 +151,7 @@ describe("configuration boot refusal", () => {
     expect(dialog.showErrorBox).not.toHaveBeenCalled();
     expect(boot.showProviderError).not.toHaveBeenCalled();
     expect(boot.quit).toHaveBeenCalledOnce();
+    expect(boot.retireWindowsDesktopPathFacts).toHaveBeenCalledOnce();
     expect(boot.context.process.exitCode).toBe(EXEC_FAILURE_EXIT_CODE);
   });
 

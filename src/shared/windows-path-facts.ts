@@ -6,7 +6,7 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts } from "./windows-boot-path-facts.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
@@ -211,6 +211,15 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     return decodeReply(reply);
   };
   const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
+  const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
+  const home = seal && windowsPathKey(seal.home);
+  if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
+    const keys = paths.map(windowsPathKey);
+    if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
+      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
+      if (desktop !== undefined && desktop !== null) return desktop;
+    }
+  }
   return boot ?? oneShot();
 }
 
@@ -240,11 +249,46 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const input = framed ? encodeParentDaclFrame(paths) : undefined;
-  return withPathFactsHelper(flags, (helper, identify) => {
-    const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
-    return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
-      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming));
-  });
+  const home = windowsDesktopPathFactsHome()?.home;
+  try {
+    return withPathFactsHelper(flags, (helper, identify) => {
+      const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
+      return batches.flatMap(operands => {
+        const rows = requestNative(helper, mode, flags, operands,
+          output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
+        const seal = windowsDesktopPathFactsHome();
+        if (seal) observeDesktopHome(seal, operands, rows);
+        return rows;
+      });
+    });
+  } catch (error) {
+    if (home) {
+      const prefix = `${windowsPathKey(home)}\\`;
+      if (paths.some(path => windowsPathKey(path).startsWith(prefix))) retireWindowsDesktopPathFacts();
+    }
+    throw error;
+  }
+}
+
+function observeDesktopHome(seal: { home: string; rootIdentity: string }, paths: readonly string[], rows: readonly WindowsPathFacts[]): void {
+  const home = windowsPathKey(seal.home);
+  const matchesIdentity = (fact: WindowsPathComponentFacts) => `${fact.volumeSerial}:${fact.fileId}` === seal.rootIdentity;
+  for (const [index, path] of paths.entries()) {
+    const row = rows[index];
+    if (!row) continue;
+    const key = windowsPathKey(path);
+    if (key === home) {
+      if (!matchesIdentity(row) || ("dacl" in row && (row as WindowsDaclFacts).dacl?.protected !== true)) {
+        retireWindowsDesktopPathFacts();
+        return;
+      }
+    }
+    const ancestor = row.ancestors.find(component => component.canonical && windowsPathKey(component.canonical) === home);
+    if (ancestor ? !matchesIdentity(ancestor) : key.startsWith(`${home}\\`)) {
+      retireWindowsDesktopPathFacts();
+      return;
+    }
+  }
 }
 
 export function decodeWindowsPathFacts(output: string, expectedRows: number, mode: "--pin" | "--dacl", flags: readonly string[] = [], expectedPaths?: readonly string[]): WindowsPathFacts[] {
