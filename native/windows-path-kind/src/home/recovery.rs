@@ -248,7 +248,7 @@ impl<'a> DeleteFrame<'a> {
     }
 }
 
-fn delete_tree(creation: &Creation, handle: &Handle, fault: Fault) -> Result<bool> {
+pub(super) fn delete_tree(creation: &Creation, handle: &Handle, fault: Fault) -> Result<bool> {
     let mut stack = vec![DeleteFrame::new(Object::Borrowed(handle))?];
     while let Some(frame) = stack.last_mut() {
         if let Some(name) = frame.names.next() {
