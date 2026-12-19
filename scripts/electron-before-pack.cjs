@@ -1,4 +1,5 @@
-const { join } = require("node:path");
+const { writeFileSync } = require("node:fs");
+const { dirname, join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 module.exports = async function beforePack(context) {
   const { projectDir: projectRoot } = context.packager;
@@ -39,7 +40,13 @@ module.exports = async function beforePack(context) {
   if (!arch) throw new Error(`Unsupported Windows job launcher architecture: ${context.arch}`);
   const bundleDir = join(context.packager.projectDir, "dist", "src", "main");
   const { buildWindowsPathKind } = await import("./build-windows-path-kind.mjs");
-  const pathKind = buildWindowsPathKind({ root: context.packager.projectDir, arch });
+  const gitArch = context.targets.some(({ name }) => name === "nsis");
+  const pathKind = buildWindowsPathKind({ root: projectRoot, arch, gitArch });
+  if (gitArch) {
+    const { verifyWindowsPathKindReceipt, windowsGitArchPath } = await import("./lib/windows-path-kind-build.mjs");
+    const digest = verifyWindowsPathKindReceipt(projectRoot, arch, { gitArch: true });
+    writeFileSync(join(projectRoot, dirname(windowsGitArchPath(arch)), "ave-git-arch.sha256"), digest);
+  }
   // The later hooks check the packaged and signed copies against this build.
   const { recordWindowsPathKindPackageBuild } = await import("./lib/windows-path-kind-package.mjs");
   recordWindowsPathKindPackageBuild({

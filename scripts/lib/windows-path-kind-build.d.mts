@@ -75,6 +75,7 @@ export function assertWindowsPathKindArtifactDigests(root: string, arch: string,
   binarySha256?: string;
   receiptSha256?: string;
   holdFixtureSha256?: string;
+  gitArch?: boolean;
 }): void;
 export function verifyWindowsPathKindReceipt(root: string, arch: string, options: { gitArch: true }): string;
 export function verifyWindowsPathKindReceipt(root: string, arch: string): void;

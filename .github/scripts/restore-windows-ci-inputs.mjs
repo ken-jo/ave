@@ -31,6 +31,7 @@ const helpers = [
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
   binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,
   receiptSha256: process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256,
+  gitArch: true,
   holdFixtureSha256: process.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256,
 });
 for (const file of helpers) {

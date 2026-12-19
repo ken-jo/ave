@@ -795,11 +795,13 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.ok(arm64, "missing Windows arm64 path-kind job");
   assert.equal(arm64["runs-on"], "windows-11-arm");
   assert.equal(arm64["timeout-minutes"], 30);
-  assert.equal(arm64.needs, "build");
-  assert.equal(arm64.if, "needs.build.outputs.windows_arm64_path_kind == 'true'");
+  assert.deepEqual(arm64.needs, ["build", "windows-native-preparation"]);
+  assert.equal(arm64.if, "always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'");
 
-  const [, node, , isolate, install, rust, build, test, cleanup] = arm64.steps;
+  const [, node, , isolate, install, rust, build, artifact, test, cleanup] = arm64.steps;
   assert.equal(node.with.architecture, "arm64");
+  assert.equal(artifact.with.name, "windows-native-helpers");
+  assert.equal(artifact.with.path, "ave/resources");
   assert.equal(isolate.run, "node ave/.github/scripts/isolate-job-home.mjs");
   assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts --production");
   assert.equal(rust.run, "node .github/scripts/install-windows-path-kind-rust.mjs arm64");

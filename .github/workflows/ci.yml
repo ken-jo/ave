@@ -1672,8 +1672,8 @@ jobs:
 
   windows-arm64-path-kind:
     name: Windows arm64 folder classification
-    needs: build
-    if: needs.build.outputs.windows_arm64_path_kind == 'true'
+    needs: [build, windows-native-preparation]
+    if: always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'
     runs-on: windows-11-arm
     timeout-minutes: 30
     steps:
@@ -1706,9 +1706,19 @@ jobs:
         working-directory: ave
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64
+      - name: Download the checked x64 helper for emulation
+        if: needs.windows-native-preparation.result == 'success' && needs.windows-native-preparation.outputs.path_kind_receipt_sha256 != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-native-helpers
+          path: ave/resources
       - name: Verify Windows folder classification
         working-directory: ave
         shell: powershell
+        env:
+          AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
+          AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
+          AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
         run: |
           node scripts/build-windows-path-kind.mjs --arch arm64 --fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

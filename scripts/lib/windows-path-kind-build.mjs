@@ -415,7 +415,7 @@ export function windowsPathKindReceipt(root, arch, build, binary, name) {
   return { identity, invocation, targetDir, sourceSha256: windowsPathKindSourceDigest(root), binarySha256: sha256(binary) };
 }
 
-export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256, receiptSha256, holdFixtureSha256 }) {
+export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256, receiptSha256, holdFixtureSha256, gitArch = false }) {
   for (const [file, expected] of [
     [windowsPathKindPath(arch), binarySha256],
     [windowsPathKindReceiptPath(arch), receiptSha256],
@@ -424,7 +424,7 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
     if (!/^[0-9a-f]{64}$/u.test(expected ?? "")) throw new Error(`Missing the producing build's digest for ${file}`);
     if (sha256(readFileSync(join(root, file))) !== expected) throw new Error(`${file} is not the output of the producing build`);
   }
-  const { ownerClaim, ownerClaimFixtureSha256 } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
+  const { ownerClaim, ownerClaimFixtureSha256, gitArch: query } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
   if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
     throw new Error("The Windows owner claim helper is not the output of the producing build");
@@ -432,6 +432,10 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
   if (!/^[0-9a-f]{64}$/u.test(ownerClaimFixtureSha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimFixturePath(arch)))) !== ownerClaimFixtureSha256) {
     throw new Error("The Windows owner claim fixture is not the output of the producing build");
+  }
+  if (gitArch && (!/^[0-9a-f]{64}$/u.test(query?.binarySha256 ?? "")
+    || sha256(readFileSync(join(root, windowsGitArchPath(arch)))) !== query.binarySha256)) {
+    throw new Error("The Windows Git architecture helper is not the output of the producing build");
   }
 }
 

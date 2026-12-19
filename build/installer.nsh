@@ -18,6 +18,18 @@
 !macroend
 
 !ifndef BUILD_UNINSTALLER
+!ifdef APP_64
+  !ifdef APP_ARM64
+    !error "The Git architecture helper requires a single package architecture"
+  !endif
+  !define AVE_GIT_ARCH_DIR "${PROJECT_DIR}\resources\windows-path-kind\x64"
+!else ifdef APP_ARM64
+  !define AVE_GIT_ARCH_DIR "${PROJECT_DIR}\resources\windows-path-kind\arm64"
+!else
+  !error "The Git architecture helper requires an x64 or arm64 package"
+!endif
+!define /file AVE_GIT_ARCH_SHA256 "${AVE_GIT_ARCH_DIR}\ave-git-arch.sha256"
+
 ; Marketplace sources are git repositories. Like Hermes Agent's installer, fetch the pinned official MinGit release
 ; at install time instead of shipping it; build/install-windows-git.ps1 checks its sha256 and places only a verified
 ; copy at $INSTDIR\git. Non-fatal: without it the app uses a system git or says none is usable. customRemoveFiles
@@ -45,15 +57,17 @@ Function aveInstallMarketplaceGit
     Goto ave_git_done
 
   ave_git_use_sysnative:
+  File /oname=$PLUGINSDIR\ave-git-arch.exe "${AVE_GIT_ARCH_DIR}\ave-git-arch.exe"
   StrCpy $R6 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   DetailPrint "Ave: downloading git for marketplaces (official MinGit release, sha256-pinned)…"
-  nsExec::ExecToLog '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR"'
+  nsExec::ExecToLog '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR" -GitArchSha256 "${AVE_GIT_ARCH_SHA256}"'
   Pop $R7
   ; Plain StrCmp: this file is included before LogicLib, so ${If} is unavailable inside a Function.
   StrCmp $R7 "0" ave_git_done
     DetailPrint "Ave: git was not installed (exit $R7); marketplaces will use a system git if one is installed. Reinstall while online to retry."
 
   ave_git_done:
+  Delete "$PLUGINSDIR\ave-git-arch.exe"
   Delete "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}"
   Pop $R9
   Pop $R8

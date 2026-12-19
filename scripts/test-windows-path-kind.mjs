@@ -10,17 +10,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
-import { verifyWindowsPathKindReceipt, windowsGitArchPath } from "./lib/windows-path-kind-build.mjs";
+import { assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath } from "./lib/windows-path-kind-build.mjs";
 import { withVerifiedWindowsExecutable } from "./lib/windows-locked-executable.mjs";
 
 if (process.platform !== "win32") throw new Error("This test requires Windows");
 const root = fileURLToPath(new URL("../", import.meta.url));
-const gitArchSha256 = verifyWindowsPathKindReceipt(root, process.arch, { gitArch: true });
-const gitArch = withVerifiedWindowsExecutable(join(root, windowsGitArchPath(process.arch)), gitArchSha256,
-  (path) => spawnSync(path, [], { encoding: "utf8", windowsHide: true }));
-assert.equal(gitArch.status, 0, gitArch.stderr);
-assert.match(gitArch.stdout, process.arch === "arm64" ? /^ARM64\r?\n$/u : /^AMD64\r?\n$/u);
-
 // A private output directory: another build cannot replace the helper or fixture this run executes.
 const output = mkdtempSync(join(tmpdir(), "ave-path-kind-test-"));
 process.on("exit", () => rmSync(output, { recursive: true, force: true }));
@@ -69,6 +63,25 @@ function run(...args) {
   assert.match(record.previousOwner, /^S-1-/u);
   assert.equal(Buffer.from(JSON.parse(after).value, "base64")[0], 1);
   if (record.outcome === "kept") assert.equal(after, descriptor);
+}
+
+function assertGitArchitecture(imageArch) {
+  const digest = verifyWindowsPathKindReceipt(root, imageArch, { gitArch: true });
+  const result = withVerifiedWindowsExecutable(join(root, windowsGitArchPath(imageArch)), digest,
+    (path) => spawnSync(path, [], { encoding: "utf8", windowsHide: true }));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, process.arch === "arm64" ? /^ARM64\r?\n$/u : /^AMD64\r?\n$/u);
+}
+
+assertGitArchitecture(process.arch);
+if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256) {
+  assertWindowsPathKindArtifactDigests(root, "x64", {
+    binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,
+    receiptSha256: process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256,
+    holdFixtureSha256: process.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256,
+    gitArch: true,
+  });
+  assertGitArchitecture("x64");
 }
 
 function held(path) {
