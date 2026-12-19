@@ -1130,23 +1130,7 @@ export function createAveHomeIfAbsent(home = aveHome(), runtime: AveHomeCreateRu
  * it already has both entries); any other shape is left. `elevated` is the token fact the caller's proof read, so both accept
  * the same owners. */
 export function upgradeLegacyPrivateDirectory(path: string, elevated: boolean): "upgraded" | "unchanged" | "homes-invalid" {
-  const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated = $env:AVE_DACL_ELEVATED -eq '1';
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    [HomeDirectoryDacl]::UpgradeLegacyRoot($env:AVE_DACL_TARGET, $identity.User, $elevated)`;
-  const bootstrap = "$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))";
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
-  ], { input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_TARGET: path, AVE_DACL_ELEVATED: elevated ? "1" : "0" }) })).trim();
-  if (output !== "upgraded" && output !== "unchanged" && output !== "homes-invalid") {
-    throw new Error("Private directory upgrade reported an unexpected result");
-  }
-  return output;
+  return runWindowsHomeBoot(path, { operation: "upgrade-legacy-directory", elevated }, ["upgraded", "unchanged", "homes-invalid"]);
 }
 
 /**
