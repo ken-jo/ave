@@ -106,15 +106,22 @@ function walkImportGraph(entryFile, rootDir) {
 describe("pre-install workflow probes and scripts", () => {
   it("resolves every pre-install script in build-installers.yml without node_modules", () => {
     const entries = discoverPreInstallNodeEntries(readFileSync(WORKFLOW_PATH, "utf8"));
-    const probes = entries.filter(({ script }) => script.startsWith("test/scripts/probes/"));
-    assert.ok(probes.length >= 2, `expected pre-install probes in build-installers.yml, got ${JSON.stringify(entries)}`);
-    assert.deepEqual(
-      probes.map(({ script }) => script).sort(),
-      [
-        "test/scripts/probes/windows-owner-flow.mjs",
-        "test/scripts/probes/windows-uninstall-dialogs.mjs",
-      ],
+    const probeScripts = new Set(
+      entries.map(({ script }) => script).filter((script) => script.startsWith("test/scripts/probes/")),
     );
+    assert.ok(
+      probeScripts.size > 0,
+      `expected pre-install probes in build-installers.yml, got ${JSON.stringify(entries)}`,
+    );
+    for (const expectedProbe of [
+      "test/scripts/probes/windows-owner-flow.mjs",
+      "test/scripts/probes/windows-uninstall-dialogs.mjs",
+    ]) {
+      assert.ok(
+        probeScripts.has(expectedProbe),
+        `expected ${expectedProbe} in discovered pre-install probes: ${JSON.stringify([...probeScripts])}`,
+      );
+    }
 
     for (const { jobId, stepName, script } of entries) {
       const { visited, violations } = walkImportGraph(join(ROOT, script), ROOT);
