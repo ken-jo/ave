@@ -266,17 +266,17 @@ function observeDesktopHome(seal: { home: string; rootIdentity: string }, paths:
   for (const [index, path] of paths.entries()) {
     const row = rows[index];
     if (!row) continue;
-    if (windowsPathKey(path) === home) {
+    const key = windowsPathKey(path);
+    if (key === home) {
       if (!matchesIdentity(row) || ("dacl" in row && (row as WindowsDaclFacts).dacl?.protected !== true)) {
         retireWindowsDesktopPathFacts();
         return;
       }
     }
-    for (const ancestor of row.ancestors) {
-      if (ancestor.canonical && windowsPathKey(ancestor.canonical) === home && !matchesIdentity(ancestor)) {
-        retireWindowsDesktopPathFacts();
-        return;
-      }
+    const ancestor = row.ancestors.find(component => component.canonical && windowsPathKey(component.canonical) === home);
+    if (ancestor ? !matchesIdentity(ancestor) : key.startsWith(`${home}\\`)) {
+      retireWindowsDesktopPathFacts();
+      return;
     }
   }
 }

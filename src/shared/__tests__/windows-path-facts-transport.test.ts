@@ -1371,7 +1371,7 @@ describe("Windows desktop facts lease", () => {
     // The fixture ships a missing row by default. Return the sealed object for healthy lease reads.
     setReply(child, JSON.stringify([DIRECTORY]));
     const readDacl = () => facts.withWindowsDesktopPathFacts(() => readWindowsDacls([DIRECTORY.canonical]));
-    return { facts, home, child, read, readDacl };
+    return { facts, home, child, read, readDacl, pinWindowsPaths };
   }
 
   afterEach(() => {
@@ -1460,6 +1460,28 @@ describe("Windows desktop facts lease", () => {
     expect(read()[0]?.exists).toBe(false);
     expect(child.closed).toBe(true);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["removed", { ...MISSING, path: DIRECTORY.canonical }],
+    ["replaced", { ...DIRECTORY, fileId: "0x00000000000000000000000000000002" }],
+  ])("retires after a configuration child pin observes a %s root without replaying", async (_case, ancestor) => {
+    const { facts, child, pinWindowsPaths: pinPaths } = await setup();
+    const path = resolve(DIRECTORY.canonical, "config", "settings.json");
+    const pin = () => pinPaths([path]);
+    const reply = JSON.stringify([{ ...MISSING, ancestors: [ancestor] }]);
+    execute.mockReturnValue(Buffer.from(reply));
+    const expected = JSON.stringify(pin());
+    execute.mockClear();
+    try {
+      facts.activateWindowsDesktopPathFacts();
+      setReply(child, reply);
+      expect(JSON.stringify(facts.withWindowsDesktopPathFacts(pin))).toBe(expected);
+      expect(child.closed).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      facts.retireWindowsDesktopPathFacts();
+    }
   });
 
   it("preserves a complete semantic error without a replay", async () => {
