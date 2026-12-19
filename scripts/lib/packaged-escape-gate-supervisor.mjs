@@ -30,11 +30,12 @@ function createDiagnosticRedactor(args) {
     const equals = arg.indexOf("=");
     return equals < 0 ? [] : [arg.slice(equals + 1)];
   });
+  const argumentPatterns = [...new Set(values.filter(Boolean))].map((value) =>
+    new RegExp(`(?=(?<![\\w-])(${escapeRegExp(value)})(?![\\w-]))`, "dgiu"));
   const sensitivePatterns = [
     /(?=\b(?:hostname|pid|worker|control|probe)=("[^"]*"|[^\s,;\]]+))/dgiu,
     /(?=("(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?))/dgiu,
-    ...[...new Set(values.filter(Boolean))].map((value) =>
-      new RegExp(`(?=(?<![\\w-])(${escapeRegExp(value)})(?![\\w-]))`, "dgiu")),
+    ...argumentPatterns,
   ];
   const roots = [
     [tmpdir(), "<temp>"],
@@ -52,7 +53,7 @@ function createDiagnosticRedactor(args) {
   const identities = new Set([hostname(), process.env.COMPUTERNAME, userInfo().username, process.env.USERNAME, process.env.USER]);
   const identityPatterns = [...identities].filter(Boolean).map((identity) =>
     new RegExp(`(?<![\\w-])${escapeRegExp(identity)}(?![\\w-])`, "giu"));
-  return (message) => {
+  function redactText(message) {
     // Lookaheads capture spans without consuming input, including overlapping occurrences.
     const spans = sensitivePatterns.flatMap((pattern) =>
       Array.from(message.matchAll(pattern), (match) => match.indices[1]));
@@ -75,6 +76,21 @@ function createDiagnosticRedactor(args) {
     result = result.replace(/(?<![\w<>:/\\])(?:file:\/\/+|[a-z]:[\\/]|\\\\|\/)[^\s"'<>|,;)}\]]+/gi, "<path>");
     for (const pattern of identityPatterns) result = result.replace(pattern, "<redacted>");
     return result;
+  }
+
+  return (line) => {
+    let diagnostic;
+    try {
+      diagnostic = JSON.parse(line);
+    } catch {
+      return redactText(line);
+    }
+    const redacted = JSON.stringify(diagnostic, (key, value) => {
+      if (/^(?:hostname|pid)$/i.test(key)) return undefined;
+      if (typeof value !== "string") return value;
+      return argumentPatterns.some((pattern) => value.search(pattern) !== -1) ? "<redacted>" : redactText(value);
+    });
+    return redacted + (line.match(/\r?\n$/)?.[0] ?? "");
   };
 }
 
@@ -291,7 +307,7 @@ export async function runWithGateLog(run, args = []) {
   } catch (error) {
     code = 1;
     const failure = `[packaged-escape-gate] FAILED: ${error.message}\n`;
-    diagnostic = redact(failure);
+    diagnostic = failure.split(/(?<=\n)/).map(redact).join("");
     try {
       await runGateFilesystem("save", tmpdir(), `${failure}\nlast forwarded output (before redaction):\n${transcript}\n`);
       diagnostic += "[packaged-escape-gate] saved diagnostic locally\n";

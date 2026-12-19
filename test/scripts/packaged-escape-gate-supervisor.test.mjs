@@ -73,8 +73,12 @@ else if (fixture === "--redaction-fixture") {
     write(`release=${releaseDir}, option=${otherValue}\n`);
     write(`before [${releaseDir}${trailingValue}] after\n`);
     write("pid=76543, worker=65432\n");
+    write('{"pid":123,"phase":"launch"}\n');
     throw new Error(`release=${resolve(releaseDir)}\n`
-      + JSON.stringify({ hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir(), releaseDir }));
+      + JSON.stringify({
+        hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir(), releaseDir,
+        details: [`embedded [${releaseDir}${trailingValue}]`, { option: `flag=${otherValue}`, pid: 98765 }],
+      }));
   }, ["--release-dir", releaseDir, `--option=${otherValue}`]);
 }
 else if (fixture === "--posix-worker") {
@@ -128,8 +132,17 @@ else {
         assert(output.split("\n").includes(`${pidField}=<redacted>, ${workerField}=<redacted>`));
         assert.match(output, /release=<redacted>, option=<redacted>/);
         assert.match(output, /FAILED: release=<redacted>/);
-        assert.match(output, /"releaseDir":"<redacted>"/);
-        for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "failure.log"]) {
+        const jsonLines = result.stdout.split(/\r?\n/).filter((line) => line.startsWith("{"));
+        assert.equal(jsonLines.length, 2);
+        const [launch, failureDiagnostic] = jsonLines.map((line) => JSON.parse(line));
+        assert.deepEqual(launch, { phase: "launch" });
+        assert.deepEqual(failureDiagnostic, {
+          home: failureDiagnostic.home,
+          temp: "<temp>",
+          releaseDir: "<redacted>",
+          details: ["<redacted>", { option: "<redacted>" }],
+        });
+        for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "98765", "failure.log"]) {
           assert(!result.stdout.includes(privateText), "CI output contains private diagnostic text");
         }
         const [diagnostic] = readdirSync(directory);
