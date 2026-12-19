@@ -664,6 +664,10 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
       return paths.map(path => ({ path, category, error: "Home protection was refused before writing" }));
     }
   }
+  // Preserve the writer's environment check after the non-boot ownership check.
+  if (protect && !(process.env.SystemRoot ?? process.env.windir)?.trim()) {
+    return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
+  }
   if (protect && bootRepair) {
     const [home] = paths;
     if (!home || claimableRuntimeRoot !== undefined || paths.length !== AVE_HOME_PROTECTED_DIRECTORIES.length + 1

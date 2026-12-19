@@ -12,6 +12,34 @@ vi.mock("node:child_process", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
 
+describe.runIf(process.platform === "win32")("home protection system root", () => {
+  it.each([true, false])("refuses a blank SystemRoot before writing (bootRepair=%s)", bootRepair => {
+    const home = resolve("fixture-home");
+    const paths = [home, ...AVE_HOME_PROTECTED_DIRECTORIES.map(name => resolve(home, name))];
+    const refusals = paths.map(path => ({ path, error: "Unexpected writer call" }));
+    const bootWriter = vi.fn(() => refusals);
+    const directoryWriter = vi.mocked(childProcess.execFileSync).mockReturnValueOnce(JSON.stringify(refusals));
+    vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+    vi.spyOn(pathFacts, "readWindowsDacls").mockReturnValueOnce([{
+      canonical: home, exists: false, directory: false, attributes: 0, reparseTag: 0, reparseTarget: null, ancestors: [],
+      volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null, changeTime: null,
+      currentUserSid: "S-1-5-21-1", elevated: false, dacl: null,
+    }]);
+    vi.stubEnv("SystemRoot", " \t ");
+    vi.stubEnv("windir", "C:\\Windows");
+    try {
+      expect(readWindowsDirectoryDacls(paths, true, undefined, bootRepair, undefined, bootWriter)).toEqual(
+        paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" })),
+      );
+      expect(bootWriter).not.toHaveBeenCalled();
+      expect(directoryWriter).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      directoryWriter.mockReset();
+    }
+  });
+});
+
 describe("native home protection protocol", () => {
   const home = "D:\\scratch\\home-transaction-example";
   const paths = [home, ...AVE_HOME_PROTECTED_DIRECTORIES.map(name => win32.join(home, name))];
