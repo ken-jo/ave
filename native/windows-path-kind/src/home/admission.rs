@@ -191,8 +191,9 @@ impl<'a> BootPath<'a> {
     fn verify(&self) -> Result<()> {
         self.volume_verified(&self.chain[0].0)?;
         for (handle, id) in &self.chain {
-            directory(handle)?;
-            if identity(handle)? != *id {
+            let attributes = tag(handle.raw())
+                .map_err(Error::system("Directory attributes could not be read"))?;
+            if attributes.attributes & (REPARSE | DIRECTORY) != DIRECTORY || identity(handle)? != *id {
                 return Err(Error::classified(Category::ReadBack, "Home boundary identity changed"));
             }
         }
