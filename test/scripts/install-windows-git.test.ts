@@ -1,9 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import AdmZip from "adm-zip";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { verifyWindowsPathKindReceipt, windowsGitArchPath } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { findInstallerGit } from "../../src/shared/host-git-executable.js";
@@ -66,22 +67,23 @@ describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   /** A MinGit-shaped zip, and a copy of the script that fetches it from disk with pins of `pinBytes` (the zip itself by default). */
-  function stage(options: { pinBytes?: Buffer; files?: string[]; reply?: string; prefix?: string; missingHelper?: boolean; badHelperHash?: boolean; archive?: "damaged" | "missing" } = {}) {
-    const tree = path.join(dir, "tree");
+  function stage(options: { pinBytes?: Buffer; files?: string[]; reply?: string; prefix?: string; missingHelper?: boolean; badHelperHash?: boolean; require32BitShell?: boolean; archive?: "damaged" | "missing" } = {}) {
     const prefix = options.prefix ?? native.prefix;
+    const archive = new AdmZip();
     for (const file of options.files ?? ["cmd/git.exe", `${prefix}/bin/git-remote-https.exe`, `${prefix}/libexec/git-core/git-upload-pack.exe`, "usr/bin/ssh.exe"]) {
-      mkdirSync(path.dirname(path.join(tree, file)), { recursive: true });
-      writeFileSync(path.join(tree, file), "stub");
+      archive.addFile(file, Buffer.from("stub"));
     }
     const zip = path.join(dir, "asset.zip");
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('${tree}', '${zip}')`], { env: installerEnv() });
+    archive.writeZip(zip);
     if (options.archive === "damaged") writeFileSync(zip, "not a zip");
     const pinned = options.pinBytes ?? readFileSync(zip);
     let script = source
       .replace(/\$url = "[^"]+"/u, `$url = '${pathToFileURL(zip).href}'`)
       .replace(/Size = \d+; Sha256 = '[0-9a-f]{64}'/gu, `Size = ${pinned.length}; Sha256 = '${createHash("sha256").update(pinned).digest("hex")}'`);
     if (script.includes('$url = "https:')) throw new Error("Fixture did not replace the network URL");
+    if (options.require32BitShell) {
+      script = script.replace("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\nif ([IntPtr]::Size -ne 4) { throw 'Expected a 32-bit shell' }");
+    }
     if (options.reply) {
       const fixture = script.replace("  $reply = @(& $helper)\n  $queryExit = $LASTEXITCODE", options.reply);
       if (fixture === script) throw new Error("Fixture did not replace the helper invocation");
@@ -170,9 +172,7 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
 
   it("selects the native layout from a 32-bit shell without architecture variables", () => {
     const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const bits = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "[IntPtr]::Size"], { env: installerEnv(), encoding: "utf8" });
-    expect(bits.trim()).toBe("4");
-    const staged = stage();
+    const staged = stage({ require32BitShell: true });
     const result = run(staged, shell);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(findInstallerGit(path.join(staged.install, "git"))?.prefix).toBe(native.prefix);
