@@ -50,24 +50,57 @@ function discoverPreInstallNodeEntries(workflowText) {
   return { entries: [...discovered.values()], inlineNode };
 }
 
+function isCreateRequireCall(node) {
+  if (!ts.isCallExpression(node)) return false;
+  const callee = node.expression;
+  return (ts.isIdentifier(callee) && callee.text === "createRequire")
+    || (ts.isPropertyAccessExpression(callee) && callee.name.text === "createRequire");
+}
+
+function isImportMetaResolve(callee) {
+  return ts.isPropertyAccessExpression(callee)
+    && callee.name.text === "resolve"
+    && ts.isMetaProperty(callee.expression)
+    && callee.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
+}
+
+function isGetBuiltinModule(callee) {
+  return ts.isPropertyAccessExpression(callee)
+    && callee.name.text === "getBuiltinModule"
+    && ts.isIdentifier(callee.expression)
+    && callee.expression.text === "process";
+}
+
 function collectModuleSpecifiers(filePath, text) {
   const source = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true);
+  const requireNames = new Set(["require"]);
+  const collectRequireAliases = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isCreateRequireCall(node.initializer)) {
+      requireNames.add(node.name.text);
+    }
+    ts.forEachChild(node, collectRequireAliases);
+  };
+  collectRequireAliases(source);
   const specifiers = [];
+  const push = (kind, argument) => {
+    specifiers.push({ kind, specifier: argument && ts.isStringLiteralLike(argument) ? argument.text : "<non-literal>" });
+  };
   const visit = (node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       specifiers.push({ kind: "import", specifier: node.moduleSpecifier.text });
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       specifiers.push({ kind: "export", specifier: node.moduleSpecifier.text });
     } else if (ts.isCallExpression(node)) {
-      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
-      if (isDynamicImport || isRequire) {
-        const [first] = node.arguments;
-        if (first && ts.isStringLiteralLike(first)) {
-          specifiers.push({ kind: isDynamicImport ? "dynamic-import" : "require", specifier: first.text });
-        } else {
-          specifiers.push({ kind: isDynamicImport ? "dynamic-import" : "require", specifier: "<non-literal>" });
-        }
+      const callee = node.expression;
+      const [first] = node.arguments;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+        push("dynamic-import", first);
+      } else if ((ts.isIdentifier(callee) && requireNames.has(callee.text)) || isCreateRequireCall(callee)) {
+        push("require", first);
+      } else if (isImportMetaResolve(callee)) {
+        push("import-meta-resolve", first);
+      } else if (isGetBuiltinModule(callee)) {
+        push("get-builtin-module", first);
       }
     }
     ts.forEachChild(node, visit);
@@ -193,6 +226,40 @@ describe("pre-install workflow probes and scripts", () => {
     const { violations } = walkImportGraph(entry, dir);
     assert.equal(violations.length, 1);
     assert.match(violations[0], /probe\.mjs: import uses bare builtin "fs" \(use the node: prefix\)/u);
+  });
+
+  it("collects createRequire aliases, import.meta.resolve and process.getBuiltinModule", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-preinstall-forms-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const cases = [
+      [
+        "alias.mjs",
+        'import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nload("yaml");\n',
+        /alias\.mjs: require uses bare or non-node: specifier "yaml"/u,
+      ],
+      [
+        "direct.mjs",
+        'import module from "node:module";\nmodule.createRequire(import.meta.url)("semver");\n',
+        /direct\.mjs: require uses bare or non-node: specifier "semver"/u,
+      ],
+      [
+        "resolve.mjs",
+        'export const url = import.meta.resolve("@electron/asar");\n',
+        /resolve\.mjs: import-meta-resolve uses bare or non-node: specifier "@electron\/asar"/u,
+      ],
+      [
+        "builtin.mjs",
+        'export const fs = process.getBuiltinModule("fs");\nexport const path = process.getBuiltinModule("node:path");\n',
+        /builtin\.mjs: get-builtin-module uses bare builtin "fs" \(use the node: prefix\)/u,
+      ],
+    ];
+    for (const [name, text, expected] of cases) {
+      const entry = join(dir, name);
+      writeFileSync(entry, text);
+      const { violations } = walkImportGraph(entry, dir);
+      assert.equal(violations.length, 1, `${name}: ${JSON.stringify(violations)}`);
+      assert.match(violations[0], expected);
+    }
   });
 
   it("exposes disposable gate and dialog report validation from the dependency-free module", () => {
