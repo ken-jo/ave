@@ -281,12 +281,20 @@ jobs:
         name: Install the pinned macOS helper toolchain
         if: matrix.target == 'mac'
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update --target aarch64-apple-darwin
+      - name: Build Windows uninstall dialog test tools
+        id: uninstall-dialog-tools-build
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
+        run: node scripts/build-windows-path-kind.mjs --arch x64 --uninstall-dialog-tools
       - name: Verify native owner token flow
         if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
         run: node test/scripts/probes/windows-owner-flow.mjs
+        env:
+          AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256: ${{ steps.uninstall-dialog-tools-build.outputs.receipt_sha256 }}
       - name: Verify native uninstall dialog automation
         if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'
         run: node test/scripts/probes/windows-uninstall-dialogs.mjs
+        env:
+          AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256: ${{ steps.uninstall-dialog-tools-build.outputs.receipt_sha256 }}
       - &installer-dependencies
         name: Install dependencies
         if: matrix.target != 'linux'
@@ -337,6 +345,8 @@ jobs:
       - name: Smoke launch packaged app
         if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')
         run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
+        env:
+          AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256: ${{ steps.uninstall-dialog-tools-build.outputs.receipt_sha256 }}
       - name: Packaged escape gate
         timeout-minutes: 5
         if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPowerShellEnv } from "../../../scripts/lib/windows-powershell-env.mjs";
+import { stageFilteredUninstallDialogProbe } from "../../../scripts/lib/windows-uninstall-dialog-tools.mjs";
 import { assertDisposableSmokeGate } from "../../../scripts/lib/windows-disposable-smoke-gate.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -31,30 +32,21 @@ if (!process.argv.includes("--owner")) {
   assertDisposableSmokeGate();
   const expectedExit = Number(process.argv[3]);
   assert.ok([0, 7].includes(expectedExit), "invalid owner probe exit");
-  const probe = `$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System; using System.ComponentModel; using System.Runtime.InteropServices;
-public static class DesktopWindowProbe {
-  [DllImport("user32.dll", EntryPoint="CreateWindowExW", ExactSpelling=true, CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateWindow(uint extended, string className, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
-  [DllImport("user32.dll", SetLastError=true)] static extern bool DestroyWindow(IntPtr window);
-  public static void Verify() {
-    IntPtr window=CreateWindow(0,"STATIC","owner-probe",0x80000000,0,0,1,1,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
-    if(window==IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-    if(!DestroyWindow(window)) throw new Win32Exception(Marshal.GetLastWin32Error());
-  }
-}
-'@
-[DesktopWindowProbe]::Verify()
-exit ${expectedExit}`;
   const directory = mkdtempSync(join(tmpdir(), "ave-owner-flow-"));
   const report = join(directory, "report.json");
   try {
+    const probe = stageFilteredUninstallDialogProbe("ownerFlowProbe", directory, {
+      root,
+      arch: process.arch,
+      expectedReceiptSha256: process.env.AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256,
+    });
     const launcher = join(directory, "limited.ps1");
     copyFileSync(join(root, "scripts", "lib", "run-limited-windows-process.ps1"), launcher);
     const result = spawnSync(powershell, [...prefix,
       "-File", launcher,
-      "-FilePath", powershell,
-      "-ArgumentsBase64", Buffer.from(JSON.stringify([...prefix, "-EncodedCommand", Buffer.from(probe, "utf16le").toString("base64")])).toString("base64"),
+      "-FilePath", probe.path,
+      "-ExpectedSha256", probe.binarySha256,
+      "-ArgumentsBase64", Buffer.from(JSON.stringify([String(expectedExit)])).toString("base64"),
       "-WorkingDirectory", tmpdir(),
       "-ReportPath", report,
       "-DeadlineUnixMs", String(Date.now() + 30_000),

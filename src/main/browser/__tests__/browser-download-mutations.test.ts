@@ -72,9 +72,12 @@ function nativeViolations(path: string, text: string): string[] {
   }
   const code = source.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/\/\/[^\n]*/gu, "");
   const violations: string[] = [];
-  // The security descriptor flag shares the native open option's number.
+  // The security descriptor and process-query flags share the native open option's number.
   const mutationCode = path === "native/windows-path-kind/src/security.rs"
-    ? code.replace(/^pub const SE_DACL_PROTECTED: u16 = 0x1000;$/mu, "") : code;
+    ? code.replace(/^pub const SE_DACL_PROTECTED: u16 = 0x1000;$/mu, "")
+    : path === "native/windows-path-kind/src/uninstall_dialog/win32.rs"
+      ? code.replace(/^const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;$/mu, "")
+      : code;
   for (const match of code.matchAll(/\b\w+\s*<[^<>;]*>\s*\(\s*"(\w+)"/gu)) {
     if (!NATIVE_LOOKUPS.has(match[1] ?? "")) violations.push(`${path}: native lookup ${match[1]}: ${lineOf(code, match.index)}`);
   }

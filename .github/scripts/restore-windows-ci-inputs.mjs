@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import {
   assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath, windowsNotificationCleanupFixturePath,
   windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
-  windowsPathKindHoldFixturePath, windowsPathKindPath, windowsPathKindReceiptPath,
+  windowsOwnerFlowProbeFixturePath, windowsPathKindHoldFixturePath, windowsPathKindPath, windowsPathKindReceiptPath,
+  windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
 import { windowsJobBuildReceiptPath } from "../../scripts/lib/windows-job-package.mjs";
@@ -30,6 +31,9 @@ const helpers = [
   windowsNotificationCleanupPath(process.arch),
   windowsNotificationCleanupFixturePath(process.arch),
   windowsOwnerClaimFixturePath(process.arch),
+  windowsUninstallDialogObserverFixturePath(process.arch),
+  windowsOwnerFlowProbeFixturePath(process.arch),
+  windowsUninstallDialogProbeFixturePath(process.arch),
 ];
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
   binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,
@@ -45,7 +49,7 @@ for (const file of helpers) {
   // Replacing files breaks hardlinks to the package-manager archive cache.
   renameSync(source, file);
 }
-verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true });
+verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true, uninstallDialogFixtures: true });
 const now = new Date();
 utimesSync(launcher, now, now);
 utimesSync(policyReaderFixture, now, now);

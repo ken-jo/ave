@@ -10,16 +10,32 @@ param(
   [switch]$ElevatedOwner
 )
 $ErrorActionPreference = 'Stop'
-$smokeEnvironmentNames = @('GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE', 'AVE_ALLOW_DESTRUCTIVE_UNINSTALL_SMOKE')
+$smokeEnvironmentNames = @('GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE', 'AVE_ALLOW_DESTRUCTIVE_UNINSTALL_SMOKE', 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256')
+function Assert-ValidSmokeReceiptDigest([string]$Value) {
+  if ($Value -and $Value -cnotmatch '\A[0-9a-f]{64}\z') {
+    throw 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256 must be a 64-character lowercase hex digest'
+  }
+}
+$receiptIndex = [Array]::IndexOf($smokeEnvironmentNames, 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256')
+if ($receiptIndex -lt 0) { throw 'AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256 is missing from the forwarded smoke environment names' }
 if ($OwnerBootstrap -or $ElevatedOwner) {
   # Alternate-credential startup constructs a new environment. Transfer only
   # the explicit disposable-smoke authorization, never the runner's secrets.
+  # Values travel as a JSON array in $smokeEnvironmentNames order: the
+  # CreateProcessWithLogonW command line is capped at 1024 characters.
   $smokeEnvironment = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SmokeEnvironmentBase64)) | ConvertFrom-Json
-  foreach ($name in $smokeEnvironmentNames) { [Environment]::SetEnvironmentVariable($name, $smokeEnvironment.$name, 'Process') }
+  if ($smokeEnvironment.Count -ne $smokeEnvironmentNames.Count) { throw 'The forwarded smoke environment has the wrong shape' }
+  Assert-ValidSmokeReceiptDigest ([string]$smokeEnvironment[$receiptIndex])
+  for ($index = 0; $index -lt $smokeEnvironmentNames.Count; $index++) {
+    [Environment]::SetEnvironmentVariable($smokeEnvironmentNames[$index], $smokeEnvironment[$index], 'Process')
+  }
 } else {
-  $smokeEnvironment = @{}
-  foreach ($name in $smokeEnvironmentNames) { $smokeEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
-  $SmokeEnvironmentBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($smokeEnvironment | ConvertTo-Json -Compress)))
+  $smokeEnvironment = [object[]]::new($smokeEnvironmentNames.Count)
+  for ($index = 0; $index -lt $smokeEnvironmentNames.Count; $index++) {
+    $smokeEnvironment[$index] = [Environment]::GetEnvironmentVariable($smokeEnvironmentNames[$index], 'Process')
+  }
+  Assert-ValidSmokeReceiptDigest ([string]$smokeEnvironment[$receiptIndex])
+  $SmokeEnvironmentBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $smokeEnvironment -Compress)))
 }
 if ($env:AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE -ne '1' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
   throw 'The owner-profile harness requires an explicitly authorized hosted disposable runner'
@@ -28,10 +44,23 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $powershell = Join-Path $PSHOME 'powershell.exe'
+function Assert-OrdinaryPinnedExecutablePath([string]$FilePath) {
+  $parent = Split-Path -Parent $FilePath
+  foreach ($path in @($parent, $FilePath)) {
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+      throw 'The filtered owner executable path contains a reparse point'
+    }
+  }
+  if ([IO.File]::GetAttributes($FilePath) -band [IO.FileAttributes]::Directory) {
+    throw 'The filtered owner executable is not a regular file'
+  }
+}
 function Invoke-OwnerRequests {
   foreach ($file in @(Get-ChildItem -LiteralPath $OutputDirectory -Filter '*.request.json' -File)) {
     $responsePath = $file.FullName + '.response'
     $process = $null
+    $pinnedHandle = $null
+    $pinnedStream = $null
     $report = @{ administrator = $admin; userSid = $identity.User.Value; mediumIntegrity = $false; exitCode = $null }
     try {
       $request = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
@@ -42,6 +71,32 @@ function Invoke-OwnerRequests {
       $deadline = [Math]::Min([long]$request.deadlineUnixMs, $DeadlineUnixMs) - 10000
       $remaining = [int]($deadline - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
       if ($remaining -le 0) { throw 'The filtered owner request expired before launch' }
+      # Unpinned requests (such as the copied NSIS uninstaller worker) omit expectedSha256;
+      # every ave-*-probe-fixture.exe launch must supply a 64-hex SHA-256 pin so the
+      # no-share-delete SafeCreateFile hold can never be silently dropped.
+      $hasExpectedSha256 = $request.PSObject.Properties['expectedSha256'] -and $request.expectedSha256
+      if (-not $hasExpectedSha256 -and ([IO.Path]::GetFileName([string]$request.filePath) -ilike 'ave-*-probe-fixture.exe')) {
+        throw 'Probe launches require a 64-hex expectedSha256 pin'
+      }
+      if ($hasExpectedSha256) {
+        $expectedSha256 = [string]$request.expectedSha256
+        if ($expectedSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+          throw 'The filtered owner executable pin is invalid'
+        }
+        Assert-OrdinaryPinnedExecutablePath $request.filePath
+        $native = [IO.File].Assembly.GetType('Microsoft.Win32.Win32Native', $true)
+        $createFile = $native.GetMethod('SafeCreateFile', [Reflection.BindingFlags]'Static,NonPublic,Public')
+        $genericRead = [int]0x80000000
+        $openReparsePoint = [int]0x00200000
+        $pinnedHandle = $createFile.Invoke($null, @(([string]$request.filePath).PSObject.BaseObject, $genericRead, [IO.FileShare]::Read, $null,
+            [IO.FileMode]::Open, $openReparsePoint, [IntPtr]::Zero))
+        if ($pinnedHandle.IsInvalid) { throw 'Cannot open pinned filtered owner executable' }
+        Assert-OrdinaryPinnedExecutablePath $request.filePath
+        $pinnedStream = [IO.FileStream]::new($pinnedHandle, [IO.FileAccess]::Read)
+        if ((Get-FileHash -InputStream $pinnedStream -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedSha256) {
+          throw 'The filtered owner executable hash mismatch'
+        }
+      }
       $start = New-Object Diagnostics.ProcessStartInfo
       $start.FileName = $request.filePath
       $start.Arguments = $request.arguments
@@ -54,7 +109,11 @@ function Invoke-OwnerRequests {
       }
       $report.exitCode = $process.ExitCode
     } catch { $report.error = $_.Exception.Message }
-    finally { if ($process) { $process.Dispose() } }
+    finally {
+      if ($process) { $process.Dispose() }
+      if ($pinnedStream) { $pinnedStream.Dispose() }
+      if ($pinnedHandle) { $pinnedHandle.Dispose() }
+    }
     $report | ConvertTo-Json -Compress | Set-Content -LiteralPath ($responsePath + '.tmp') -Encoding UTF8
     Move-Item -LiteralPath ($responsePath + '.tmp') -Destination $responsePath
   }

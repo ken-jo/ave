@@ -2,8 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { windowsPowerShellEnv, windowsPowerShellPath } from "./windows-powershell-env.mjs";
+import { windowsPowerShellPath } from "./windows-powershell-env.mjs";
+import { resolveUninstallDialogTool } from "./windows-uninstall-dialog-tools.mjs";
 
 export const DISPOSABLE_SMOKE_ENV = "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE";
 
@@ -107,23 +107,25 @@ export async function observeUninstallDialogs({
   runObserver = runObserverProcess,
 }) {
   assertDisposableSmokeGate();
+  const observerTool = resolveUninstallDialogTool("uninstallDialogObserver", {
+    arch: process.arch,
+    expectedReceiptSha256: process.env.AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256,
+  });
   const directory = mkdtempSync(join(tmpdir(), "ave-uninstall-dialogs-"));
   const finishedPath = join(directory, "finished");
   const reportPath = join(directory, "report.json");
-  const requestPath = join(directory, "request.json");
   const deadlineUnixMs = Date.now() + timeoutMs;
-  writeFileSync(requestPath, JSON.stringify({
-    executable, ownerSid, finishedPath, deadlineUnixMs,
-  }));
   let ready;
   const readiness = new Promise(resolveReady => { ready = resolveReady; });
   let output = "";
-  const observer = runObserver(windowsPowerShellPath(), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-File", fileURLToPath(new URL("./observe-windows-uninstall-dialogs.ps1", import.meta.url)),
-    "-RequestPath", requestPath, "-ReportPath", reportPath,
+  const observer = runObserver(observerTool.path, [
+    "--executable", executable,
+    "--owner-sid", ownerSid,
+    "--finished-path", finishedPath,
+    "--deadline-unix-ms", String(deadlineUnixMs),
+    "--report-path", reportPath,
   ], {
-    timeoutMs, env: windowsPowerShellEnv(),
+    timeoutMs,
     onStdout(chunk) {
       output += chunk.toString("utf8");
       if (output.includes("AVE_UNINSTALL_DIALOG_OBSERVER_READY")) ready();

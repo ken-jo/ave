@@ -157,6 +157,7 @@ describe("CI job path selection", () => {
       "build/installer.nsh",
       "scripts/build-installers.mjs",
       "scripts/electron-after-pack.cjs",
+      "scripts/lib/windows-uninstall-dialog-tools.mjs",
       "scripts/smoke-windows-nsis-installer.mjs",
       "native/windows-path-kind/src/main.rs",
       "resources/licenses/mxc/LICENSE",

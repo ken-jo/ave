@@ -84,7 +84,7 @@ const X64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch x64
 const ARM64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mjs arm64";
 const ARM64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture";
 const ARM64_INSTALL = "bun install --frozen-lockfile --ignore-scripts";
-const ARM64_GIT_FIXTURE = "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64";
+const ARM64_GIT_FIXTURE = "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64";
 const ARM64_TEST = "node scripts/test-windows-path-kind.mjs";
 const ARM64_SELECTION = "needs.build.outputs.windows_arm64_path_kind";
 const ARM64_AGGREGATE = [
@@ -402,7 +402,9 @@ function checkPreparationCache(job) {
   const upload = find("Upload the checked Windows native helpers");
   const artifacts = upload?.with?.path?.split(/\r?\n/u).map(line => line.trim()) ?? [];
   for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe", "ave-git-arch.exe",
-    "ave-notification-cleanup.exe", "ave-notification-cleanup-fixture.exe"]) {
+    "ave-notification-cleanup.exe", "ave-notification-cleanup-fixture.exe",
+    "ave-uninstall-dialog-observer-fixture.exe", "ave-owner-flow-probe-fixture.exe",
+    "ave-uninstall-dialog-probe-fixture.exe"]) {
     if (!artifacts.includes(`ave/resources/windows-path-kind/x64/${name}`)) {
       throw new Error(`Windows native preparation must publish ${name} with the producing receipt`);
     }
@@ -451,7 +453,7 @@ function checkFirstPreparationLaunch(steps) {
 }
 
 // The native launcher, fixtures and path classifier must come from checked inputs.
-const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:ave-job(?:-failure|-query-failure|-policy-reader-test)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test)\.exe(?![\w.-])/u;
+const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:ave-job(?:-failure|-query-failure|-policy-reader-test)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test|ave-uninstall-dialog-observer-fixture|ave-owner-flow-probe-fixture|ave-uninstall-dialog-probe-fixture)\.exe(?![\w.-])/u;
 const EXIT_ON_FAILURE = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
 const HELPER_TRUST = {
   [PREPARATION_JOB]: {
