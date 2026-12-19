@@ -429,7 +429,7 @@ describe("Windows path helper packaging", () => {
     "writeFileSync(join(archiveBundle, 'chunks/chunk-ABC.js'), chunk);",
     "process.noAsar = true;",
     "await createPackage(archiveInput, join(appOutDir, 'resources', 'app.asar'));",
-    "const context = { electronPlatformName: 'win32', arch: 1, appOutDir, packager: { appInfo: { productFilename: 'Ave' } } };",
+    "const context = { electronPlatformName: 'win32', arch: 1, appOutDir, targets: [], packager: { appInfo: { productFilename: 'Ave' } } };",
     "if (change === 'alter-claim') {",
     "  const different = Buffer.from(claim); different[0x300] ^= 1;",
     "  writeFileSync(join(appOutDir, 'resources/windows-path-kind/x64/ave-owner-claim.exe'), different);",

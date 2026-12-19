@@ -195,7 +195,7 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
       const mockPath = kind === "parent junction" ? "$PSScriptRoot" : "$helper";
       const script = readFileSync(staged.scriptPath, "utf8").replace(
         "[IO.File]::GetAttributes($path) -band",
-        "$(if ($path -eq " + mockPath + ") { [IO.FileAttributes]::ReparsePoint } else { [IO.File]::GetAttributes($path) }) -band",
+        `$(if ($path -eq ${mockPath}) { [IO.FileAttributes]::ReparsePoint } else { [IO.File]::GetAttributes($path) }) -band`,
       );
       writeFileSync(staged.scriptPath, script);
     }
