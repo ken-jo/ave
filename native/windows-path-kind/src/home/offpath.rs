@@ -90,7 +90,7 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
     };
     let result = match request.operation {
         "remove-item" if request.budget == 0 && request.start == 0 && request.claim.is_none() => {
-            remove(&request.path, &request.paths).map(|()| r#"["removed"]"#.to_owned())
+            remove_home_item(&request.path, &request.paths).map(|()| r#"["removed"]"#.to_owned())
         }
         "repair-item" if request.start == 0 && request.claim.is_none() => inherit(&request),
         "repair-inheritance" | "scan-inheritance"
@@ -112,7 +112,12 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
         }
         _ => return 2,
     };
-    let row = result.unwrap_or_else(|error| format!(r#"["{}"]"#, error.category.text()));
+    let row = result.unwrap_or_else(|error| {
+        let mut row = format!(r#"["{}","#, error.category.text());
+        quote(&mut row, error.to_string().encode_utf16());
+        row.push(']');
+        row
+    });
     let reply = format!(
         "[1,\"{}\",{row},\"complete\"]{STDOUT_LINE_ENDING}",
         request.operation
@@ -391,24 +396,31 @@ fn paths_row(paths: &[Vec<u16>]) -> String {
     json
 }
 
-fn remove(anchor: &[u16], segments: &[Vec<u16>]) -> Result<()> {
+fn remove_home_item(anchor: &[u16], segments: &[Vec<u16>]) -> Result<()> {
     let Some((item, directories)) = segments.split_last() else {
         return Err("Item path is invalid".into());
     };
+    if anchor.contains(&0) {
+        return Err("Directory path is invalid".into());
+    }
     let parts = pin::components(anchor).ok_or("Directory path is invalid")?;
     let [root, ancestors @ .., home] = parts.as_slice() else {
         return Err("Directory path is invalid".into());
     };
     let user = Identity::current().map_err(Error::system("Windows identity is unavailable"))?;
     let creation = Creation::new(&user.sid)?;
-    let root_handle = open_absolute(root, 0x00100001, SHARE_ALL, BACKUP_SEMANTICS | OPEN_REPARSE)
+    let root_handle = open_root(root, SYNCHRONIZE | READ_ATTRIBUTES | TRAVERSE, SHARE_ALL)
         .map_err(Error::system("Directory parent handle could not be opened"))?;
     super::admission::directory(&root_handle)?;
     let mut held = vec![root_handle];
     let mut above = root;
-    for ancestor in ancestors {
+    for (index, ancestor) in ancestors.iter().enumerate() {
         let options = HomeOpen {
-            access: 0x00100001,
+            access: if index + 1 == ancestors.len() {
+                0x00100081
+            } else {
+                SYNCHRONIZE | READ_ATTRIBUTES | TRAVERSE
+            },
             share: SHARE_ALL,
             disposition: OPEN,
             directory: true,
@@ -470,4 +482,57 @@ fn remove(anchor: &[u16], segments: &[Vec<u16>]) -> Result<()> {
         return Err("Item removal failed".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::faults::{move_fixture_entry, remove_fixture_directory};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn removal_holds_the_opened_entry_until_disposition() -> std::io::Result<()> {
+        let scratch = std::path::PathBuf::from(
+            std::env::var_os("AVE_TEST_TMP_ROOT")
+                .unwrap_or_else(|| std::env::temp_dir().into_os_string()),
+        );
+        assert!(scratch.is_absolute());
+        let fixture = scratch.join(format!("removal-{}", recovery::unique_suffix().unwrap()));
+        std::fs::create_dir(&fixture)?;
+        let entry = fixture.join("entry");
+        let renamed = fixture.join("renamed");
+        std::fs::write(&entry, b"fixture")?;
+
+        move_fixture_entry(&entry, &renamed)?;
+        move_fixture_entry(&renamed, &entry)?;
+        let user = Identity::current().unwrap();
+        let creation = Creation::new(&user.sid).unwrap();
+        let home_path = fixture.as_os_str().encode_wide().collect::<Vec<_>>();
+        let parent = open_legacy_home(&home_path, &creation, false, false)
+            .unwrap()
+            .unwrap();
+        let handle = recovery::open(
+            &creation,
+            &parent,
+            &ascii("entry"),
+            OPEN,
+            false,
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let source = entry.clone();
+        let target = renamed.clone();
+        let attempt = std::thread::spawn(move || move_fixture_entry(&source, &target))
+            .join()
+            .unwrap();
+        assert_eq!(attempt.unwrap_err().raw_os_error(), Some(32));
+        assert!(recovery::delete_tree(&creation, &handle, Fault::None).unwrap());
+        drop(handle);
+        assert!(!entry.exists());
+        assert!(!renamed.exists());
+        drop(parent);
+        remove_fixture_directory(&fixture)
+    }
 }

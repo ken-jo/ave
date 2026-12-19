@@ -462,13 +462,14 @@ impl Walk<'_> {
         let initial = || -> Result<_> {
             let listing = reopen(home)?;
             let (_, raw) = read_descriptor(&listing)?;
-            let Dacl::Present(acl) = raw.dacl else {
-                return Err("Home listing has no DACL".into());
-            };
-            Ok((listing, acl))
+            Ok((listing, raw.dacl))
         };
         match initial() {
-            Ok((listing, acl)) => self.below(listing, acl, start, now, &mut counts),
+            Ok((listing, Dacl::Present(acl))) => self.below(listing, acl, start, now, &mut counts),
+            Ok(_) => match self.mode {
+                Mode::Repair { .. } => counts.left += 1,
+                Mode::Scan => counts.stop = 2,
+            },
             Err(error) => counts.error(&self.mode, error, true, vec![]),
         }
         counts

@@ -106,7 +106,8 @@ fn print_system() -> u8 {
 }
 
 fn drive_mapping(name: &[u16]) -> Result<String, String> {
-    let mapping = dos_device_mapping(name).map_err(|error| format!("QueryDosDeviceW failed: {error}"))?;
+    let mapping =
+        dos_device_mapping(name).map_err(|error| format!("QueryDosDeviceW failed: {error}"))?;
     if mapping.is_empty() {
         return Err("QueryDosDeviceW returned an empty mapping".into());
     }

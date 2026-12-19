@@ -130,11 +130,11 @@ fn repair(
         }
         *step = "system";
         add_system(&live, user)?;
-        let notice = has_marker(creation, &live, NOTICE_MARKER)?;
+        let notice = verified_marker(creation, &live, NOTICE_MARKER)?;
         *step = "delete";
         warnings.extend(cleanup(creation, &finished, complete_name, fault));
         return Ok(Outcome {
-            skipped_links: notice.then_some(0),
+            skipped_links: notice.is_some().then_some(0),
             warnings,
         });
     }
@@ -159,7 +159,16 @@ fn repair(
         let created = valid && has_marker(creation, &live, REPAIR_MARKER)?;
         let abandoned = format!("{name}.unprotected-abandoned-{}", unique_suffix()?);
         move_entry(&live, home, &ascii(&abandoned))?;
-        if created {
+        // Windows can refuse the directory rename while the marker is open
+        // with the marker's existing share flags. Recheck it inside the moved
+        // directory and dispose of that exact marker before draining its tree.
+        let verified = if created {
+            verified_marker(creation, &live, REPAIR_MARKER)?
+                .is_some_and(|marker| crate::directory::discard_home_entry(&marker))
+        } else {
+            false
+        };
+        if verified {
             warnings.extend(cleanup(creation, &live, abandoned, fault));
         } else {
             warnings.push(Warning {

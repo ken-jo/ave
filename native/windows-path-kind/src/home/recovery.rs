@@ -92,10 +92,18 @@ pub(super) fn open(
 }
 
 pub(super) fn has_marker(creation: &Creation, directory: &Handle, name: &str) -> Result<bool> {
+    Ok(verified_marker(creation, directory, name)?.is_some())
+}
+
+pub(super) fn verified_marker(
+    creation: &Creation,
+    directory: &Handle,
+    name: &str,
+) -> Result<Option<Handle>> {
     let Some(marker) = open(creation, directory, &ascii(name), OPEN, false, true, false)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    marker_matches(&marker)
+    Ok(marker_matches(&marker)?.then_some(marker))
 }
 
 pub(super) fn marker_matches(marker: &Handle) -> Result<bool> {
