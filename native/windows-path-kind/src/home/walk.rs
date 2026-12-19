@@ -201,7 +201,7 @@ impl Frame {
 }
 
 enum Mode {
-    Repair { strip_foreign: bool, boot: bool },
+    Repair { strip_foreign: bool },
     Scan,
 }
 
@@ -289,18 +289,9 @@ fn visit(
             );
             acl
         }
-        Mode::Repair {
-            strip_foreign,
-            boot,
-        } => {
-            let (acl, protected, rewritten) = repair_entry(
-                &child,
-                Some(&frame.acl),
-                directory,
-                user,
-                *strip_foreign,
-                *boot,
-            )?;
+        Mode::Repair { strip_foreign } => {
+            let (acl, protected, rewritten) =
+                repair_entry(&child, Some(&frame.acl), directory, user, *strip_foreign)?;
             counts.rewritten += u64::from(rewritten);
             if protected && !strip_foreign {
                 return Ok(None);
@@ -356,13 +347,12 @@ fn repair_entry(
     directory: bool,
     user: &[u8],
     strip_foreign: bool,
-    boot: bool,
 ) -> Result<(Option<RawAcl>, bool, bool)> {
     let (_, raw) = read_descriptor(handle)?;
     let protected = raw.control & DACL_PROTECTED != 0;
     let owner = raw.owner.as_deref();
     let (next, current, flags) = match raw.dacl {
-        Dacl::Present(acl) if protected && boot => return Ok((Some(acl), true, false)),
+        Dacl::Present(_) if protected && !strip_foreign => return Ok((None, true, false)),
         Dacl::Present(acl) => (
             repair_acl(
                 &acl,
@@ -509,8 +499,7 @@ pub(super) fn repair_item(
         if !last && !directory {
             return Err("Item path is invalid".into());
         }
-        let (next, _, rewritten) =
-            repair_entry(&child, acl.as_ref(), directory, user, true, false)?;
+        let (next, _, rewritten) = repair_entry(&child, acl.as_ref(), directory, user, true)?;
         counts.rewritten += u64::from(rewritten);
         acl = next;
         if last && directory {
@@ -521,7 +510,6 @@ pub(super) fn repair_item(
                     user,
                     mode: Mode::Repair {
                         strip_foreign: true,
-                        boot: false,
                     },
                     budget_ms,
                 }
@@ -544,7 +532,6 @@ pub(super) fn repair_home(
         user,
         mode: Mode::Repair {
             strip_foreign: false,
-            boot: false,
         },
         budget_ms,
     }
@@ -586,7 +573,6 @@ pub(super) fn repair(home: &Handle, creation: &Creation, user: &[u8], fault: Fau
         user,
         mode: Mode::Repair {
             strip_foreign: false,
-            boot: true,
         },
         budget_ms: REPAIR_BUDGET_MS,
     }

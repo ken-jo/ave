@@ -190,7 +190,7 @@ pub(super) fn repair_acl(
     for entry in &current.aces {
         if let Some(rule) = Rule::common(entry).filter(|rule| rule.kind == ALLOW) {
             let inherited = rule.flags & INHERITED != 0;
-            if inherited && !parent.is_some_and(|acl| passed_down(acl, &rule, directory, owner)) {
+            if inherited && !parent.is_none_or(|acl| passed_down(acl, &rule, directory, owner)) {
                 continue;
             }
             if !inherited
@@ -268,6 +268,22 @@ mod tests {
             ]
         );
         assert_eq!(inherited_acl(&parent, false, Some(SYSTEM)).aces.len(), 3);
+    }
+
+    #[test]
+    fn repair_preserves_inherited_allows_without_a_parent_acl() {
+        let inherited = grant(ALLOW, INHERITED, FULL, SYSTEM);
+        let acl = RawAcl {
+            revision: 2,
+            aces: vec![inherited.clone(), grant(ALLOW, 0, 2, CREATOR_OWNER)],
+        };
+        assert!(repair_acl(&acl, None, true, None, SYSTEM, false).is_none());
+        assert_eq!(
+            repair_acl(&acl, None, true, None, SYSTEM, true)
+                .unwrap()
+                .aces,
+            [inherited]
+        );
     }
 
     #[test]
