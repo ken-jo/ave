@@ -11,7 +11,7 @@
  */
 
 import { deepStrictEqual } from "node:assert";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import {
@@ -2165,12 +2165,32 @@ function isHostedRunner() {
   return process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
 }
 
+let cachedSmokeUserSid;
+function resolveExpectedInstallingUserSid() {
+  if (process.env.AVE_WINDOWS_SMOKE_OWNER_SID !== undefined) {
+    return process.env.AVE_WINDOWS_SMOKE_OWNER_SID;
+  }
+  if (cachedSmokeUserSid === undefined) {
+    const sid = execFileSync(
+      powershellExecutable(),
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+      { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() },
+    ).trim();
+    if (!/^S-1-\d+(?:-\d+)+$/u.test(sid)) {
+      throw new Error(`could not resolve smoke process user SID: ${sid}`);
+    }
+    cachedSmokeUserSid = sid;
+  }
+  return cachedSmokeUserSid;
+}
+
 // Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
 // probe runs while the pair exists, and both files must be gone after exit.
 // Refusal texts thrown by assert-windows-nsis-install-acl.ps1 -ExtractionDirectory.
 const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL|probing user SID mismatch)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
 
 function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
+  const expectedInstallingUserSid = resolveExpectedInstallingUserSid();
   const observedHelpers = new Set();
   const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
   const probes = new Map();
@@ -2187,12 +2207,11 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
       if (dirname(directory).toLowerCase() !== root.toLowerCase()) return;
       if (file === exe && existsSync(join(directory, exe))) observedHelpers.add(directory);
       if (file !== script || probes.has(directory) || !existsSync(join(directory, script))) return;
-      const expectedInstallingUserSid = process.env.AVE_WINDOWS_SMOKE_OWNER_SID;
       const probe = runProcess(powershellExecutable(), [
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
         fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
         "-ExtractionDirectory", directory,
-        ...(expectedInstallingUserSid !== undefined ? ["-ExpectedInstallingUserSid", expectedInstallingUserSid] : []),
+        "-ExpectedInstallingUserSid", expectedInstallingUserSid,
       ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
       probes.set(directory, probe.then(() => null, error => error));
     });

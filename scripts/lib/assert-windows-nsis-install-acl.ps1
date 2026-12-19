@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory, ParameterSetName = 'Installed')][string]$Uninstaller,
   [Parameter(Mandatory, ParameterSetName = 'Installed')][ValidateSet('x64', 'arm64')][string]$Architecture,
   [Parameter(Mandatory, ParameterSetName = 'Extraction')][string]$ExtractionDirectory,
-  [Parameter(ParameterSetName = 'Extraction')][string]$ExpectedInstallingUserSid,
+  [Parameter(Mandatory, ParameterSetName = 'Extraction')][AllowEmptyString()][string]$ExpectedInstallingUserSid,
   [Parameter(Mandatory, ParameterSetName = 'FunctionsOnly')][switch]$FunctionsOnly
 )
 
@@ -61,14 +61,12 @@ function Assert-ExtractionEntryDescriptor(
   [System.Security.AccessControl.RawSecurityDescriptor]$Descriptor,
   [bool]$IsLeaf,
   [string]$InstallingUserSid,
-  [string]$ExpectedInstallingUserSid = '',
-  [bool]$RequireExpectedInstallingUserSid = $false
+  [string]$ExpectedInstallingUserSid
 ) {
   if (-not $InstallingUserSid) {
     throw "NSIS extraction probing user SID mismatch: missing probing TokenUser SID"
   }
-  if ($RequireExpectedInstallingUserSid -and
-      (-not $ExpectedInstallingUserSid -or $InstallingUserSid -ne $ExpectedInstallingUserSid)) {
+  if (-not $ExpectedInstallingUserSid -or $InstallingUserSid -ne $ExpectedInstallingUserSid) {
     throw "NSIS extraction probing user SID mismatch: expected $ExpectedInstallingUserSid, got $InstallingUserSid"
   }
   if ($null -eq $Descriptor.DiscretionaryAcl) {
@@ -116,7 +114,6 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
     }
   )
   $installingUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $hasExpectedSid = $PSBoundParameters.ContainsKey('ExpectedInstallingUserSid')
   foreach ($entry in $chain) {
     $path = $entry.Item.FullName
     if ($entry.Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
@@ -124,8 +121,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
     }
     $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($entry.Acl.GetSecurityDescriptorBinaryForm(), 0)
     Assert-ExtractionEntryDescriptor -Path $path -Descriptor $descriptor -IsLeaf ($path -eq $directory.FullName) `
-      -InstallingUserSid $installingUserSid -ExpectedInstallingUserSid $ExpectedInstallingUserSid `
-      -RequireExpectedInstallingUserSid $hasExpectedSid
+      -InstallingUserSid $installingUserSid -ExpectedInstallingUserSid $ExpectedInstallingUserSid
   }
   Write-Output '[windows-installer-smoke] protected NSIS extraction ACLs verified'
   exit 0

@@ -116,16 +116,16 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
       $acl.SetSecurityDescriptorSddlForm($sddl.Replace('INSTALLER_SID', $installingUserSid))
       return $acl
     }
-    if ($env:AVE_ACL_FIXTURE_EXPECTED_SID) {
-      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT -ExpectedInstallingUserSid $env:AVE_ACL_FIXTURE_EXPECTED_SID.Replace('INSTALLER_SID', $installingUserSid)
-    } else {
+    if ($env:AVE_ACL_FIXTURE_OMIT_SID -eq '1') {
       & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+    } else {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT -ExpectedInstallingUserSid $env:AVE_ACL_FIXTURE_EXPECTED_SID.Replace('INSTALLER_SID', $installingUserSid)
     }
   `;
   const protectedParent = "O:BAG:BAD:P(A;;FA;;;BA)";
   const mutationDiagnostic = /mutation or replacement rights/u;
   const foreignUserSid = "S-1-5-21-111-222-333-1001";
-  for (const [sddl, diagnostic, parent = protectedParent, expectedSid = ""] of [
+  for (const [sddl, diagnostic, parent = protectedParent, expectedSid = "INSTALLER_SID"] of [
     [hosted, null],
     [`${hosted}(A;;0x40000;;;OW)`, null],
     [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
@@ -139,6 +139,8 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
     [hosted, /untrusted owner/u, "O:AUG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
     [hosted, /untrusted owner/u, "O:WDG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
     [hosted, /probing user SID mismatch/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", foreignUserSid],
+    [hosted, /probing user SID mismatch/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", ""],
+    [hosted, /ExpectedInstallingUserSid/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", null],
     [hosted, mutationDiagnostic, `${protectedParent}(A;;FA;;;${foreignUserSid})`],
     ...["WD", "BU", "AU"].flatMap(sid => ["0x40", "0x10000", "0x40000"].map(mask =>
       [hosted, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
@@ -151,7 +153,8 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
         AVE_ACL_FIXTURE_ROOT: leaf,
         AVE_ACL_FIXTURE_LEAF: sddl,
         AVE_ACL_FIXTURE_PARENT: parent,
-        AVE_ACL_FIXTURE_EXPECTED_SID: expectedSid,
+        AVE_ACL_FIXTURE_EXPECTED_SID: expectedSid ?? "",
+        AVE_ACL_FIXTURE_OMIT_SID: expectedSid === null ? "1" : "",
         AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
       },
     });
@@ -165,16 +168,16 @@ it("checks extraction descriptors through Assert-ExtractionEntryDescriptor witho
   const installingSid = "S-1-5-21-10-20-30-1001";
   const foreignSid = "S-1-5-21-111-222-333-1002";
   const cases = [
-    { name: "ancestor owned by foreign standard user", sddl: `O:${foreignSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, expected: /untrusted owner/u },
-    { name: "ancestor owned by BU", sddl: "O:BUG:BAD:P(A;;FA;;;BA)", isLeaf: false, expected: /untrusted owner/u },
-    { name: "ancestor owned by AU", sddl: "O:AUG:BAD:P(A;;FA;;;BA)", isLeaf: false, expected: /untrusted owner/u },
-    { name: "ancestor owned by Everyone (WD)", sddl: "O:WDG:BAD:P(A;;FA;;;BA)", isLeaf: false, expected: /untrusted owner/u },
-    { name: "ancestor owned by installing user", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, expected: null },
-    { name: "leaf owned by installing user", sddl: `O:${installingSid}G:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)`, isLeaf: true, expected: /untrusted owner/u },
-    { name: "leaf owned by BA with hosted ACEs", sddl: "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)", isLeaf: true, expected: null },
-    { name: "expected SID mismatch", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, expectedSid: foreignSid, requireExpected: true, expected: /NSIS extraction probing user SID mismatch/u },
-    { name: "empty expected SID", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, expectedSid: "", requireExpected: true, expected: /NSIS extraction probing user SID mismatch/u },
-    { name: "matching expected SID on ancestor", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, expectedSid: installingSid, requireExpected: true, expected: null },
+    { name: "ancestor owned by foreign standard user", sddl: `O:${foreignSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by BU", sddl: "O:BUG:BAD:P(A;;FA;;;BA)", isLeaf: false, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by AU", sddl: "O:AUG:BAD:P(A;;FA;;;BA)", isLeaf: false, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by Everyone (WD)", sddl: "O:WDG:BAD:P(A;;FA;;;BA)", isLeaf: false, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by installing user", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, expectedSid: installingSid, expected: null },
+    { name: "leaf owned by installing user", sddl: `O:${installingSid}G:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)`, isLeaf: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "leaf owned by BA with hosted ACEs", sddl: "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)", isLeaf: true, expectedSid: installingSid, expected: null },
+    { name: "expected SID mismatch", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, expectedSid: foreignSid, expected: /NSIS extraction probing user SID mismatch/u },
+    { name: "empty expected SID", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, expectedSid: "", expected: /NSIS extraction probing user SID mismatch/u },
+    { name: "no expected SID supplied", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, expectedSid: null, expected: /NSIS extraction probing user SID mismatch/u },
   ];
   const command = `
     $ErrorActionPreference = 'Stop'
@@ -189,9 +192,8 @@ it("checks extraction descriptors through Assert-ExtractionEntryDescriptor witho
           Descriptor = $descriptor
           IsLeaf = [bool]$c.isLeaf
           InstallingUserSid = '${installingSid}'
-          ExpectedInstallingUserSid = [string]$c.expectedSid
-          RequireExpectedInstallingUserSid = [bool]$c.requireExpected
         }
+        if ($null -ne $c.expectedSid) { $params.ExpectedInstallingUserSid = [string]$c.expectedSid }
         Assert-ExtractionEntryDescriptor @params
       } catch {
         $err = $_.Exception.Message
@@ -205,8 +207,8 @@ it("checks extraction descriptors through Assert-ExtractionEntryDescriptor witho
     encoding: "utf8", windowsHide: true, env: {
       ...process.env,
       AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
-      AVE_ACL_CASES: JSON.stringify(cases.map(({ name, sddl, isLeaf, expectedSid = "", requireExpected = false }) => ({
-        name, sddl, isLeaf, expectedSid, requireExpected,
+      AVE_ACL_CASES: JSON.stringify(cases.map(({ name, sddl, isLeaf, expectedSid }) => ({
+        name, sddl, isLeaf, expectedSid,
       }))),
     },
   });
