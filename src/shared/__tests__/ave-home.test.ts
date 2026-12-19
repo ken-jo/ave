@@ -10,7 +10,8 @@ import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
 import { permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
+import * as windowsPathKindLauncher from "../../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import * as windowsNativeHost from "../windows-native-host.js";
 
@@ -103,12 +104,15 @@ describe("configuration marker recovery", () => {
 
   it("recovers invalid content through the native writer", () => {
     const home = configurationFacts("invalid marker");
+    const helper = "fixture-helper";
+    // Simulate helper discovery with the subprocess so this fixture needs no Windows binary.
+    vi.spyOn(windowsPathKindLauncher, "withWindowsPathKindHelper").mockImplementation(launch => launch(helper));
     vi.mocked(spawnSync).mockReturnValue({
       status: 0, signal: null, pid: 1, stderr: Buffer.alloc(0), output: [],
       stdout: Buffer.from('{"version":1,"operation":"recover-configuration-marker","rows":["uncommitted","complete"]}\r\n'),
     });
     expect(verifyAveHomeConfiguration(home, true)).toBe(false);
-    expect(spawnSync).toHaveBeenCalledWith(expect.any(String), ["--home-boot-v1"], expect.objectContaining({
+    expect(spawnSync).toHaveBeenCalledWith(helper, ["--home-boot-v1"], expect.objectContaining({
       input: JSON.stringify({ version: 1, operation: "recover-configuration-marker", path: Buffer.from(home, "utf16le").toString("hex") }),
     }));
   });
