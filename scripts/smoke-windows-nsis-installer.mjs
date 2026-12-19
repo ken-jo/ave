@@ -43,6 +43,7 @@ import {
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
 import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import { updaterObservation } from "./lib/published-updater-observation.mjs";
 import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
 
 const packageJson = JSON.parse(
@@ -75,7 +76,7 @@ function hostedOperationTimeout(timeoutMs) {
 
 function usage() {
   process.stdout.write(
-    [
+    `${[
       "Usage: node scripts/smoke-windows-nsis-installer.mjs [options]",
       "",
       "Options:",
@@ -87,7 +88,7 @@ function usage() {
       "  --hosted-timeout-ms <n> Hosted pass budget before failure cleanup",
       "  --uninstall-timeout-ms <n> Silent uninstall timeout (default: 120000)",
       "  --help                   Show this help",
-    ].join("\n") + "\n",
+    ].join("\n")}\n`,
   );
 }
 
@@ -1252,7 +1253,7 @@ export function isExactProtocolCommand(command, executable) {
   if (typeof command !== "string" || typeof executable !== "string") {
     return false;
   }
-  const expected = '\"' + executable + '\" \"%1\"';
+  const expected = `"${executable}" "%1"`;
   return command.toLowerCase() === expected.toLowerCase();
 }
 
@@ -1260,7 +1261,7 @@ export function isExactProtocolIcon(icon, executable) {
   if (typeof icon !== "string" || typeof executable !== "string") {
     return false;
   }
-  const expected = '\"' + executable + '\",0';
+  const expected = `"${executable}",0`;
   return icon.toLowerCase() === expected.toLowerCase();
 }
 
@@ -1401,7 +1402,7 @@ function assertOwnedMachineProtocol(machineProtocol, installedExe) {
     }
     if (!isExactProtocolCommand(registration.command, installedExe)) {
       throw new Error(
-        `HKLM ${registration.view}-bit ave command must exactly equal the quoted installed executable plus \"%1\"`,
+        `HKLM ${registration.view}-bit ave command must exactly equal the quoted installed executable plus "%1"`,
       );
     }
     if (!isExactProtocolIcon(registration.defaultIcon, installedExe)) {
@@ -1943,10 +1944,14 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   const cleanupUserData = () => {
     if (!hostedProfile) removeTempDirBestEffort(userDataDir);
   };
-  seedRehearsalSettings(userDataDir);
+  const offerPath = process.env.AVE_PUBLISHED_UPDATER_OFFER;
+  if (offerPath && !hostedProfile) throw new Error("Updater observation requires a fresh hosted profile");
+  seedRehearsalSettings(userDataDir, { autoCheckEnabled: Boolean(offerPath) });
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
   }
+  const updateConfig = join(dirname(executable), "resources", "app-update.yml");
+  const feedConfig = offerPath && existsSync(updateConfig) ? readFileSync(updateConfig, "utf8") : undefined;
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
     ...process.env,
@@ -1981,6 +1986,11 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
         cleanupListeners();
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
+          if (offerPath) {
+            writeFileSync(offerPath, JSON.stringify({
+              ...updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER), feedConfig,
+            }));
+          }
           process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
           const readyAt = bootReadinessTimestamp(productionLog);
           process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);

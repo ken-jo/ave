@@ -3,7 +3,7 @@ set -euo pipefail
 
 phase="${1:?missing phase}"
 target="${2:?missing target}"
-unset GH_TOKEN GITHUB_TOKEN GITHUB_RUNTIME_TOKEN
+unset GH_TOKEN GITHUB_TOKEN GITHUB_RUNTIME_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
 export AVE_RELEASE_REHEARSAL=1 AVE_TELEMETRY=off AVE_MARKETPLACE_UPDATE_CHECK=false
 assets="$PWD/rehearsal-assets/files"
 layout="$PWD/rehearsal-layout"
@@ -20,7 +20,7 @@ verify_asar() {
   node --input-type=module -e '
     import { verifyRehearsalAppVersion } from "./scripts/lib/release-rehearsal-smoke.mjs";
     await verifyRehearsalAppVersion(...process.argv.slice(1));
-  ' "$1" "$(node -p 'require("./package.json").version')"
+  ' "$1" "${PUBLISHED_VERSION:-$(node -p 'require("./package.json").version')}"
 }
 
 linux_check() {
@@ -29,9 +29,10 @@ linux_check() {
   user="$(id -un)"
   home="$(mktemp -d)"
   result=0
-  sudo unshare --net bash -euo pipefail -c '
+  sudo env PUBLISHED_VERSION="${PUBLISHED_VERSION:-}" unshare --net bash -euo pipefail -c '
     ip link set lo up
     if [ -n "$4" ]; then export APPIMAGE_EXTRACT_AND_RUN="$4"; fi
+    if [ -n "$PUBLISHED_VERSION" ]; then export AVE_PUBLISHED_BOOT_ONLY=1; fi
     exec runuser --preserve-environment -u "$1" -- /usr/bin/env "PATH=$2" \
       "HOME=$3" "USER=$1" "LOGNAME=$1" \
       AVE_RELEASE_REHEARSAL=1 AVE_TELEMETRY=off AVE_MARKETPLACE_UPDATE_CHECK=false \
@@ -43,6 +44,14 @@ linux_check() {
   rm -rf "$home"
   return "$result"
 }
+
+if [ "$phase" = use-installed-linux ]; then
+  archive="$target"
+  installed="$(dirname "$(dirname "$archive")")"
+  verify_asar "$archive"
+  ln -s "$installed" "$layout/linux-installed"
+  exit
+fi
 
 if [ "$phase" = prepare ]; then
   mkdir "$layout"
@@ -69,9 +78,11 @@ if [ "$phase" = prepare ]; then
       deb="$(single "$assets"/*.deb)"
       rpm="$(single "$assets"/*.rpm)"
       image="$(single "$assets"/*.AppImage)"
-      version="$(node -p 'require("./package.json").version')"
+      version="${PUBLISHED_VERSION:-$(node -p 'require("./package.json").version')}"
       test "$(dpkg-deb -f "$deb" Version)" = "$version"
       test "$(rpm -qp --qf '%{VERSION}' "$rpm")" = "$version"
+      test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+      test "$(rpm -qp --qf '%{ARCH}' "$rpm")" = x86_64
       dpkg-deb -x "$deb" "$layout/deb"
       # Extract only the archive needed for the RPM version check.
       mkdir "$layout/rpm"
@@ -105,11 +116,16 @@ case "$phase" in
   *) exit 1 ;;
 esac
 
+if [ -n "${PUBLISHED_VERSION:-}" ]; then export AVE_PUBLISHED_BOOT_ONLY=1; fi
 args=(node "scripts/$check.mjs" --target "$target" --release-dir "$layout")
 case "$target" in
   mac) "${args[@]}" ;;
   linux)
-    linux_check node "scripts/$check.mjs" --target linux --release-dir "$layout/deb"
+    if [ -L "$layout/linux-installed" ]; then
+      linux_check node "scripts/$check.mjs" --target linux --installed-linux "$layout/linux-installed"
+    else
+      linux_check node "scripts/$check.mjs" --target linux --release-dir "$layout/deb"
+    fi
     if [ "$phase" = smoke ]; then
       image="$(single "$assets"/*.AppImage)"
       export APPIMAGE_EXTRACT_AND_RUN=1
@@ -118,7 +134,7 @@ case "$target" in
     fi
     ;;
   win)
-    if [ "$phase" = smoke ]; then
+    if [ "$phase" = smoke ] && [ -z "${PUBLISHED_VERSION:-}" ]; then
       export AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT="$PWD/rehearsal-helper-receipt/ave-path-kind.exe.build.json"
     fi
     "${args[@]}"

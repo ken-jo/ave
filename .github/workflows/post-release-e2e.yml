@@ -1,0 +1,206 @@
+name: Verify Published Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact published stable tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  inventory:
+    name: Verify published assets and feeds
+    # A prerelease or draft event is out of scope, not a failure. Replay still
+    # requires a stable tag, and the verifier rechecks the release state.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    outputs:
+      tag: ${{ steps.identity.outputs.tag }}
+      version: ${{ steps.identity.outputs.version }}
+      id: ${{ steps.identity.outputs.id }}
+      sha: ${{ steps.identity.outputs.sha }}
+      publisher: ${{ steps.verify.outputs.publisher }}
+      prior: ${{ steps.verify.outputs.prior }}
+    steps:
+      - &verifier
+        name: Check out the reviewed verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - &bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version-file: .bun-version
+          cache-mode: restore-only
+      - &dependencies
+        name: Install frozen verifier dependencies
+        run: bun install --frozen-lockfile
+      - name: Resolve the published release and annotated tag
+        id: identity
+        env:
+          PUBLISHED_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-published-release.mjs identify
+      - name: Check out the peeled tag for inventory and profile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.identity.outputs.sha }}
+          path: published-source
+          persist-credentials: false
+      - name: Verify provenance, published assets, aliases and prior client bytes
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-published-release.mjs verify
+      - name: Upload verification evidence and manifest
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-inventory
+          path: published-evidence
+          if-no-files-found: ignore
+          retention-days: 14
+
+  install:
+    name: Verify installed release and prior client (${{ matrix.target }})
+    needs: inventory
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: mac
+            arch: arm64
+          - os: ubuntu-24.04
+            target: linux
+            arch: x64
+          - os: windows-2025
+            target: win
+            arch: x64
+    env:
+      INSTALLER_ARCH: ${{ matrix.arch }}
+      INSTALLER_TARGET: ${{ matrix.target }}
+      PUBLISHED_VERSION: ${{ needs.inventory.outputs.version }}
+      AVE_TELEMETRY: 'off'
+      AVE_MARKETPLACE_UPDATE_CHECK: 'false'
+    steps:
+      - *verifier
+      - *node
+      - *bun
+      - *dependencies
+      - &manifest
+        name: Download the verifier's own manifest and feed evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: published-inventory
+          path: published-evidence
+      - name: Download and recheck the exact public R2 payloads
+        id: downloads
+        run: node scripts/verify-published-release.mjs download "$INSTALLER_TARGET"
+      - name: Set up disposable host and extract verified layouts
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ave-nsis-evidence"
+          bash .github/scripts/published-release-smoke.sh prepare "$INSTALLER_TARGET" 2>&1 | tee published-evidence/prepare.log
+      # Both the current and prior NSIS passes precede any ZIP launch. Launching
+      # the ZIP can register a per-user notification shortcut.
+      - name: Check current silent NSIS install, boot and cleanup
+        if: matrix.target == 'win'
+        uses: ./.github/actions/windows-nsis-smoke
+        env:
+          AVE_RELEASE_REHEARSAL: '1'
+          AVE_REHEARSAL_VERSION: ${{ needs.inventory.outputs.version }}
+          AVE_REHEARSAL_INSTALLER: rehearsal-assets/files/${{ steps.downloads.outputs.installer }}
+      - name: Smoke-launch current macOS and Linux packages
+        if: matrix.target != 'win'
+        run: |
+          set -euo pipefail
+          bash .github/scripts/published-release-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee published-evidence/smoke.log
+      - name: Observe the prior installed client's exact update offer
+        run: |
+          set -euo pipefail
+          bash .github/scripts/published-release-smoke.sh prior "$INSTALLER_TARGET" 2>&1 | tee published-evidence/prior.log
+      - name: Smoke-launch the current Windows ZIP
+        if: matrix.target == 'win'
+        run: |
+          set -euo pipefail
+          bash .github/scripts/published-release-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee published-evidence/zip-smoke.log
+      - name: Stage sanitized platform logs
+        if: always()
+        run: node scripts/published-release-summary.mjs stage-platform
+      - name: Upload platform evidence including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-${{ matrix.target }}-evidence
+          path: published-platform-evidence
+          if-no-files-found: ignore
+          retention-days: 14
+
+  final:
+    name: Recheck published identity and feed fingerprints
+    if: always() && needs.inventory.result == 'success'
+    needs: [inventory, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *verifier
+      - *node
+      - *bun
+      - *dependencies
+      - *manifest
+      - name: Check out the same peeled tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.inventory.outputs.sha }}
+          path: published-source
+          persist-credentials: false
+      - name: Check final feeds against the initial fingerprints
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-published-release.mjs final
+      - name: Upload final evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-final
+          path: |
+            published-evidence/final-feeds.json
+            published-evidence/final-error.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  gate:
+    name: Require complete published verification
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false)) }}
+    needs: [inventory, install, final]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *verifier
+      - *node
+      - name: Report observations and require explicit success
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/published-release-summary.mjs
