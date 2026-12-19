@@ -1,3 +1,4 @@
+import { activateWindowsDesktopPathFacts, retireWindowsDesktopPathFacts } from "./shared/windows-boot-path-facts.js";
 import "./main/bare-program-lookup.js";
 import { installSecuritySettingsGestureTracking } from "./main/security-settings-gesture.js";
 import { app, net, powerMonitor } from "electron";
@@ -213,6 +214,7 @@ async function main() {
       () => updateSplashStatus("be_main.splashLoadingSettings"),
     );
   };
+  registerShutdownHook("windows-desktop-path-facts", retireWindowsDesktopPathFacts);
   let initializedServices: AppServices | undefined;
   try {
     const operatorAttestationPath = execRequest?.operatorAttestationPath;
@@ -222,7 +224,7 @@ async function main() {
       : await startDesktop();
     if (!desktopBoot || isAppQuitRequested()) return;
     // Keep the resource barrier through service publication, independently of later host work.
-    const initialized = await desktopBoot.bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal);
+    const initialized = await desktopBoot.bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null);
     if (!initialized) return;
     resourceStartupController.signal.throwIfAborted();
     initializedServices = initialized;
@@ -569,6 +571,7 @@ async function main() {
   const mainWindow = getMainWindow();
   if (mainWindow) {
     if (!isPendingRendererReload()) await waitForMinimumBootstrapSplash(mainWindow);
+    if (!isAppQuitRequested() && !mainWindow.isDestroyed()) activateWindowsDesktopPathFacts();
     await loadMainInterface(mainWindow, isPendingRendererReload() ? "bootstrap-recovery" : "bootstrap-complete");
   }
 
@@ -693,6 +696,7 @@ if (!gotSingleInstanceLock) {
     applyRuntimeAppIcon();
     installHtmlPreviewPartitionBlock();
     void main().catch(async (error) => {
+      retireWindowsDesktopPathFacts();
       if (isAppQuitRequested() && resourceStartupController.signal.aborted && error === resourceStartupController.signal.reason) return;
       log.error({ err: bootstrapErrorForLog(error) }, "bootstrap failed");
       if (!isAppQuitRequested() && bootLaunch !== "headless" && execRequest === null) {

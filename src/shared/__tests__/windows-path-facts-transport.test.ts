@@ -2,7 +2,7 @@ import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { resolve, sep } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
 import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
@@ -1335,6 +1335,163 @@ describe("Windows path facts transport", () => {
     const failed = thrown(() => pinWindowsPaths([resolve("failed")]));
     expect(failed.message).toBe("Windows path facts helper failed (exit 5)");
     expect(isWindowsPathKindHelperUnavailable(failed)).toBe(false);
+  });
+});
+
+describe("Windows desktop facts lease", () => {
+  function setReply(child: BootChild, payload: string, status = 0): void {
+    child.respond = frame => {
+      const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+      child.chunks.push(Buffer.from(`${id}${status}${payload}\r\n`));
+    };
+  }
+
+  async function setup(handoff = true) {
+    vi.doUnmock("../windows-boot-path-facts.js");
+    vi.resetModules();
+    const facts = await import("../windows-boot-path-facts.js");
+    const { pinWindowsPaths, readWindowsDacls } = await import("../windows-path-facts.js");
+    const home = await import("../ave-home.js");
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    execute.mockReset().mockReturnValue(Buffer.from(JSON.stringify([MISSING])));
+    imageIdentity.mockReset().mockReturnValue("verified-image");
+    startProcess.mockReset();
+    delayWorkerStart = false;
+    const child = new BootChild();
+    startChild(child);
+    const pin = () => pinWindowsPaths([DIRECTORY.canonical]);
+    const read = () => facts.withWindowsDesktopPathFacts(pin);
+    await facts.withWindowsBootPathFacts(import.meta.filename, async () => pin(),
+      handoff ? () => ({ home: DIRECTORY.canonical, rootIdentity: `${DIRECTORY.volumeSerial}:${DIRECTORY.fileId}` }) : undefined);
+    // The fixture ships a missing row by default. Return the sealed object for healthy lease reads.
+    setReply(child, JSON.stringify([DIRECTORY]));
+    const readDacl = () => facts.withWindowsDesktopPathFacts(() => readWindowsDacls([DIRECTORY.canonical]));
+    return { facts, home, child, read, readDacl };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("activates at load and stops borrowing at the original handoff expiry", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { facts, child, read } = await setup();
+    execute.mockReturnValue(Buffer.from(JSON.stringify([DIRECTORY])));
+    expect(read()[0]?.exists).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+    facts.activateWindowsDesktopPathFacts();
+    now = 9_000;
+    expect(read()[0]?.exists).toBe(true);
+    now = 10_000;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(child.closed).toBe(true);
+    expect(read()[0]?.exists).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes an ordinary boot with no handoff", async () => {
+    const { facts, child, read } = await setup(false);
+    facts.activateWindowsDesktopPathFacts();
+    expect(child.closed).toBe(true);
+    expect(read()[0]?.exists).toBe(false);
+  });
+
+  it("rejects an unsupported verb routed to the lease", async () => {
+    const { facts } = await setup();
+    expect(() => facts.readWindowsDesktopPathFacts(helper, ["--dacl", "--parent", DIRECTORY.canonical], 1024, Buffer.from))
+      .toThrow("Unsupported Windows desktop path facts request");
+    facts.retireWindowsDesktopPathFacts();
+  });
+
+  it("retires a faulted generation and does one full-budget read", async () => {
+    const { facts, child, read } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    child.respond = () => { child.chunks.push(Buffer.from("wrong\r\n")); };
+    expect(read()[0]?.exists).toBe(false);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
+    expect(startProcess).toHaveBeenCalledOnce();
+    expect(child.closed).toBe(true);
+  });
+
+  it("preserves a complete refusal without a replay", async () => {
+    const { facts, child, read } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    setReply(child, "", 4);
+    expect(read).toThrow("Windows path facts helper failed (exit 4)");
+    expect(execute).not.toHaveBeenCalled();
+    facts.retireWindowsDesktopPathFacts();
+  });
+
+  it("retires when a fresh pin observes a different root identity", async () => {
+    const { facts, child, read } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    setReply(child, JSON.stringify([MISSING]));
+    expect(read()[0]?.exists).toBe(false);
+    expect(child.closed).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("preserves a complete semantic error without a replay", async () => {
+    const { facts, child, read } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    setReply(child, "[]");
+    expect(read).toThrow("Invalid Windows path facts response");
+    expect(execute).not.toHaveBeenCalled();
+    facts.retireWindowsDesktopPathFacts();
+  });
+
+  it("retires when a fresh descriptor shows the root has lost protection", async () => {
+    const { facts, child, readDacl } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    setReply(child, JSON.stringify([{ ...DIRECTORY, identity: { volumeSerial: DIRECTORY.volumeSerial, fileId: DIRECTORY.fileId },
+      owner: DIRECTORY.currentUserSid, protected: false, nullDacl: false, aces: [] }]));
+    expect(readDacl()[0]?.dacl?.protected).toBe(false);
+    expect(child.closed).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("retires synchronously when home protection is sealed unavailable", async () => {
+    const { home, child } = await setup();
+    home.setAveHomePrivacyAtBoot({ enforcement: "none", home: DIRECTORY.canonical, reason: "no answer", category: "helper-unavailable" });
+    expect(child.closed).toBe(true);
+  });
+
+  it("retires before a home protection attempt", async () => {
+    const { home, child } = await setup();
+    expect(() => home.readWindowsDirectoryDacls([], true, undefined, true)).toThrow();
+    expect(child.closed).toBe(true);
+  });
+
+  it("retires before a home repair attempt", async () => {
+    const { home, child } = await setup();
+    execute.mockImplementationOnce(() => { throw new Error("Fixture repair refused"); });
+    expect(() => home.repairWindowsItemAccess(DIRECTORY.canonical, [])).toThrow("Fixture repair refused");
+    expect(child.closed).toBe(true);
+  });
+
+  it("seals before joining the outstanding worker and refuses a concurrent handoff", async () => {
+    const { facts, child, read } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    const worker = workers.at(-1);
+    if (!worker) throw new Error("Expected boot worker");
+    worker.deferExit = true;
+    const shutdown = new AbortController();
+    let stop: Promise<void> | undefined;
+    child.respond = () => { stop = facts.stopWindowsRuntimePathFacts(shutdown.signal); };
+    expect(read()[0]?.exists).toBe(false);
+    expect(stop).toBeDefined();
+    expect(child.closed).toBe(false);
+    await facts.withWindowsBootPathFacts(import.meta.filename, async () => true, () => {
+      throw new Error("Must not attempt another handoff");
+    });
+    worker.emit("exit", 0);
+    await stop;
+    expect(child.closed).toBe(true);
   });
 });
 
