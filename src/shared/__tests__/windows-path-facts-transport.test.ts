@@ -1234,14 +1234,13 @@ describe("Windows path facts transport", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
-  it("delivers framed DACL batches without --parent when framed is requested, by their deadline", () => {
+  it("delivers framed DACL batches without --parent when framed is requested, within their own timeout", () => {
     const prefix = `${resolve("framed dacl")}${sep}`;
     const paths = Array.from({ length: 160 }, (_, index) => `${prefix}${index}-x`.padEnd(253, "y"));
     execute.mockImplementation((file, args, options) => {
       if (windowsCommandLineLength(file, args) > WINDOWS_COMMAND_LINE_LIMIT) throw new Error("CreateProcessW argument limit");
       expect(args).toEqual(["--dacl", "--stdin"]);
-      expect(options.timeout).toBeGreaterThan(40_000);
-      expect(options.timeout).toBeLessThanOrEqual(45_000);
+      expect(options.timeout).toBe(45_000);
       const input = options.input;
       if (!input) throw new Error("Missing DACL stdin frame");
       expect(input.readUInt32LE(4)).toBe(paths.length);
@@ -1258,16 +1257,20 @@ describe("Windows path facts transport", () => {
       return stdoutWithEncoding(reply, options.encoding);
     });
 
-    const rows = readWindowsDacls(paths, { framed: { deadline: performance.now() + 45_000 } });
+    const rows = readWindowsDacls(paths, { framed: { timeoutMs: 45_000 } });
     expect(rows).toHaveLength(paths.length);
     expect(rows.every(row => row.exists === false && row.parent === undefined)).toBe(true);
     expect(execute).toHaveBeenCalledOnce();
   });
 
-  it("refuses a framed DACL request whose deadline has passed without opening the helper", () => {
-    expect(() => readWindowsDacls([resolve("protected")], { framed: { deadline: performance.now() - 1 } }))
-      .toThrow(expect.objectContaining({ code: "ETIMEDOUT" }));
-    expect(execute).not.toHaveBeenCalled();
+  it("refuses a framed DACL request that hangs past its own timeout, as a helper timeout", () => {
+    execute.mockImplementationOnce((_file, _args, options) => {
+      expect(options.timeout).toBe(60_000);
+      throw Object.assign(new Error("CLI timeout"), { code: "ETIMEDOUT" });
+    });
+    const paths = Array.from({ length: 64 }, (_, index) => resolve(`hang-${index}`));
+    expect(() => readWindowsDacls(paths, { framed: { timeoutMs: 60_000 } })).toThrow(expect.objectContaining({ code: "ETIMEDOUT" }));
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it("names only exit 6 a framed DACL reply overflow", () => {
@@ -1276,7 +1279,7 @@ describe("Windows path facts transport", () => {
       execute.mockImplementationOnce(() => { throw Object.assign(new Error("helper failed"), { status }); });
       let failure: unknown;
       try {
-        readWindowsDacls([target], { framed: { deadline: performance.now() + 15_000 } });
+        readWindowsDacls([target], { framed: { timeoutMs: 15_000 } });
       } catch (error) {
         failure = error;
       }

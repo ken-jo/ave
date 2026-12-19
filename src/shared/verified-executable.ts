@@ -220,10 +220,18 @@ function verifyWindowsInstallation(candidate: string, roots: readonly string[]):
   return identity === null ? null : windowsVerifiedExecutable(candidate, identity);
 }
 
+// Main asked the helper for 16 paths per request, each under one request timeout. A frame holds at most 64 paths and
+// gets one request timeout per 16 of them (at most 60 s); no frame shares time with another. While 16 or more paths
+// wait, a frame takes only whole groups of 16, so no group of a frame has less than one request timeout.
+const INSTALLATION_GROUP_PATHS = 16;
+const MAX_INSTALLATION_FRAME_PATHS = 64;
+
 function takeWindowsDaclBatch<T>(pending: T[], pathOf: (item: T) => string): T[] {
+  const wanted = pending.length < INSTALLATION_GROUP_PATHS ? pending.length
+    : Math.min(MAX_INSTALLATION_FRAME_PATHS, pending.length - pending.length % INSTALLATION_GROUP_PATHS);
   let count = 0;
   let frameBytes = 4; // u32 path count header inside the --stdin frame.
-  for (let index = pending.length - 1; index >= 0 && count < MAX_DACL_FRAME_PATHS; index--) {
+  for (let index = pending.length - 1; index >= 0 && count < Math.min(wanted, MAX_DACL_FRAME_PATHS); index--) {
     const item = pending[index];
     if (item === undefined) break;
     const entryBytes = 4 + Buffer.byteLength(pathOf(item), "utf8");
@@ -234,42 +242,16 @@ function takeWindowsDaclBatch<T>(pending: T[], pathOf: (item: T) => string): T[]
   return pending.splice(pending.length - count, count);
 }
 
-// One-path-at-a-time walks asked the helper for 16 paths per request, each under its own request timeout.
-const INSTALLATION_GROUP_PATHS = 16;
-
-/**
- * The helper time a walk may spend: never more than 16-path requests had for the same tree. A request gets at most one
- * request timeout per 16 paths, and the walk in all at most one per 16-path request it replaces. Those number at least
- * ceil(parents / 16), plus, for the entries, the deepest level seen and ceil(entries / 16): a level is read only after
- * the one above it answered, and no such request held more than 16 paths.
- */
-function installationWalkBudget(parents: number) {
-  const groupMs = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-  const parentGroups = Math.ceil(parents / INSTALLATION_GROUP_PATHS);
-  let spentMs = 0;
-  return (paths: readonly string[], entryGroupsAtLeast: number): readonly WindowsDaclFacts[] => {
-    const started = performance.now();
-    const requestMs = Math.ceil(paths.length / INSTALLATION_GROUP_PATHS) * groupMs;
-    const remainingMs = (parentGroups + entryGroupsAtLeast) * groupMs - spentMs;
-    try {
-      return readWindowsInstallationDacls(paths, started + Math.min(requestMs, remainingMs));
-    } finally {
-      spentMs += performance.now() - started;
-    }
-  };
-}
-
-function readWindowsInstallationDacls(paths: readonly string[], deadline: number): readonly WindowsDaclFacts[] {
+function readWindowsInstallationDacls(paths: readonly string[]): readonly WindowsDaclFacts[] {
+  const timeoutMs = Math.ceil(paths.length / INSTALLATION_GROUP_PATHS) * TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
   try {
-    return readWindowsDacls(paths, { framed: { deadline } });
+    return readWindowsDacls(paths, { framed: { timeoutMs } });
   } catch (error) {
-    // Only the helper's reply-overflow exit splits a request; any other failure refuses the walk.
+    // Only the helper's reply-overflow exit splits a request, and each half gets its own timeout; any other failure
+    // refuses the walk.
     if (paths.length <= 1 || !isWindowsDaclReplyOverflow(error)) throw error;
     const mid = Math.floor(paths.length / 2);
-    return [
-      ...readWindowsInstallationDacls(paths.slice(0, mid), deadline),
-      ...readWindowsInstallationDacls(paths.slice(mid), deadline),
-    ];
+    return [...readWindowsInstallationDacls(paths.slice(0, mid)), ...readWindowsInstallationDacls(paths.slice(mid))];
   }
 }
 
@@ -283,10 +265,9 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
   if (!hasValidInstallationRoots(candidate, roots, "win32")) return null;
   try {
     const pendingParents = roots.flatMap(root => ancestors(win32.dirname(root), win32.dirname));
-    const readBatch = installationWalkBudget(pendingParents.length);
     while (pendingParents.length > 0) {
       const batch = takeWindowsDaclBatch(pendingParents, path => path);
-      const rows = readBatch(batch, 0);
+      const rows = readWindowsInstallationDacls(batch);
       if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, true) && row.directory)) return null;
       for (const [index, row] of rows.entries()) {
         const path = batch[index];
@@ -296,15 +277,12 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
     }
     const pending = roots.map(path => ({ path, depth: 0 }));
     let inspected = 0;
-    let deepest = 0;
     let executableIdentity: string | undefined;
     while (pending.length > 0) {
       const batch = takeWindowsDaclBatch(pending, ({ path }) => path);
       if (batch.some(({ path, depth }) => path.length > 1024 || depth > MAX_INSTALLATION_DEPTH)
         || inspected + batch.length > MAX_INSTALLATION_ENTRIES) return null;
-      for (const { depth } of batch) deepest = Math.max(deepest, depth);
-      const entryGroups = Math.max(deepest + 1, Math.ceil((inspected + batch.length) / INSTALLATION_GROUP_PATHS));
-      const rows = readBatch(batch.map(({ path }) => path), entryGroups);
+      const rows = readWindowsInstallationDacls(batch.map(({ path }) => path));
       if (rows.length !== batch.length || !rows.every((row) => protectedWindowsEntry(row, false))) return null;
       inspected += batch.length;
       for (let index = 0; index < batch.length; index += 1) {

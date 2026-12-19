@@ -573,53 +573,48 @@ describe("verified native installations", () => {
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
   });
 
-  it("gives each framed request at most one request timeout per 16 paths, and the walk no more than 16-path requests had", async () => {
+  it("frames at most 64 paths, whole 16-path groups while 16 or more wait, each with one request timeout per 16", async () => {
     entries.clear();
     const files = Array.from({ length: 40 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`);
     windowsFixture();
     declareEntries({ files });
     const normal = nativeFacts.read.getMockImplementation();
     if (normal === undefined) throw new Error("windowsFixture installs the native facts");
-    const allowed: { paths: number; ms: number }[] = [];
-    nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { deadline: number } }) => {
-      const deadline = options?.framed?.deadline;
-      if (deadline === undefined) throw new Error("expected a framed request");
-      allowed.push({ paths: paths.length, ms: deadline - performance.now() });
+    const requests: { paths: number; timeoutMs: number | undefined }[] = [];
+    nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { timeoutMs: number } }) => {
+      requests.push({ paths: paths.length, timeoutMs: options?.framed?.timeoutMs });
       return normal(paths);
     });
     const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
     const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
     expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
     const groupMs = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-    // Parents C:\Tools and C:\ (one 16-path request), then the root, then its 41 files (three 16-path requests).
-    expect(allowed.map(({ paths }) => paths)).toEqual([2, 1, 41]);
-    for (const { paths, ms } of allowed) expect(ms).toBeLessThanOrEqual(Math.ceil(paths / 16) * groupMs);
-    expect(allowed[2]?.ms).toBeGreaterThan(2 * groupMs);
+    // Parents C:\Tools and C:\, then the root, then its 41 entries: two whole groups of 16, then the last 9.
+    expect(requests).toEqual([
+      { paths: 2, timeoutMs: groupMs }, { paths: 1, timeoutMs: groupMs },
+      { paths: 32, timeoutMs: 2 * groupMs }, { paths: 9, timeoutMs: groupMs },
+    ]);
   });
 
-  it("takes the time earlier requests spent out of the walk's remaining budget", async () => {
+  it("accepts a helper that answers each 16-path group just inside one request timeout, however long the walk", async () => {
+    entries.clear();
+    // An ancestor level, the root and 31 leaves: 16-path requests took four timeouts here, each answered in 14 s.
     windowsFixture();
-    const nested = `${WINDOWS_ROOT}\\nested`;
-    declareEntries({
-      directories: [nested],
-      files: [
-        ...Array.from({ length: 15 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`),
-        ...Array.from({ length: 15 }, (_, index) => `${nested}\\g${index}.dll`),
-      ],
-    });
+    declareEntries({ files: Array.from({ length: 30 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
     const normal = nativeFacts.read.getMockImplementation();
     if (normal === undefined) throw new Error("windowsFixture installs the native facts");
     const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
     const groupMs = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-    const started = 1_000;
-    let now = started;
+    const requests: { paths: number; tookMs: number; timeoutMs: number }[] = [];
+    let now = 1_000;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-    const requests: { paths: number; allowedMs: number; deadline: number }[] = [];
     try {
-      nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { deadline: number } }) => {
-        const deadline = options?.framed?.deadline ?? Number.NaN;
-        requests.push({ paths: paths.length, allowedMs: deadline - now, deadline });
-        now += groupMs - 1; // Each request answers just inside one request timeout.
+      nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { timeoutMs: number } }) => {
+        const tookMs = Math.ceil(paths.length / 16) * (groupMs - 1_000);
+        const timeoutMs = options?.framed?.timeoutMs ?? Number.NaN;
+        requests.push({ paths: paths.length, tookMs, timeoutMs });
+        if (!(tookMs < timeoutMs)) throw Object.assign(new Error("CLI timeout"), { code: "ETIMEDOUT" });
+        now += tookMs;
         return normal(paths);
       });
       const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
@@ -627,11 +622,26 @@ describe("verified native installations", () => {
     } finally {
       clock.mockRestore();
     }
-    // 16-path requests read this tree in four: the parents, the root, 16 of its 17 entries, then the last one together
-    // with whatever nested files fit. The 17-path level may not take its own two timeouts after two spent ones.
-    expect(requests.map(({ paths }) => paths)).toEqual([2, 1, 17, 15]);
-    expect(requests[2]?.allowedMs).toBeLessThan(2 * groupMs);
-    expect(Math.max(...requests.map(({ deadline }) => deadline)) - started).toBeLessThanOrEqual(4 * groupMs);
+    expect(requests.map(({ paths }) => paths)).toEqual([2, 1, 16, 15]);
+    expect(requests.reduce((sum, { tookMs }) => sum + tookMs, 0)).toBe(4 * (groupMs - 1_000));
+    expect(requests.reduce((sum, { timeoutMs }) => sum + timeoutMs, 0)).toBe(4 * groupMs);
+  });
+
+  it("refuses a 64-path frame that hangs, at its 60 s timeout, and reads nothing after it", async () => {
+    entries.clear();
+    windowsFixture();
+    declareEntries({ files: Array.from({ length: 70 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    const requests: { paths: number; timeoutMs: number | undefined }[] = [];
+    nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { timeoutMs: number } }) => {
+      requests.push({ paths: paths.length, timeoutMs: options?.framed?.timeoutMs });
+      if (paths.length === 64) throw Object.assign(new Error("CLI timeout"), { code: "ETIMEDOUT" });
+      return normal(paths);
+    });
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+    expect(requests).toEqual([{ paths: 2, timeoutMs: 15_000 }, { paths: 1, timeoutMs: 15_000 }, { paths: 64, timeoutMs: 60_000 }]);
   });
 
 });

@@ -200,14 +200,14 @@ function windowsPinBatches(helper: string, paths: readonly string[]): string[][]
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
   decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void,
-  deadline?: number): T {
+  timeoutMs?: number): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
   const decodeReply = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
   const oneShot = (deadline?: number): T => {
-    const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
+    const timeout = deadline === undefined ? timeoutMs ?? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
     const started = onSpawnTiming ? performance.now() : undefined;
     let reply: Buffer;
@@ -219,7 +219,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     return decodeReply(reply);
   };
   const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
-  return boot ?? oneShot(deadline);
+  return boot ?? oneShot();
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {
@@ -243,7 +243,7 @@ function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: strin
 }
 
 function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: readonly string[] = [], batch = false,
-  onSpawnTiming?: (step: string, durationMs: number) => void, framedRequest = false, deadline?: number): WindowsPathFacts[] {
+  onSpawnTiming?: (step: string, durationMs: number) => void, framedRequest = false, timeoutMs?: number): WindowsPathFacts[] {
   if (paths.length === 0) return [];
   const framed = mode === "--dacl" && !flags.includes("--content") && (flags.includes("--parent") || framedRequest);
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
@@ -252,7 +252,7 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
     return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
       output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming,
-      framedRequest ? deadline : undefined));
+      framedRequest ? timeoutMs : undefined));
   });
 }
 
@@ -606,13 +606,13 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
   parent?: boolean; content?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
-  /** One framed request, answered by its performance.now() deadline (never later than the one-request timeout allows per 16 paths). */
-  framed?: { readonly deadline: number };
+  /** One framed request, answered within its own timeout. */
+  framed?: { readonly timeoutMs: number };
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
     ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
-  ], false, options.onSpawnTiming, options.framed !== undefined, options.framed?.deadline) as WindowsDaclFacts[];
+  ], false, options.onSpawnTiming, options.framed !== undefined, options.framed?.timeoutMs) as WindowsDaclFacts[];
 }
 
 interface WindowsIntegrityLabel {
