@@ -524,7 +524,6 @@ pub(crate) fn open_extended(
     }
 }
 
-#[cfg(feature = "fixture")]
 pub(crate) struct HomeOpen {
     pub access: u32,
     pub share: u32,
@@ -533,7 +532,6 @@ pub(crate) struct HomeOpen {
     pub no_reparse: bool,
 }
 
-#[cfg(feature = "fixture")]
 impl HomeOpen {
     /// The descriptor must be valid, aligned and readable until the open returns.
     pub unsafe fn relative(

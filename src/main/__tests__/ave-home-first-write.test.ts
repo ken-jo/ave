@@ -111,7 +111,7 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     expect(actual.ensureAveHomePrivate(home, protectRuntime()).enforcement).toBe("win32-dacl");
   });
 
-  it("never runs the full protection (repair, claim, root repair) before the lock", async () => {
+  it("never runs the full protection (repair and claim) before the lock", async () => {
     const { ensureWorkspaceCwd } = await import("../ensure-workspace-cwd.js");
     ensureWorkspaceCwd();
     mkdirSync(join(home, "secrets")); // a second start on a home that now needs subdirectory work
@@ -123,7 +123,7 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     const request = source.slice(source.indexOf("function windowsHomeCreateRequest("), source.indexOf("/** Windows needs an explicit owner-only inheritable DACL"));
     const body = request.slice(request.indexOf("'@;"));
     expect(body).toContain("[HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true)");
-    for (const mutation of ["[HomeDirectoryDacl]::Repair(", "[HomeDirectoryDacl]::OpenBootHome(", "[HomeDirectoryDacl]::ClaimRuntimeRoot("]) {
+    for (const mutation of ["[HomeDirectoryDacl]::Repair(", "[HomeDirectoryDacl]::ClaimRuntimeRoot("]) {
       expect(body).not.toContain(mutation);
     }
   });

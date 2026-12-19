@@ -493,7 +493,7 @@ describe("ensureAveHomePrivate", () => {
     const { args, options } = windowsDirectoryProtectionRequest(paths);
     expect(args!.join(" ")).not.toContain(paths[0]);
     const env = (options as { env: NodeJS.ProcessEnv }).env;
-    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
+    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
     // The system root reaches the child only inside the request, never as a second variable.
     expect(Object.keys(env).filter((name) => name.startsWith("AVE_DACL_"))).toEqual(["AVE_DACL_REQUEST"]);
   });
@@ -596,43 +596,6 @@ describe("ensureAveHomePrivate", () => {
     ]);
     expect(vi.mocked(execFileSync).mock.calls).toHaveLength(before);
   });
-  describe("root repair request", () => {
-    function inheritedRoot(path: string): windowsPathFacts.WindowsDaclFacts {
-      const base = nativeDescriptor(path);
-      return { ...base, dacl: { ...base.dacl!, protected: false, aces: [
-        { type: 0, flags: 0x13, mask: 0x1f01ff, sid: OWNER_SID }, { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-18" },
-        { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-32-544" }] } };
-    }
-    function requestFor(facts: (path: string) => windowsPathFacts.WindowsDaclFacts, bootRepair = false): { repairRoot: boolean } {
-      const dir = home();
-      vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths) => paths.map(facts));
-      // The helper itself is native; only its request is under test here.
-      vi.spyOn(windowsNativeHost, "runWindowsNative").mockImplementation((operation) => operation());
-      vi.mocked(execFileSync).mockImplementationOnce(() => JSON.stringify([{ path: dir }]));
-      readWindowsDirectoryDacls([dir], true, undefined, bootRepair);
-      const call = vi.mocked(execFileSync).mock.calls.at(-1)!;
-      return JSON.parse((call[2] as { env: Record<string, string> }).env.AVE_DACL_REQUEST!) as { repairRoot: boolean };
-    }
-    it("asks the boot helper to inspect and repair the root", () => {
-      expect(requestFor(inheritedRoot, true).repairRoot).toBe(true);
-    });
-    it("leaves repairs at boot even for a legacy inherited root", () => {
-      expect(requestFor(inheritedRoot).repairRoot).toBe(false);
-    });
-    it("does not ask for an already protected root", () => {
-      expect(requestFor((path) => nativeDescriptor(path)).repairRoot).toBe(false);
-    });
-  });
-  it("repairs the root only on request and verifies it on the same handle", () => {
-    const script = (windowsDirectoryProtectionRequest([home()], undefined, true).options as { input: string }).input;
-    expect(script).toContain("if ($request.repairRoot) {");
-    expect(script).toContain("[HomeDirectoryDacl]::OpenBootHome(");
-    expect(script).toContain('Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");');
-    expect(script).toContain("ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |");
-    expect(script).not.toMatch(/SetSecurityInfo\(home,/);
-    expect(script).toContain("var current = ReadHomeDescriptor(home);");
-    expect(script).toContain("!SameAces(dacl, current.DiscretionaryAcl)");
-  });
   it("opens the workspace for its DACL only, with full sharing, since it is the process's own cwd", () => {
     // CI run 41469456420: a request that could include DELETE was a sharing violation against the cwd handle, so the check skipped.
     const script = (windowsDirectoryProtectionRequest([home()]).options as { input: string }).input;
@@ -663,30 +626,9 @@ describe("ensureAveHomePrivate", () => {
     expect(reinherit).toContain("system = GrantsSystem(new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl);");
     expect(reinherit).toMatch(/if \(system\) acl\.InsertAce\(index, new CommonAce\(AceFlags\.ObjectInherit \| AceFlags\.ContainerInherit \| AceFlags\.Inherited,\s*AceQualifier\.AccessAllowed, 0x1f01ff, SystemSid, false, null\)\);/u);
   });
-  it("checks the workspace on every boot whose root passes RootSafe, not only after a root repair", () => {
-    // A boot whose workspace rewrite failed leaves a D:P root that is never repairable again; this is what retries it.
-    for (const repairRoot of [false, true]) {
-      const script = (windowsDirectoryProtectionRequest([home()], undefined, repairRoot).options as { input: string }).input;
-      const rootSafe = script.indexOf("$refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle)");
-      const workspace = script.indexOf("if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }");
-      expect(workspace).toBeGreaterThan(rootSafe);
-    }
-  });
   it("keeps the pre-lock create a no-op off Windows, so a POSIX start cannot fail before bootstrap", () => {
     const refuse = () => { throw new Error("must not run"); };
     expect(createAveHomeIfAbsent(home(), { platform: "darwin", exists: refuse, create: refuse })).toBe("not-applicable");
-  });
-  it("refuses the home when the protect request times out mid-repair; nothing is reported repaired", () => {
-    // A root repair re-propagates inheritance over the existing tree, so a large home can hit the request timeout. The killed
-    // helper is a failure: no win32-dacl and no repairs this boot. The next boot reads the root again from scratch.
-    const dir = home();
-    const readDacls = vi.fn((_paths: readonly string[], protect?: boolean): WindowsDirectoryDacl[] => {
-      if (protect) throw Object.assign(new Error("spawnSync powershell ETIMEDOUT"), { code: "ETIMEDOUT" });
-      return [];
-    });
-    const result = ensureAveHomePrivate(dir, { platform: "win32", readDacls });
-    expect(result).toMatchObject({ enforcement: "none", home: dir });
-    expect(result).not.toHaveProperty("repairs");
   });
   it("records the repaired root in repairs and keeps the boot checks unchanged", () => {
     const dir = home();
@@ -826,7 +768,7 @@ describe("ensureAveHomePrivate", () => {
     expect(options).toMatchObject({ timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
     const request = JSON.parse((options as { env: NodeJS.ProcessEnv }).env.AVE_DACL_REQUEST!);
     const script = (options as { input: string }).input;
-    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
+    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, staleScanBudgetMs: 2_000, staleScanStart: expect.any(Number) });
     expect(script).toContain('$path -eq $request.claimableRuntimeRoot');
     expect(script.indexOf("[HomeDirectoryDacl]::ClaimRuntimeRoot")).toBeLessThan(script.indexOf("[HomeDirectoryDacl]::Repair($homeHandle"));
     expect(script).toContain('string owner = Read(handle).GetOwner(typeof(SecurityIdentifier)).Value');
@@ -950,11 +892,8 @@ describe("ensureAveHomePrivate", () => {
   function checkRelocatedDirectory(name: string): void {
     const dir = join(home(), name);
     mkdirSync(dirname(dir), { recursive: true });
-    const before = vi.mocked(execFileSync).mock.calls.length;
     const result = ensureAveHomePrivate(dir);
     expect(result, refusal(result)).toMatchObject({ enforcement: "win32-dacl" });
-    expect(vi.mocked(execFileSync).mock.calls.slice(before).filter(([, , options]) =>
-      (options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.AVE_DACL_REQUEST !== undefined)).toHaveLength(1);
     const descriptors = readWindowsDirectoryDacls([dir, join(dir, "secrets"), join(dir, "subscription-runtimes"), join(dir, "keys"), join(dir, "certs")]);
     console.info(`Verified relocated private directory DACL JSON: ${JSON.stringify(descriptors)}`);
     for (const entry of descriptors) {

@@ -60,6 +60,7 @@ unsafe extern "system" {
 pub(super) struct Identity {
     token: Handle,
     pub sid: Vec<u8>,
+    #[cfg(feature = "fixture")]
     pub sid_text: Vec<u16>,
     pub administrator: bool,
 }
@@ -68,6 +69,7 @@ impl Identity {
     pub fn current() -> Result<Self, u32> {
         let (token, membership_token) = effective_token()?;
         let sid = security::token_sid_bytes(token.raw())?;
+        #[cfg(feature = "fixture")]
         let sid_text = security::user_sid(token.raw())?;
         let mut member = 0;
         let administrators = super::aligned(ADMINISTRATORS);
@@ -81,11 +83,13 @@ impl Identity {
         Ok(Self {
             token,
             sid,
+            #[cfg(feature = "fixture")]
             sid_text,
             administrator: member != 0,
         })
     }
 
+    #[cfg(feature = "fixture")]
     pub fn elevation(&self) -> Result<bool, u32> {
         security::token_is_elevated(self.token.raw())
     }

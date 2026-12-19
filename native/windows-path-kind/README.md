@@ -445,10 +445,13 @@ use stderr, so closing stdout still completes the binding acknowledgement.
 Owner EOF, deadline or release closes the server. Rebuild the existing helper
 after changing its source.
 
-# Home protection fixture
+# Home protection
 
-A build with the Cargo feature `fixture` accepts one `--protect-home-v1`
-request on stdin. It requires a `home-transaction-` fixture below
+The boot helper accepts one `--protect-home-v1` request on stdin. The host
+verifies the executable before launch and independently reads the descriptors
+back after the process exits. The helper publishes the versioned reply header
+before dispatching the transaction and requires a complete reply for success. A build with the Cargo feature `fixture` requires
+a `home-transaction-` fixture below
 `AVE_TEST_TMP_ROOT`. It checks the scratch directory's identity during
 the handle walk before opening or creating a mutable home. The sealed build
 does not expose this operation. The boot writer still uses PowerShell.

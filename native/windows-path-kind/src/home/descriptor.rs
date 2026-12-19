@@ -110,7 +110,6 @@ pub(super) fn serialize_descriptor(
     Some(bytes)
 }
 
-#[cfg(feature = "fixture")]
 pub(super) fn snapshot(source: &crate::security::Descriptor) -> Option<Snapshot> {
     let (owner, group) = source.sids()?;
     let dacl = match (source.control & DACL_PRESENT != 0, source.raw_dacl()) {
@@ -129,10 +128,8 @@ pub(super) fn snapshot(source: &crate::security::Descriptor) -> Option<Snapshot>
 
 // Only the serializer can construct the aligned, self-relative descriptor used
 // across the native open and write boundaries.
-#[cfg(feature = "fixture")]
 pub(super) struct HomeSecurityDescriptor(Vec<u32>);
 
-#[cfg(feature = "fixture")]
 impl HomeSecurityDescriptor {
     pub(super) fn new(owner: Option<&[u8]>, acl: Option<&RawAcl>, flags: u16) -> Option<Self> {
         Some(Self(super::aligned(&serialize_descriptor(owner, acl, flags)?)))

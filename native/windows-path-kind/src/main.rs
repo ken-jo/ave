@@ -6,7 +6,6 @@ mod facts;
 #[cfg(feature = "fixture")]
 mod faults;
 mod hold;
-#[cfg(any(test, feature = "fixture"))]
 mod home;
 mod pin;
 mod policy;
@@ -146,7 +145,6 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         Ok("--deny-acls") => facts::deny(rest),
         #[cfg(feature = "fixture")]
         Ok("--home-root-fixture") => home::fixture(rest),
-        #[cfg(feature = "fixture")]
         Ok("--protect-home-v1") => home::protocol::run(rest),
         Ok(mode) if mode.starts_with("--dir-") => directory::run(mode, rest),
         _ if verb.starts_with(&[45, 45, 100, 105, 114, 45]) => directory::run("", rest),

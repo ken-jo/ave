@@ -1,10 +1,12 @@
 import { configureHostResources } from "../../main/host-resources.js";
+import { windowsHomeFixtureRuntime } from "../../__tests__/support/windows-home-writer.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 
 useConfigurationOwner();
 
 import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useScratchLinks, useTempPaths } from "../../__tests__/test-helpers.js";
@@ -29,7 +31,8 @@ beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), i
 
 describe.runIf(process.platform === "win32")("protected home boundaries", () => {
   afterEach(() => { _resetAveHomePrivacyForTest(); vi.unstubAllEnvs(); });
-  const home = useTempPaths("ave-boundaries-", ".ave");
+  const home = useTempPaths("home-primitives-", ".ave");
+  const unlandedWriteHome = useTempPaths("home-transaction-", ".ave");
   const makeLink = useScratchLinks();
   const PRESERVED = "Legacy configuration preserved at ";
   /** The aside copy a commit made of root file `name`, from its diagnostic. */
@@ -172,6 +175,13 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(privacy, JSON.stringify(privacy)).toMatchObject({ enforcement: "win32-dacl" });
     return dir;
   }
+  const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind-hold-fixture.exe");
+  function repairRootFixture(dir: string): unknown {
+    const output = execFileSync(helper, ["--home-root-fixture", "repair", dir], {
+      encoding: "utf8", windowsHide: true, env: { ...process.env, AVE_TEST_TMP_ROOT: tmpdir() },
+    });
+    return JSON.parse(output);
+  }
   function command(script: string, path: string): string {
     return execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"),
       ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; ${script}`, "utf16le").toString("base64")],
@@ -243,9 +253,6 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(childAfter?.rules?.filter((rule) => rule.accessControlType === 1)).toEqual(childBefore?.rules?.filter((rule) => rule.accessControlType === 1));
     expect(result).toMatchObject({ diagnostics: expect.arrayContaining([expect.stringContaining("Ave folder entries re-inherited from the protected root: ")]) });
     expect(ensureAveHomePrivate(dir)).not.toHaveProperty("repairs");
-    const noWrite = WINDOWS_HOME_BOUNDARY_SOURCE.replace('Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");', 'if (bytes.Length > 0) throw new InvalidOperationException("Unexpected root write");');
-    expect(noWrite).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
-    expect(native("$id=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $removed=-1; [HomeDirectoryDacl]::OpenBootHome($env:AVE_TEST_TARGET,$id,[ref]$removed).Dispose(); $removed", dir, noWrite)).toBe("-2");
   });
 
   it("rejects a reparse ancestor and nonlocal root spellings before touching a fixture target", () => {
@@ -256,31 +263,18 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(ensureAveHomePrivate(join(alias, ".ave"))).toMatchObject({ enforcement: "none", category: "reparse-point" });
     expect(ensureAveHomePrivate(resolve(dir, "\\"))).toMatchObject({ enforcement: "none" });
     expect(ensureAveHomePrivate("\\\\invalid.example\\share\\home")).toMatchObject({ enforcement: "none" });
-    const mapped = WINDOWS_HOME_BOUNDARY_SOURCE.replace("return new string(chars, 0, Array.IndexOf(chars, (char)0));", 'return new string((char)92, 1) + "??" + (char)92 + "X:" + (char)92 + "fixture";');
-    expect(mapped).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
-    expect(native("try { $id=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $removed=-2; [HomeDirectoryDacl]::OpenBootHome($env:AVE_TEST_TARGET,$id,[ref]$removed).Dispose() } catch { $_.Exception.GetBaseException().Message }", dir, mapped)).toBe("Home volume mapping is unverified");
     expect(readWindowsDirectoryDacls([dir])).toEqual(before);
   });
 
   it("fails repair verification if the native write does not land", () => {
-    const dir = fixture();
+    const dir = unlandedWriteHome();
+    explicitParent(dirname(dir));
+    expect(ensureAveHomePrivate(dir).enforcement).toBe("win32-dacl");
     grant(dir, "RX");
-    const failed = WINDOWS_HOME_BOUNDARY_SOURCE.replace('Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");', '');
-    expect(failed).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
-    expect(native("try { $id=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $removed=-2; [HomeDirectoryDacl]::OpenBootHome($env:AVE_TEST_TARGET,$id,[ref]$removed).Dispose() } catch { $_.Exception.GetBaseException().Message }", dir, failed)).toContain("Home root repair protection is unverified");
+    vi.stubEnv("AVE_TEST_TMP_ROOT", tmpdir());
+    expect(ensureAveHomePrivate(dir, windowsHomeFixtureRuntime(helper, 0, "unlanded-root-write")))
+      .toMatchObject({ enforcement: "none", category: "read-back-failed" });
     expect(readWindowsDirectoryDacls([dir])[0]?.rules).toEqual(expect.arrayContaining([expect.objectContaining({ sid: "S-1-1-0" })]));
-  });
-
-  it("refuses protected descriptors owned by another principal", () => {
-    const dir = fixture();
-    const result = native(`
-      $check = [HomeDirectoryDacl].GetMethod('ForeignAllows', [System.Reflection.BindingFlags]'Static, NonPublic');
-      foreach ($owner in @('BA','SY')) {
-        $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new('O:'+$owner+'D:P(A;OICI;FA;;;'+$u.Value+')(A;;FR;;;WD)');
-        $null -eq $check.Invoke($null, @($descriptor, $u, $false))
-      }
-    `, dir);
-    expect(result.split(/\r?\n/)).toEqual(["True", "True"]);
   });
 
   it("refuses trusted writes after a root-only grant appears on the boot object", async () => {
@@ -1054,7 +1048,7 @@ public static class NativeShortPath {
     it("repairs one reviewed item below an already clean root, explicit foreign entries included, and leaves the rest", () => {
       // The reported state: an earlier boot repaired the root alone, so the root is clean and the children are stale.
       const { dir, files } = staleHome();
-      expect(native("$id=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $removed=-2; [HomeDirectoryDacl]::OpenBootHome($env:AVE_TEST_TARGET,$id,[ref]$removed).Dispose(); $removed", dir)).toBe("1");
+      expect(repairRootFixture(dir)).toMatchObject({ removed: 1 });
       const [memory, registry] = files as [string, string];
       expect(guests(memory)).toEqual([`${GUESTS}:True`]);
       icacls(memory, "/grant", `*${GUESTS}:(W)`, "/q");
@@ -1199,7 +1193,7 @@ public static class NativeShortPath {
       const dir = inheritedHome();
       const workspace = join(dir, "workspace");
       mkdirSync(workspace); setFixtureOwner(workspace);
-      expect(native("$id=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $removed=-2; [HomeDirectoryDacl]::OpenBootHome($env:AVE_TEST_TARGET,$id,[ref]$removed).Dispose(); $removed", dir)).toBe("2");
+      expect(repairRootFixture(dir)).toMatchObject({ removed: 2 });
       const user = rootOf(dir).currentUserSid;
       const stale = rootOf(workspace).rules?.some((rule) => rule.isInherited && rule.sid !== user) === true;
       const privacy = ensureAveHomePrivate(dir);
