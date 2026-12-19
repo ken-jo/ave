@@ -16,7 +16,6 @@ const REHEARSAL = ["rehearsal-source", "rehearsal-installers", "rehearsal-smoke"
 const REPOSITORY = "ken-jo/ave";
 const SHA = "1".repeat(40);
 const VERSION = "42.0.0";
-const hash = (value) => createHash("sha256").update(value).digest("hex");
 
 function evaluate(expression, context, successful = true) {
   if (expression === undefined) return successful;
@@ -237,7 +236,7 @@ test("keeps tag, dev and ordinary dispatch job definitions byte-equivalent withi
       delete step.if;
       definition.steps = [step];
     }
-    assert.equal(hash(JSON.stringify(definition)), digest, id);
+    assert.equal(createHash("sha256").update(JSON.stringify(definition)).digest("hex"), digest, id);
   }
 });
 
@@ -366,18 +365,18 @@ test("rejects malformed source identity and binds artifacts and gate evidence to
   mkdirSync(join(dir, "files"), { recursive: true });
   const pkg = JSON.parse(read("package.json"));
   const inventory = releaseInventory({ packageJson: pkg, workflow, profile: "public/unsigned", version: VERSION });
-  const patchSha256 = hash("patch");
+  const patchSha256 = createHash("sha256").update("patch").digest("hex");
   const plan = { inventory, bump: { receipt: { baseSha: SHA, patchSha256, candidate: VERSION } } };
   const { installers, blockmaps, feed } = inventory.byPlatform.mac;
   const assets = [...installers, ...blockmaps, feed].map((name) => {
     writeFileSync(join(dir, "files", name), name);
-    return { name, size: Buffer.byteLength(name), sha256: hash(name) };
+    return { name, size: Buffer.byteLength(name), sha256: createHash("sha256").update(name).digest("hex") };
   });
   const manifest = { platform: "mac", baseSha: SHA, patchSha256, version: VERSION, assets };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   writeFileSync(gate, JSON.stringify(manifest));
   assert.deepEqual(await verifyRehearsalAssets(plan, "mac", dir, gate), manifest);
-  writeFileSync(gate, JSON.stringify({ ...manifest, patchSha256: hash("another patch") }));
+  writeFileSync(gate, JSON.stringify({ ...manifest, patchSha256: createHash("sha256").update("another patch").digest("hex") }));
   await assert.rejects(verifyRehearsalAssets(plan, "mac", dir, gate));
   writeFileSync(gate, JSON.stringify(manifest));
   writeFileSync(join(dir, "files", feed), "changed");
@@ -391,11 +390,11 @@ test("uploads the exact staged bodies to URLs expanded from the recorded draft r
   t.after(() => rmSync(staging, { recursive: true, force: true }));
   const pkg = JSON.parse(read("package.json"));
   const inventory = releaseInventory({ packageJson: pkg, workflow, profile: "public/unsigned", version: VERSION });
-  const target = { baseSha: SHA, patchSha256: hash("patch") };
+  const target = { baseSha: SHA, patchSha256: createHash("sha256").update("patch").digest("hex") };
   const payloads = new Map(inventory.files.map((name, index) => [name, Buffer.concat([Buffer.from([0, 255, index]), Buffer.from(name)])]));
   const assets = [...payloads].map(([name, bytes]) => {
     writeFileSync(join(staging, name), bytes);
-    return { name, sha256: hash(bytes), size: bytes.length };
+    return { name, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
   });
   const body = read(".github/release-bodies/public-unsigned.md");
   const draft = { repository: REPOSITORY, draft: true, tag: inventory.tag, target, body, assets };
@@ -414,7 +413,7 @@ test("uploads the exact staged bodies to URLs expanded from the recorded draft r
     const bytes = Buffer.concat(chunks);
     assert.deepEqual(bytes, payloads.get(name));
     assert.equal(bytes.length, size);
-    assert.equal(hash(bytes), sha256);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), sha256);
     requests.push(request);
   });
   assert.equal(requests.length, 14);
@@ -446,7 +445,7 @@ test("runs the actual object uploader dry-run with no credentials or AWS effects
   const marker = join(dir, "unexpected-aws");
   writeFileSync(join(dir, "aws"), '#!/bin/sh\nprintf called > "$0.called"\nexit 99\n', { mode: 0o700 });
   writeFileSync(join(dir, "aws.cmd"), `@echo called>"${marker}"\r\n@exit /b 99\r\n`);
-  const snapshot = () => Object.fromEntries(readdirSync(stage).map((name) => [name, hash(readFileSync(join(stage, name)))]));
+  const snapshot = () => Object.fromEntries(readdirSync(stage).map((name) => [name, createHash("sha256").update(readFileSync(join(stage, name))).digest("hex")]));
   const before = snapshot();
   const out = spawnSync(process.execPath, [join(dir, "scripts/upload-release-r2.mjs"), "--dir", stage, "--tag", inventory.tag, "--dry-run"], {
     cwd: dir, encoding: "utf8", env: { PATH: dir, SystemRoot: process.env.SystemRoot },
