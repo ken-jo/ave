@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
+import { withVerifiedWindowsFixture } from "../../../scripts/lib/windows-native-test-fixture.mjs";
 import { registerSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as pathKind from "../../main/windows-path-kind-launcher.js";
 import * as manifestParser from "../../plugins/agent-plugin-manifest.js";
@@ -16,11 +16,10 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...actual, lstat: vi.fn(actual.lstat), readFile: vi.fn(actual.readFile) };
 });
 
-const fixture = fileURLToPath(new URL("./dos-device-fixture.ps1", import.meta.url));
-
-function define(operation: string, drive: string, target: string) {
-  execFileSync("powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-File", fixture, operation, drive, target], { windowsHide: true });
+function define(operation: "add" | "remove", drive: string, target: string) {
+  withVerifiedWindowsFixture("nativeTestFixture", (fixture) => {
+    execFileSync(fixture, ["dos-device", operation, drive, target], { windowsHide: true });
+  });
 }
 
 async function withDosDevice(target: string, run: (drive: string) => Promise<void>, afterAdd?: (drive: string) => void): Promise<void> {

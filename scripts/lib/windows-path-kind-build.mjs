@@ -246,6 +246,21 @@ const PATH_KIND_TARGETS = new Map([
   ["ave-uninstall-dialog-observer-fixture", "uninstall-dialog-observer-fixture.rs"],
   ["ave-owner-flow-probe-fixture", "owner-flow-probe-fixture.rs"],
   ["ave-uninstall-dialog-probe-fixture", "uninstall-dialog-probe-fixture.rs"],
+  ["ave-native-test-fixture", "native-test-fixture.rs"],
+  ["ave-argv-echo-fixture", "argv-echo-fixture.rs"],
+  ["ave-mxc-kernel-objects-probe", "mxc-kernel-objects-probe.rs"],
+]);
+const FIXTURE_TARGETS = new Set([
+  "ave-path-pin-test",
+  "ave-path-kind-hold-fixture",
+  "ave-owner-claim-fixture",
+  "ave-notification-cleanup-fixture",
+  "ave-uninstall-dialog-observer-fixture",
+  "ave-owner-flow-probe-fixture",
+  "ave-uninstall-dialog-probe-fixture",
+  "ave-native-test-fixture",
+  "ave-argv-echo-fixture",
+  "ave-mxc-kernel-objects-probe",
 ]);
 
 export function windowsPathKindCompilerCommand(identity, targetDir, metadata, name = "ave-path-kind") {
@@ -260,7 +275,7 @@ export function windowsPathKindCompilerCommand(identity, targetDir, metadata, na
     "--crate-type", "bin", "--emit=dep-info,link",
     "-C", `opt-level=${profileSettings["opt-level"]}`, "-C", "embed-bitcode=no",
     "-C", `codegen-units=${profileSettings["codegen-units"]}`,
-    ...(name.endsWith("-fixture") || name === "ave-path-pin-test" ? ["--cfg", 'feature="fixture"'] : []),
+    ...(FIXTURE_TARGETS.has(name) ? ["--cfg", 'feature="fixture"'] : []),
     "--check-cfg", "cfg(docsrs,test)", "--check-cfg", 'cfg(feature, values("fixture"))',
     "-C", `metadata=${metadata}`, "--out-dir", deps, "--target", target,
     "-C", `strip=${profileSettings.strip}`,
@@ -350,6 +365,18 @@ export function windowsOwnerFlowProbeFixturePath(arch) {
 
 export function windowsUninstallDialogProbeFixturePath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-uninstall-dialog-probe-fixture.exe");
+}
+
+export function windowsNativeTestFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-native-test-fixture.exe");
+}
+
+export function windowsArgvEchoFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-argv-echo-fixture.exe");
+}
+
+export function windowsMxcKernelObjectsProbePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-mxc-kernel-objects-probe.exe");
 }
 
 export function windowsUninstallDialogToolsDir(arch) {
@@ -474,6 +501,7 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
   const {
     ownerClaim, ownerClaimFixtureSha256, gitArch: query, notificationCleanup, notificationCleanupFixtureSha256,
     uninstallDialogObserver, ownerFlowProbe, uninstallDialogProbe,
+    nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe,
   } = JSON.parse(receiptBytes.toString("utf8"));
   if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
@@ -482,6 +510,16 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
   if (!/^[0-9a-f]{64}$/u.test(ownerClaimFixtureSha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimFixturePath(arch)))) !== ownerClaimFixtureSha256) {
     throw new Error("The Windows owner claim fixture is not the output of the producing build");
+  }
+  for (const [entry, path, label] of [
+    [nativeTestFixture, windowsNativeTestFixturePath(arch), "Windows native test fixture"],
+    [argvEchoFixture, windowsArgvEchoFixturePath(arch), "Windows argv echo fixture"],
+    [mxcKernelObjectsProbe, windowsMxcKernelObjectsProbePath(arch), "Windows MXC kernel objects probe"],
+  ]) {
+    if (!/^[0-9a-f]{64}$/u.test(entry?.binarySha256 ?? "")
+      || sha256(readFileSync(join(root, path))) !== entry.binarySha256) {
+      throw new Error(`The ${label} is not the output of the producing build`);
+    }
   }
   if (gitArch && (!/^[0-9a-f]{64}$/u.test(query?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsGitArchPath(arch)))) !== query.binarySha256)) {
@@ -530,7 +568,7 @@ export function verifyWindowsPathKindIdentity(root, arch, identity) {
 // Checks the receipt against its files. Callers establish build provenance.
 // With `gitArch` the installer helpers are verified too and their digests returned.
 export function verifyWindowsPathKindReceipt(root, arch, {
-  gitArch = false, uninstallDialogFixtures = false, expectedReceiptSha256,
+  gitArch = false, uninstallDialogFixtures = false, fixture = false, expectedReceiptSha256,
 } = {}) {
   const receiptBytes = readFileSync(join(root, windowsPathKindReceiptPath(arch)));
   if (expectedReceiptSha256 !== undefined && sha256(receiptBytes) !== expectedReceiptSha256) {
@@ -571,11 +609,28 @@ export function verifyWindowsPathKindReceipt(root, arch, {
           "Windows uninstall dialog probe fixture"),
       }
     : undefined;
-  if (!gitArch) return verifiedDialogFixtures;
+  const verifiedFixtures = fixture
+    ? {
+        nativeTestFixtureSha256: verifyTarget(receipt.nativeTestFixture,
+          windowsNativeTestFixturePath(arch), "ave-native-test-fixture",
+          "Windows native test fixture"),
+        argvEchoFixtureSha256: verifyTarget(receipt.argvEchoFixture,
+          windowsArgvEchoFixturePath(arch), "ave-argv-echo-fixture",
+          "Windows argv echo fixture"),
+        mxcKernelObjectsProbeSha256: verifyTarget(receipt.mxcKernelObjectsProbe,
+          windowsMxcKernelObjectsProbePath(arch), "ave-mxc-kernel-objects-probe",
+          "Windows MXC kernel objects probe"),
+      }
+    : undefined;
+  if (!gitArch) {
+    if (!verifiedDialogFixtures && !verifiedFixtures) return undefined;
+    return { ...verifiedDialogFixtures, ...verifiedFixtures };
+  }
   return {
     gitArchSha256: verifyTarget(receipt.gitArch, windowsGitArchPath(arch), "ave-git-arch", "Windows Git architecture helper"),
     notificationCleanupSha256: verifyTarget(receipt.notificationCleanup, windowsNotificationCleanupPath(arch),
       "ave-notification-cleanup", "Windows notification cleanup helper"),
     ...verifiedDialogFixtures,
+    ...verifiedFixtures,
   };
 }

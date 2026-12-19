@@ -1374,6 +1374,16 @@ for (const [name, job, change, expected, workflowExpected] of [
   }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
   // The command allowlist also refuses this uncontained helper call.
   /command runs outside the job containment launcher: & '\.\/resources\/windows-job\/x64\/ave-job-failure\.exe' --probe/],
+  ["a native test fixture run before the rehash", "windows-native-preparation", (_steps, get) => {
+    const build = get("Build Windows job launcher and fixtures");
+    build.run += "& './resources/windows-path-kind/x64/ave-native-test-fixture.exe' short-path C:\\\n";
+  }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
+  /command runs outside the job containment launcher: & '\.\/resources\/windows-path-kind\/x64\/ave-native-test-fixture\.exe' short-path C:\\/],
+  ["an MXC kernel-objects probe run before the rehash", "windows-native-preparation", (_steps, get) => {
+    const build = get("Build Windows job launcher and fixtures");
+    build.run += "& './resources/windows-path-kind/x64/ave-mxc-kernel-objects-probe.exe' serve ave-mxc-probe-1 100\n";
+  }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
+  /command runs outside the job containment launcher: & '\.\/resources\/windows-path-kind\/x64\/ave-mxc-kernel-objects-probe\.exe' serve ave-mxc-probe-1 100/],
 ]) {
   it(`rejects ${name}`, () => {
     const changed = parse(changedWorkflow(change, job));

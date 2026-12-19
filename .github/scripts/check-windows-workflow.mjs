@@ -404,7 +404,8 @@ function checkPreparationCache(job) {
   for (const name of ["ave-owner-claim.exe", "ave-owner-claim-fixture.exe", "ave-git-arch.exe",
     "ave-notification-cleanup.exe", "ave-notification-cleanup-fixture.exe",
     "ave-uninstall-dialog-observer-fixture.exe", "ave-owner-flow-probe-fixture.exe",
-    "ave-uninstall-dialog-probe-fixture.exe"]) {
+    "ave-uninstall-dialog-probe-fixture.exe",
+    "ave-native-test-fixture.exe", "ave-argv-echo-fixture.exe", "ave-mxc-kernel-objects-probe.exe"]) {
     if (!artifacts.includes(`ave/resources/windows-path-kind/x64/${name}`)) {
       throw new Error(`Windows native preparation must publish ${name} with the producing receipt`);
     }
@@ -453,7 +454,7 @@ function checkFirstPreparationLaunch(steps) {
 }
 
 // The native launcher, fixtures and path classifier must come from checked inputs.
-const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:ave-job(?:-failure|-query-failure|-policy-reader-test)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test|ave-uninstall-dialog-observer-fixture|ave-owner-flow-probe-fixture|ave-uninstall-dialog-probe-fixture)\.exe(?![\w.-])/u;
+const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:ave-job(?:-failure|-query-failure|-policy-reader-test)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test|ave-uninstall-dialog-observer-fixture|ave-owner-flow-probe-fixture|ave-uninstall-dialog-probe-fixture|ave-native-test-fixture|ave-argv-echo-fixture|ave-mxc-kernel-objects-probe)\.exe(?![\w.-])/u;
 const EXIT_ON_FAILURE = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
 const HELPER_TRUST = {
   [PREPARATION_JOB]: {

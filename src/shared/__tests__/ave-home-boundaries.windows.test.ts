@@ -5,6 +5,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { execFileSync } from "node:child_process";
+import { withVerifiedWindowsFixture } from "../../../scripts/lib/windows-native-test-fixture.mjs";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -362,14 +363,8 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(createAveHomeIfAbsent(dir)).toBe("created");
     const longPath = realpathSync.native(dir);
     const identity = statSync(longPath, { bigint: true });
-    const shortPath = command(`Add-Type -TypeDefinition @'
-using System; using System.Text; using System.ComponentModel; using System.Runtime.InteropServices;
-public static class NativeShortPath {
-  [DllImport("kernel32.dll", EntryPoint="GetShortPathNameW", ExactSpelling=true, CharSet=CharSet.Unicode, SetLastError=true)] static extern uint GetShortPathName(string path, StringBuilder result, uint length);
-  public static string Read(string path) { var result=new StringBuilder(32768); uint size=GetShortPathName(path,result,(uint)result.Capacity); if(size==0 || size>=result.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error()); return result.ToString(); }
-}
-'@
-[NativeShortPath]::Read($env:AVE_TEST_TARGET)`, longPath);
+    const shortPath = withVerifiedWindowsFixture("nativeTestFixture", (fixture) =>
+      execFileSync(fixture, ["short-path", longPath], { encoding: "utf8", windowsHide: true })).trim();
     if (shortPath.toLowerCase() === longPath.toLowerCase()) {
       if (process.env.AVE_TEST_TMP_ROOT) skip("The configured fixture volume does not issue 8.3 aliases");
       throw new Error("The fixture volume returned no distinct 8.3 short name; the test root (AVE_TEST_TMP_ROOT / LOCALAPPDATA) must be on a volume with 8.3 names.");

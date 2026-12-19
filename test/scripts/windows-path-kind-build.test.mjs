@@ -13,7 +13,8 @@ import {
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
 import {
-  windowsGitArchPath, windowsNotificationCleanupPath, windowsOwnerFlowProbeFixturePath,
+  windowsArgvEchoFixturePath, windowsGitArchPath, windowsMxcKernelObjectsProbePath,
+  windowsNativeTestFixturePath, windowsNotificationCleanupPath, windowsOwnerFlowProbeFixturePath,
   windowsPathKindPath, windowsPathKindReceipt, windowsPathKindReceiptPath,
   windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
   windowsUninstallDialogToolsDir, windowsUninstallDialogToolsReceiptPath,
@@ -256,13 +257,25 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     const selected = readFileSync(first.fixture);
     const second = build(outputs[1]);
     assert.deepEqual([first.helper, first.fixture], [join(outputs[0], "ave-path-kind.exe"), join(outputs[0], "ave-path-pin-test.exe")]);
+    assert.deepEqual(
+      [first.nativeTestFixture, first.argvEchoFixture, first.mxcKernelObjectsProbe],
+      [
+        join(outputs[0], "ave-native-test-fixture.exe"),
+        join(outputs[0], "ave-argv-echo-fixture.exe"),
+        join(outputs[0], "ave-mxc-kernel-objects-probe.exe"),
+      ],
+    );
     assert.notEqual(second.fixture, first.fixture);
+    assert.equal(existsSync(join(outputs[0], "ave-uninstall-dialog-observer-fixture.exe")), false);
     for (const [index, result] of [first, second].entries()) {
       const gitArch = readFileSync(join(outputs[index], "ave-git-arch.exe"));
       assert.equal(createHash("sha256").update(gitArch).digest("hex"), result.gitArchBinarySha256);
       for (const [name, digest] of [
         ["ave-notification-cleanup.exe", result.notificationCleanupBinarySha256],
         ["ave-notification-cleanup-fixture.exe", result.notificationCleanupFixtureSha256],
+        ["ave-native-test-fixture.exe", result.nativeTestFixtureSha256],
+        ["ave-argv-echo-fixture.exe", result.argvEchoFixtureSha256],
+        ["ave-mxc-kernel-objects-probe.exe", result.mxcKernelObjectsProbeSha256],
       ]) {
         assert.equal(createHash("sha256").update(readFileSync(join(outputs[index], name))).digest("hex"), digest);
       }
@@ -378,10 +391,16 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.equal(existsSync(join(root, windowsUninstallDialogObserverFixturePath(process.arch))), false);
     assert.equal(existsSync(join(root, windowsOwnerFlowProbeFixturePath(process.arch))), false);
     assert.equal(existsSync(join(root, windowsUninstallDialogProbeFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsNativeTestFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsArgvEchoFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsMxcKernelObjectsProbePath(process.arch))), false);
     assert.equal(createHash("sha256").update(readFileSync(toolsReceiptPath)).digest("hex"), tools.receiptSha256);
 
     // Product binaries must continue to reject user32.dll imports, while dialog tools allow them.
     const packReceipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
+    assert.equal(packReceipt.nativeTestFixture, undefined);
+    assert.equal(packReceipt.argvEchoFixture, undefined);
+    assert.equal(packReceipt.mxcKernelObjectsProbe, undefined);
     const toolsReceipt = JSON.parse(readFileSync(toolsReceiptPath, "utf8"));
     const user32Pe = pathKindPe("user32.dll", false);
     if (process.arch === "arm64") user32Pe.writeUInt16LE(0xaa64, 68);
@@ -408,6 +427,39 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
         }, user32Pe, name),
         name,
       );
+    }
+
+    // Fixture checkout build emits full audited receipts for the 3 test-fixture/probe bins and rejects user32/oleaut32 on them.
+    const fixtureBuild = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]); buildWindowsPathKind({ root: process.argv[2], fixture: true });");
+    assert.equal(fixtureBuild.status, 0, fixtureBuild.stderr);
+    const verifiedFixtures = verifyWindowsPathKindReceipt(root, process.arch, { fixture: true });
+    const fixtureReceipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
+    const oleaut32Pe = pathKindPe("oleaut32.dll", false);
+    if (process.arch === "arm64") oleaut32Pe.writeUInt16LE(0xaa64, 68);
+    for (const [name, key, digestKey, pathFn] of [
+      ["ave-native-test-fixture", "nativeTestFixture", "nativeTestFixtureSha256", windowsNativeTestFixturePath],
+      ["ave-argv-echo-fixture", "argvEchoFixture", "argvEchoFixtureSha256", windowsArgvEchoFixturePath],
+      ["ave-mxc-kernel-objects-probe", "mxcKernelObjectsProbe", "mxcKernelObjectsProbeSha256", windowsMxcKernelObjectsProbePath],
+    ]) {
+      assert.equal(verifiedFixtures[digestKey], fixtureReceipt[key].binarySha256);
+      for (const [pe, dll] of [[user32Pe, "user32\\.dll"], [oleaut32Pe, "oleaut32\\.dll"]]) {
+        assert.throws(
+          () => windowsPathKindReceipt(root, process.arch, {
+            identity: fixtureReceipt.identity, invocation: fixtureReceipt[key].invocation, targetDir: fixtureReceipt.targetDir,
+          }, pe, name),
+          new RegExp(`unapproved DLL: ${dll}`, "u"),
+          `${name} must reject ${dll}`,
+        );
+      }
+      const binPath = join(root, pathFn(process.arch));
+      const originalBytes = readFileSync(binPath);
+      writeFileSync(binPath, Buffer.concat([originalBytes, Buffer.from("tampered")]));
+      try {
+        assert.throws(() => verifyWindowsPathKindReceipt(root, process.arch, { fixture: true }), /build inputs or binary changed/u, name);
+      } finally {
+        writeFileSync(binPath, originalBytes);
+      }
     }
   });
 });

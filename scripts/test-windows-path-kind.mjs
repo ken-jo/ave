@@ -4,14 +4,15 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import {
-  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsGitArchPath, windowsNotificationCleanupPath,
+  assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsArgvEchoFixturePath,
+  windowsGitArchPath, windowsMxcKernelObjectsProbePath, windowsNotificationCleanupPath,
 } from "./lib/windows-path-kind-build.mjs";
 import { withVerifiedWindowsExecutable } from "./lib/windows-locked-executable.mjs";
 
@@ -23,10 +24,15 @@ process.on("exit", () => rmSync(output, { recursive: true, force: true }));
 const {
   helper, binarySha256, fixture: pinFixture, fixtureSha256, ownerClaimBinarySha256, gitArchBinarySha256,
   notificationCleanupBinarySha256,
+  nativeTestFixture, nativeTestFixtureSha256,
+  argvEchoFixture, argvEchoFixtureSha256,
+  mxcKernelObjectsProbe, mxcKernelObjectsProbeSha256,
 } =
   buildWindowsPathKind({ root, fixture: true, outDir: output, gitArch: true });
 const withHelper = (launch) => withVerifiedWindowsExecutable(helper, binarySha256, launch);
 const withPinFixture = (launch) => withVerifiedWindowsExecutable(pinFixture, fixtureSha256, launch);
+const withNativeTestFixture = (launch) => withVerifiedWindowsExecutable(nativeTestFixture, nativeTestFixtureSha256, launch);
+const withMxcKernelObjectsProbe = (launch) => withVerifiedWindowsExecutable(mxcKernelObjectsProbe, mxcKernelObjectsProbeSha256, launch);
 const spawnHelper = (args, options) => withHelper(path => spawn(path, args, options));
 const spawnHelperSync = (args, options) => withHelper(path => spawnSync(path, args, options));
 const spawnPinFixture = (args, options) => withPinFixture(path => spawn(path, args, options));
@@ -86,8 +92,26 @@ function assertNotificationCleanupRejectsInputs(image, digest) {
   assert.match(result.stderr, /^Ave current-user notification artifact cleanup failed: expected InstalledExecutable/u);
 }
 
+function assertArgvEchoWorks(image, digest) {
+  const echoed = withVerifiedWindowsExecutable(image, digest,
+    (path) => spawnSync(path, ["/groups"], { encoding: "utf8", windowsHide: true }));
+  assert.equal(echoed.status, 0, echoed.stderr);
+  assert.equal(echoed.stdout.trim(), "/groups");
+  const missingArg = withVerifiedWindowsExecutable(image, digest,
+    (path) => spawnSync(path, [], { encoding: "utf8", windowsHide: true }));
+  assert.equal(missingArg.status, 2);
+}
+
+function assertMxcProbeRejectsInvalidArgs(image, digest) {
+  const rejected = withVerifiedWindowsExecutable(image, digest,
+    (path) => spawnSync(path, ["serve", "invalid-id", "500"], { encoding: "utf8", windowsHide: true }));
+  assert.equal(rejected.status, 2);
+}
+
 assertGitArchitecture(join(output, "ave-git-arch.exe"), gitArchBinarySha256);
 assertNotificationCleanupRejectsInputs(join(output, "ave-notification-cleanup.exe"), notificationCleanupBinarySha256);
+assertArgvEchoWorks(argvEchoFixture, argvEchoFixtureSha256);
+assertMxcProbeRejectsInvalidArgs(mxcKernelObjectsProbe, mxcKernelObjectsProbeSha256);
 if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256) {
   assertWindowsPathKindArtifactDigests(root, "x64", {
     binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,
@@ -95,9 +119,14 @@ if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256
     holdFixtureSha256: process.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256,
     gitArch: true,
   });
-  const { gitArchSha256, notificationCleanupSha256 } = verifyWindowsPathKindReceipt(root, "x64", { gitArch: true });
+  const {
+    gitArchSha256, notificationCleanupSha256, argvEchoFixtureSha256: x64ArgvSha,
+    mxcKernelObjectsProbeSha256: x64ProbeSha,
+  } = verifyWindowsPathKindReceipt(root, "x64", { gitArch: true, fixture: true });
   assertGitArchitecture(join(root, windowsGitArchPath("x64")), gitArchSha256);
   assertNotificationCleanupRejectsInputs(join(root, windowsNotificationCleanupPath("x64")), notificationCleanupSha256);
+  assertArgvEchoWorks(join(root, windowsArgvEchoFixturePath("x64")), x64ArgvSha);
+  assertMxcProbeRejectsInvalidArgs(join(root, windowsMxcKernelObjectsProbePath("x64")), x64ProbeSha);
 }
 
 function held(path) {
@@ -1100,29 +1129,8 @@ try {
   // A GUID-owned tag has no link semantics known to the filesystem runtime.
   const unfamiliar = join(fixture, "unfamiliar");
   writeFileSync(unfamiliar, "");
-  execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
-    "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
-public static class FixtureReparse {
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-  private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, int length, IntPtr output, int size, out int returned, IntPtr overlapped);
-  public static void Set(string path) {
-    using(var handle=CreateFile(path,0x40000000,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)) {
-      if(handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-      var data=new byte[24]; data[0]=0x42;
-      new Guid("db26d866-5321-4f43-977f-4591ca0bf0ee").ToByteArray().CopyTo(data,8);
-      int returned;
-      if(!DeviceIoControl(handle,0x900a4,data,data.Length,IntPtr.Zero,0,out returned,IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
-    }
-  }
-}
-'@; [FixtureReparse]::Set('${unfamiliar.replaceAll("'", "''")}')`,
-  ], { windowsHide: true });
+  const setReparse = withNativeTestFixture(path => spawnSync(path, ["set-reparse", unfamiliar], { encoding: "utf8", windowsHide: true }));
+  assert.equal(setReparse.status, 0, setReparse.stderr);
   let classification;
   try { classification = lstatSync(unfamiliar).isSymbolicLink(); }
   catch (error) { classification = error.code; assert.ok(["EACCES", "EINVAL"].includes(error.code)); }
@@ -1206,4 +1214,170 @@ public static class FixtureReparse {
     assert.notEqual(run(mode, "relative").code, 0);
   }
   console.log("windows-path-facts: pin, DACL, content, reparse, missing and Node identity checks passed");
+
+  // Native smoke checks for F2-F7 and P1 on both x64 and ARM64.
+  const isHostedCi = process.env.GITHUB_ACTIONS?.toLowerCase() === "true"
+    && process.env.RUNNER_ENVIRONMENT?.toLowerCase() === "github-hosted";
+
+  const waitForReadyLine = async (child, label) => {
+    let stdout = "";
+    let stderr = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const exited = once(child, "exit");
+    const readyLine = await new Promise((resolveReady, rejectReady) => {
+      const onData = (chunk) => {
+        stdout += chunk.toString("utf8");
+        const newline = stdout.indexOf("\n");
+        if (newline >= 0) {
+          child.stdout.off("data", onData);
+          resolveReady(stdout.slice(0, newline).trim());
+        }
+      };
+      child.stdout.on("data", onData);
+      exited.then(([code]) => {
+        child.stdout.off("data", onData);
+        rejectReady(new Error(`${label} exited early (${code}): ${stderr}`));
+      });
+    });
+    return { readyLine, exited };
+  };
+
+  // F2: DOS-device smoke runs only on hosted CI so local DefineDosDevice stays confined to windows-subst.test.ts.
+  if (isHostedCi) {
+    const freeDrive = ["X:", "Y:", "Z:", "W:"].find((drive) => run(drive).code === 1);
+    assert.ok(freeDrive, "Expected a free drive letter for hosted F2 dos-device smoke");
+    try {
+      const added = withNativeTestFixture((path) =>
+        spawnSync(path, ["dos-device", "add", freeDrive, directory], { encoding: "utf8", windowsHide: true }));
+      assert.equal(added.status, 0, added.stderr);
+      const queried = run(freeDrive);
+      assert.equal(queried.code, 0, queried.stderr);
+      assert.equal(queried.stdout.trim().toLowerCase(), `\\??\\${directory}`.toLowerCase());
+    } finally {
+      try {
+        const removed = withNativeTestFixture((path) =>
+          spawnSync(path, ["dos-device", "remove", freeDrive, directory], { encoding: "utf8", windowsHide: true }));
+        assert.equal(removed.status, 0, removed.stderr);
+      } finally {
+        assert.equal(run(freeDrive).code, 1, `Expected ${freeDrive} to be unmapped after F2 smoke`);
+      }
+    }
+    console.log(`native fixture smoke: F2 dos-device add/query/remove passed (${freeDrive})`);
+  } else {
+    console.log("native fixture smoke: skipping F2 dos-device outside hosted CI");
+  }
+
+  // F3: pending-delete holds delete-pending file until stdin closes, then NTFS unlinks it.
+  {
+    const pendingFile = join(fixture, "pending-delete.txt");
+    writeFileSync(pendingFile, "pending");
+    const holder = withNativeTestFixture((path) =>
+      spawn(path, ["pending-delete", pendingFile], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }));
+    try {
+      const { readyLine, exited } = await waitForReadyLine(holder, "F3 pending-delete");
+      assert.equal(readyLine, "ready");
+      assert.ok(readdirSync(fixture).includes("pending-delete.txt"));
+      holder.stdin.end("\n");
+      const [code] = await exited;
+      assert.equal(code, 0);
+    } finally {
+      if (holder.exitCode === null) holder.kill();
+    }
+    assert.equal(existsSync(pendingFile), false);
+  }
+
+  // F4: short-path queries an existing directory via GetShortPathNameW.
+  {
+    const shortRes = withNativeTestFixture((path) =>
+      spawnSync(path, ["short-path", directory], { encoding: "utf8", windowsHide: true }));
+    assert.equal(shortRes.status, 0, shortRes.stderr);
+    const shortPath = shortRes.stdout.trim();
+    assert.ok(shortPath.length > 0 && existsSync(shortPath));
+  }
+
+  // F5: load-library loads a copied non-KnownDLL via EXAMPLE_DLL env var (not argv).
+  {
+    const system32 = join(process.env.SystemRoot, "System32");
+    const candidateDll = ["xinput1_4.dll", "cabinet.dll"]
+      .map((name) => join(system32, name))
+      .find((candidate) => existsSync(candidate));
+    assert.ok(candidateDll, "Expected a non-KnownDLL in System32 for F5 load-library smoke");
+    const copiedDll = join(fixture, "example-smoke.dll");
+    copyFileSync(candidateDll, copiedDll);
+    const loader = withNativeTestFixture((path) =>
+      spawn(path, ["load-library"], {
+        windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, EXAMPLE_DLL: copiedDll },
+      }));
+    try {
+      const { readyLine, exited } = await waitForReadyLine(loader, "F5 load-library");
+      assert.equal(readyLine, "ready");
+      loader.stdin.end();
+      const [code] = await exited;
+      assert.equal(code, 0);
+    } finally {
+      if (loader.exitCode === null) loader.kill();
+    }
+  }
+
+  // F6: hold-temp-file opens %TEMP%\held.log with read-only sharing until stdin closes.
+  {
+    const heldTemp = join(fixture, "held-temp");
+    mkdirSync(heldTemp);
+    const heldLog = join(heldTemp, "held.log");
+    writeFileSync(heldLog, "held");
+    const holder = withNativeTestFixture((path) =>
+      spawn(path, ["hold-temp-file"], {
+        windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, TEMP: heldTemp },
+      }));
+    try {
+      const { readyLine, exited } = await waitForReadyLine(holder, "F6 hold-temp-file");
+      assert.equal(readyLine, "ready");
+      assert.throws(() => {
+        const fd = openSync(heldLog, "r+");
+        closeSync(fd);
+      }, (err) => ["EPERM", "EBUSY", "EACCES"].includes(err.code));
+      holder.stdin.end("\n");
+      const [code] = await exited;
+      assert.equal(code, 0);
+    } finally {
+      if (holder.exitCode === null) holder.kill();
+    }
+  }
+
+  // P1: ave-mxc-kernel-objects-probe serve readiness + EOF teardown; live read (HKLM KEY_READ) hosted-CI only.
+  {
+    const probeId = `ave-mxc-probe-${randomBytes(8).toString("hex")}`;
+    const server = withMxcKernelObjectsProbe((path) =>
+      spawn(path, ["serve", probeId, "2000"], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }));
+    try {
+      const { readyLine, exited } = await waitForReadyLine(server, "P1 serve");
+      const ready = JSON.parse(readyLine);
+      assert.equal(ready.ready, true);
+      assert.equal(ready.alpcCreate, "0x00000000");
+      assert.match(ready.userSid, /^S-1-/u);
+      if (isHostedCi) {
+        const readRes = withMxcKernelObjectsProbe((path) =>
+          spawnSync(path, ["read", probeId, "2000"], { encoding: "utf8", windowsHide: true }));
+        assert.equal(readRes.status, 0, readRes.stderr);
+        const observed = JSON.parse(readRes.stdout.trim());
+        assert.equal(observed.pipe, "reachable");
+        assert.equal(observed.section, "reachable");
+        assert.equal(observed.alpc, "reachable");
+        assert.equal(observed.registryRead, "reachable");
+        assert.equal(observed.registryWrite, "unmeasured-read-only-probe");
+        assert.match(observed.userSid, /^S-1-/u);
+        console.log("native fixture smoke: P1 serve + hosted live read passed");
+      } else {
+        console.log("native fixture smoke: skipping P1 live read outside hosted CI (no local registry reads)");
+      }
+      server.stdin.end("\n");
+      const [code] = await exited;
+      assert.equal(code, 0);
+    } finally {
+      if (server.exitCode === null) server.kill();
+    }
+  }
+  console.log("native fixture smoke: F1, F3-F7 and P1 serve checks passed");
 } finally { rmSync(fixture, { recursive: true, force: true }); }

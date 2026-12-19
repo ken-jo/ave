@@ -64,7 +64,10 @@ type WindowsPathKindTarget =
   | "ave-notification-cleanup-fixture"
   | "ave-uninstall-dialog-observer-fixture"
   | "ave-owner-flow-probe-fixture"
-  | "ave-uninstall-dialog-probe-fixture";
+  | "ave-uninstall-dialog-probe-fixture"
+  | "ave-native-test-fixture"
+  | "ave-argv-echo-fixture"
+  | "ave-mxc-kernel-objects-probe";
 export function windowsPathKindCompilerCommand(identity: WindowsPathKindCompiler, targetDir: string, metadata: string, name?: WindowsPathKindTarget): string;
 export function assertWindowsPathKindInvocation(build: WindowsPathKindBuild, name?: WindowsPathKindTarget): void;
 export function windowsPathKindPath(arch: string): string;
@@ -77,6 +80,9 @@ export function windowsOwnerClaimFixturePath(arch: string): string;
 export function windowsUninstallDialogObserverFixturePath(arch: string): string;
 export function windowsOwnerFlowProbeFixturePath(arch: string): string;
 export function windowsUninstallDialogProbeFixturePath(arch: string): string;
+export function windowsNativeTestFixturePath(arch: string): string;
+export function windowsArgvEchoFixturePath(arch: string): string;
+export function windowsMxcKernelObjectsProbePath(arch: string): string;
 export function windowsUninstallDialogToolsDir(arch: string): string;
 export function windowsUninstallDialogToolsReceiptPath(arch: string): string;
 export function windowsPathKindReceiptPath(arch: string): string;
@@ -99,6 +105,7 @@ export function verifyWindowsPathKindIdentity(root: string, arch: string, identi
 export function verifyWindowsPathKindReceipt(root: string, arch: string, options: {
   gitArch: true;
   uninstallDialogFixtures?: boolean;
+  fixture?: boolean;
   expectedReceiptSha256?: string;
 }): {
   gitArchSha256: string;
@@ -106,14 +113,31 @@ export function verifyWindowsPathKindReceipt(root: string, arch: string, options
   uninstallDialogObserverSha256?: string;
   ownerFlowProbeSha256?: string;
   uninstallDialogProbeSha256?: string;
+  nativeTestFixtureSha256?: string;
+  argvEchoFixtureSha256?: string;
+  mxcKernelObjectsProbeSha256?: string;
 };
 export function verifyWindowsPathKindReceipt(root: string, arch: string, options: {
   gitArch?: false;
   uninstallDialogFixtures: true;
+  fixture?: boolean;
   expectedReceiptSha256?: string;
 }): {
   uninstallDialogObserverSha256: string;
   ownerFlowProbeSha256: string;
   uninstallDialogProbeSha256: string;
+  nativeTestFixtureSha256?: string;
+  argvEchoFixtureSha256?: string;
+  mxcKernelObjectsProbeSha256?: string;
+};
+export function verifyWindowsPathKindReceipt(root: string, arch: string, options: {
+  gitArch?: false;
+  uninstallDialogFixtures?: false;
+  fixture: true;
+  expectedReceiptSha256?: string;
+}): {
+  nativeTestFixtureSha256: string;
+  argvEchoFixtureSha256: string;
+  mxcKernelObjectsProbeSha256: string;
 };
 export function verifyWindowsPathKindReceipt(root: string, arch: string): void;
