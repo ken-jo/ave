@@ -35,8 +35,8 @@ const ARTIFACT_RULES = {
     feed: "latest-linux.yml",
     targets: {
       appimage: { ext: "AppImage", options: "appImage", update: true, primary: true },
-      deb: { ext: "deb" },
-      rpm: { ext: "rpm" },
+      deb: { ext: "deb", update: true },
+      rpm: { ext: "rpm", update: true },
     },
   },
 };
