@@ -10,7 +10,10 @@ import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { trustedWindowsPowerShellInstallation } from "../../shared/powershell-executable.js";
 import { adoptWindowsInstallationProof } from "../../shared/verified-executable.js";
-import { cancelWindowsInstallationProof, provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
+import {
+  cancelWindowsInstallationProofs, createWindowsInstallationProofScope, provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS,
+  windowsInstallationProofState,
+} from "../../permissions/rules/windows-installation-proof-client.js";
 import { registerShutdownHook } from "../../main/app-shutdown.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
@@ -70,20 +73,22 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
  * hands a revalidated verdict to the synchronous cache. It starts no container, parses and grants nothing; a refusal,
  * worker failure or timeout adopts nothing and the first parse proves synchronously. With a scope, the proof may start
  * before the boot settles its route, but only that boot adopts it: after its route settles in containers, revalidated
- * again, and never once the scope is aborted, which also cancels a pending proof. Nothing is written to disk.
+ * again, and never once the scope is aborted. Its proofs belong to this warm-up alone and end with it: an abort cancels
+ * them at once, and no other boot sees or cancels them. Nothing is written to disk.
  */
 export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): Promise<void> {
   const installation = trustedWindowsPowerShellInstallation();
   if (installation === undefined || scope?.signal.aborted) return;
   const started = performance.now();
   const deadline = Date.now() + WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS;
-  const cancel = () => cancelWindowsInstallationProof(installation);
+  const proofs = scope === undefined ? undefined : createWindowsInstallationProofScope();
+  const cancel = () => { if (proofs !== undefined) cancelWindowsInstallationProofs(proofs); };
   scope?.signal.addEventListener("abort", cancel, { once: true });
   let awaitingRoute = scope !== undefined;
   try {
     let adopted = false;
     while (scope?.signal.aborted !== true) {
-      const proven = await provenWindowsInstallation([installation]);
+      const proven = await provenWindowsInstallation([installation], proofs);
       if (scope?.signal.aborted) break;
       if (proven !== null) {
         if (scope !== undefined && awaitingRoute) {
@@ -94,7 +99,7 @@ export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): 
         adopted = adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
         break;
       }
-      if (windowsInstallationProofState(installation)?.state !== "pending" || Date.now() > deadline) break;
+      if (windowsInstallationProofState(installation, proofs)?.state !== "pending" || Date.now() > deadline) break;
       await pause(PARSER_WARMUP_POLL_MS, scope?.signal);
     }
     log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted, ...(scope?.signal.aborted ? { cancelled: true } : {}) },
@@ -103,6 +108,7 @@ export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): 
     log.debug({ reason: errorMessage(error) }, "boot: PowerShell parser warm-up failed");
   } finally {
     scope?.signal.removeEventListener("abort", cancel);
+    cancel();
   }
 }
 

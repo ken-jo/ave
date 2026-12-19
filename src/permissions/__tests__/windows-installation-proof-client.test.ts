@@ -162,33 +162,140 @@ describe("Windows installation proof", () => {
     expect(client.windowsInstallationProofState(installation)).toBeUndefined();
   });
 
-  it("forgets a cancelled pending proof without a refusal, drops its late reply and keeps the worker", async () => {
+  const walks = () => permissionEvents().filter(event => event.event === "windows_installation_proof" && event.phase === "start"
+    && event.validationOf === undefined).length;
+
+  it("forgets a cancelled scope's pending proof without a refusal, drops its late reply and keeps the worker", async () => {
     paths.mainDir = standInWorker(`setTimeout(() => { ${READY} }, request.validationOf === undefined && !globalThis.slow ? (globalThis.slow = 300) : 0);`);
-    expect(await client.provenWindowsInstallation([installation])).toBeNull();
-    expect(client.windowsInstallationProofState(installation)?.state).toBe("pending");
-    client.cancelWindowsInstallationProof(installation);
-    await vi.waitFor(() => expect(client.windowsInstallationProofState(installation)).toBeUndefined());
+    const scope = client.createWindowsInstallationProofScope();
+    expect(await client.provenWindowsInstallation([installation], scope)).toBeNull();
+    expect(client.windowsInstallationProofState(installation, scope)?.state).toBe("pending");
+    client.cancelWindowsInstallationProofs(scope);
+    expect(client.windowsInstallationProofState(installation, scope)).toBeUndefined();
     await new Promise(resolve => setTimeout(resolve, 500));
     // The late reply reported nothing, recorded no refusal and left the worker serving the next proof.
     expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
-    expect(client.windowsInstallationProofState(installation)).toBeUndefined();
+    expect(client.windowsInstallationProofState(installation, scope)).toBeUndefined();
+    // The cancelled scope starts nothing again; another scope proves on the same worker.
+    expect(await client.provenWindowsInstallation([installation], scope)).toBeNull();
+    expect(walks()).toBe(1);
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
     await settled();
     expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-2");
     expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
   });
 
-  it("forgets a cancelled settled proof, so the next request walks again", async () => {
+  it("forgets a cancelled scope's settled proof and hands out nothing from it again", async () => {
     paths.mainDir = standInWorker(READY);
-    expect(await client.provenWindowsInstallation([installation])).toBeNull();
-    await settled();
-    expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-1");
-    client.cancelWindowsInstallationProof(installation);
-    expect(client.windowsInstallationProofState(installation)).toBeUndefined();
-    expect(await client.provenWindowsInstallation([installation])).toBeNull();
-    await settled();
-    expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-2");
+    const scope = client.createWindowsInstallationProofScope();
+    expect(await client.provenWindowsInstallation([installation], scope)).toBeNull();
+    await vi.waitFor(() => expect(client.windowsInstallationProofState(installation, scope)?.state).toBe("ready"));
+    const proven = await client.provenWindowsInstallation([installation], scope);
+    expect(proven?.identity).toBe("volume:file-1");
+    client.cancelWindowsInstallationProofs(scope);
+    expect(client.windowsInstallationProofState(installation, scope)).toBeUndefined();
+    expect(proven?.stillCurrent()).toBe(false);
+    expect(await proven?.revalidate()).toBe(false);
+    expect(await client.provenWindowsInstallation([installation], scope)).toBeNull();
+    expect(walks()).toBe(1);
+  });
+
+  it("starts no new proof when a scope is cancelled while its validation is pending", async () => {
+    paths.mainDir = standInWorker(`setTimeout(() => { ${READY} }, request.validationOf === undefined ? 0 : 300);`);
+    const scope = client.createWindowsInstallationProofScope();
+    expect(await client.provenWindowsInstallation([installation], scope)).toBeNull();
+    await vi.waitFor(() => expect(client.windowsInstallationProofState(installation, scope)?.state).toBe("ready"));
+    const validating = client.provenWindowsInstallation([installation], scope);
+    await vi.waitFor(() => expect(permissionEvents().some(event => event.phase === "start" && event.validationOf !== undefined)).toBe(true));
+    client.cancelWindowsInstallationProofs(scope);
+    expect(await validating).toBeNull();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(walks()).toBe(1);
+    expect(client.windowsInstallationProofState(installation, scope)).toBeUndefined();
     expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
+  });
+
+  it("dispatches nothing when a scope is cancelled while the installation fingerprint is read", async () => {
+    paths.mainDir = standInWorker(READY);
+    const scope = client.createWindowsInstallationProofScope();
+    const asking = client.provenWindowsInstallation([installation], scope);
+    client.cancelWindowsInstallationProofs(scope);
+    expect(await asking).toBeNull();
+    expect(walks()).toBe(0);
+    expect(client.windowsInstallationProofState(installation, scope)).toBeUndefined();
+  });
+
+  it("keeps each scope's proof to itself: one scope neither cancels another's nor hands it its verdict", async () => {
+    paths.mainDir = standInWorker(`setTimeout(() => { ${READY} }, request.validationOf === undefined ? 200 : 0);`);
+    const older = client.createWindowsInstallationProofScope();
+    const newer = client.createWindowsInstallationProofScope();
+    expect(await client.provenWindowsInstallation([installation], older)).toBeNull();
+    expect(await client.provenWindowsInstallation([installation], newer)).toBeNull();
+    expect(walks()).toBe(2);
+    client.cancelWindowsInstallationProofs(older);
+    await vi.waitFor(() => expect(client.windowsInstallationProofState(installation, newer)?.state).toBe("ready"));
+    expect((await client.provenWindowsInstallation([installation], newer))?.identity).toBe("volume:file-2");
+    expect(client.windowsInstallationProofState(installation, older)).toBeUndefined();
+
+    // A settled proof of one scope is not another's: the next scope walks for itself.
+    const next = client.createWindowsInstallationProofScope();
+    expect(await client.provenWindowsInstallation([installation], next)).toBeNull();
+    expect(walks()).toBe(3);
+    client.cancelWindowsInstallationProofs(newer);
+    await vi.waitFor(() => expect(client.windowsInstallationProofState(installation, next)?.state).toBe("ready"));
+    expect((await client.provenWindowsInstallation([installation], next))?.identity).toBe("volume:file-3");
+    client.cancelWindowsInstallationProofs(next);
+  });
+
+  it("keeps no worker snapshot for a scope cancelled during the synchronous walk", async () => {
+    let onMessage: ((message: unknown) => void) | undefined;
+    const replies: { id: number; identity: string | null }[] = [];
+    const walk = { during: (): void => undefined };
+    vi.doMock("node:worker_threads", () => ({
+      parentPort: { on: (_event: string, listener: (message: unknown) => void) => { onMessage = listener; },
+        postMessage: (reply: { id: number; identity: string | null }) => { replies.push(reply); } },
+      workerData: { hostResources: HOST_RESOURCES },
+    }));
+    vi.doMock("../../shared/verified-executable.js", () => ({
+      proveWindowsInstallationIdentity: (executable: string, _roots: readonly string[], observe: (path: string, facts: object) => void) => {
+        observe(executable, {});
+        walk.during();
+        return "volume:file";
+      },
+    }));
+    vi.doMock("../../shared/windows-configuration-handles.js", () => ({ matchesWindowsConfigurationFacts: () => true }));
+    try {
+      vi.resetModules();
+      await import("../rules/windows-installation-proof-worker-main.js");
+      if (onMessage === undefined) throw new Error("the worker listens for requests");
+      const send = onMessage;
+      const request = (id: number, scope: number, cancelled: SharedArrayBuffer, validationOf?: number) => {
+        send({ id, executable: installation.executable, roots: installation.roots, validationOf, scope, cancelled });
+        return replies.at(-1);
+      };
+      const flag = () => new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+
+      // Control: an uncancelled scope keeps its snapshot, so its validation reuses the walk.
+      const kept = flag();
+      expect(request(1, 1, kept)).toEqual(expect.objectContaining({ id: 1, identity: "volume:file" }));
+      expect(request(2, 1, kept, 1)).toEqual(expect.objectContaining({ id: 2, identity: "volume:file" }));
+
+      // The cancel lands while the walk runs: nothing is kept, and a validation of that walk finds no snapshot.
+      const cancelled = flag();
+      walk.during = () => { Atomics.store(new Int32Array(cancelled), 0, 1); };
+      expect(request(3, 2, cancelled)).toEqual(expect.objectContaining({ id: 3, identity: null }));
+      walk.during = () => undefined;
+      expect(request(4, 2, flag(), 3)).toEqual(expect.objectContaining({ id: 4, identity: null }));
+
+      // A cancelled scope's kept snapshot is dropped, and no other scope reads it.
+      expect(request(5, 3, flag(), 1)).toEqual(expect.objectContaining({ id: 5, identity: null }));
+      Atomics.store(new Int32Array(kept), 0, 1);
+      expect(request(6, 1, flag(), 1)).toEqual(expect.objectContaining({ id: 6, identity: null }));
+    } finally {
+      vi.doUnmock("node:worker_threads");
+      vi.doUnmock("../../shared/verified-executable.js");
+      vi.doUnmock("../../shared/windows-configuration-handles.js");
+    }
   });
 
   it("keeps the main event loop running while the walk is busy", async () => {
