@@ -48,6 +48,7 @@ export const TOOL_TIMEOUT_POLICY = {
   tailnetPortHintMs: 2_000,
   // The path-kind helper answers drive and Documents queries from the OS in milliseconds; this bound only ends a stalled start.
   windowsPathKindQueryMs: 15_000,
+  windowsCorpCaLookupMs: 20_000,
   windowsDriveLocalityMs: 5_000,
   // A held shell run reports within this long of its stop request; past it the hold is released, which stops its whole job.
   windowsHoldStopMs: 15_000,
