@@ -251,6 +251,7 @@ describe("host git starts only where the hold is asked", () => {
   const FOREGROUND = "foreground Bash";
   const POSIX_BACKGROUND = "direct POSIX background Bash";
   const WINDOWS_BACKGROUND = "Windows native background job";
+  const POSIX_LAUNCH_BRIDGE = "tools/mxc-posix-shell-launch.ts";
   const printer = ts.createPrinter({ removeComments: true });
 
   function findNode<T extends ts.Node>(root: ts.Node | undefined, matches: (node: ts.Node) => node is T): T | undefined {
@@ -277,11 +278,17 @@ describe("host git starts only where the hold is asked", () => {
     const childIndex = background?.statements.findIndex(statement => ts.isVariableStatement(statement)
       && statement.declarationList.declarations.some(declaration => declaration.name.getText() === "child")) ?? -1;
     const branches = /^const child = process\.platform === "win32"\s*\?\s*(?<windows>\(assertPreparedShellAvailable\(prepared\),\s*)?spawnWindowsJobProcess\(shell\.cmd, \[\.\.\.argv\], \{ cwd, env \}, hold\)\)?\s*:\s*(?<posix>\(assertPreparedShellAvailable\(prepared\),\s*)?spawn\(shell\.cmd, \[\.\.\.argv\], \{/u.exec(print(background?.statements[childIndex]))?.groups;
-    const preceding = print(background?.statements[childIndex - 1]);
-    const shared = /^(?:assertPreparedShellAvailable\(prepared\);|try \{\s*assertPreparedShellAvailable\(prepared\);\s*\}[\s\S]*\bthrow error;\s*\})$/u.test(preceding);
-    const windowsOnly = /^if \(process\.platform === "win32"\) \{\s*assertPreparedShellAvailable\(prepared\);\s*\}$/u.test(preceding);
+    const beforeChild = background?.statements[childIndex - 1];
+    const preceding = print(beforeChild);
+    const shared = preceding === "assertPreparedShellAvailable(prepared);"
+      || (beforeChild !== undefined && ts.isTryStatement(beforeChild)
+        && beforeChild.finallyBlock === undefined
+        && /^\{\s*assertPreparedShellAvailable\(prepared\);\s*\}$/u.test(print(beforeChild.tryBlock))
+        && beforeChild.catchClause?.variableDeclaration?.name.getText() === "error"
+        && print(beforeChild.catchClause.block.statements.at(-1)) === "throw error;");
+    const branchOperator = /^if \(process\.platform (===|!==) "win32"\) \{\s*assertPreparedShellAvailable\(prepared\);\s*\}$/u.exec(preceding)?.[1];
     const checksBackground = (branch: "windows" | "posix") =>
-      branches !== undefined && (shared || branches[branch] !== undefined || (branch === "windows" && windowsOnly));
+      branches !== undefined && (shared || branches[branch] !== undefined || branchOperator === (branch === "windows" ? "===" : "!=="));
 
     const foreground = launch("spawnWithTimeout");
     const promise = foreground && ts.isArrowFunction(foreground) && ts.isNewExpression(foreground.body)
@@ -301,7 +308,19 @@ describe("host git starts only where the hold is asked", () => {
       : undefined;
     const containedCheck = /^\{\s*try \{\s*input\.assertLaunchAvailable\?\.\(\);\s*\}/u.test(print(arrowBody(wrapper?.initializer)))
       && /^assertLaunchAvailable: \(\) => assertPreparedShellAvailable\(prepared\)$/u.test(print(callback));
-    const bridge = printer.printFile(parse("tools/mxc-posix-shell-launch.ts"));
+    const bridgeSource = parse(POSIX_LAUNCH_BRIDGE);
+    const bridge = printer.printFile(bridgeSource);
+    const linuxStart = findNode(bridgeSource, (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) && node.expression.getText() === "startMxcLinuxShell");
+    const authorizeEnvironment = linuxStart?.arguments[6];
+    const linuxLaunchTry = linuxStart && ts.findAncestor(linuxStart, ts.isTryStatement);
+    const bridgeCallback = linuxLaunchTry && ts.isBlock(linuxLaunchTry.parent) && authorizeEnvironment && ts.isIdentifier(authorizeEnvironment)
+      ? linuxLaunchTry.parent.statements.filter(ts.isVariableStatement)
+        .flatMap(statement => [...statement.declarationList.declarations])
+        .find(declaration => declaration.end < linuxLaunchTry.pos && declaration.name.getText() === authorizeEnvironment.text)
+      : undefined;
+    const bridgeCallbackTry = arrowBody(bridgeCallback?.initializer)?.statements[0];
+    const bridgeReturn = bridgeCallbackTry && ts.isTryStatement(bridgeCallbackTry) ? bridgeCallbackTry.tryBlock.statements.at(-1) : undefined;
     const linux = printer.printFile(parse("sandbox/linux-container-shell.ts"));
     const macos = printer.printFile(parse("permissions/mxc-shell-supervisor-client.ts"));
     const windows = printer.printFile(parse("main/windows-job-launcher.ts"));
@@ -313,7 +332,7 @@ describe("host git starts only where the hold is asked", () => {
       [WINDOWS_BACKGROUND, checksBackground("windows") && /return spawn\(resolveWindowsJobLauncher\(\),/u.test(windows)],
       ["Linux contained Bash", containedCheck
         && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}$/u.test(linuxCallback)
-        && /return authorizeEnvironmentRelease\(\);[\s\S]*?startMxcLinuxShell\([^;]+,\s*authorizeEnvironment\);/u.test(bridge)
+        && bridgeReturn !== undefined && printer.printNode(ts.EmitHint.Unspecified, bridgeReturn, bridgeSource) === "return authorizeEnvironmentRelease();"
         && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],
       ["macOS contained Bash", containedCheck
         && /^\{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(macosCallback)
@@ -400,7 +419,9 @@ describe("host git starts only where the hold is asked", () => {
 
   it.each([
     ["missing check", "", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
+    ["conditional rethrow", "try { assertPreparedShellAvailable(prepared); } catch (error) { if (signal?.aborted) throw error; }", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
     ["Windows-only check", 'if (process.platform === "win32") { assertPreparedShellAvailable(prepared); }', [POSIX_BACKGROUND]],
+    ["POSIX-only check", 'if (process.platform !== "win32") { assertPreparedShellAvailable(prepared); }', [WINDOWS_BACKGROUND]],
     ["await after check", "assertPreparedShellAvailable(prepared); await Promise.resolve();", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
   ] as const)("refuses a background Bash launch with %s", (_plant, replacement, routes) => {
     const sources = tree();
@@ -409,6 +430,14 @@ describe("host git starts only where the hold is asked", () => {
       replacement,
     ));
     expect(bashLaunchProblems(sources)).toEqual(routes.map(uncheckedLaunch));
+  });
+
+  it("refuses Linux contained Bash when the release check moves outside the launch callback", () => {
+    const sources = tree();
+    sources.set(POSIX_LAUNCH_BRIDGE, (sources.get(POSIX_LAUNCH_BRIDGE) ?? "")
+      .replace("return authorizeEnvironmentRelease();", "return true;")
+      .replace("const authorizeEnvironment =", "if (input.backgroundable) { return authorizeEnvironmentRelease(); }\nconst authorizeEnvironment ="));
+    expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch("Linux contained Bash")]);
   });
 
   it("refuses contained Bash when the availability callback is commented out", () => {
