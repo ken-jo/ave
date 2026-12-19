@@ -50,6 +50,8 @@ describe("main.ts — headless exec branch", () => {
     const anchor = mainSource.indexOf("runEarlyBootEnv(launchCwd === null);");
     expect(capture).toBeGreaterThanOrEqual(0);
     expect(anchor).toBeGreaterThan(capture);
+    expect(mainSource.indexOf("app.requestSingleInstanceLock(")).toBeGreaterThan(anchor);
+    expect(mainSource.indexOf("await runExecTurn(")).toBeGreaterThan(anchor);
   });
 
   it("hands every run the one workspace authorization resolver, which owns the broker cwd rule", () => {

@@ -1,19 +1,23 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runWindowsHomeBoot } from "../windows-home-boot.js";
 import { isWindowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
 
 vi.mock("../../main/windows-path-kind-launcher.js", () => ({
   withWindowsPathKindHelper: (launch: (path: string) => unknown) => launch("fixture-helper"),
 }));
-vi.mock("../windows-native-host.js", async original => ({
-  ...await original<typeof import("../windows-native-host.js")>(),
-  assertWindowsNativeHost: vi.fn(),
-}));
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   spawnSync: vi.fn(),
 }));
+
+// Scope the simulated host check to the protocol reader's import. The suite
+// setup must keep the real native module so its tripwire can guard other calls.
+vi.doMock("../windows-native-host.js", async original => ({
+  ...await original<typeof import("../windows-native-host.js")>(),
+  assertWindowsNativeHost: () => undefined,
+}));
+const { runWindowsHomeBoot } = await import("../windows-home-boot.js");
+vi.doUnmock("../windows-native-host.js");
 
 const FIXTURE_PATH = "C:\\fixture\\home";
 const SITES = [

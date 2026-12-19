@@ -1,7 +1,9 @@
 // Run before app.whenReady(): protocol privileges and command-line switches must precede network-service startup.
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { app, protocol, shell } from "electron";
+import { DEFAULT_LOCALE, translate } from "../i18n/index.js";
+import { EXEC_FAILURE_EXIT_CODE } from "./exec-mode.js";
 import { createLogger } from "../lib/logger.js";
 import { ensureWorkspaceCwd } from "./ensure-workspace-cwd.js";
 import { MCP_APP_CUSTOM_SCHEME } from "./mcp-app-protocol.js";
@@ -61,7 +63,14 @@ export function applyRuntimeAppIcon() {
 
 export function runEarlyBootEnv(allowNoticeWindow = true): void {
   configureE2eWindowPolicy();
-  const workspaceCwd = allowNoticeWindow ? ensureWorkspaceCwd(true) : ensureWorkspaceCwd();
+  const workspaceCwd = ensureWorkspaceCwd(true);
+  if (workspaceCwd === undefined && !allowNoticeWindow) {
+    try {
+      writeSync(2, `${translate(DEFAULT_LOCALE, "shellExecution.homePrivacyHelperUnavailable")}\n`);
+    } finally {
+      process.exit(EXEC_FAILURE_EXIT_CODE);
+    }
+  }
   if (workspaceCwd !== undefined) log.info({ workspaceCwd }, "main: cwd anchored to ~/.ave/workspace");
 
   // Electron takes the privileged schemes in a single call before `app.ready`. The MCP-app sandbox-proxy document needs `standard: true` for a real

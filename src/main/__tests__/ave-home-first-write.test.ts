@@ -70,6 +70,9 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+vi.mock("electron", () => ({ app: {}, protocol: {}, shell: {} }));
+vi.mock("../e2e-window-policy.js", () => ({ configureE2eWindowPolicy: vi.fn() }));
+
 describe("the pre-lock AVE_HOME write of a process start", () => {
   let parent: string;
   let home: string;
@@ -135,6 +138,33 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     expect(madeTemp).toHaveLength(tempCount);
     expect(process.cwd()).toBe(prevCwd);
     expect(existsSync(home)).toBe(false);
+  });
+
+  it.each(["--exec", "--set-secret"])("refuses %s before dispatch when the home helper is unavailable", async flag => {
+    const { runEarlyBootEnv } = await import("../early-boot-env.js");
+    const { execModeRequested } = await import("../exec-mode-request.js");
+    const { getAveHomePrivacyFailure, isAveHomeConfigurationRefused } = await import("../../shared/ave-home.js");
+    const { translate } = await import("../../i18n/index.js");
+    const fs = await import("node:fs");
+    const stderr = vi.spyOn(fs, "writeSync").mockReturnValue(0);
+    const stopped = new Error("Process exited");
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw stopped; });
+    const dispatch = vi.fn();
+    transportFailure = windowsPathKindHelperUnavailable("No reply");
+    const tempCount = madeTemp.length;
+
+    expect(() => {
+      runEarlyBootEnv(!execModeRequested(["ave", flag]));
+      dispatch();
+    }).toThrow(stopped);
+    expect(stderr).toHaveBeenCalledWith(2, `${translate("en", "shellExecution.homePrivacyHelperUnavailable")}\n`);
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(getAveHomePrivacyFailure()).toMatchObject({ home, category: "helper-unavailable" });
+    expect(isAveHomeConfigurationRefused(home)).toBe(true);
+    expect(madeTemp).toHaveLength(tempCount);
+    expect(process.cwd()).toBe(prevCwd);
+    expect(existsSync(home)).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("spawns nothing once the home exists", async () => {
