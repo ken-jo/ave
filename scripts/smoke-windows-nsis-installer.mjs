@@ -2139,6 +2139,28 @@ async function installAndDiscover(installer, timeoutMs) {
   return machineInstall;
 }
 
+function assertHostedGitPlacement({ installDir }) {
+  const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
+  const gitDir = join(installDir, "git");
+  for (const name of [
+    "cmd/git.exe",
+    join(prefix, "bin", "git-remote-https.exe"),
+    join(prefix, "libexec", "git-core", "git-upload-pack.exe"),
+    "usr/bin/ssh.exe",
+  ]) {
+    const file = join(gitDir, name);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size === 0) throw new Error(`Invalid installed Git file: ${file}`);
+  }
+  const residue = readdirSync(installDir).filter(name =>
+    name === "git.partial" || /^MinGit-.*\.zip$/iu.test(name));
+  if (residue.length) throw new Error(`Git staging residue: ${residue.join(", ")}`);
+  const resources = join(installDir, "resources", "windows-path-kind", process.arch);
+  const helpers = readdirSync(resources).sort();
+  deepStrictEqual(helpers, ["ave-owner-claim.exe", "ave-path-kind.exe"]);
+  process.stdout.write("[windows-installer-smoke] verified MinGit layout and cleanup\n");
+}
+
 async function assertHostedInstallAcl(machineInstall) {
   await runProcess(powershellExecutable(), [
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
@@ -2451,7 +2473,10 @@ async function runInstallerPass(
       installer,
       options.installTimeoutMs,
     );
-    if (hostedProfile) await assertHostedInstallAcl(state.machineInstall);
+    if (hostedProfile) {
+      assertHostedGitPlacement(state.machineInstall);
+      await assertHostedInstallAcl(state.machineInstall);
+    }
 
     let launchError = null;
     if (launchInstalledApp) {
