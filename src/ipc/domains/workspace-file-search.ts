@@ -100,7 +100,8 @@ export async function searchWorkspaceFiles(args: {
    */
   folder?: { path: string; root: string };
   now?: number;
-} & ({ roots: readonly string[]; nativeRoots?: never } | { nativeRoots: readonly string[]; roots?: never })):
+} & ({ roots: readonly string[]; nativeRoots?: never } | { nativeRoots: readonly string[]; roots?: never }),
+withDrive = createWindowsDriveOperation()):
 Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
   const query = args.query.trim().toLowerCase();
   const now = args.now ?? Date.now();
@@ -108,7 +109,6 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
   let truncated = false;
   const isWindows = process.platform === "win32";
   const folder = args.folder;
-  const withDrive = createWindowsDriveOperation();
   if (folder) {
     const root = isWindows ? folder.root : resolvePathForPolicy(folder.root);
     const listed = await collectFiles(isWindows ? folder.path : resolvePathForPolicy(folder.path), MAX_FILES_PER_ROOT, undefined, withDrive);
