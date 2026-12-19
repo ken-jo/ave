@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { ts } from "ts-morph";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { windowsRegressionSuites } from "../../.github/scripts/check-windows-workflow.mjs";
@@ -338,12 +339,16 @@ describe("installer smoke and packaging discipline", () => {
     // The probes run as the plugin child does; the control is the packaged
     // application's own main process, never the development helper.
     expect(gate).toContain('ELECTRON_RUN_AS_NODE: "1"');
-    expect(gate).toContain("electron.launch({ executablePath: executable");
+    expect(gate).toContain("let executablePath = executable;");
+    expect(gate).toContain("env.AVE_GATE_EXECUTABLE = executable;");
+    expect(gate).toContain("electron.launch({ executablePath,");
     expect(gate).toContain("app.evaluate(");
     expect(gate).toContain("prepareElectronLaunchEnv(");
     expect(gate).toContain("--user-data-dir=");
     expect(gate).toContain("AVE_HOME");
-    expect(gate).toContain('import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs"');
+    expect(gate).toContain('runGateFilesystem("discover", releaseDir, target,');
+    const filesystemWorker = readRepoFile("scripts/lib/packaged-escape-gate-filesystem.mjs");
+    expect(filesystemWorker).toContain('await import("./packaged-executable-selection.mjs")');
     // Named in its comment to say why; never a path it runs.
     expect(gate).not.toContain('"control-electron-main.cjs"');
     // Its environment is its own allow-list, not another harness's launcher.
@@ -2432,8 +2437,17 @@ describe("installer smoke and packaging discipline", () => {
     expect(smoke).toContain(cleanupImport);
     const gate = readRepoFile("scripts/packaged-escape-gate.mjs");
     expect(gate).toContain(cleanupImport);
-    const control = gate.slice(gate.indexOf("async function measureControl"), gate.indexOf("async function main"));
-    expect(control).toMatch(/\} finally \{\n {4}await app\.close\(\);\n(?: {4}\/\/.*\n)* {4}assertNoWindowsProtocolClaim\(executable\);\n {2}\}/u);
+    const gateSource = ts.createSourceFile("packaged-escape-gate.mjs", gate, ts.ScriptTarget.Latest, true);
+    const control = gateSource.statements.find(
+      (statement): statement is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(statement) && statement.name?.text === "measureControl",
+    );
+    const controlTry = control?.body?.statements.find(ts.isTryStatement);
+    expect(controlTry?.finallyBlock).toBeDefined();
+    const cleanupStatements = controlTry?.finallyBlock?.statements.map((statement) => statement.getText(gateSource)) ?? [];
+    const controlClose = cleanupStatements.findIndex((statement) => statement.includes("await app.close();"));
+    expect(controlClose).toBeGreaterThanOrEqual(0);
+    expect(cleanupStatements.indexOf("assertNoWindowsProtocolClaim(executable);")).toBeGreaterThan(controlClose);
 
     const cleanup = readRepoFile("scripts/lib/windows-protocol-cleanup.mjs");
     expect(cleanup).toContain("{ platform = process.platform, run = spawnSync } = {},");

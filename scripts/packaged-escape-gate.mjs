@@ -2,22 +2,25 @@
 // Measure escape probes against the packaged executable and compare the packaged main-process control.
 // Use isolated scratch profiles and no checkout module resolution.
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { _electron as electron } from "playwright";
+import { ownPosixControl, reportGatePhase, runGateFilesystem, runWithGateLog, startGateWorker, superviseGate } from "./lib/packaged-escape-gate-supervisor.mjs";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
-import { findPackagedExecutable } from "./lib/packaged-executable-selection.mjs";
 import { packagedEscapeGateEnvironment } from "./lib/packaged-escape-gate-environment.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
+
+import { windowsJobLauncherPath } from "./prepare-windows-job.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(root, "src", "plugins", "isolation", "__tests__", "fixtures", "adversarial");
 const TARGET_PLATFORM = { mac: "darwin", linux: "linux", win: "win32" };
+const STEP_TIMEOUT_MS = 210_000;
 const PROBE_TIMEOUT_MS = 60_000;
 const CONTROL_TIMEOUT_MS = 90_000;
 
@@ -36,10 +39,7 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--target") target = argv[++index] ?? null;
     else if (arg === "--release-dir") releaseDir = resolve(argv[++index] ?? "");
-    else if (arg === "--help" || arg === "-h") {
-      process.stdout.write(`${usage()}\n`);
-      process.exit(0);
-    } else throw new Error(`unknown argument: ${arg}\n${usage()}`);
+    else throw new Error(`unknown argument: ${arg}\n${usage()}`);
   }
   if (target === "current") {
     target = Object.entries(TARGET_PLATFORM).find(([, platform]) => platform === process.platform)?.[0] ?? null;
@@ -61,7 +61,7 @@ function expectEqual(actual, expected, what) {
   }
 }
 
-function run(executable, args, env, timeoutMs) {
+function run(executable, args, env) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
@@ -72,13 +72,12 @@ function run(executable, args, env, timeoutMs) {
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
     });
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    reportGatePhase({ phase: "probe exit and output drain", probePid: child.pid });
     child.once("error", (error) => {
-      clearTimeout(timer);
       reject(error);
     });
-    child.once("exit", (code, signal) => {
-      clearTimeout(timer);
+    child.once("close", (code, signal) => {
+      reportGatePhase({ phase: "probe report", probePid: null });
       resolvePromise({ code, signal, stdout, stderr });
     });
   });
@@ -98,7 +97,7 @@ async function measureProbes(executable, scratch) {
     "utf8",
   );
   const env = { ...packagedEscapeGateEnvironment(), ELECTRON_RUN_AS_NODE: "1", AVE_HOME: join(scratch, ".ave") };
-  const { code, signal, stdout, stderr } = await run(executable, [runner], env, PROBE_TIMEOUT_MS);
+  const { code, signal, stdout, stderr } = await run(executable, [runner], env);
   const line = stdout.split("\n").find((entry) => entry.startsWith("{"));
   if (code !== 0 || line === undefined) {
     fail(`the probes did not report (exit ${code}, signal ${signal}): ${stderr.slice(-2_000)}`);
@@ -144,8 +143,25 @@ async function measureControl(executable, scratch) {
   if (process.platform === "linux") args.push("--disable-gpu", "--no-sandbox", "--password-store=gnome-libsecret");
   // Use the test keychain switch so an interactive credential prompt cannot block API measurement.
   if (process.platform === "darwin") args.push("--use-mock-keychain");
-  const app = await electron.launch({ executablePath: executable, args, env, timeout: CONTROL_TIMEOUT_MS });
+  const { _electron: electron } = await import("playwright");
+  let executablePath = executable;
+  if (process.platform !== "win32") {
+    executablePath = join(scratch, "control-launcher");
+    writeFileSync(executablePath, '#!/bin/sh\nexec "$AVE_GATE_NODE" "$AVE_GATE_WRAPPER" "$@"\n', { mode: 0o700 });
+    env.AVE_GATE_NODE = process.execPath;
+    env.AVE_GATE_WRAPPER = fileURLToPath(new URL("./lib/packaged-escape-gate-control.mjs", import.meta.url));
+    env.AVE_GATE_CONTROL_PORT = process.env.AVE_GATE_CONTROL_PORT;
+    env.AVE_GATE_CONTROL_TOKEN = process.env.AVE_GATE_CONTROL_TOKEN;
+    env.AVE_GATE_EXECUTABLE = executable;
+  }
+  const launchedAt = Date.now();
+  const bootLogs = join(env.AVE_HOME, "logs");
+  reportGatePhase({ phase: "control launch", budget: "control", bootLogs, launchedAt });
+  process.stdout.write(`[packaged-escape-gate] control boot start: ${launchedAt}; boot logs=${bootLogs}\n`);
+  let app;
   try {
+    app = await electron.launch({ executablePath, args, env, timeout: CONTROL_TIMEOUT_MS });
+    reportGatePhase({ phase: "control main-process evaluation" });
     const reported = await app.evaluate(({ BrowserWindow, ipcMain, session }) => ({
       BrowserWindow: typeof BrowserWindow,
       defaultSession: typeof session.defaultSession,
@@ -154,38 +170,122 @@ async function measureControl(executable, scratch) {
     expectEqual(reported, { BrowserWindow: "function", defaultSession: "object", ipcMain: "object" }, "the packaged main process");
     return reported;
   } finally {
-    await app.close();
+    if (app) {
+      reportGatePhase({ phase: "control close and output drain" });
+      await app.close();
+    }
+    reportGatePhase({ phase: "protocol verification", budget: "step only" });
     // Isolated launches must not claim the user's protocol handler; verify and undo any owned claim.
     assertNoWindowsProtocolClaim(executable);
   }
 }
 
 async function main() {
-  const { target, releaseDir } = parseArgs(process.argv.slice(2));
-  const executable = findPackagedExecutable(target, releaseDir);
-  if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
-  const scratch = mkdtempSync(join(tmpdir(), "ave-packaged-escape-gate-"));
+  const executable = process.env.AVE_GATE_EXECUTABLE;
+  const scratch = process.env.AVE_GATE_SCRATCH;
+  mkdirSync(scratch, { mode: 0o700 });
+  const control = await measureControl(executable, scratch);
+  process.stdout.write(`[packaged-escape-gate] control ${JSON.stringify(control)}\n`);
+  reportGatePhase({ phase: "probe setup", budget: "probe" });
+  const probes = await measureProbes(executable, scratch);
+  process.stdout.write(
+    `[packaged-escape-gate] probes ${JSON.stringify({
+      platform: process.platform,
+      version: probes.version,
+      requireBare: probes.requireBare.code,
+      importBare: probes.importBare.module,
+      requireVendored: probes.requireVendored.module.kind,
+      usable: probes.usable,
+    })}\n`,
+  );
+}
+
+async function reportBootTiming(write, scratch, launchedAt) {
+  if (launchedAt === undefined) return;
   try {
-    const control = await measureControl(executable, scratch);
-    process.stdout.write(`[packaged-escape-gate] control ${JSON.stringify(control)}\n`);
-    const probes = await measureProbes(executable, scratch);
-    process.stdout.write(
-      `[packaged-escape-gate] probes ${JSON.stringify({
-        platform: process.platform,
-        version: probes.version,
-        requireBare: probes.requireBare.code,
-        importBare: probes.importBare.module,
-        requireVendored: probes.requireVendored.module.kind,
-        usable: probes.usable,
-      })}\n`,
-    );
-    process.stdout.write(`[packaged-escape-gate] passed for ${executable}\n`);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    const readyAt = JSON.parse(await runGateFilesystem("boot", join(scratch, ".ave", "logs")));
+    write(`[packaged-escape-gate] control startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt })}\n`);
+  } catch (error) {
+    write(`[packaged-escape-gate] warning: control startup timing unavailable: ${error.message}\n`);
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`[packaged-escape-gate] FAILED: ${error.message}\n`);
-  process.exit(1);
-});
+async function supervise(write) {
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    write(`${usage()}\n`);
+    return;
+  }
+  const deadline = performance.now() + STEP_TIMEOUT_MS;
+  function remainingMs(phase) {
+    const ms = Math.floor(deadline - performance.now());
+    if (ms <= 0) throw new Error(`gate timed out after ${STEP_TIMEOUT_MS}ms; phase=${phase}`);
+    return ms;
+  }
+  const { target, releaseDir } = parseArgs(args);
+  let executable;
+  try {
+    executable = JSON.parse(await runGateFilesystem("discover", releaseDir, target, remainingMs("executable discovery")));
+  } catch (error) {
+    if (error.code !== "GATE_FILESYSTEM_TIMEOUT") throw error;
+    throw new Error(`gate timed out after ${STEP_TIMEOUT_MS}ms; phase=executable discovery`, { cause: error });
+  }
+  if (!executable) fail(`no packaged executable for target=${target} under ${releaseDir}`);
+  const windows = process.platform === "win32";
+  const scratch = join(tmpdir(), `ave-packaged-escape-gate-${randomUUID()}`);
+  const jobLauncher = windows ? join(dirname(executable), windowsJobLauncherPath()) : undefined;
+  const jobScratch = windows ? mkdtempSync(join(tmpdir(), "ave-escape-job-")) : undefined;
+  const receipt = jobScratch && join(jobScratch, "job-receipt");
+  const control = windows ? undefined : await ownPosixControl(executable, remainingMs("listener startup"));
+  let launchedAt;
+  let primaryError;
+  try {
+    remainingMs("worker setup");
+    const worker = startGateWorker(fileURLToPath(import.meta.url), ["--gate-worker", ...args], {
+      env: { ...process.env, ...control?.env, AVE_GATE_EXECUTABLE: executable, AVE_GATE_SCRATCH: scratch, DEBUG: "pw:browser", DEBUG_COLORS: "0", DEBUG_HIDE_DATE: "0" },
+      jobLauncher,
+      receipt,
+    });
+    await superviseGate(worker, {
+      stepMs: Math.max(0, Math.floor(deadline - performance.now())),
+      phaseMs: { control: CONTROL_TIMEOUT_MS, probe: PROBE_TIMEOUT_MS },
+      receipt,
+      control,
+      write,
+      onControlLaunch: (timestamp) => { launchedAt = timestamp; },
+    });
+  } catch (error) {
+    primaryError = error;
+  } finally {
+    try {
+      await control?.stop();
+    } catch (error) {
+      if (!primaryError) primaryError = error;
+      else if (primaryError.cause !== error) {
+        primaryError.message += `\ntermination failed: ${error.message}`;
+      }
+    } finally {
+      await reportBootTiming(write, scratch, launchedAt);
+      await Promise.all([scratch, jobScratch].filter(Boolean).map(async (directory) => {
+        try {
+          await runGateFilesystem("remove", directory);
+        } catch (error) {
+          write(`[packaged-escape-gate] warning: scratch cleanup failed: ${error.message}\n`);
+        }
+      }));
+    }
+  }
+  if (primaryError) throw primaryError;
+  write(`[packaged-escape-gate] passed for ${executable}\n`);
+}
+
+if (process.argv[2] === "--gate-worker") {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`[packaged-escape-gate] ${error.message}\n`);
+    process.exitCode = 1;
+  }
+} else {
+  process.exitCode = await runWithGateLog(supervise, process.argv.slice(2));
+}

@@ -78,7 +78,7 @@ test("dev Linux uses the native shared action and packages the prerelease unsign
 });
 
 test("the tag installer job matches main's Linux packaging baseline", () => {
-  const { if: condition, ...installers } = WORKFLOW.jobs.installers;
+  const { if: condition, ...installers } = structuredClone(WORKFLOW.jobs.installers);
   assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
   assert.equal(condition, "!cancelled() && needs.release-profile.result == 'success' "
     + "&& needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'");
@@ -86,6 +86,10 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   // toolchain step renamed once the macOS directory helper joined the holder sweep helper.
   // Pin its fingerprint so the check also runs in shallow checkouts.
   installers.needs = "release-profile";
+  for (const job of ["installers", "dev-installers"]) {
+    assert.equal(step(job, "Packaged escape gate")["timeout-minutes"], 5);
+  }
+  delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
     "f4a8a7fb55403a585365494fa48fb6006c74806089a1fc43a56a6f3f86bcf890");
 });

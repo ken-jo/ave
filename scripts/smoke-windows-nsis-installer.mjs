@@ -41,7 +41,7 @@ import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
-import { reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -1945,6 +1945,8 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   try {
     return await new Promise((resolvePromise, reject) => {
       let output = "";
+      const launchedAt = Date.now();
+      process.stdout.write(`[windows-installer-smoke] installed app boot start: ${launchedAt}\n`);
       const child = spawn(executable, [...new Set(args)], {
         env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -1956,6 +1958,8 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
           process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
+          const readyAt = bootReadinessTimestamp(productionLog);
+          process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
           if (hostedProfile && !reachedBootReadiness(productionLog)) {
             throw new Error(`installed app did not report boot readiness within ${timeoutMs}ms`);
           }

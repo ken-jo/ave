@@ -326,6 +326,7 @@ jobs:
         if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')
         run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
       - name: Packaged escape gate
+        timeout-minutes: 5
         if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')
         run: node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
       - name: Verify Windows release assets
@@ -412,6 +413,7 @@ jobs:
         if: matrix.target != 'linux'
         run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
       - name: Packaged escape gate
+        timeout-minutes: 5
         if: matrix.target != 'linux'
         run: node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
       - *installer-upload
