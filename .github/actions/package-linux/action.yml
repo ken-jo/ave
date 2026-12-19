@@ -1,6 +1,9 @@
 name: Build and verify the Linux package
 description: Build x64 installers, audit their architecture, and run packaged launch checks.
 inputs:
+  arch:
+    description: Target architecture. The package verification path requires x64.
+    default: 'x64'
   allow-cross-build:
     description: Allow release packaging and architecture verification on an ARM64 runner.
     default: 'false'
@@ -61,8 +64,10 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         SKIP_CODE_SIGN: ${{ inputs.skip-code-sign }}
         DEV_VERSION: ${{ inputs.dev-version }}
+        INSTALLER_ARCH: ${{ inputs.arch }}
       run: |
-        args=(--linux --skip-native-rebuild --arch x64 --publish never)
+        test "$INSTALLER_ARCH" = x64 || exit 1
+        args=(--linux --skip-native-rebuild --arch "$INSTALLER_ARCH" --publish never)
         if [ -n "${DEV_VERSION:-}" ]; then
           args+=(--skip-code-sign --dev-version "$DEV_VERSION")
         elif [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$SKIP_CODE_SIGN" != false ]; then

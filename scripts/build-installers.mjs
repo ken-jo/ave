@@ -25,17 +25,14 @@ const INSTALLER_TARGETS = {
   mac: {
     platform: "darwin",
     flag: "--mac",
-    installerTargets: ["dmg", "zip"],
   },
   linux: {
     platform: "linux",
     flag: "--linux",
-    installerTargets: ["AppImage", "deb", "rpm"],
   },
   win: {
     platform: "win32",
     flag: "--win",
-    installerTargets: ["nsis", "zip"],
   },
 };
 
@@ -344,8 +341,6 @@ function builderArgsFor(target, { arch, publish, devVersion, dirOnly, skipNative
   const args = ["electron-builder", config.flag];
   if (dirOnly) {
     args.push("--dir");
-  } else {
-    args.push(...config.installerTargets);
   }
   args.push(uvTarget.archFlag);
   args.push(`--publish=${publish}`);

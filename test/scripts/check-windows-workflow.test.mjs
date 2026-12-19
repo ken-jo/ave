@@ -270,6 +270,7 @@ it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
   const ciStep = parse(workflow).jobs["packaged-smoke-linux"].steps.find(step => step.uses === actionPath);
   const build = action.runs.steps.find(step => step.name === "Build Linux installers");
   assert.equal(releaseStep.with["skip-code-sign"], ghExpr("inputs.skip_code_sign"));
+  assert.equal(releaseStep.with.arch, ghExpr("matrix.arch"));
   assert.equal(release.on.workflow_dispatch.inputs.skip_code_sign.default, "true");
   assert.equal(ciStep.with?.["skip-code-sign"], undefined);
   assert.equal(action.inputs["skip-code-sign"].default, "true");
@@ -283,7 +284,7 @@ it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
   ]) {
     const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
       encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input },
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input, INSTALLER_ARCH: action.inputs.arch.default },
     });
     assert.ifError(run.error);
     assert.equal(run.status, 0, run.stderr);

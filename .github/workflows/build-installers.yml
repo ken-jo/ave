@@ -194,12 +194,15 @@ jobs:
           - name: macOS installer
             os: macos-15
             target: mac
+            arch: arm64
           - name: Linux installer
             os: ubuntu-24.04-arm
             target: linux
+            arch: x64
           - name: Windows installer
             os: windows-2025
             target: win
+            arch: x64
     runs-on: ${{ matrix.os }}
     # One shell on every OS. On Windows `bash` is the image's Git for Windows
     # shell; an unset shell there would depend on which PowerShell is installed.
@@ -261,6 +264,7 @@ jobs:
         uses: ./.github/actions/package-linux
         with:
           allow-cross-build: 'true'
+          arch: ${{ matrix.arch }}
           skip-code-sign: ${{ inputs.skip_code_sign }}
       - &installer-path-toolchain
         name: Install the pinned path helper toolchain
@@ -288,11 +292,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           INSTALLER_SCOPE: ${{ inputs.installer_scope }}
+          INSTALLER_ARCH: ${{ matrix.arch }}
           SKIP_CODE_SIGN: ${{ inputs.skip_code_sign }}
         id: build
         shell: bash
         run: |
           set -euo pipefail
+          test "$(node -p process.arch)" = "$INSTALLER_ARCH"
           args=("--$INSTALLER_TARGET")
           if [ "$INSTALLER_SCOPE" = "windows-disposable" ]; then
             args+=("--skip-code-sign" "--publish" "never")
