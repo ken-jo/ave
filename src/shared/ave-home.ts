@@ -1,13 +1,13 @@
-import { execFile, execFileSync, type ChildProcess } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { randomInt } from "node:crypto";
-import { removeWindowsHomeItem, repairWindowsHomeItem, repairWindowsWholeHome } from "./windows-home-offpath.js";
+import { removeWindowsHomeItem, repairWindowsHomeItem, repairWindowsWholeHome, scanWindowsWholeHome } from "./windows-home-offpath.js";
+export { _resumeWindowsHomeBoundaryRunsForTest, stopWindowsHomeBoundaryRuns } from "./windows-home-offpath.js";
 import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { windowsPowerShellEnv } from "./windows-powershell-env.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
@@ -909,8 +909,7 @@ export function _setWindowsHomeRepairBudgetForTest(budgetMs?: number): void {
 /** The whole-home scan after a boot scan stopped at its time limit: read-only, off the main thread's critical path. Its limit is
  * generous, only so a wedged scan cannot hold its process forever; a stop there reads as an unchecked home. */
 export async function scanWindowsHomeInheritance(home: string): Promise<StaleHomeScan> {
-  return parseStaleHomeInheritance(await runWindowsBoundary("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)", { anchor: home },
-    WINDOWS_HOME_INHERITANCE_BUDGET_MS, windowsHomeScanTimeoutMs));
+  return scanWindowsWholeHome(home, windowsHomeScanTimeoutMs);
 }
 
 const WINDOWS_HOME_SCAN_TIMEOUT_MS = 30 * 60_000;
@@ -921,62 +920,8 @@ export function _setWindowsHomeScanTimeoutForTest(timeoutMs?: number): void {
   windowsHomeScanTimeoutMs = timeoutMs ?? WINDOWS_HOME_SCAN_TIMEOUT_MS;
 }
 
-/** Startup of PowerShell and the boundary's compile, on top of a run's own budget. */
+/** Process startup allowance on top of the repair walk's budget. */
 const WINDOWS_BOUNDARY_START_MARGIN_MS = 2 * 60_000;
-const boundaryRuns = new Set<ChildProcess>();
-let boundaryRunsStopped = false;
-
-/** App shutdown: stop every whole-home scan or repair still running (their callers see the failure) and start no more. */
-export function stopWindowsHomeBoundaryRuns(): number {
-  boundaryRunsStopped = true;
-  const stopped = boundaryRuns.size;
-  for (const child of boundaryRuns) child.kill();
-  boundaryRuns.clear();
-  return stopped;
-}
-
-/** Test hook: let boundary runs start again after a stop. */
-export function _resumeWindowsHomeBoundaryRunsForTest(): void {
-  boundaryRunsStopped = false;
-}
-
-async function runWindowsBoundary(call: string, request: { anchor: string }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS,
-  timeoutMs = Math.max(0, budgetMs) + WINDOWS_BOUNDARY_START_MARGIN_MS): Promise<string> {
-  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
-  if (boundaryRunsStopped) throw new Error("Ave is shutting down");
-  const run = promisify(execFile);
-  const pending = runWindowsNative(() => run(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
-    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv(request, budgetMs), timeout: timeoutMs,
-  }));
-  boundaryRuns.add(pending.child);
-  try {
-    // A run stopped or failed before it reads its script closes stdin; the run's own result carries that failure.
-    pending.child.stdin?.on("error", () => undefined);
-    pending.child.stdin?.end(boundaryScript(call));
-    return String((await pending).stdout);
-  } finally {
-    boundaryRuns.delete(pending.child);
-  }
-}
-
-function boundaryScript(call: string): string {
-  return `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-    ${call};`;
-}
-
-function boundaryArguments(): string[] {
-  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")];
-}
-
-function boundaryEnv(request: { anchor: string; segments?: readonly string[] }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS): NodeJS.ProcessEnv {
-  return windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs }) });
-}
 
 export function acknowledgeHomeBoundaryRepair(home: string, path: string): void {
   if (process.platform !== "win32") return;
