@@ -902,6 +902,23 @@ describe.runIf(process.platform === "win32")("native home operation replies", ()
   });
 
   it.each([
+    ["directory-failed", "Terminal nonce could not be written"],
+    ["read-back-failed", "Directory DACL could not be verified"],
+  ])("stops terminal preparation after a completed %s refusal", (category, reason) => {
+    vi.stubEnv("AVE_HOME", home());
+    vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation(paths => paths.map(path => nativeDescriptor(path)));
+    helperOutput(`${frame("prepare-terminal", ["directories", [
+      [0, "root", "absent", [0, 0, false, []]], [1, "refused", category, reason],
+    ]])}\r\n`);
+    const failure = (() => {
+      try { prepareHostShellIntegration({ command: "powershell.exe", args: [] }, {}); }
+      catch (error) { return error; }
+    })();
+    expect(isWindowsPathKindHelperUnavailable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: `${reason} ${RESTART}` });
+  });
+
+  it.each([
     ["dot", ["entry/./child"]],
     ["parent", ["entry/../child"]],
     ["empty", ["entry//child"]],

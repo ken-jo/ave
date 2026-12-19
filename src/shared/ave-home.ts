@@ -1042,6 +1042,10 @@ function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoo
   const input = homeOperationRequest(operation, paths[0] ?? "", operands, 2_000, randomInt(0x40000000), claim < 0 ? null : claim);
   const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
   const [, rows] = runHomeOperationSync(operation, input, schema, timeout);
+  if (operation === "prepare-terminal") {
+    const refusal = rows.find(row => row[1] === "refused");
+    if (refusal) throw windowsPathKindHelperUnavailable(`${refusal[3]} ${RESTART}`, "helper-unavailable");
+  }
   return rows.map((row): WindowsDirectoryDacl => {
     const path = paths[row[0]] ?? "";
     switch (row[1]) {

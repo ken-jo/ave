@@ -430,7 +430,10 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       ...(kept !== null && options.restore === true ? { scrollback: kept } : {}) };
   } catch (error) {
     cleanup();
-    if (isWindowsPathKindHelperUnavailable(error)) return { ok: false, reason: "helper-unavailable", message: RESTART };
+    if (isWindowsPathKindHelperUnavailable(error)) {
+      log.warn({ err: error }, "terminal: Windows helper could not prepare the launch");
+      return { ok: false, reason: "helper-unavailable", message: RESTART };
+    }
     return { ok: false, reason: "spawn-failed", message: errorMessage(error) };
   }
 }
