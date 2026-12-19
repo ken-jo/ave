@@ -52,9 +52,39 @@ function Assert-MutationProtectedPath([System.IO.FileSystemInfo]$item) {
 if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
   $directory = Get-Item -LiteralPath $ExtractionDirectory -Force
   if (-not $directory.PSIsContainer) { throw 'NSIS extraction path is not a directory' }
-  $installRoot = $directory.FullName
-  Assert-MutationProtectedPath $directory.Parent
-  Assert-MutationProtectedPath $directory
+  $chain = @(
+    for ($item = $directory; $null -ne $item; $item = $item.Parent) {
+      $acl = Get-Acl -LiteralPath $item.FullName
+      [pscustomobject]@{ Item = $item; Acl = $acl }
+      [pscustomobject]@{ path = $item.FullName; sddl = $acl.Sddl } |
+        ConvertTo-Json -Compress | Write-Host
+    }
+  )
+  # At the leaf, any mutation is unsafe. On ancestors, direct delete,
+  # delete-child, write DACL and write owner can permit path replacement.
+  $replaceMask = 0x100D0040
+  foreach ($entry in $chain) {
+    $path = $entry.Item.FullName
+    if ($entry.Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "NSIS extraction path crosses a reparse point: $path"
+    }
+    $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($entry.Acl.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $descriptor.DiscretionaryAcl) {
+      throw "NSIS extraction path has an unrestricted DACL: $path"
+    }
+    $mask = if ($path -eq $directory.FullName) { $writeMask } else { $replaceMask }
+    $exemptSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-4', $descriptor.Owner.Value)
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+      if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) {
+        throw "Unsupported NSIS extraction DACL entry: $path"
+      }
+      if ($ace.AceQualifier -eq 'AccessAllowed' -and
+          -not ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -and
+          ($ace.AccessMask -band $mask) -and $ace.SecurityIdentifier.Value -notin $exemptSids) {
+        throw "NSIS extraction path grants mutation or replacement rights to $($ace.SecurityIdentifier.Value): $path"
+      }
+    }
+  }
   Write-Output '[windows-installer-smoke] protected NSIS extraction ACLs verified'
   exit 0
 }
