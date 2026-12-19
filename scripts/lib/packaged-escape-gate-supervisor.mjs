@@ -32,7 +32,12 @@ function createDiagnosticRedactor(args) {
   });
   const argumentPatterns = [...new Set(values.filter(Boolean))]
     .sort((left, right) => right.length - left.length)
-    .map((value) => new RegExp(`(?<![\\w-])${escapeRegExp(value)}(?![\\w-])`, "gu"));
+    .map((value) => `(?<![\\w-])${escapeRegExp(value)}(?![\\w-])`);
+  const sensitiveValues = new RegExp([
+    /\b(hostname|pid|worker|control|probe)=(?:"[^"]*"|[^\s,;\]]+)/.source,
+    /("(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?)/.source,
+    ...argumentPatterns,
+  ].join("|"), "giu");
   const roots = [
     [tmpdir(), "<temp>"],
     [process.env.RUNNER_TEMP, "<temp>"],
@@ -50,12 +55,10 @@ function createDiagnosticRedactor(args) {
   const identityPatterns = [...identities].filter(Boolean).map((identity) =>
     new RegExp(`(?<![\\w-])${escapeRegExp(identity)}(?![\\w-])`, "giu"));
   return (message) => {
-    let result = message;
-    for (const pattern of argumentPatterns) result = result.replace(pattern, "<argument>");
-    result = result
-      .replace(/"(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?/gi, "")
-      .replace(/\b(?:hostname|pid|worker|control|probe)=("[^"]*"|[^\s,;\]]+)/gi, (field) =>
-        field.replace(/=.*/, "=<redacted>"));
+    let result = message.replace(sensitiveValues, (_match, fieldName, jsonField) => {
+      if (fieldName) return `${fieldName}=<redacted>`;
+      return jsonField ? "" : "<argument>";
+    });
     for (const [pattern, placeholder] of pathRoots) result = result.replace(pattern, placeholder);
     // Other absolute paths can appear in a custom release directory or a stack trace.
     result = result.replace(/(?<![\w<>:/\\])(?:file:\/\/+|[a-z]:[\\/]|\\\\|\/)[^\s"'<>|,;)}\]]+/gi, "<path>");

@@ -71,6 +71,7 @@ else if (fixture === "--redaction-fixture") {
     write(Buffer.from(`streamed path=${home.slice(0, 5)}`));
     write(Buffer.from(`${home.slice(5)}\n`));
     write(`release=${releaseDir}, option=${otherValue}\n`);
+    write("pid=76543, worker=65432\n");
     throw new Error(`release=${resolve(releaseDir)}\n`
       + JSON.stringify({ hostname: "unrelated-runner.example", pid: 87654, home, temp: tmpdir(), releaseDir }));
   }, ["--release-dir", releaseDir, `--option=${otherValue}`]);
@@ -89,36 +90,38 @@ else if (fixture === "--posix-worker") {
   });
 }
 else {
-  test("CI diagnostics redact paths and logger identity but the local failure retains them", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "ave-escape-redaction-"));
-    try {
-      const releaseDir = String.raw`C:\Private pid=123 Builds\Ave\release`;
-      const otherValue = "private option value";
-      const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture", releaseDir, otherValue], {
-        env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
-        encoding: "utf8", timeout: 8_000, windowsHide: true,
-      });
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stdout, /streamed path=<home>[\\/]/);
-      assert.match(result.stdout, /"home":"<home>/);
-      assert.match(result.stdout, /"temp":"<temp>"/);
-      assert.match(result.stdout, /release=<argument>, option=<argument>/);
-      assert.match(result.stdout, /FAILED: release=<argument>/);
-      assert.match(result.stdout, /"releaseDir":"<argument>"/);
-      assert(!result.stdout.includes("Builds"));
-      for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "failure.log"]) {
-        assert(!result.stdout.includes(privateText), "CI output contains private diagnostic text");
+  for (const releaseDir of [String.raw`C:\Private pid=123 Builds\Ave\release`, "pid", "worker"]) {
+    test(`CI diagnostics redact paths and logger identity but the local failure retains them (${releaseDir})`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), "ave-escape-redaction-"));
+      try {
+        const otherValue = "private option value";
+        const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture", releaseDir, otherValue], {
+          env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
+          encoding: "utf8", timeout: 8_000, windowsHide: true,
+        });
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stdout, /pid=<redacted>, worker=<redacted>/);
+        assert.match(result.stdout, /streamed path=<home>[\\/]/);
+        assert.match(result.stdout, /"home":"<home>/);
+        assert.match(result.stdout, /"temp":"<temp>"/);
+        assert.match(result.stdout, /release=<argument>, option=<argument>/);
+        assert.match(result.stdout, /FAILED: release=<argument>/);
+        assert.match(result.stdout, /"releaseDir":"<argument>"/);
+        assert(!result.stdout.includes("Builds"));
+        for (const privateText of [homedir(), directory, "hostname", "unrelated-runner.example", "87654", "failure.log"]) {
+          assert(!result.stdout.includes(privateText), "CI output contains private diagnostic text");
+        }
+        const [diagnostic] = readdirSync(directory);
+        const failure = readFileSync(join(directory, diagnostic, "failure.log"), "utf8");
+        assert(failure.includes(JSON.stringify(join(homedir(), "private", "control.log"))));
+        assert.match(failure, /"hostname":"unrelated-runner.example"/);
+        assert(failure.includes(releaseDir));
+        assert(failure.includes(otherValue));
+      } finally {
+        await runGateFilesystem("remove", directory);
       }
-      const [diagnostic] = readdirSync(directory);
-      const failure = readFileSync(join(directory, diagnostic, "failure.log"), "utf8");
-      assert(failure.includes(JSON.stringify(join(homedir(), "private", "control.log"))));
-      assert.match(failure, /"hostname":"unrelated-runner.example"/);
-      assert(failure.includes(releaseDir));
-      assert(failure.includes(otherValue));
-    } finally {
-      await runGateFilesystem("remove", directory);
-    }
-  });
+    });
+  }
 
   test("a stuck receipt read cannot hold the supervisor open", {
     skip: process.platform === "win32", timeout: 2_000,
