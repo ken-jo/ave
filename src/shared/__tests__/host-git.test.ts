@@ -273,8 +273,8 @@ describe("host git starts only where the hold is asked", () => {
     if ((sources.get("shared/host-git.ts") ?? "").match(/\bspawn\(/gu)?.length !== 1) found.push("shared/host-git.ts: starts git other than in the one start");
     const shellTools = sources.get("tools/shell-tools.ts") ?? "";
     const hostBash = shellTools.slice(shellTools.indexOf("async function spawnWithTimeout("), shellTools.indexOf("function reportedHostCwd("));
-    // Require the Git hold check and the live route check in the same synchronous launch sequence.
-    if (!/const launch = \(\)[\s\S]*?assertPreparedShellAvailable\(prepared\);\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\) throw new ConversationShellRouteChangedError\(\);\s*child = spawn\(target\.executable, target\.args,/u.test(hostBash)) {
+    // Require the route and availability checks and the image hold in one synchronous launch sequence.
+    if (!/const launch = \(\)[\s\S]*?const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\) throw new ConversationShellRouteChangedError\(\);\s*assertPreparedShellAvailable\(prepared\);\s*const releaseImages = holdPreparedWindowsNativeImages\(prepared\);\s*child = spawnWithImageHold\(releaseImages, \(\) => spawn\(target\.executable, target\.args,/u.test(hostBash)) {
       found.push("tools/shell-tools.ts: starts verified Bash without checking the hold at launch");
     }
     return found;
@@ -308,7 +308,7 @@ describe("host git starts only where the hold is asked", () => {
   it("refuses a verified Bash launch with the availability check removed", () => {
     const sources = tree();
     const file = "tools/shell-tools.ts";
-    sources.set(file, (sources.get(file) ?? "").replace("assertPreparedShellAvailable(prepared);", ""));
+    sources.set(file, (sources.get(file) ?? "").replace(/^\s*assertPreparedShellAvailable\(prepared\);$/mu, ""));
     expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
   });
 
