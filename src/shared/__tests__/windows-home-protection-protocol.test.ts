@@ -98,7 +98,7 @@ describe.runIf(process.platform === "win32")("boot home protection transport", (
     vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
     vi.spyOn(launcher, "withWindowsPathKindHelper").mockImplementation(launch => launch("node"));
     // Shorten only the fixture deadline. The child exits on its own if the timeout fails.
-    const fixture = 'require("node:fs").writeSync(1, "started"); setTimeout(() => process.exit(0), 3500);';
+    const fixture = 'require("node:fs").writeSync(1, "started"); setTimeout(() => { require("node:fs").writeSync(1, "fallback"); process.exit(0); }, 3500);';
     const spawn = vi.mocked(childProcess.spawnSync).mockImplementationOnce((file, _args, options) =>
       spawnSync(file, ["-e", fixture], { ...options, encoding: "utf8", timeout: 1200 }));
 

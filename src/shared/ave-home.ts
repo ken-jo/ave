@@ -666,7 +666,8 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
   }
   // Preserve the writer's environment check after the non-boot ownership check.
   if (protect && !(process.env.SystemRoot ?? process.env.windir)?.trim()) {
-    return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
+    return timeHomeProtection(timing, "protect", () =>
+      paths.map(path => ({ path, category: "system-root-missing" as const, error: "Windows system root is missing" })));
   }
   if (protect && bootRepair) {
     const [home] = paths;
