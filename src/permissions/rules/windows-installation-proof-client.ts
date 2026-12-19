@@ -38,6 +38,7 @@ type ProofEntry =
   | { readonly fingerprint: string; readonly state: "refused"; readonly elapsedMs: number };
 
 interface PendingProof {
+  readonly key: string;
   readonly worker: Worker;
   readonly timer: NodeJS.Timeout;
   readonly settle: (reply: { identity: string | null; elapsedMs: number } | null) => void;
@@ -45,6 +46,8 @@ interface PendingProof {
 
 const proofs = new Map<string, ProofEntry>();
 const pending = new Map<number, PendingProof>();
+// Requests their caller cancelled: the worker's late reply to one is dropped, not taken as a malformed reply.
+const abandoned = new Set<number>();
 let resident: Worker | undefined;
 let nextRequestId = 0;
 let lastRefusal: WindowsInstallationProofRefusal | undefined;
@@ -94,7 +97,10 @@ function refuse(id: number, reason: WindowsInstallationProofRefusal): void {
 }
 
 function retire(worker: Worker, reason: WindowsInstallationProofRefusal): void {
-  if (resident === worker) resident = undefined;
+  if (resident === worker) {
+    resident = undefined;
+    abandoned.clear();
+  }
   for (const [id, request] of [...pending]) if (request.worker === worker) refuse(id, reason);
   void worker.terminate();
 }
@@ -111,6 +117,7 @@ function residentWorker(): Worker {
   worker.on("message", (message: unknown) => {
     const reply = message as { id?: unknown; identity?: unknown; elapsedMs?: unknown } | null;
     const id = reply !== null && typeof reply === "object" && typeof reply.id === "number" ? reply.id : undefined;
+    if (id !== undefined && abandoned.delete(id)) return;
     const request = id === undefined ? undefined : pending.get(id);
     if (id === undefined || request === undefined || request.worker !== worker
       || !(reply?.identity === null || typeof reply?.identity === "string" && reply.identity.length > 0)
@@ -136,7 +143,8 @@ function residentWorker(): Worker {
 
 function requestProof(installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
   const id = nextRequestId++;
-  const candidateId = permissionLogDigestId(JSON.stringify([installation.executable, installation.roots]));
+  const key = JSON.stringify([installation.executable, installation.roots]);
+  const candidateId = permissionLogDigestId(key);
   logPermissionEvent("windows_installation_proof", { phase: "start", proofRequestId: id, candidateId, validationOf });
   if (missingEntry !== undefined && missingEntry === workerEntry()) {
     lastRefusal = "worker-entry-missing";
@@ -157,7 +165,7 @@ function requestProof(installation: WindowsInstallation, validationOf?: number):
       retire(worker, "timeout");
     }, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS);
     timer.unref();
-    pending.set(id, { worker, timer, settle });
+    pending.set(id, { key, worker, timer, settle });
     worker.ref();
     try {
       worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots], validationOf });
@@ -250,6 +258,22 @@ export function windowsInstallationProofState(candidate: WindowsInstallation): {
 
 export function lastWindowsInstallationProofRefusal(): WindowsInstallationProofRefusal | undefined {
   return lastRefusal;
+}
+
+/**
+ * Its caller no longer wants this candidate proven: each pending request for it settles as no verdict, records no
+ * refusal and stops holding the process open, and the worker's reply, when it comes, is dropped. A pending proof is
+ * forgotten as after a transport failure, so the next request proves again.
+ */
+export function cancelWindowsInstallationProof(candidate: WindowsInstallation): void {
+  const key = JSON.stringify([candidate.executable, candidate.roots]);
+  for (const [id, request] of [...pending]) {
+    if (request.key !== key) continue;
+    abandoned.add(id);
+    release(id, request);
+    logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: "cancelled" });
+    request.settle(null);
+  }
 }
 
 /** Stops the worker and forgets every proof; the next request proves again. */

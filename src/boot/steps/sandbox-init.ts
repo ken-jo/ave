@@ -10,7 +10,8 @@ import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { trustedWindowsPowerShellInstallation } from "../../shared/powershell-executable.js";
 import { adoptWindowsInstallationProof } from "../../shared/verified-executable.js";
-import { provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
+import { cancelWindowsInstallationProof, provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
+import { registerShutdownHook } from "../../main/app-shutdown.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
@@ -46,30 +47,62 @@ class PosixBootRefusalError extends Error {}
 let runtimeRootFailure: "absent" | "unproved" | undefined;
 const PARSER_WARMUP_POLL_MS = 250;
 
+/** One boot's claim on the parser warm-up: `route` settles true once that boot's shells run in containers. */
+interface ParserWarmupScope {
+  readonly signal: AbortSignal;
+  readonly route: Promise<boolean>;
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(done, ms).unref();
+    signal?.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+  });
+}
+
 /**
  * Proves the trusted installation the contained PowerShell parser runs in the proof worker, off the main thread, and
  * hands a revalidated verdict to the synchronous cache. It starts no container, parses and grants nothing; a refusal,
- * worker failure or timeout adopts nothing and the first parse proves synchronously.
+ * worker failure or timeout adopts nothing and the first parse proves synchronously. With a scope, the proof may start
+ * before the boot settles its route, but only that boot adopts it: after its route settles in containers, revalidated
+ * again, and never once the scope is aborted, which also cancels a pending proof. Nothing is written to disk.
  */
-export async function warmContainedPowerShellParser(): Promise<void> {
+export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): Promise<void> {
   const installation = trustedWindowsPowerShellInstallation();
-  if (installation === undefined) return;
+  if (installation === undefined || scope?.signal.aborted) return;
   const started = performance.now();
   const deadline = Date.now() + WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS;
+  const cancel = () => cancelWindowsInstallationProof(installation);
+  scope?.signal.addEventListener("abort", cancel, { once: true });
+  let awaitingRoute = scope !== undefined;
   try {
     let adopted = false;
-    for (;;) {
+    while (scope?.signal.aborted !== true) {
       const proven = await provenWindowsInstallation([installation]);
+      if (scope?.signal.aborted) break;
       if (proven !== null) {
+        if (scope !== undefined && awaitingRoute) {
+          awaitingRoute = false;
+          if (!await scope.route) break;
+          continue;
+        }
         adopted = adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
         break;
       }
       if (windowsInstallationProofState(installation)?.state !== "pending" || Date.now() > deadline) break;
-      await new Promise(resolve => setTimeout(resolve, PARSER_WARMUP_POLL_MS).unref());
+      await pause(PARSER_WARMUP_POLL_MS, scope?.signal);
     }
-    log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted }, "boot: PowerShell parser warm-up finished");
+    log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted, ...(scope?.signal.aborted ? { cancelled: true } : {}) },
+      "boot: PowerShell parser warm-up finished");
   } catch (error) {
     log.debug({ reason: errorMessage(error) }, "boot: PowerShell parser warm-up failed");
+  } finally {
+    scope?.signal.removeEventListener("abort", cancel);
   }
 }
 
@@ -229,6 +262,23 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       // One start probe per boot: its result settles whatever route this boot holds when it arrives, so an equivalent
       // republish meanwhile keeps the settlement, and a route another boot (or a reset) replaced discards it.
       let shellStartProbe: Promise<void> | undefined;
+      // This boot's parser warm-up: it may start with the start probe, adopts only once this boot's shells settle in
+      // containers, and ends when the route fails, another boot replaces it, startup is cancelled or the app quits.
+      let parserWarmup: { readonly controller: AbortController; readonly settle: (mxc: boolean) => void } | undefined;
+      const startParserWarmup = (): void => {
+        if (parserWarmup !== undefined) return;
+        const controller = new AbortController();
+        let settle!: (mxc: boolean) => void;
+        const route = new Promise<boolean>(resolve => { settle = resolve; });
+        const end = () => { settle(false); controller.abort(); };
+        parserWarmup = { controller, settle: mxc => (mxc ? settle(true) : end()) };
+        if (startupSignal?.aborted) end();
+        startupSignal?.addEventListener("abort", end, { once: true });
+        controller.signal.addEventListener("abort", () => { settle(false); startupSignal?.removeEventListener("abort", end); }, { once: true });
+        registerShutdownHook("powershell-parser-warmup", end);
+        void warmContainedPowerShellParser({ signal: controller.signal, route });
+      };
+      const endParserWarmup = (): void => parserWarmup?.settle(false);
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
       let isWindowsRelayCurrent: (() => boolean) | undefined;
@@ -279,7 +329,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           windowsMxc = mxc;
           windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
         }
-        if (!canSettleWindowsRoute()) { extensionPending = false; return; }
+        if (!canSettleWindowsRoute()) { extensionPending = false; endParserWarmup(); return; }
         // PowerShell-only failures leave holder proof intact. Shared losses withdraw it before the next start.
         extensionPending = false;
         if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
@@ -287,7 +337,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
         }
         const { started, failed } = windowsRoute;
-        if (failed || started === "none") return;
+        if (failed || started === "none") { endParserWarmup(); return; }
         windowsMxc = !windowsInputs.isLauncherCurrent()
           ? { state: "unavailable", reason: "launcher-mismatch" } : mxc;
         windowsShellEgress = windowsMxc.state === "available" ? egress : undefined;
@@ -302,11 +352,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           settled.extensions,
           settled.shellEgressIdentity,
         );
-        if (settled.shells === "mxc") void warmContainedPowerShellParser();
+        if (settled.shells === "mxc") startParserWarmup();
+        parserWarmup?.settle(settled.shells === "mxc");
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;
         windowsRoute = { started, failed };
+        if (failed || started === "none") endParserWarmup();
         const probing = windowsMxc?.state === "checking" && !failed && started !== "none";
         if (probing && windowsExtensionMxc?.state === "available" && extensionCheck === undefined) {
           extensionPending = true;
@@ -319,6 +371,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         // The probe settles the shell route and this boot's extension check; skip it when neither takes a container.
         if (probing && (windowsInputs.shellRequested || extensionPending)) {
           shellStartProbe ??= settleWindowsMxcStartProbe(windowsInputs.launcherIdentity).then(settleWindowsStart);
+          // The installation proof runs in the worker beside the start probe; it starts no container and grants nothing.
+          if (windowsInputs.shellRequested) startParserWarmup();
         }
         if (extensionPending && shellStartProbe !== undefined) extensionCheck ??= shellStartProbe;
       };

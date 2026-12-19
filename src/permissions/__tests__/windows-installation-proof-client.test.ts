@@ -162,6 +162,22 @@ describe("Windows installation proof", () => {
     expect(client.windowsInstallationProofState(installation)).toBeUndefined();
   });
 
+  it("forgets a cancelled pending proof without a refusal, drops its late reply and keeps the worker", async () => {
+    paths.mainDir = standInWorker(`setTimeout(() => { ${READY} }, request.validationOf === undefined && !globalThis.slow ? (globalThis.slow = 300) : 0);`);
+    expect(await client.provenWindowsInstallation([installation])).toBeNull();
+    expect(client.windowsInstallationProofState(installation)?.state).toBe("pending");
+    client.cancelWindowsInstallationProof(installation);
+    await vi.waitFor(() => expect(client.windowsInstallationProofState(installation)).toBeUndefined());
+    await new Promise(resolve => setTimeout(resolve, 500));
+    // The late reply reported nothing, recorded no refusal and left the worker serving the next proof.
+    expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
+    expect(client.windowsInstallationProofState(installation)).toBeUndefined();
+    expect(await client.provenWindowsInstallation([installation])).toBeNull();
+    await settled();
+    expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-2");
+    expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
+  });
+
   it("keeps the main event loop running while the walk is busy", async () => {
     paths.mainDir = standInWorker(`const end = Date.now() + 600; while (Date.now() < end) {}
       parentPort.postMessage({ id: request.id, identity: "volume:file", elapsedMs: 600 });`);

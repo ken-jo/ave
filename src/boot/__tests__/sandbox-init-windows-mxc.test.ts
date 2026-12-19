@@ -41,6 +41,8 @@ const h = vi.hoisted(() => ({
   provenPowerShell: vi.fn(),
   proofState: vi.fn(),
   adoptProof: vi.fn(() => true),
+  cancelProof: vi.fn(),
+  shutdownHooks: [] as { name: string; stop: () => void }[],
   assertHolderRuntime: vi.fn(),
   assertLauncherPin: vi.fn(),
   proveRoot: vi.fn(),
@@ -105,6 +107,11 @@ vi.mock("../../permissions/rules/windows-installation-proof-client.js", async (o
   ...await original<typeof import("../../permissions/rules/windows-installation-proof-client.js")>(),
   provenWindowsInstallation: h.provenPowerShell,
   windowsInstallationProofState: h.proofState,
+  cancelWindowsInstallationProof: h.cancelProof,
+}));
+vi.mock("../../main/app-shutdown.js", async (original) => ({
+  ...await original<typeof import("../../main/app-shutdown.js")>(),
+  registerShutdownHook: (name: string, stop: () => void) => { h.shutdownHooks.push({ name, stop }); },
 }));
 vi.mock("../../shared/verified-executable.js", async (original) => ({
   ...await original<typeof import("../../shared/verified-executable.js")>(),
@@ -222,6 +229,8 @@ beforeEach(() => {
   h.provenPowerShell.mockReset().mockResolvedValue(null);
   h.proofState.mockReset().mockReturnValue(undefined);
   h.adoptProof.mockReset().mockReturnValue(true);
+  h.cancelProof.mockReset();
+  h.shutdownHooks.length = 0;
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.assertHolderRuntime.mockReset().mockImplementation(() => { throw new MxcCapabilityUnavailableError("Holder assets unavailable"); });
   h.homesCalls.length = 0;
@@ -964,25 +973,96 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.startProbe).toHaveBeenCalledOnce();
   });
 
-  it("proves the contained parser's PowerShell installation in the worker once shells settle in containers, then adopts it", async () => {
+  it("starts proving the contained parser's PowerShell installation beside the MXC start probe, and adopts it once shells settle in containers", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let settle!: (value: typeof MXC_OK) => void;
     h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
     h.proofState.mockReturnValue({ state: "pending" });
-    h.provenPowerShell.mockResolvedValueOnce(null).mockResolvedValueOnce({ identity: "system-volume:powershell" });
+    h.provenPowerShell.mockResolvedValueOnce(null).mockResolvedValue({ identity: "system-volume:powershell" });
     await initSandboxGate(harness.context(true, false));
-    await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
-    await new Promise(resolve => setImmediate(resolve));
-    expect(h.provenPowerShell).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledTimes(2));
+    expect(h.provenPowerShell).toHaveBeenCalledWith([POWERSHELL]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // The verdict is ready, but this boot has not settled its shells in containers yet.
+    expect(h.adoptProof).not.toHaveBeenCalled();
+
     settle(MXC_OK);
     await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
       { elapsedMs: expect.any(Number), proven: true }, "boot: PowerShell parser warm-up finished",
     ));
-    expect(h.provenPowerShell).toHaveBeenCalledTimes(2);
-    expect(h.provenPowerShell).toHaveBeenCalledWith([POWERSHELL]);
+    // Revalidated once more after the route settled, then adopted once.
+    expect(h.provenPowerShell).toHaveBeenCalledTimes(3);
     expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
     expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" });
+    expect(h.cancelProof).not.toHaveBeenCalled();
+  });
+
+  it("still adopts the same proof when the start probe settles before warm-up finishes", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    let releaseWarmup!: () => void;
+    const warmupGate = new Promise<void>(resolve => { releaseWarmup = resolve; });
+    h.proofState.mockReturnValue({ state: "pending" });
+    h.provenPowerShell.mockImplementation(async () => { await warmupGate; return { identity: "system-volume:powershell" }; });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc" }));
+    expect(h.adoptProof).not.toHaveBeenCalled();
+    releaseWarmup();
+    await vi.waitFor(() => expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(
+      POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell",
+    ));
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending proof and adopts nothing when the app quits during warm-up", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockReturnValue(new Promise(() => {}));
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    h.proofState.mockReturnValue({ state: "pending" });
+    h.provenPowerShell.mockImplementation(async () => { await released; return { identity: "system-volume:powershell" }; });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledOnce());
+    const hooks = h.shutdownHooks.filter(({ name }) => name === "powershell-parser-warmup");
+    expect(hooks).toHaveLength(1);
+
+    for (const hook of hooks) hook.stop();
+    expect(h.cancelProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL);
+    release();
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: false, cancelled: true }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(h.adoptProof).not.toHaveBeenCalled();
+    expect(h.provenPowerShell).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a pending proof and adopts nothing when startup is cancelled", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockReturnValue(new Promise(() => {}));
+    h.proofState.mockReturnValue({ state: "pending" });
+    const startup = new AbortController();
+    await initSandboxGate(harness.context(true, false), startup.signal);
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalled());
+    startup.abort();
+    expect(h.cancelProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL);
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: false, cancelled: true }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(h.adoptProof).not.toHaveBeenCalled();
+  });
+
+  it("cancels a ready verdict and adopts nothing when another boot replaces the route before it settles", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    let finishProbe!: (value: typeof MXC_OK) => void;
+    h.startProbe.mockReturnValue(new Promise(resolve => { finishProbe = resolve; }));
+    h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalled());
+    __resetWindowsSandboxSubstrateForTest();
+    finishProbe(MXC_OK);
+    await vi.waitFor(() => expect(h.cancelProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(h.adoptProof).not.toHaveBeenCalled();
   });
 
   it("keeps timers running while the installation proof is pending", async () => {
@@ -1033,13 +1113,23 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     }
   });
 
-  it("makes no installation proof when shells settle outside containers", async () => {
+  it("makes no installation proof when the host has no container backend or only extensions asked for confinement", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OLD);
+    await initSandboxGate(harness.context(true, false));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(h.provenPowerShell).not.toHaveBeenCalled();
+    expect(h.resolvePowerShell).not.toHaveBeenCalled();
+  });
+
+  it("settles shells outside containers and adopts no proof when the start probe fails while warm-up runs beside it", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
+    h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
     h.startProbe.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", detail: "nonzero-exit", windowsBuild: "10.0.26300.9711" });
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", mxc: { state: "unavailable" } }));
+    await vi.waitFor(() => expect(h.cancelProof).toHaveBeenCalledWith(POWERSHELL));
     await new Promise(resolve => setTimeout(resolve, 20));
-    expect(h.provenPowerShell).not.toHaveBeenCalled();
+    expect(h.adoptProof).not.toHaveBeenCalled();
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
   });
 
@@ -1049,6 +1139,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" }));
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(h.startProbe).not.toHaveBeenCalled();
+    expect(h.provenPowerShell).not.toHaveBeenCalled();
   });
 
   it("selects a ready extension backend on packaged boot with verified holder assets", async () => {
