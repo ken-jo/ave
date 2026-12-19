@@ -64,7 +64,7 @@ import { forgetTrackedPluginAuthPartitions, getTrackedPluginAuthPartitions } fro
 import { createPluginRetirementPort } from "./plugins/retired-config.js";
 import { recoverPendingPluginUninstallCleanups } from "./plugins/uninstall-lifecycle.js";
 import { drainPluginInstallLockOperations } from "./plugins/install-lifecycle.js";
-import { registerBootMcpDisconnect, registerShutdownHook, configureAppShutdownHost } from "./main/app-shutdown.js";
+import { registerBootMcpDisconnect, registerBootRationaleHostStop, registerShutdownHook, configureAppShutdownHost } from "./main/app-shutdown.js";
 
 import { type AppServices, emitEvent as emitHostEvent, onEvent } from "./boot/types.js";
 import { startWatcherTelemetryCollector } from "./boot/steps/watcher-telemetry-collector.js";
@@ -782,8 +782,10 @@ export async function bootstrap(
   // Permission policy P4 — Layer 6 plugin tool execution surface + delegate.
   await setupPluginToolExecutor(ctx);
 
-  // #17 follow-up — recover durable rationale authority before loop publication.
-  await wireRationaleHost(ctx);
+  // Execution-state recovery publishes rationale authority when ready. Conversation
+  // wiring and boot readiness continue while secure storage is still pending.
+  ctx.rationaleHostWiring = wireRationaleHost(ctx);
+  registerBootRationaleHostStop(() => ctx.rationaleHostWiring.stop());
 
   // §4.5 + §7: routine engine, ConversationLoop, late bindings, SubAgentRunner,
   // WorkBoardEngine/reporter, and manifest-driven plugin IPC bridges.
