@@ -1,6 +1,7 @@
 import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { randomInt } from "node:crypto";
+import { removeWindowsHomeItem } from "./windows-home-offpath.js";
 import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
@@ -852,18 +853,7 @@ function directoryDescriptor(path: string, row: WindowsDaclFacts): WindowsDirect
 /** Remove `segments` below `anchor` through Windows handles that never follow a link or junction (the boundary's own Delete). */
 export function removeWindowsItemNoFollow(anchor: string, segments: readonly string[]): void {
   if (process.platform !== "win32") throw new Error("Windows item removal runs on Windows only");
-  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-    [void][HomeDirectoryDacl]::RemoveItem($request.anchor,[string[]]$request.segments,$identity.User);`;
-  runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
-    input: script, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ anchor, segments }) }),
-  }));
+  removeWindowsHomeItem(anchor, segments);
 }
 
 /**
