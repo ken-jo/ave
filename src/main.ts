@@ -43,7 +43,7 @@ import type { AppServices } from "./boot/types.js";
 import {
   createWindow,
   getAppWindows,
-  loadMainInterface,
+  loadInitialMainInterface,
   showMainWindow,
   showStartupSplash,
 } from "./main/main-window.js";
@@ -572,7 +572,7 @@ async function main() {
   if (mainWindow) {
     if (!isPendingRendererReload()) await waitForMinimumBootstrapSplash(mainWindow);
     if (!isAppQuitRequested() && !mainWindow.isDestroyed()) activateWindowsDesktopPathFacts();
-    await loadMainInterface(mainWindow, isPendingRendererReload() ? "bootstrap-recovery" : "bootstrap-complete");
+    await loadInitialMainInterface(mainWindow, isPendingRendererReload() ? "bootstrap-recovery" : "bootstrap-complete");
   }
 
   // Process any ave:// URI that arrived before services were ready.

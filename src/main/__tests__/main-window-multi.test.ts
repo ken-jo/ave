@@ -138,9 +138,15 @@ vi.mock("../terminal/pty-manager.js", async (importOriginal) => ({
   killTerminalsOwnedBy: (ownerWindowId: number) => killTerminalsOwnedBy(ownerWindowId),
 }));
 
+const { retireDesktopFacts } = vi.hoisted(() => ({ retireDesktopFacts: vi.fn() }));
+vi.mock("../../shared/windows-boot-path-facts.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../shared/windows-boot-path-facts.js")>(),
+  retireWindowsDesktopPathFacts: retireDesktopFacts,
+}));
+
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
-const { createWindow, getAppWindows, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
+const { createWindow, getAppWindows, loadInitialMainInterface, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
 const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
@@ -237,6 +243,15 @@ describe("main windows", () => {
       expect(win.options).toMatchObject({ show: false, focusable: true });
       expect(win.isVisible()).toBe(false);
     } finally { _resetForTest(); }
+  });
+
+  it("retires the desktop facts lease before returning from a failed initial renderer load", async () => {
+    retireDesktopFacts.mockClear();
+    const win = open();
+    win.loadFile.mockRejectedValueOnce(new Error("Fixture renderer load failure"));
+    await loadInitialMainInterface(win as never, "bootstrap-complete");
+    expect(win.loadFile).toHaveBeenCalledOnce();
+    expect(retireDesktopFacts).toHaveBeenCalledOnce();
   });
 
   it("shows and focuses a hidden launch on relaunch and presents subsequent renderer recovery", async () => {
