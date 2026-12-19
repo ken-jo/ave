@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ToolOutputArtifactStore } from "../../memory/tool-output-artifact-store.js";
 import { MAX_OUTPUT_CHARS, backgroundShellManager } from "../shell-tools.js";
@@ -93,7 +94,8 @@ describe("Windows shell output decoding", () => {
     expect(store.read(session, tool, info)).toBe(final);
   });
 
-  it.skipIf(process.platform !== "win32")("replays direct background output and its artifact with the same encoding", async () => {
+  it.skipIf(process.platform !== "win32").each(["complete", "overflow", "observed"] as const)(
+    "keeps direct background replay consistent with the artifact for %s output", async (scenario) => {
     const directory = mkdtempSync(join(tmpdir(), "ave-background-native-output-"));
     roots.push(directory);
     const sessions = join(directory, "sessions");
@@ -112,17 +114,44 @@ describe("Windows shell output decoding", () => {
     });
     const initial = Buffer.from("\u00a9".repeat(MAX_OUTPUT_CHARS / 2));
     try {
+      if (scenario !== "complete") {
+        const padding = Buffer.alloc(16_384, 0x61);
+        let remaining = MAX_TOOL_RESULT_ARTIFACT_BYTES - initial.length - WHOAMI_HEADING.length - 4;
+        while (remaining > 0) {
+          const size = Math.min(remaining, padding.length);
+          stderr.write(padding.subarray(0, size));
+          remaining -= size;
+        }
+      }
       stdout.write(initial);
+      if (scenario === "observed") {
+        expect(backgroundShellManager.read(sessionId, shellId)?.output.endsWith(initial.toString())).toBe(true);
+      }
       stderr.write("err\n");
       stdout.write(WHOAMI_HEADING);
+      if (scenario !== "complete") stderr.write("outside the retained prefix");
       child.emit("close", 0);
       await vi.waitFor(() => expect(settle).toHaveBeenCalledOnce());
       const info = await settle.mock.results[0].value;
       const expected = [
         new TextDecoder(OEM).decode(initial), "err\n", new TextDecoder(OEM).decode(WHOAMI_HEADING),
       ].join("");
-      expect(store.read(sessionId, tool, info)).toBe(expected);
-      await vi.waitFor(() => expect(backgroundShellManager.read(sessionId, shellId)?.output).toBe(expected));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const result = backgroundShellManager.read(sessionId, shellId);
+      const artifact = store.read(sessionId, tool, info);
+      if (scenario === "complete") {
+        expect(artifact).toBe(expected);
+        expect(result?.output).toBe(expected);
+      } else {
+        expect(info.status).toBe("partial");
+        expect(artifact?.includes("outside the retained prefix")).toBe(false);
+        if (scenario === "overflow") {
+          expect(result?.truncated).toBe(true);
+          expect(result?.output).toBe(artifact?.slice(-MAX_OUTPUT_CHARS));
+        } else {
+          expect(result?.output).toBe("err\n" + new TextDecoder(OEM).decode(WHOAMI_HEADING) + "outside the retained prefix");
+        }
+      }
     } finally {
       backgroundShellManager._resetForTest();
     }

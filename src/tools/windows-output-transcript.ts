@@ -3,6 +3,7 @@ import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES, type Too
 import { WindowsOutputDecoder } from "./windows-output-decoder.js";
 
 type Stream = "stdout" | "stderr";
+const REPLAY_BYTES = MAX_TOOL_OUTPUT_PENDING_BYTES / 32;
 const STREAMS = ["stdout", "stderr"] as const;
 
 /** Bounded raw prefix with a bit per byte recording the pipe in arrival order. */
@@ -57,39 +58,74 @@ export class WindowsOutputTranscript {
     for (const stream of STREAMS) this.decoders[stream].selectFinalEncoding(resolved);
   }
 
-  text(limit: number): string {
+  private *replay(limit: number): Generator<string> {
     const end = Math.min(limit, this.size);
     const decoders = { stdout: this.decoders.stdout.replay(), stderr: this.decoders.stderr.replay() };
     const isStderr = (index: number) => (this.stderr[index >>> 3] & (1 << (index & 7))) !== 0;
-    let text = "";
     for (let start = 0; start < end;) {
-      const stderr = isStderr(start);
-      let next = start + 1;
-      while (next < end && isStderr(next) === stderr) next++;
-      const decoder = decoders[stderr ? "stderr" : "stdout"];
-      const bytes = this.bytes.subarray(start, next);
-      text += decoder instanceof StringDecoder ? decoder.write(bytes) : decoder.decode(bytes, { stream: true });
-      start = next;
+      const boundary = Math.min(end, start + REPLAY_BYTES);
+      let text = "";
+      while (start < boundary) {
+        const stderr = isStderr(start);
+        let next = start + 1;
+        while (next < boundary && isStderr(next) === stderr) next++;
+        const decoder = decoders[stderr ? "stderr" : "stdout"];
+        const bytes = this.bytes.subarray(start, next);
+        text += decoder instanceof StringDecoder ? decoder.write(bytes) : decoder.decode(bytes, { stream: true });
+        start = next;
+      }
+      if (text.length > 0) yield text;
     }
     if (this.ended && end === this.observed) {
       for (const stream of STREAMS) {
         const decoder = decoders[stream];
-        text += decoder instanceof StringDecoder ? decoder.end() : decoder.decode();
+        yield decoder instanceof StringDecoder ? decoder.end() : decoder.decode();
       }
     }
-    return text;
+  }
+
+  text(limit: number): string {
+    return [...this.replay(limit)].join("");
+  }
+
+  private *artifactChunks(): Generator<Buffer, boolean> {
+    let remaining = MAX_TOOL_RESULT_ARTIFACT_BYTES;
+    for (const text of this.replay(this.size)) {
+      const bytes = Buffer.from(text);
+      if (bytes.length > remaining) {
+        if (remaining > 0) yield bytes.subarray(0, remaining);
+        return true;
+      }
+      remaining -= bytes.length;
+      if (bytes.length > 0) yield bytes;
+    }
+    return this.observed > this.size;
+  }
+
+  backgroundTail(maxChars: number): { output: string; outputStart: number; truncated: boolean } {
+    const chunks = this.artifactChunks();
+    const decoder = new StringDecoder("utf8");
+    let output = "";
+    let outputStart = 0;
+    let part = chunks.next();
+    while (!part.done) {
+      const combined = output + decoder.write(part.value);
+      let start = Math.max(0, combined.length - maxChars);
+      if (start > 0 && /[\uDC00-\uDFFF]/u.test(combined[start] ?? "")) start++;
+      output = combined.slice(start);
+      outputStart += start;
+      part = chunks.next();
+    }
+    return { output, outputStart, truncated: outputStart > 0 || part.value };
   }
 
   async publish(capture: ToolOutputCapture, interrupted: boolean): ReturnType<ToolOutputCapture["finish"]> {
-    const bytes = Buffer.from(this.text(this.size));
-    const limit = Math.min(bytes.length, MAX_TOOL_RESULT_ARTIFACT_BYTES);
-    for (let offset = 0; offset < limit; offset += MAX_TOOL_OUTPUT_PENDING_BYTES / 2) {
-      if (!capture.append(bytes.subarray(offset, Math.min(limit, offset + MAX_TOOL_OUTPUT_PENDING_BYTES / 2)))) {
-        await capture.waitForDrain();
-      }
+    const chunks = this.artifactChunks();
+    let part = chunks.next();
+    while (!part.done) {
+      if (!capture.append(part.value)) await capture.waitForDrain();
+      part = chunks.next();
     }
-    return this.observed > this.size || bytes.length > limit
-      ? capture.finish(interrupted, true)
-      : capture.finish(interrupted);
+    return part.value ? capture.finish(interrupted, true) : capture.finish(interrupted);
   }
 }

@@ -558,9 +558,8 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       options.observation.finish(outcome);
     },
     usesNativeDecoding: native !== undefined,
-    finalBackgroundText(): string | undefined {
-      return native?.switched && native.length <= (factory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : MAX_OUTPUT_CHARS * 4)
-        ? native.text(native.length) : undefined;
+    finalBackgroundOutput() {
+      return native?.switched ? native.backgroundTail(MAX_OUTPUT_CHARS) : undefined;
     },
     abandonCapture(): void { capture?.abandon?.(); },
     handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
@@ -860,7 +859,7 @@ interface MutableBrokerSessionCleanup {
 }
 
 interface SettledBackgroundOutput {
-  text?: string;
+  replay?: ReturnType<WindowsOutputTranscript["backgroundTail"]>;
   capture?: ToolOutputCapture;
   artifact?: ToolOutputArtifactInfo;
 }
@@ -1530,24 +1529,23 @@ function createManager(): BackgroundShellManager {
           status: entry.status === "killed" ? "cancelled" : entry.status === "failed" || code !== 0 ? "failed" : "completed",
         }));
         const finish = () => { entry.outputSettled = true; settled(); notify(entry); };
-        const replaceUnreadOutput = (text: string | undefined): void => {
-          if (text === undefined || entry.readCursor !== 0) return;
-          entry.outputStart = tailStart(text);
-          entry.outputTruncated = entry.outputStart > 0;
-          entry.output = text.slice(entry.outputStart);
+        const replaceUnreadOutput = (replay: SettledBackgroundOutput["replay"]): void => {
+          if (replay === undefined || entry.readCursor !== 0) return;
+          entry.outputStart = replay.outputStart;
+          entry.outputTruncated = replay.truncated;
+          entry.output = replay.output;
         };
-        const limit = outputCaptureFactory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : MAX_OUTPUT_CHARS * 4;
         if (adoptedOutput || (native && oemLookup)) {
           const finalize = async (): Promise<SettledBackgroundOutput> => {
             if (adoptedOutput) return adoptedOutput;
             if (native && oemLookup) {
               await native.resolveEncoding(oemLookup);
-              if (native.switched && native.length <= limit) replaceUnreadOutput(native.text(limit));
+              if (native.switched) replaceUnreadOutput(native.backgroundTail(MAX_OUTPUT_CHARS));
             }
             return { capture, artifact: capture ? await native?.publish(capture, false) : undefined };
           };
           void finalize().then((output) => {
-            replaceUnreadOutput(output.text);
+            replaceUnreadOutput(output.replay);
             if (output.capture && output.artifact && output.artifact.status !== "unavailable") {
               entry.spill = backgroundShellSpill(output.capture, output.artifact);
             }
@@ -3851,7 +3849,7 @@ async function spawnWithTimeout(
           const capture = outputCollector.outputCapture();
           try {
             const metadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
-            resolveAdoptedOutput({ text: outputCollector.finalBackgroundText(), capture,
+            resolveAdoptedOutput({ replay: outputCollector.finalBackgroundOutput(), capture,
               artifact: normalizeToolOutputArtifactInfo(metadata.outputArtifact) ?? undefined });
           } catch (error) {
             capture?.abandon?.();
