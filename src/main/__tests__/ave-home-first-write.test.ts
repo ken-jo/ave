@@ -140,9 +140,10 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     expect(existsSync(home)).toBe(false);
   });
 
-  it.each(["--exec", "--set-secret"])("refuses %s before dispatch when the home helper is unavailable", async flag => {
+  it.each(["--exec", "--set-secret=test-key"])("refuses %s before dispatch when the home helper is unavailable", async flag => {
     const { runEarlyBootEnv } = await import("../early-boot-env.js");
     const { execModeRequested } = await import("../exec-mode-request.js");
+    const { parseExecFlags } = await import("../exec-mode.js");
     const { getAveHomePrivacyFailure, isAveHomeConfigurationRefused } = await import("../../shared/ave-home.js");
     const { translate } = await import("../../i18n/index.js");
     const fs = await import("node:fs");
@@ -150,11 +151,13 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     const stopped = new Error("Process exited");
     const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw stopped; });
     const dispatch = vi.fn();
+    const argv = ["ave", flag];
+    expect(parseExecFlags(argv, prevCwd)).toHaveProperty("secret");
     transportFailure = windowsPathKindHelperUnavailable("No reply");
     const tempCount = madeTemp.length;
 
     expect(() => {
-      runEarlyBootEnv(!execModeRequested(["ave", flag]));
+      runEarlyBootEnv(!execModeRequested(argv));
       dispatch();
     }).toThrow(stopped);
     expect(stderr).toHaveBeenCalledWith(2, `${translate("en", "shellExecution.homePrivacyHelperUnavailable")}\n`);
