@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it, mock } from "node:test";
 import { parse } from "yaml";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
+import { stageVerifiedWindowsFixture, withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
 import { assertNoJobRootWriters, diagnoseJobRoot } from "../../.github/scripts/job-root-diagnostic.mjs";
 import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, validateJobHomeRoot } from "../../.github/scripts/isolate-job-home.mjs";
 import { JOB_RECEIPTS, runInJob } from "../../.github/scripts/run-in-job.mjs";
@@ -1164,22 +1165,21 @@ describe("Windows job root writer precondition", () => {
           copyFileSync(process.execPath, path);
           executable = path;
         }
+        let child;
         if (reference === "module") {
           path = join(job.localRoot, "example.dll");
           copyFileSync(join(process.env.SystemRoot, "System32", "xinput1_4.dll"), path);
-          executable = windowsPowerShellPath();
-          const script = [
-            "$ErrorActionPreference = 'Stop'",
-            "Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibrary(string path);' -Name Loader -Namespace Example",
-            "if ([Example.Loader]::LoadLibrary($env:EXAMPLE_DLL) -eq [IntPtr]::Zero) { throw 'DLL was not loaded' }",
-            "[Console]::WriteLine('ready'); [Console]::In.ReadToEnd() | Out-Null",
-          ].join("\n");
-          args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+          child = withVerifiedWindowsFixture("nativeTestFixture", (fixturePath) =>
+            spawn(fixturePath, ["load-library"], {
+              cwd: job.parent,
+              env: { ...windowsPowerShellEnv(), EXAMPLE_DLL: path }, windowsHide: true, stdio: "pipe",
+            }));
+        } else {
+          child = spawn(executable, args, {
+            cwd: reference === "cwd" ? path : job.parent,
+            env: { ...windowsPowerShellEnv(), EXAMPLE_DLL: path }, windowsHide: true, stdio: "pipe",
+          });
         }
-        const child = spawn(executable, args, {
-          cwd: reference === "cwd" ? path : job.parent,
-          env: { ...windowsPowerShellEnv(), EXAMPLE_DLL: path }, windowsHide: true, stdio: "pipe",
-        });
         const exited = once(child, "exit");
         try {
           const [ready] = await Promise.race([
@@ -1682,11 +1682,8 @@ describe("Windows job root cleanup diagnostics", () => {
       const lastWrite = new Date("2026-01-02T03:04:05Z");
       utimesSync(file, lastWrite, lastWrite);
       const { birthtimeMs } = statSync(file);
-      const source = 'using System; using System.IO; public class Holder { public static void Main() { using (new FileStream(Path.Combine(Environment.GetEnvironmentVariable("TEMP"), "held.log"), FileMode.Open, FileAccess.Read, FileShare.Read)) { Console.WriteLine("ready"); Console.ReadLine(); } } }';
-      const script = `Add-Type -TypeDefinition '${source}' -OutputAssembly '${image.replaceAll("'", "''")}' -OutputType ConsoleApplication`;
-      execFileSync(join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-        Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, stdio: "pipe", env: windowsPowerShellEnv() });
-      holder = spawn(image, [], { cwd: fixture, env: { ...process.env, TEMP: root }, windowsHide: true, stdio: "pipe" });
+      stageVerifiedWindowsFixture("nativeTestFixture", image);
+      holder = spawn(image, ["hold-temp-file"], { cwd: fixture, env: { ...process.env, TEMP: root }, windowsHide: true, stdio: "pipe" });
       exited = once(holder, "exit");
       const [ready] = await within(Promise.race([
         once(holder.stdout, "data"), exited.then(() => { throw new Error("Holder exited before opening the file"); }),
