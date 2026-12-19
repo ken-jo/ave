@@ -537,7 +537,8 @@ describe("Background Bash availability at handoff", () => {
   afterEach(() => setProcessPlatform(hostPlatform));
 
   it.each((["win32", "linux"] as const).flatMap((platform) =>
-    (["authority-refresh", "launch-preparation", "directory-hold", "available"] as const)
+    (["authority-refresh", "launch-preparation", "directory-hold", "hold-release", "available"] as const)
+      .filter(step => step !== "hold-release" || platform === "win32")
       .map((step) => ({ platform, step }))))("checks background Bash availability after $step before the $platform spawn", async ({ platform, step }) => {
     // Resolve the real interpreter for command analysis before simulating the launch platform.
     resolveShell("bash");
@@ -550,6 +551,11 @@ describe("Background Bash availability at handoff", () => {
       route: "disposable-container", disposableAuthority: null, pathPolicyRelaxations: [],
     });
     const unavailable = new Error("The selected Bash interpreter changed before launch");
+    const abort = new AbortController();
+    const releaseHold = vi.fn(async () => {
+      await Promise.resolve();
+      if (step === "hold-release") abort.abort();
+    });
     let available = true;
     let prepared: preparedShell.PreparedShellInvocation | undefined;
     const assertAvailable = preparedShell.assertPreparedShellAvailable;
@@ -584,16 +590,24 @@ describe("Background Bash availability at handoff", () => {
       if (step === "launch-preparation") available = false;
       await Promise.resolve();
       const hold: hostShellPermit.HostShellSpawnDirectoryHold = {
-        bind: () => undefined, launcherArgs: [], assertHeld() {}, dispose() {}, stdio: undefined,
+        bind: () => undefined, launcherArgs: [], assertHeld() {}, dispose: releaseHold, stdio: undefined,
         command: (executable, args) => ({ executable, args: [...args] }),
       };
-      if (step === "directory-hold") available = false;
-      return handoff(hold);
+      if (step === "directory-hold" || step === "hold-release") available = false;
+      try {
+        return await handoff(hold);
+      } finally {
+        await hold.dispose();
+      }
     });
     try {
-      const result = await new BashTool().execute(input, { ...context,
+      const result = await new BashTool().execute(input, { ...context, abortSignal: abort.signal,
         executionRouteGrant: {} as executionRouter.ShellExecutionGrant, metadata: { ...context.metadata, sessionId } }).catch((error: unknown) => error);
       expect(handoffSpy).toHaveBeenCalledOnce();
+      if (step === "hold-release") {
+        expect(releaseHold).toHaveBeenCalledOnce();
+        expect(abort.signal.aborted).toBe(true);
+      }
       if (step === "available") {
         expect(result).toMatchObject({ isError: false, metadata: { backgrounded: true } });
         expect(platform === "win32" ? native : posix).toHaveBeenCalledOnce();

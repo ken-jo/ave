@@ -2805,7 +2805,12 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       assertManagedChildProcessAdmissionOpen("tool:bash:background");
       observation = startShellObservation(command, cwd);
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      assertPreparedShellAvailable(prepared);
+      try { assertPreparedShellAvailable(prepared); }
+      catch (error) {
+        observation?.finish({ kind: "not-run", reason: "denied" });
+        observation = undefined;
+        throw error;
+      }
       const child = process.platform === "win32"
         ? spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)
         : spawn(shell.cmd, [...argv], {
