@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,7 +71,21 @@ describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), "ave-install-git-"));
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => removeFixture(dir));
+
+  function removeFixture(fixturePath: string): void {
+    const entry = lstatSync(fixturePath, { throwIfNoEntry: false });
+    if (!entry) return;
+    // Inspect junctions and symlinks without following their targets.
+    if (!entry.isDirectory()) {
+      unlinkSync(fixturePath);
+      return;
+    }
+    for (const name of readdirSync(fixturePath)) {
+      removeFixture(path.join(fixturePath, name));
+    }
+    rmdirSync(fixturePath);
+  }
 
   /** A MinGit-shaped zip, and a copy of the script that fetches it from disk with pins of `pinBytes` (the zip itself by default). */
   function stage(options: { pinBytes?: Buffer; files?: string[]; reply?: string; prefix?: string; missingHelper?: boolean; badHelperHash?: boolean; require32BitShell?: boolean; archive?: "damaged" | "missing" } = {}) {
@@ -215,23 +229,29 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
       copyFileSync(link, target);
       rmSync(link);
     }
+    let linkCreated = false;
     try {
-      symlinkSync(target, link, kind === "parent junction" ? "junction" : "file");
-      if (kind === "parent junction") staged.scriptPath = path.join(link, path.basename(staged.scriptPath));
-    } catch (error) {
-      if (!["EPERM", "EACCES", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      if (kind === "helper symlink") copyFileSync(target, link);
-      const mockPath = kind === "parent junction" ? "$PSScriptRoot" : "$helper";
-      const script = readFileSync(staged.scriptPath, "utf8").replace(
-        "[IO.File]::GetAttributes($path) -band",
-        `$(if ($path -eq ${mockPath}) { [IO.FileAttributes]::ReparsePoint } else { [IO.File]::GetAttributes($path) }) -band`,
-      );
-      writeFileSync(staged.scriptPath, script);
+      try {
+        symlinkSync(target, link, kind === "parent junction" ? "junction" : "file");
+        linkCreated = true;
+      } catch (error) {
+        if (!["EPERM", "EACCES", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        if (kind === "helper symlink") copyFileSync(target, link);
+        const mockPath = kind === "parent junction" ? "$PSScriptRoot" : "$helper";
+        const script = readFileSync(staged.scriptPath, "utf8").replace(
+          "[IO.File]::GetAttributes($path) -band",
+          `$(if ($path -eq ${mockPath}) { [IO.FileAttributes]::ReparsePoint } else { [IO.File]::GetAttributes($path) }) -band`,
+        );
+        writeFileSync(staged.scriptPath, script);
+      }
+      if (linkCreated && kind === "parent junction") staged.scriptPath = path.join(link, path.basename(staged.scriptPath));
+      const result = run(staged);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain("helper path contains a reparse point");
+      expect(readdirSync(staged.install)).toEqual([]);
+    } finally {
+      if (linkCreated) unlinkSync(link);
     }
-    const result = run(staged);
-    expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain("helper path contains a reparse point");
-    expect(readdirSync(staged.install)).toEqual([]);
   });
 
   it("keeps exit 5 for an unsupported native machine", () => {
