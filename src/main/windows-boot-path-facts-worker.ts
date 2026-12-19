@@ -58,7 +58,7 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
     driveHeader = undefined;
     size = 0;
     if (!request) return;
-    port.postMessage({ ...result, id: request.id, completedAt: performance.now() });
+    port.postMessage({ ...result, id: request.id });
     Atomics.compareExchange(state, 0, waiting, replied);
     Atomics.notify(state, 0);
   }

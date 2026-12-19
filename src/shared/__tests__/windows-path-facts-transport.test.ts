@@ -100,7 +100,7 @@ vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
 }));
 vi.mock("../tool-timeout-policy.js", async original => {
   const actual = await original<typeof import("../tool-timeout-policy.js")>();
-  return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY, windowsAclRequestMs: 300 } };
+  return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY, get windowsAclRequestMs() { return 300; } } };
 });
 
 const MISSING = {
@@ -1486,21 +1486,33 @@ describe("Windows desktop facts lease", () => {
     expect(child.closed).toBe(true);
   });
 
-  it("discards a successful reply completed after expiry and reads once with the full budget", async () => {
+  it("discards a successful reply published across the deadline and reads once with the full budget", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const { facts, child, read } = await setup();
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    const actual = await vi.importActual<typeof import("../tool-timeout-policy.js")>("../tool-timeout-policy.js");
+    vi.spyOn(TOOL_TIMEOUT_POLICY, "windowsAclRequestMs", "get").mockReturnValue(actual.TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
     try {
       facts.activateWindowsDesktopPathFacts();
       now = 9_999;
-      const respond = child.respond;
-      child.respond = frame => {
+      const port = workers.at(-1)!.port;
+      const enqueue = port.postMessage.bind(port);
+      const publish = vi.spyOn(port, "postMessage").mockImplementation(message => {
+        expect(now).toBe(9_999);
         now = 10_000;
-        respond(frame);
-      };
-      expect(read()[0]?.exists).toBe(false);
+        enqueue(message);
+      });
+      vi.spyOn(port.peer!, "postMessage").mockImplementationOnce(message => { port.messages.push({ message }); });
+      vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
+        port.emit("message", port.messages.shift()?.message);
+        return "timed-out";
+      });
+      const result = read();
+      expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "facts", id: 2 }));
+      expect(result[0]?.exists).toBe(false);
       expect(execute).toHaveBeenCalledOnce();
-      expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
+      expect(execute.mock.calls[0]?.[2].timeout).toBe(15_000);
       expect(child.closed).toBe(true);
     } finally {
       facts.retireWindowsDesktopPathFacts();

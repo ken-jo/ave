@@ -28,7 +28,7 @@ export type WindowsBootPathFactsFailure =
   | { readonly kind: "invalid-reply"; readonly bytes: Uint8Array };
 
 export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly bytes: Uint8Array } | WindowsBootPathFactsFailure;
-type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number; readonly completedAt: number };
+type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number };
 
 // A reply or refusal wakes the synchronous caller through shared state.
 export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
@@ -175,7 +175,7 @@ class WindowsBootPathFactsSession {
   }
 
   private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
-    failTransport: (error: Error) => never, acceptCompletedReply = false): WindowsBootPathFactsReply {
+    failTransport: (error: Error) => never, checkDeadlineOnReceipt = false): WindowsBootPathFactsReply {
     const { id, deadline } = request;
     const { port, state } = connection;
     const { waiting, replied, closed } = WindowsBootPathFactsState;
@@ -189,12 +189,12 @@ class WindowsBootPathFactsSession {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return failTransport(requestFailure({ kind: "timeout" }));
     const wait = Atomics.wait(state, 0, waiting, remaining);
-    if (!acceptCompletedReply && (wait === "timed-out" || performance.now() >= deadline)) {
+    if (!checkDeadlineOnReceipt && (wait === "timed-out" || performance.now() >= deadline)) {
       return failTransport(requestFailure({ kind: "timeout" }));
     }
     this.assertCurrent?.();
     const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
-    if (acceptCompletedReply && (!reply || reply.completedAt >= deadline)) {
+    if (checkDeadlineOnReceipt && (performance.now() >= deadline || (!reply && wait === "timed-out"))) {
       return failTransport(requestFailure({ kind: "timeout" }));
     }
     if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
