@@ -16,26 +16,38 @@ import {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const WORKFLOW_PATH = join(ROOT, ".github", "workflows", "build-installers.yml");
 const NODE_SCRIPT_RE = /\bnode\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*((?:[\w.-]+\/)*[\w.-]+\.(?:m|c)?js)\b/gu;
+const NODE_INLINE_RE = /\bnode\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:-e|-p|--eval|--print)\b/u;
 
+// Every job is walked. A job's pre-install region is the steps before its
+// first `run` step containing `bun install`; a job with no such step runs
+// entirely without node_modules (release-profile, dev-plan, publish-release
+// and publish-r2 today), so all of its steps count. Inline `node -e`/`-p`
+// code cannot be walked, so it is flagged when it appears pre-install.
+// Not covered: scripts that a local composite action runs (package-linux runs
+// its own `bun install` first; windows-nsis-smoke runs after install), and
+// scripts started as child processes of a walked script.
 function discoverPreInstallNodeEntries(workflowText) {
   const workflow = parse(workflowText);
   const discovered = new Map();
+  const inlineNode = [];
   for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
     const steps = job?.steps ?? [];
     const installIndex = steps.findIndex((step) => typeof step?.run === "string" && /\bbun install\b/u.test(step.run));
-    if (installIndex === -1) continue;
-    for (let index = 0; index < installIndex; index += 1) {
+    const preInstallEnd = installIndex === -1 ? steps.length : installIndex;
+    for (let index = 0; index < preInstallEnd; index += 1) {
       const step = steps[index];
       if (typeof step?.run !== "string") continue;
+      const stepName = step.name ?? `step ${index + 1}`;
+      if (NODE_INLINE_RE.test(step.run)) inlineNode.push(`${jobId} / ${stepName}`);
       for (const match of step.run.matchAll(NODE_SCRIPT_RE)) {
         const script = match[1];
         if (!discovered.has(script)) {
-          discovered.set(script, { jobId, stepName: step.name ?? `step ${index + 1}`, script });
+          discovered.set(script, { jobId, stepName, script });
         }
       }
     }
   }
-  return [...discovered.values()];
+  return { entries: [...discovered.values()], inlineNode };
 }
 
 function collectModuleSpecifiers(filePath, text) {
@@ -105,7 +117,8 @@ function walkImportGraph(entryFile, rootDir) {
 
 describe("pre-install workflow probes and scripts", () => {
   it("resolves every pre-install script in build-installers.yml without node_modules", () => {
-    const entries = discoverPreInstallNodeEntries(readFileSync(WORKFLOW_PATH, "utf8"));
+    const { entries, inlineNode } = discoverPreInstallNodeEntries(readFileSync(WORKFLOW_PATH, "utf8"));
+    assert.deepEqual(inlineNode, [], "inline node -e/-p code cannot be walked; move it into a script before bun install");
     const probeScripts = new Set(
       entries.map(({ script }) => script).filter((script) => script.startsWith("test/scripts/probes/")),
     );
@@ -132,6 +145,31 @@ describe("pre-install workflow probes and scripts", () => {
         `${jobId} / ${stepName} (${script}) must run before bun install without npm dependencies`,
       );
     }
+  });
+
+  it("treats jobs without bun install as entirely pre-install and flags inline node code", () => {
+    const workflow = [
+      "jobs:",
+      "  with-install:",
+      "    steps:",
+      "      - run: node scripts/before.mjs",
+      "      - run: bun install --frozen-lockfile",
+      "      - run: node scripts/after.mjs && node -p process.arch",
+      "  no-install:",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "      - name: Profile",
+      "        run: node scripts/profile.mjs --check",
+      "      - name: Inline",
+      "        run: node -e 'console.log(1)'",
+      "",
+    ].join("\n");
+    const { entries, inlineNode } = discoverPreInstallNodeEntries(workflow);
+    assert.deepEqual(
+      entries.map(({ jobId, script }) => `${jobId}:${script}`),
+      ["with-install:scripts/before.mjs", "no-install:scripts/profile.mjs"],
+    );
+    assert.deepEqual(inlineNode, ["no-install / Inline"]);
   });
 
   it("rejects bare package imports reached transitively through relative modules", (t) => {
