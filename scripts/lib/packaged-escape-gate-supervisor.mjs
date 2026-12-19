@@ -50,11 +50,12 @@ function createDiagnosticRedactor(args) {
   const identityPatterns = [...identities].filter(Boolean).map((identity) =>
     new RegExp(`(?<![\\w-])${escapeRegExp(identity)}(?![\\w-])`, "giu"));
   return (message) => {
-    let result = message
+    let result = message;
+    for (const pattern of argumentPatterns) result = result.replace(pattern, "<argument>");
+    result = result
       .replace(/"(?:hostname|pid)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\d+|null)\s*,?/gi, "")
       .replace(/\b(?:hostname|pid|worker|control|probe)=("[^"]*"|[^\s,;\]]+)/gi, (field) =>
         field.replace(/=.*/, "=<redacted>"));
-    for (const pattern of argumentPatterns) result = result.replace(pattern, "<argument>");
     for (const [pattern, placeholder] of pathRoots) result = result.replace(pattern, placeholder);
     // Other absolute paths can appear in a custom release directory or a stack trace.
     result = result.replace(/(?<![\w<>:/\\])(?:file:\/\/+|[a-z]:[\\/]|\\\\|\/)[^\s"'<>|,;)}\]]+/gi, "<path>");

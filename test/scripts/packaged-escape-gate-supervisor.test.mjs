@@ -92,7 +92,7 @@ else {
   test("CI diagnostics redact paths and logger identity but the local failure retains them", async () => {
     const directory = mkdtempSync(join(tmpdir(), "ave-escape-redaction-"));
     try {
-      const releaseDir = String.raw`C:\Private Builds\Ave\release`;
+      const releaseDir = String.raw`C:\Private pid=123 Builds\Ave\release`;
       const otherValue = "private option value";
       const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--redaction-fixture", releaseDir, otherValue], {
         env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory },
