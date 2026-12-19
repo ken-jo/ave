@@ -11,8 +11,9 @@ import {
   assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage, stageWindowsGitArchPackage,
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
-import { windowsGitArchPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { windowsGitArchPath, windowsNotificationCleanupPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
+import { prepareNotificationRecoveryPair } from "../../scripts/lib/windows-notification-recovery.mjs";
 
 function pathKindBuildFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "ave-windows-job-"));
@@ -78,6 +79,12 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     assert.deepEqual(JSON.parse(readFileSync(join(staged, "binding.json"), "utf8")).digests, {
       gitArch: recorded.gitArch.binarySha256, notificationCleanup: recorded.notificationCleanup.binarySha256,
     });
+    // Staging removes the checkout helpers; hosted failure recovery uses the retained copy.
+    assert.equal(existsSync(join(root, windowsNotificationCleanupPath(process.arch))), false);
+    writeFileSync(receiptPath, receipt);
+    const pair = prepareNotificationRecoveryPair({ root, env: {} });
+    t.after(() => rmSync(pair.directory, { recursive: true, force: true }));
+    assert.equal(pair.sha256, recorded.notificationCleanup.binarySha256);
   });
 
   it("pins discovery and records every build tool before using it", { timeout: 60_000 }, (t) => {

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { windowsNotificationCleanupFixturePath, windowsPathKindReceiptPath } from "../../scripts/lib/windows-path-kind-build.mjs";
-import { prepareNotificationRecoveryPair } from "../../scripts/smoke-windows-nsis-installer.mjs";
+import { prepareNotificationRecoveryPair } from "../../scripts/lib/windows-notification-recovery.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 const wrapper = "build/uninstall-windows-notification-artifacts.ps1";
@@ -41,7 +41,8 @@ function fromFixtureLines(text: string): RegistryState {
   const state: RegistryState = { root: null, server: null, foreign: null };
   for (const line of text.split(/\r?\n/u).filter(Boolean)) {
     const [role, name, kind, value] = line.split("\t") as [(typeof roles)[number], string?, string?, string?];
-    const values = (state[role] ??= {});
+    state[role] ??= {};
+    const values = state[role];
     if (name === undefined) continue;
     values[name === "" ? "defaultValue" : name] = kind === "dword" ? Number(value) : (value ?? "");
   }
@@ -289,36 +290,42 @@ describe.runIf(process.platform === "win32")("pinned notification cleanup launch
 });
 
 describe.runIf(process.platform === "win32")("smoke failure recovery pair", () => {
-  function handedOffReceipt(fixture: ReturnType<typeof prepareRegistryFixture>, digest: string | undefined) {
-    const directory = join(fixture.root, "handoff");
-    mkdirSync(directory);
-    copyFileSync(fixture.launcher.helper, join(directory, "ave-notification-cleanup.exe"));
-    const receipt = join(directory, "ave-path-kind.exe.build.json");
-    writeFileSync(receipt, JSON.stringify({ notificationCleanup: digest === undefined ? undefined : { binarySha256: digest } }));
-    return { AVE_RELEASE_REHEARSAL: "1", AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: receipt };
+  // Mirrors the rehearsal handoff: the producing receipt and the retained executable with its binding.
+  function handedOff(fixture: ReturnType<typeof prepareRegistryFixture>, receiptDigest: string | undefined, bound = receiptDigest) {
+    const receiptDirectory = join(fixture.root, "receipt");
+    const recovery = join(fixture.root, "recovery");
+    mkdirSync(receiptDirectory);
+    mkdirSync(recovery);
+    const receipt = join(receiptDirectory, "ave-path-kind.exe.build.json");
+    writeFileSync(receipt, JSON.stringify({ notificationCleanup: receiptDigest === undefined ? undefined : { binarySha256: receiptDigest } }));
+    copyFileSync(fixture.launcher.helper, join(recovery, "ave-notification-cleanup.exe"));
+    const receiptSha256 = createHash("sha256").update(readFileSync(receipt)).digest("hex");
+    writeFileSync(join(recovery, "binding.json"), JSON.stringify({ receiptSha256, sha256: bound }));
+    return {
+      AVE_RELEASE_REHEARSAL: "1", AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: receipt, AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: recovery,
+    };
   }
 
   it("runs cleanup through the wrapper beside the producing build's executable", () => {
     const fixture = prepareRegistryFixture();
-    const pair = prepareNotificationRecoveryPair({ env: handedOffReceipt(fixture, fixture.launcher.pin) });
+    const pair = prepareNotificationRecoveryPair({ env: handedOff(fixture, fixture.launcher.pin) });
     onTestFinished(() => rmSync(pair.directory, { recursive: true, force: true }));
     expectCleanupSucceeded(fixture.run("", { CleanupSha256: pair.sha256 }, pair.script));
     expect(fixture.readState()).toEqual(foreignOnly(fixture.initialState));
   });
 
   it.each([
-    ["a different executable", "0".repeat(64), "notification failure recovery executable is not the producing build's output"],
-    ["a receipt without the cleanup digest", undefined, "notification failure recovery has no producing-build digest"],
-  ])("refuses %s", (_label, digest, message) => {
+    ["a different executable", "0".repeat(64), undefined, "notification failure recovery executable is not the producing build's output"],
+    ["a receipt without the cleanup digest", undefined, undefined, "notification failure recovery has no producing-build digest"],
+    ["a binding to another receipt digest", "0".repeat(64), "1".repeat(64), "notification failure recovery executable is not bound to the producing receipt"],
+  ])("refuses %s", (_label, digest, bound, message) => {
     const fixture = prepareRegistryFixture();
-    expect(() => prepareNotificationRecoveryPair({ env: handedOffReceipt(fixture, digest) })).toThrow(message);
+    expect(() => prepareNotificationRecoveryPair({ env: handedOff(fixture, digest, bound ?? digest) })).toThrow(message);
   });
 
-  it("requires the producing receipt in the rehearsal and the verified checkout receipt otherwise", () => {
+  it("requires the producing receipt and executable in the rehearsal", () => {
     expect(() => prepareNotificationRecoveryPair({ env: { AVE_RELEASE_REHEARSAL: "1" } }))
-      .toThrow("notification failure recovery requires the producing helper receipt");
-    const verifyReceipt = () => { throw new Error("receipt refused"); };
-    expect(() => prepareNotificationRecoveryPair({ env: {}, verifyReceipt })).toThrow("receipt refused");
+      .toThrow("notification failure recovery requires the producing helper receipt and executable");
   });
 });
 

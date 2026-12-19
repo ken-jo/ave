@@ -2,11 +2,8 @@ import { spawnSync } from "node:child_process";
 import { windowsPowerShellEnv } from "../../src/shared/windows-powershell-env.js";
 import { randomUUID } from "node:crypto";
 import {
-  existsSync,
   lstatSync,
   realpathSync,
-  readFileSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -4,6 +4,7 @@ package-lock.json
 dist/
 release/
 release-fast/
+build-evidence/
 .cache/
 *.log
 .omx/

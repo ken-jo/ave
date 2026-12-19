@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -91,9 +91,23 @@ export function stageWindowsGitArchPackage(root, arch, receiptSha256, directory)
     }
     writeFileSync(join(directory, "binding.json"),
       JSON.stringify({ arch, receiptSha256, digests, builderPid: process.pid }), { flag: "wx" });
+    retainNotificationRecoveryCopy(root, arch, receiptSha256, digests.notificationCleanup, directory);
   } finally {
     for (const { path } of HELPERS) rmSync(join(root, path(arch)), { force: true });
   }
+}
+
+// Private hosted smoke-recovery evidence, outside the package inputs and the release output.
+export function windowsNotificationRecoveryPath(arch) {
+  return join("build-evidence", "notification-recovery", arch);
+}
+
+function retainNotificationRecoveryCopy(root, arch, receiptSha256, digest, directory) {
+  const recovery = join(root, windowsNotificationRecoveryPath(arch));
+  rmSync(recovery, { recursive: true, force: true });
+  mkdirSync(recovery, { recursive: true });
+  writeFileSync(join(recovery, "ave-notification-cleanup.exe"), readFileSync(join(directory, "ave-notification-cleanup.exe")));
+  writeFileSync(join(recovery, "binding.json"), JSON.stringify({ receiptSha256, sha256: digest }));
 }
 
 // Verifies the complete helper set from one producing build in both NSIS passes and after packing.

@@ -885,15 +885,21 @@ jobs:
       - *installer-macos-arch
       - name: Stage only the expected assets and their digests
         run: node scripts/release-rehearsal-ci.mjs stage "$INSTALLER_TARGET"
-      # The notification cleanup executable is private smoke-recovery evidence, never a release asset.
       - name: Upload the unsigned Windows helper build receipt
         if: matrix.target == 'win'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ave-rehearsal-win-helper-receipt
-          path: |
-            resources/windows-path-kind/x64/ave-path-kind.exe.build.json
-            resources/windows-path-kind/x64/ave-notification-cleanup.exe
+          path: resources/windows-path-kind/x64/ave-path-kind.exe.build.json
+          if-no-files-found: error
+          retention-days: 14
+      # Private smoke-recovery evidence retained by installer staging, never a release asset.
+      - name: Upload the Windows notification recovery executable
+        if: matrix.target == 'win'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-win-notification-recovery
+          path: build-evidence/notification-recovery/x64
           if-no-files-found: error
           retention-days: 14
       - name: Upload rehearsal assets
@@ -945,6 +951,12 @@ jobs:
         with:
           name: ave-rehearsal-win-helper-receipt
           path: rehearsal-helper-receipt
+      - name: Download this run's Windows notification recovery executable
+        if: matrix.target == 'win'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-win-notification-recovery
+          path: rehearsal-notification-recovery
       - name: Verify installer receipt and contents
         run: node scripts/release-rehearsal-ci.mjs verify-assets "$INSTALLER_TARGET"
       - name: Install Linux launch and extraction tools
@@ -973,6 +985,7 @@ jobs:
           AVE_MARKETPLACE_UPDATE_CHECK: 'false'
           AVE_REHEARSAL_INSTALLER: rehearsal-assets/files/Ave-${{ needs.rehearsal-source.outputs.version }}-windows-x64-setup.exe
           AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: rehearsal-helper-receipt/ave-path-kind.exe.build.json
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: rehearsal-notification-recovery
       - name: Smoke-launch the verified package
         run: |
           set -euo pipefail
