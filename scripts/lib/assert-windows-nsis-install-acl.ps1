@@ -60,8 +60,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
         ConvertTo-Json -Compress | Write-Host
     }
   )
-  # At the leaf, any mutation is unsafe. On ancestors, direct delete,
-  # delete-child, write DACL and write owner can permit path replacement.
+  # Exclude only DELETE and FILE_DELETE_CHILD from the leaf mutation mask.
+  # On ancestors those rights can permit path replacement.
+  $leafMask = 0x500C0116
   $replaceMask = 0x100D0040
   foreach ($entry in $chain) {
     $path = $entry.Item.FullName
@@ -72,8 +73,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
     if ($null -eq $descriptor.DiscretionaryAcl) {
       throw "NSIS extraction path has an unrestricted DACL: $path"
     }
-    $mask = if ($path -eq $directory.FullName) { $writeMask } else { $replaceMask }
-    $exemptSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-4', $descriptor.Owner.Value)
+    if ($descriptor.Owner.Value -notin $trustedSids) {
+      throw "NSIS extraction path has an untrusted owner: $path"
+    }
+    $mask = if ($path -eq $directory.FullName) { $leafMask } else { $replaceMask }
+    # OWNER RIGHTS applies to the owner, whose SID was checked above.
+    $exemptSids = $trustedSids + 'S-1-3-4'
     foreach ($ace in $descriptor.DiscretionaryAcl) {
       if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) {
         throw "Unsupported NSIS extraction DACL entry: $path"

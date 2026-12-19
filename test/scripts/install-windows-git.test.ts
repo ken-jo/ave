@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -164,6 +164,28 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
     expect(readdirSync(staged.install)).toEqual(["git"]);
     // The layout the app reads must match what the script placed.
     expect(findInstallerGit(root)).toEqual({ path: path.join(root, "cmd", "git.exe"), root, prefix: native.prefix });
+  });
+
+  it("blocks renaming the helper before hashing and immediately before launch", () => {
+    const staged = stage();
+    const checkRename = `
+  try {
+    [IO.File]::Move($helper, "$helper.moved")
+    throw 'Helper could be renamed while it should be held'
+  } catch {
+    if ($_.Exception.InnerException -isnot [IO.IOException]) { throw }
+  }
+`;
+    const fixture = readFileSync(staged.scriptPath, "utf8")
+      .replace("  if ($GitArchSha256 -cnotmatch", `${checkRename}  if ($GitArchSha256 -cnotmatch`)
+      .replace("  $reply = @(& $helper)", `${checkRename}  $reply = @(& $helper)`);
+    expect(fixture.split(checkRename)).toHaveLength(3);
+    expect(fixture).toContain("[IO.FileShare]::Read, $null,");
+    writeFileSync(staged.scriptPath, fixture);
+    const result = run(staged);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const helper = path.join(dir, "ave-git-arch.exe");
+    renameSync(helper, `${helper}.moved`);
   });
 
   it.each([

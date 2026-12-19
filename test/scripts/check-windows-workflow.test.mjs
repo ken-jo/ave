@@ -97,6 +97,50 @@ it("requires the hosted NSIS result exactly when selected", () => {
   }
 });
 
+it("checks hosted extraction leaf rights and retains ancestor checks", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-nsis-extraction-acl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const leaf = join(root, "leaf");
+  mkdirSync(leaf);
+  const hosted = "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)";
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    function Get-Acl([string]$LiteralPath) {
+      $sddl = if ($LiteralPath -eq $env:AVE_ACL_FIXTURE_ROOT) {
+        $env:AVE_ACL_FIXTURE_LEAF.Replace('INSTALLER_SID', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+      } elseif ($LiteralPath -eq (Split-Path -Parent $env:AVE_ACL_FIXTURE_ROOT)) {
+        $env:AVE_ACL_FIXTURE_PARENT
+      } else { 'O:SYG:SYD:P(A;;FA;;;SY)' }
+      $acl = [Security.AccessControl.DirectorySecurity]::new()
+      $acl.SetSecurityDescriptorSddlForm($sddl)
+      return $acl
+    }
+    & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+  `;
+  for (const [sddl, diagnostic, parent = "O:BAG:BAD:P(A;;FA;;;BA)"] of [
+    [hosted, null],
+    [`${hosted}(A;;0x40000;;;OW)`, null],
+    [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
+    [`${hosted}(A;;0x2;;;WD)`, /mutation or replacement rights/u],
+    [`${hosted}(A;;0x40000;;;BU)`, /mutation or replacement rights/u],
+    [hosted, /mutation or replacement rights/u, hosted],
+  ]) {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+      Buffer.from(command, "utf16le").toString("base64")], {
+      encoding: "utf8", windowsHide: true, env: {
+        ...process.env,
+        AVE_ACL_FIXTURE_ROOT: leaf,
+        AVE_ACL_FIXTURE_LEAF: sddl,
+        AVE_ACL_FIXTURE_PARENT: parent,
+        AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, diagnostic ? 1 : 0, result.stdout + result.stderr);
+    if (diagnostic) assert.match(result.stderr, diagnostic);
+  }
+});
+
 it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "ave-nsis-acl-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

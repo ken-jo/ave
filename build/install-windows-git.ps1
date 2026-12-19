@@ -20,6 +20,8 @@ $Assets = @{
 }
 
 # Resolve the embedded helper relative to this script and deny writes and deletes through execution.
+# The extraction ACL probe tolerates DELETE and FILE_DELETE_CHILD on the leaf
+# because the read-only helper handle omits FILE_SHARE_DELETE from hashing through launch.
 $helper = Join-Path $PSScriptRoot 'ave-git-arch.exe'
 function Assert-OrdinaryGitHelperPath {
   foreach ($path in @($PSScriptRoot, $helper)) {
