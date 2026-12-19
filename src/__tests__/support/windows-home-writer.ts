@@ -23,10 +23,16 @@ const RootIdentity = z.string().regex(/^0x[0-9a-f]{16}:0x[0-9a-f]{32}$/u);
 const RefusedRoot = z.strictObject({
   path: z.string(), rootIdentity: RootIdentity, rootRefused: z.literal(true), workspaceState: z.literal("skipped"),
 });
+const StaleScan = z.string().regex(/^\d+ [012] [01](?:\|[^|]+){0,12}$/u).refine((result) => {
+  const [header = "", ...paths] = result.split("|");
+  const [count = Number.NaN, , write] = header.split(" ").map(Number);
+  return Number.isSafeInteger(count) && paths.length === Math.min(count, 12) && (count > 0 || write === 0);
+}, "Inconsistent stale inheritance scan");
+
 const Root = z.strictObject({
   path: z.string(), rootIdentity: RootIdentity,
   workspaceState: z.enum(["absent", "left", "unavailable", "clean", "rewritten"]),
-  staleInheritance: z.string().regex(/^\d+ [012] [01](?:\|[^|]+){0,12}$/u),
+  staleInheritance: StaleScan,
 });
 const RepairedRoot = Root.extend({
   repaired: z.literal(true), skippedLinks: z.literal(0), removedRootAces: Count,

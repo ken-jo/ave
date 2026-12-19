@@ -28,6 +28,16 @@ describe("native home protection fixture protocol", () => {
     expect(() => decodeWindowsHomeFixtureReply(reply([refused, ...rows.slice(1)]), paths, false)).toThrow();
   });
 
+  it("rejects inconsistent stale inheritance scans before read-back", () => {
+    for (const staleInheritance of ["0 0 1", "0 0 0|extra", "1 0 0", "2 1 1|only-one", "1 0 0|first|extra", "13 0 1|only-one"]) {
+      expect(() => decodeWindowsHomeFixtureReply(reply([{ ...rows[0], staleInheritance }, ...rows.slice(1)]), paths, false))
+        .toThrow("Inconsistent stale inheritance scan");
+    }
+    const staleInheritance = ["13 1 1", ...Array.from({ length: 12 }, (_, index) => String(index))].join("|");
+    const truncated = [{ ...rows[0], staleInheritance }, ...rows.slice(1)];
+    expect(decodeWindowsHomeFixtureReply(reply(truncated), paths, false)).toEqual(truncated);
+  });
+
   it.runIf(process.platform === "win32")("refuses an arbitrary boundary before dispatch", () => {
     const runtime = windowsHomeFixtureRuntime("fixture helper", 0);
     expect(() => runtime.readDacls([home, ...paths.slice(1, -1), win32.join(home, "other")], true))
