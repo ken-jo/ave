@@ -44,21 +44,51 @@ linux_check() {
   return "$result"
 }
 
+mac_check() (
+  test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+  local anchor="com.apple/ave-rehearsal-$$" token="" enabled
+  cleanup() {
+    local result=$?
+    sudo /sbin/pfctl -a "$anchor" -F rules || result=1
+    if [ -n "$token" ]; then sudo /sbin/pfctl -X "$token" || result=1; fi
+    exit "$result"
+  }
+  # Keep Chromium free to install its own sandbox. Block new non-loopback
+  # outbound traffic on the disposable runner during the launch checks.
+  sudo /sbin/pfctl -s rules | grep -E '^anchor "com\.apple/\*"([[:space:]]|$)' >/dev/null
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  sudo /sbin/pfctl -a "$anchor" -f - <<'RULES'
+block return out quick inet from any to ! 127.0.0.1
+block return out quick inet6 from any to ! ::1
+RULES
+  if ! enabled="$(sudo /sbin/pfctl -E 2>&1)"; then
+    printf '%s\n' "$enabled" >&2
+    return 1
+  fi
+  token="$(printf '%s\n' "$enabled" | sed -nE 's/^Token[[:space:]]*:[[:space:]]*([0-9]+)$/\1/p')"
+  test -n "$token"
+  "$@"
+)
+
 if [ "$phase" = prepare ]; then
   mkdir "$layout"
   case "$target" in
     mac)
+      test "$INSTALLER_ARCH" = arm64
+      mac_app="$layout/mac-$INSTALLER_ARCH/Ave.app"
       dmg="$(single "$assets"/*.dmg)"
       zip="$(single "$assets"/*.zip)"
-      mkdir "$layout/dmg" "$layout/zip"
+      mkdir "$layout/dmg" "$layout/zip" "$(dirname "$mac_app")"
       hdiutil attach -readonly -nobrowse -mountpoint "$layout/dmg" "$dmg"
       trap 'hdiutil detach "$layout/dmg"' EXIT
-      ditto "$layout/dmg/Ave.app" "$layout/Ave.app"
+      ditto "$layout/dmg/Ave.app" "$mac_app"
       ditto -x -k "$zip" "$layout/zip"
-      verify_asar "$layout/Ave.app/Contents/Resources/app.asar"
+      verify_asar "$mac_app/Contents/Resources/app.asar"
       verify_asar "$layout/zip/Ave.app/Contents/Resources/app.asar"
-      codesign --display --verbose=2 "$layout/Ave.app" || true
-      node scripts/verify-macos-package-arch.mjs "$layout/Ave.app"
+      codesign --display --verbose=2 "$mac_app" || true
+      node scripts/verify-macos-package-arch.mjs "$mac_app"
       # Keep the DMG bundle as the sole launch candidate.
       rm -rf "$layout/zip"
       ;;
@@ -105,11 +135,7 @@ esac
 
 args=(node "scripts/$check.mjs" --target "$target" --release-dir "$layout")
 case "$target" in
-  mac)
-    # Permit the harness's local control socket. Leave the DMG bundle intact.
-    profile='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:*"))'
-    sandbox-exec -p "$profile" "${args[@]}"
-    ;;
+  mac) mac_check "${args[@]}" ;;
   linux)
     linux_check node "scripts/$check.mjs" --target linux --release-dir "$layout/deb"
     if [ "$phase" = smoke ]; then
@@ -119,6 +145,11 @@ case "$target" in
         --release-dir "$layout/appimage" --appimage "$image"
     fi
     ;;
-  win) "${args[@]}" ;;
+  win)
+    if [ "$phase" = smoke ]; then
+      args+=(--windows-helper-receipt "$PWD/rehearsal-helper-receipt/ave-path-kind.exe.build.json")
+    fi
+    "${args[@]}"
+    ;;
   *) exit 1 ;;
 esac

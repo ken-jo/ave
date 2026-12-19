@@ -333,7 +333,7 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.equal(steps.find((item) => item.with?.name?.endsWith("-diagnostics")).if, "always()");
   const launcher = read(".github/scripts/release-rehearsal-smoke.sh");
   assert.match(launcher, /hdiutil attach -readonly/u);
-  assert.match(launcher, /ditto "\$layout\/dmg\/Ave\.app"/u);
+  assert.match(launcher, /ditto "\$layout\/dmg\/Ave\.app" "\$mac_app"/u);
   assert.doesNotMatch(launcher, /codesign.*(?:--sign|-s)\s|continue-on-error/u);
   assert.match(launcher, /--release-dir "\$layout\/deb"/u);
   assert.match(launcher, /--appimage "\$image"/u);
@@ -350,6 +350,55 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.doesNotMatch(source[collision].run, /--(?:max-time|retry-max-time|connect-timeout)\b/u);
   const summary = jobs["rehearsal-plan"].steps.find((step) => step.run?.includes("GITHUB_STEP_SUMMARY"));
   assert.match(summary.run, /jq .*\.collisions\.draftVisibility.*publication\.json >> "\$GITHUB_STEP_SUMMARY"/u);
+});
+
+test("selects the matrix architecture for the audited DMG bundle", () => {
+  const job = jobs["rehearsal-smoke"];
+  assert.equal(job.strategy.matrix.include.find(({ target }) => target === "mac").arch, "arm64");
+  assert.equal(job.env.INSTALLER_ARCH, "${{ matrix.arch }}");
+  const launcher = read(".github/scripts/release-rehearsal-smoke.sh");
+  assert.match(launcher, /mac_app="\$layout\/mac-\$INSTALLER_ARCH\/Ave\.app"/u);
+  assert.match(launcher, /verify-macos-package-arch\.mjs "\$mac_app"/u);
+});
+
+test("downloads the Windows producer receipt without rebuilding helpers", () => {
+  const name = "ave-rehearsal-win-helper-receipt";
+  const upload = jobs["rehearsal-installers"].steps.find((step) => step.with?.name === name);
+  const download = jobs["rehearsal-smoke"].steps.find((step) => step.with?.name === name);
+  assert.equal(upload?.if, "matrix.target == 'win'");
+  assert.equal(download?.if, "matrix.target == 'win'");
+  assert.equal(upload.with.path, "resources/windows-path-kind/x64/ave-path-kind.exe.build.json");
+  assert.equal(download.with.path, "rehearsal-helper-receipt");
+  assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /--windows-helper-receipt "\$PWD\/rehearsal-helper-receipt\/ave-path-kind\.exe\.build\.json"/u);
+});
+
+test("macOS uses a hosted packet filter independent of Chromium's sandbox", (t) => {
+  if (process.platform === "win32") return t.skip("requires a POSIX shell");
+  const fixture = mkdtempSync(join(tmpdir(), "rehearsal-network-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const trace = join(fixture, "trace");
+  writeFileSync(join(fixture, "sudo"), `#!/bin/bash
+set -eu
+printf '%s\\n' "$*" >> "$TRACE"
+case "$*" in
+  '/sbin/pfctl -s rules') echo 'anchor "com.apple/*" all' ;;
+  '/sbin/pfctl -E') echo 'Token : 12345' >&2 ;;
+  *' -f -') cat >> "$TRACE" ;;
+esac
+`, { mode: 0o700 });
+  writeFileSync(join(fixture, "node"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TRACE"\nexit 7\n', { mode: 0o700 });
+  writeFileSync(join(fixture, "sandbox-exec"), "#!/bin/bash\nexit 99\n", { mode: 0o700 });
+  const result = spawnSync("bash", [new URL("../../.github/scripts/release-rehearsal-smoke.sh", import.meta.url).pathname, "escape", "mac"], {
+    cwd: fixture,
+    encoding: "utf8",
+    env: { PATH: `${fixture}:${process.env.PATH}`, TRACE: trace, RUNNER_ENVIRONMENT: "github-hosted" },
+  });
+  assert.equal(result.status, 7, result.stderr);
+  const lines = readFileSync(trace, "utf8").trim().split("\n");
+  assert.match(lines.join("\n"), /block return out quick inet .* to ! 127\.0\.0\.1[\s\S]*block return out quick inet6 .* to ! ::1/u);
+  assert.match(lines.at(-3), /^scripts\/packaged-escape-gate\.mjs --target mac --release-dir /u);
+  assert.match(lines.at(-2), / -F rules$/u);
+  assert.equal(lines.at(-1), "/sbin/pfctl -X 12345");
 });
 
 test("rejects malformed source identity and binds artifacts and gate evidence to the patch", async (t) => {

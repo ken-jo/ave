@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
@@ -52,6 +52,7 @@ function usage() {
     "Options:",
     "  --release-dir <path>   electron-builder output directory (default: release)",
     "  --appimage <path>     Linux AppImage to launch after checking its extracted layout",
+    "  --windows-helper-receipt <path>  Producing receipt for the unsigned Windows rehearsal ZIP",
     "  --timeout-ms <number>  launch window before treating a still-running app as healthy",
   ].join("\n");
 }
@@ -59,6 +60,7 @@ function usage() {
 function parseArgs(argv) {
   let target = null;
   let appImage;
+  let windowsHelperReceipt;
   let releaseDir = resolve(root, "release");
   let timeoutMs = DEFAULT_TIMEOUT_MS;
 
@@ -72,6 +74,12 @@ function parseArgs(argv) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) throw new Error("--appimage requires a path");
       appImage = resolve(value);
+      continue;
+    }
+    if (arg === "--windows-helper-receipt") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) throw new Error("--windows-helper-receipt requires a path");
+      windowsHelperReceipt = resolve(value);
       continue;
     }
     if (arg === "--target") {
@@ -120,7 +128,10 @@ function parseArgs(argv) {
   }
 
   if (appImage && target !== "linux") throw new Error("--appimage requires the Linux target");
-  return { target, releaseDir, timeoutMs, appImage };
+  if (windowsHelperReceipt && (target !== "win" || process.env.AVE_RELEASE_REHEARSAL !== "1")) {
+    throw new Error("--windows-helper-receipt requires the Windows rehearsal");
+  }
+  return { target, releaseDir, timeoutMs, appImage, windowsHelperReceipt };
 }
 
 function resourcesDirForExecutable(target, executable) {
@@ -130,9 +141,9 @@ function resourcesDirForExecutable(target, executable) {
   return join(dirname(executable), "resources");
 }
 
-function assertPackagedFootprint(target, executable) {
+function assertPackagedFootprint(target, executable, windowsHelperReceipt) {
   if (target === "win") {
-    assertWindowsPathKindForSmoke(dirname(executable), process.arch, root);
+    assertWindowsPathKindForSmoke(dirname(executable), process.arch, root, windowsHelperReceipt);
     assertPackagedMxcSdk(resourcesDirForExecutable(target, executable), process.arch);
     verifyMxcSupervisorRuntime(executable, resourcesDirForExecutable(target, executable), process.arch);
   }
@@ -275,7 +286,7 @@ function assertUpgradeProbe(probe) {
   }
 }
 
-async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo) {
+export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false) {
   const args = smokeArgs(process.platform, env, macSignatureInfo);
   const logSnapshot = snapshotProductionLogs(env.AVE_HOME);
   const launchedAt = Date.now();
@@ -287,13 +298,33 @@ async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatur
     let killTimer = null;
     const child = spawn(executable, args, {
       env,
+      ...(ownsProcessGroup ? { detached: true } : {}),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    function terminate(signal) {
+      if (!ownsProcessGroup) {
+        child.kill(signal);
+        return;
+      }
+      try {
+        process.kill(-child.pid, signal);
+      } catch (error) {
+        if (error.code !== "ESRCH") reject(error);
+      }
+    }
+
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+      terminate("SIGTERM");
+      killTimer = setTimeout(() => {
+        terminate("SIGKILL");
+        if (ownsProcessGroup) {
+          reject(new Error(`AppImage process group did not close after SIGTERM (${label})`));
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }
+      }, 2_000);
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk) => {
@@ -309,7 +340,9 @@ async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatur
       if (killTimer) clearTimeout(killTimer);
       reject(err);
     });
-    child.on("exit", (code, signal) => {
+    // The extract-and-run parent can exit before its app. Wait for the
+    // descendants' inherited pipes before reusing the single-instance profile.
+    child.on(ownsProcessGroup ? "close" : "exit", (code, signal) => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
 
@@ -353,7 +386,7 @@ function assertWindowsPerMachineMarkerAbsent(executable) {
   }
 }
 
-async function launchSmoke(executable, timeoutMs) {
+async function launchSmoke(executable, timeoutMs, ownsProcessGroup) {
   assertWindowsPerMachineMarkerAbsent(executable);
   const smokeTempRoot = process.platform === "win32" ? tmpdir() : "/tmp";
   const userDataDir = mkdtempSync(join(smokeTempRoot, "ave-packaged-smoke-"));
@@ -376,11 +409,11 @@ async function launchSmoke(executable, timeoutMs) {
 
   try {
     seedRehearsalSettings(userDataDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo);
+    await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup);
     assertPackagedFirstLaunchSeed(aveHomeDir);
     assertProductionLogFile(aveHomeDir);
     const probe = prepareUpgradeProbe(aveHomeDir);
-    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo);
+    await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup);
     assertUpgradeProbe(probe);
     process.stdout.write("[packaged-smoke] first-launch seed and upgrade .new smoke passed\n");
   } finally {
@@ -427,7 +460,7 @@ async function runWindowsInstallerSmoke(releaseDir, timeoutMs) {
 }
 
 async function main() {
-  const { target, releaseDir, timeoutMs, appImage } = parseArgs(process.argv.slice(2));
+  const { target, releaseDir, timeoutMs, appImage, windowsHelperReceipt } = parseArgs(process.argv.slice(2));
   const expectedPlatform = TARGET_PLATFORM[target];
   if (process.platform !== expectedPlatform) {
     throw new Error(`target ${target} must be smoke-tested on ${expectedPlatform}; current platform is ${process.platform}`);
@@ -438,16 +471,19 @@ async function main() {
     throw new Error(`could not find packaged executable for target=${target} under ${releaseDir}`);
   }
 
-  assertPackagedFootprint(target, executable);
+  assertPackagedFootprint(target, executable, windowsHelperReceipt);
   const installerSmokeEnabled = process.env.GITHUB_ACTIONS !== "true"
     || process.env.AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE === "1";
   if (target === "win" && installerSmokeEnabled) {
     await runWindowsInstallerSmoke(releaseDir, timeoutMs);
   }
-  await launchSmoke(appImage ?? executable, timeoutMs);
+  const ownsProcessGroup = Boolean(appImage) && process.env.AVE_RELEASE_REHEARSAL === "1";
+  await launchSmoke(appImage ?? executable, timeoutMs, ownsProcessGroup);
 }
 
-main().catch((err) => {
-  process.stderr.write(`[packaged-smoke] FAILED: ${err.message}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch((err) => {
+    process.stderr.write(`[packaged-smoke] FAILED: ${err.message}\n`);
+    process.exit(1);
+  });
+}

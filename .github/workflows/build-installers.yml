@@ -885,6 +885,14 @@ jobs:
       - *installer-macos-arch
       - name: Stage only the expected assets and their digests
         run: node scripts/release-rehearsal-ci.mjs stage "$INSTALLER_TARGET"
+      - name: Upload the unsigned Windows helper build receipt
+        if: matrix.target == 'win'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-rehearsal-win-helper-receipt
+          path: resources/windows-path-kind/x64/ave-path-kind.exe.build.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload rehearsal assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -903,14 +911,18 @@ jobs:
         include:
           - os: macos-15
             target: mac
+            arch: arm64
           - os: ubuntu-24.04
             target: linux
+            arch: x64
           - os: windows-2025
             target: win
+            arch: x64
     runs-on: ${{ matrix.os }}
     defaults: *installer-defaults
     env:
       INSTALLER_TARGET: ${{ matrix.target }}
+      INSTALLER_ARCH: ${{ matrix.arch }}
     steps:
       - *installer-checkout
       - *installer-node
@@ -924,6 +936,12 @@ jobs:
         with:
           name: ave-rehearsal-${{ matrix.target }}-installers
           path: rehearsal-assets
+      - name: Download this run's Windows helper build receipt
+        if: matrix.target == 'win'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-rehearsal-win-helper-receipt
+          path: rehearsal-helper-receipt
       - name: Verify installer receipt and contents
         run: node scripts/release-rehearsal-ci.mjs verify-assets "$INSTALLER_TARGET"
       - name: Install Linux launch and extraction tools
