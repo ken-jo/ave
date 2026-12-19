@@ -32,15 +32,17 @@ function run(id, overrides = {}) {
 }
 
 const planner = (id = 1) => ({ id, name: "Plan the main sample", status: "completed", conclusion: "success", steps: [] });
-const repeat = (id, marker, { conclusion = "failure", status = "completed", attempt } = {}) => ({
-  id, name: REPEAT_JOB, status, conclusion, ...(attempt ? { run_attempt: attempt } : {}),
+const repeat = (id, marker, { conclusion = "failure", status = "completed", attempt = 1 } = {}) => ({
+  id, name: REPEAT_JOB, status, conclusion, run_attempt: attempt,
   steps: marker === undefined ? [] : [
     { name: "Set up job", status: "completed", conclusion: "success" },
     { name: START_MARKER, status: marker.status ?? "completed", conclusion: marker.conclusion },
   ],
 });
 
-function history({ runs = [], jobs = {}, mutate } = {}) {
+function history({ runs: listed = [], jobs = {}, mutate, current = true } = {}) {
+  // The API lists this very run (900) alongside earlier ones unless a test says otherwise.
+  const runs = current && !listed.some(({ id }) => id === 900) ? [...listed, run(900, { status: "in_progress", conclusion: null })] : listed;
   const calls = [];
   async function transport(url, request) {
     assert.equal(request.method, "GET", "External write methods are unavailable");
@@ -103,7 +105,7 @@ test("main moved: an earlier SHA's sample does not cover the new SHA", async () 
   const runs = [run(800, { head_sha: OLD_SHA }), run(900, { status: "in_progress" })];
   const { reader } = history({ runs, jobs: { "800/1": [planner(), repeat(2, { conclusion: "success" }, { conclusion: "success" })] } });
   assert.equal((await samplingHistory(reader, request())).sampled, false);
-  const unchanged = history({ runs: [run(800, { head_sha: OLD_SHA })], jobs: { "800/1": [planner(), repeat(2, { conclusion: "success" })] } });
+  const unchanged = history({ runs: [run(800, { head_sha: OLD_SHA }), run(900, { head_sha: OLD_SHA, status: "in_progress" })], jobs: { "800/1": [planner(), repeat(2, { conclusion: "success" })] } });
   assert.equal((await samplingHistory(unchanged.reader, request({ GITHUB_SHA: OLD_SHA }))).sampled, true);
 });
 
@@ -148,6 +150,21 @@ test("reads every attempt of earlier runs and this run's earlier attempts", asyn
   assert.ok(!rerun.calls.some((call) => call.includes("/attempts/2/")));
 });
 
+test("stops reading attempts once a successful marker settles the SHA", async () => {
+  const runs = [run(800, { run_attempt: 3 }), run(810)];
+  const jobs = {
+    "800/3": [planner(), repeat(2, { conclusion: "success" }, { attempt: 3 })],
+    "800/2": [planner(), repeat(3, { conclusion: "success" }, { attempt: 2 })],
+    "800/1": [planner()],
+    "810/1": [planner()],
+  };
+  const { reader, calls } = history({ runs, jobs });
+  assert.deepEqual(await samplingHistory(reader, request()), { sampled: true, entered: [{ run: 800, attempt: 3 }], considered: 1 });
+  const jobReads = calls.filter((call) => call.includes("/jobs"));
+  assert.deepEqual(jobReads.map((call) => call.split("?")[0]), [`/repos/${REPOSITORY}/actions/runs/800/attempts/3/jobs`]);
+  assert.equal(calls.length, 2);
+});
+
 test("pages through history and finds a sample beyond the first page", async () => {
   const runs = Array.from({ length: 150 }, (_, index) => run(1000 + index));
   const jobs = Object.fromEntries(runs.map(({ id }) => [`${id}/1`, [planner()]]));
@@ -162,7 +179,7 @@ test("ambiguous history reads fail instead of launching an untracked sample", as
   const cases = [
     ["a race adds a run between pages", { runs: many, mutate: (body, page) => { if (page === 2) body.total_count += 1; } }, /total changed/u],
     ["a page repeats a run", { runs: many, mutate: (body, page) => { if (page === 2) body.workflow_runs[0] = many[0]; } }, /Duplicate workflow_runs/u],
-    ["a short read", { runs: [run(800)], mutate: (body) => { body.total_count = 2; } }, /Read 1 of 2/u],
+    ["a short read", { runs: [run(800)], mutate: (body) => { body.total_count += 1; } }, /Read 2 of 3/u],
     ["an unbounded history", { runs: Array.from({ length: 1001 }, (_, index) => run(2000 + index)) }, /More than 10 pages/u],
     ["a malformed page", { runs: [run(800)], mutate: (body) => { body.workflow_runs = null; } }, /Malformed workflow_runs/u],
     ["a foreign run under the exact query", { runs: [run(800, { event: "workflow_dispatch" })] }, /does not match/u],
@@ -172,6 +189,8 @@ test("ambiguous history reads fail instead of launching an untracked sample", as
     ["an unfinished marker", { runs: [run(800)], jobs: { "800/1": [repeat(2, { status: "in_progress", conclusion: null })] } }, /start marker is in_progress/u],
     ["an unknown marker conclusion", { runs: [run(800)], jobs: { "800/1": [repeat(2, { conclusion: "neutral" })] } }, /conclusion neutral/u],
     ["a job from another attempt", { runs: [run(800)], jobs: { "800/1": [repeat(2, { conclusion: "success" }, { attempt: 2 })] } }, /from attempt 2/u],
+    ["a job with no attempt", { runs: [run(800)], jobs: { "800/1": [{ ...repeat(2, { conclusion: "success" }), run_attempt: undefined }] } }, /from attempt undefined/u],
+    ["a list lagging behind this run", { runs: [run(800)], current: false, jobs: { "800/1": [repeat(2, { conclusion: "success" })] } }, /holds this run 900 0 times/u],
   ];
   for (const [name, fixture, pattern] of cases) {
     const { reader } = history(fixture);
@@ -301,6 +320,30 @@ test("a real observation records its exit, and a deadline kills its process grou
   assert.equal(sleeper.timedOut, true);
   assert.equal(sleeper.signal, "SIGTERM");
   assert.ok(Date.now() - started < 5_000);
+  assert.equal(sleeper.killedBy, "deadline");
+  assert.equal(clean.killedBy, undefined);
+
+  // The leader exits at once and leaves a grandchild behind; the group sweep must end it.
+  const grandchild = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(c.pid); process.exit(0)";
+  const orphaned = await executeObservation([process.execPath, "-e", grandchild], { cwd: dir, env, log: join(dir, "grandchild.log"), deadlineMs: 30_000 });
+  assert.equal(orphaned.exit, 0);
+  assert.equal(orphaned.timedOut, false);
+  const pid = Number((await readFile(join(dir, "grandchild.log"), "utf8")).trim());
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  const alive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      assert.equal(error.code, "ESRCH");
+      return false;
+    }
+  };
+  const until = Date.now() + 5_000;
+  while (alive() && Date.now() < until) await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  const survived = alive();
+  if (survived) process.kill(pid, "SIGKILL");
+  assert.equal(survived, false, "the grandchild outlived its observation");
   const missing = await executeObservation(["/nonexistent/repeat-main-journeys-binary"], { cwd: dir, env, log: join(dir, "missing.log"), deadlineMs: 1_000 });
   assert.equal(missing.exit, null);
   assert.match(missing.error, /ENOENT/u);
@@ -477,14 +520,24 @@ test("packaged script observations: timeouts fail, cancellations and unmarked sm
   const gate = suite("escape-gate");
   const base = { exit: 0, signal: null, timedOut: false };
   assert.deepEqual(scriptObservation(gate, base, `${gate.passMarker}/opt/Ave\n`), { outcome: "pass", reasons: [] });
-  assert.deepEqual(scriptObservation(gate, { ...base, exit: null, signal: "SIGTERM", timedOut: true }, ""), { outcome: "fail", reasons: ["timed out after 4 min"] });
+  assert.deepEqual(scriptObservation(gate, { ...base, exit: null, signal: "SIGTERM", timedOut: true }, ""), { outcome: "fail", reasons: ["deadline: killed after 4 min"] });
   assert.deepEqual(scriptObservation(gate, base, "gate output without pass\n"), { outcome: "fail", reasons: ["exit 0 without the pass line"] });
   assert.deepEqual(scriptObservation(smoke, base, "partial\n"), { outcome: "incomplete", reasons: ["exit 0 without the pass line"] });
   assert.equal(scriptObservation(smoke, { ...base, exit: null, signal: "SIGTERM" }, "").outcome, "incomplete");
   assert.equal(scriptObservation(smoke, { ...base, exit: 1 }, "").outcome, "fail");
   assert.equal(scriptObservation(smoke, { ...base, notRun: "job budget exhausted" }, "").outcome, "incomplete");
   assert.equal(scriptObservation(smoke, { ...base, exit: null, error: "spawn ENOENT" }, "").outcome, "incomplete");
-  assert.equal(playwrightObservation(suite("approval-ui"), { ...base, exit: null, timedOut: true }, undefined).outcome, "fail");
+  const killed = playwrightObservation(suite("main-journeys"), { ...base, exit: null, signal: "SIGTERM", timedOut: true, killedBy: "deadline" }, undefined);
+  assert.deepEqual(killed, { outcome: "fail", reasons: ["deadline: killed after 5 min"], cases: null });
+});
+
+test("a deadline kill shows its own reason in the summary", () => {
+  const { result } = sample((id, iteration) => (id === "main-journeys" && iteration === 2
+    ? { record: { exit: null, signal: "SIGTERM", timedOut: true, killedBy: "deadline", durationMs: 300_000 }, files: ({ results }) => ({ [results]: undefined }) } : {}));
+  const journeys = result.suites.find(({ id }) => id === "main-journeys");
+  assert.equal(journeys.class, "flake");
+  assert.deepEqual(journeys.rounds[1].reasons, ["deadline: killed after 5 min"]);
+  assert.match(renderSummary(result), /FAIL 300s `round-2\/main-journeys\/output.log` \(deadline: killed after 5 min\)/u);
 });
 
 test("redacts token-shaped strings, known secrets and private homes", () => {

@@ -147,7 +147,7 @@ export function attemptEnteredRepetition(jobs, { run, attempt }) {
   const [job] = matching;
   // A planner-only or skipped run has no repetition job, or one without steps.
   if (!job) return false;
-  if (job.run_attempt !== undefined && job.run_attempt !== attempt) fail(`Run ${run} attempt ${attempt} lists a job from attempt ${job.run_attempt}`);
+  if (job.run_attempt !== attempt) fail(`Run ${run} attempt ${attempt} lists a job from attempt ${job.run_attempt}`);
   if (job.status !== "completed") fail(`Run ${run} attempt ${attempt} repetition job is ${job.status}`);
   if (!Array.isArray(job.steps)) fail(`Run ${run} attempt ${attempt} repetition job has no step list`);
   const markers = job.steps.filter((step) => step?.name === START_MARKER);
@@ -168,26 +168,33 @@ export function attemptEnteredRepetition(jobs, { run, attempt }) {
 export async function samplingHistory(reader, request) {
   const runs = await listPages(reader,
     `actions/workflows/${WORKFLOW_FILE}/runs?event=schedule&branch=main&head_sha=${request.sha}&exclude_pull_requests=true`, "workflow_runs");
-  const entered = [];
-  let considered = 0;
-  for (const run of runs) {
+  // Check every listed run before reading any jobs, so an ambiguous list fails even
+  // when an earlier run already sampled the SHA.
+  const plans = runs.map((run) => {
     if (run.path !== WORKFLOW_PATH || run.head_sha !== request.sha || run.head_branch !== "main" || run.event !== "schedule" ||
       run.repository?.full_name !== request.repository || run.head_repository?.full_name !== request.repository) {
       fail(`Run ${run.id} does not match the exact scheduled main SHA it was listed for`);
     }
     if (!validId(run.run_attempt)) fail(`Run ${run.id} has no valid attempt`);
     const current = run.id === request.runId;
-    // This run's own earlier attempts count: re-running all jobs must not resample.
-    const lastAttempt = current ? request.attempt - 1 : run.run_attempt;
     if (current && run.run_attempt !== request.attempt) fail(`Run ${run.id} lists attempt ${run.run_attempt}, expected ${request.attempt}`);
     if (!current && run.status !== "completed") fail(`Run ${run.id} for the same SHA is ${run.status}`);
-    for (let attempt = 1; attempt <= lastAttempt; attempt += 1) {
-      const jobs = await listPages(reader, `actions/runs/${run.id}/attempts/${attempt}/jobs`, "jobs");
+    // This run's own earlier attempts count: re-running all jobs must not resample.
+    return { id: run.id, lastAttempt: current ? request.attempt - 1 : run.run_attempt };
+  });
+  // A list that lags behind this very run cannot be trusted to hold every earlier run.
+  const currentCount = runs.filter((run) => run.id === request.runId).length;
+  if (currentCount !== 1) fail(`The run list holds this run ${request.runId} ${currentCount} times; history is lagging or ambiguous`);
+  let considered = 0;
+  for (const { id, lastAttempt } of plans) {
+    // Newest attempt first; one successful marker settles the SHA, so stop reading.
+    for (let attempt = lastAttempt; attempt >= 1; attempt -= 1) {
+      const jobs = await listPages(reader, `actions/runs/${id}/attempts/${attempt}/jobs`, "jobs");
       considered += 1;
-      if (attemptEnteredRepetition(jobs, { run: run.id, attempt })) entered.push({ run: run.id, attempt });
+      if (attemptEnteredRepetition(jobs, { run: id, attempt })) return { sampled: true, entered: [{ run: id, attempt }], considered };
     }
   }
-  return { sampled: entered.length > 0, entered, considered };
+  return { sampled: false, entered: [], considered };
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +240,7 @@ export function executeObservation(argv, { cwd, env, log, deadlineMs }) {
       clearTimeout(killTimer);
       // Sweep the group so no display server or app outlives its observation.
       if (child.pid) signalGroup(child.pid, "SIGKILL");
-      resolveExit({ ...result, timedOut, durationMs: Date.now() - started });
+      resolveExit({ ...result, timedOut, ...(timedOut ? { killedBy: "deadline" } : {}), durationMs: Date.now() - started });
     };
     child.once("error", (error) => finish({ exit: null, signal: null, error: error.message }));
     child.once("exit", (exit, signal) => finish({ exit, signal }));
@@ -358,7 +365,7 @@ export function playwrightObservation(suite, record, reportText) {
   const failed = statuses.includes("fail");
   if (record.notRun) return { outcome: "incomplete", reasons: [`not run: ${record.notRun}`], cases };
   if (record.error) return { outcome: "incomplete", reasons: [`could not start: ${record.error}`], cases };
-  if (record.timedOut) return { outcome: "fail", reasons: [`timed out after ${suite.deadlineMinutes} min`, ...reasons], cases };
+  if (record.timedOut) return { outcome: "fail", reasons: [`deadline: killed after ${suite.deadlineMinutes} min`, ...reasons], cases };
   if (record.signal) return { outcome: "incomplete", reasons: [`cancelled by ${record.signal}`], cases };
   if (reportText === undefined) return { outcome: "incomplete", reasons: ["missing Playwright JSON"], cases };
   if (reasons.length) return { outcome: "incomplete", reasons, cases };
@@ -372,7 +379,7 @@ export function playwrightObservation(suite, record, reportText) {
 export function scriptObservation(suite, record, logText) {
   if (record.notRun) return { outcome: "incomplete", reasons: [`not run: ${record.notRun}`] };
   if (record.error) return { outcome: "incomplete", reasons: [`could not start: ${record.error}`] };
-  if (record.timedOut) return { outcome: "fail", reasons: [`timed out after ${suite.deadlineMinutes} min`] };
+  if (record.timedOut) return { outcome: "fail", reasons: [`deadline: killed after ${suite.deadlineMinutes} min`] };
   if (record.signal) return { outcome: "incomplete", reasons: [`cancelled by ${record.signal}`] };
   if (!Number.isInteger(record.exit)) return { outcome: "incomplete", reasons: ["no exit status"] };
   if (record.exit !== 0) return { outcome: "fail", reasons: [`exit ${record.exit}`] };
