@@ -1,0 +1,136 @@
+name: Repeat main journeys
+# Samples selected main paths once per main SHA: approval UI, packaged smoke, the
+# packaged escape gate and the main-path journeys, three serial rounds each with zero
+# retries on hosted Linux x64. A static main costs only the planner. Results go to
+# the Actions summary and a seven-day artifact; a flake, consistent failure or
+# incomplete evidence turns the run red after the report. This workflow is not a
+# required pull request check and writes nothing but Actions evidence.
+# scripts/repeat-main-journeys.mjs owns planning, the loop and classification.
+on:
+  schedule:
+    # 18:47 UTC is 03:47 KST, after the 18:00 main CI nightly and the 18:23 and
+    # 18:30 scheduled builds.
+    - cron: "47 18 * * *"
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  # Scheduled runs queue behind each other; none cancels an observation in progress.
+  group: repeat-main-journeys-main
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+# The changed-day cap is 70 runner-minutes: the planner's 3 plus the repetition job's
+# 67. test/scripts/repeat-main-journeys-workflow.test.mjs keeps both sums in bounds.
+jobs:
+  plan:
+    name: Plan the main sample
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      sample: ${{ steps.plan.outputs.sample }}
+      sha: ${{ steps.plan.outputs.sha }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/repeat-main-journeys.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      # Reads this workflow's scheduled runs and their attempts' jobs for the exact
+      # SHA. A SHA whose start marker succeeded once is skipped; a planner-only,
+      # skipped or pre-repetition setup failure does not count. Ambiguous history
+      # fails here instead of launching an untracked sample.
+      - name: Read this workflow's sampling history
+        id: plan
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/repeat-main-journeys.mjs plan
+
+  repeat:
+    name: Repeat main journeys
+    needs: plan
+    if: needs.plan.outputs.sample == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 67
+    env:
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      electron_config_cache: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
+      AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
+      SAMPLE_SHA: ${{ needs.plan.outputs.sha }}
+      EVIDENCE_DIR: ${{ github.workspace }}/repeat-evidence
+    steps:
+      - name: Record the job start
+        run: echo "REPEAT_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+      # Re-running only this job would reuse an earlier attempt's plan and resample.
+      - name: Refuse a plan from another attempt
+        env:
+          PLANNED_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+        run: |
+          if [ "$PLANNED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ] || [ "$SAMPLE_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::Planned attempt $PLANNED_ATTEMPT for $SAMPLE_SHA cannot run in attempt $GITHUB_RUN_ATTEMPT for $GITHUB_SHA. Re-run all jobs."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: ./.github/actions/setup-bun
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          bun-version-file: .bun-version
+      - uses: ./.github/actions/cache-installer-downloads
+      - uses: ./.github/actions/cache-runtime-tools
+      # Build and audit the pinned SHA once; the loop below repeats the launch checks.
+      - uses: ./.github/actions/package-linux
+        with:
+          launch-checks: "false"
+      - name: Ensure uv toolchain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/fetch-uv.mjs
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install background UI runtime dependencies
+        uses: ./.github/actions/linux-packages
+        with:
+          packages: xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+      # The planner keys sampled SHAs on this step's success. Everything above is
+      # setup, so its failure leaves the SHA eligible for the next schedule.
+      - name: Enter the repetition sample
+        id: enter
+        run: echo "Sampling $SAMPLE_SHA in run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+      # Observations that fail still complete the loop. The script stops starting
+      # observations whose deadline would cross the job budget less the reserve,
+      # and records them as incomplete.
+      - name: Run three rounds of the four suites
+        timeout-minutes: 52
+        run: node scripts/repeat-main-journeys.mjs run --evidence "$EVIDENCE_DIR" --job-minutes 67 --reserve-minutes 5
+      - name: Redact evidence and report the sample
+        if: always() && steps.enter.outcome == 'success'
+        timeout-minutes: 2
+        run: node scripts/repeat-main-journeys.mjs report --evidence "$EVIDENCE_DIR"
+      - name: Upload sample evidence
+        if: always() && steps.enter.outcome == 'success'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repeat-main-journeys-evidence
+          path: ${{ github.workspace }}/repeat-evidence
+          if-no-files-found: error
+          retention-days: 7
