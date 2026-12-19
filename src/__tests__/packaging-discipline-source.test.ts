@@ -1152,7 +1152,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(smoke).toBeGreaterThan(audit);
     expect(steps[audit].run).toBe("node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers");
     expect(steps[audit].if).toBeUndefined();
-    expect(steps[smoke].if).toBe("steps.host.outputs.arch == 'x86_64'");
+    expect(steps[smoke].if).toBe("steps.host.outputs.arch == 'x86_64' && inputs.launch-checks == 'true'");
+    expect(action.inputs["launch-checks"].default).toBe("true");
     expect(steps[smoke].run).toContain("for check in smoke-packaged-app packaged-escape-gate; do");
     expect(steps.every(step => step["continue-on-error"] === undefined)).toBe(true);
 
