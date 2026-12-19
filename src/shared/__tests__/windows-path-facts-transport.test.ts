@@ -1610,6 +1610,29 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
+  it.each(["open", "verify"])("retires the desktop lease when the descendant launcher fails to %s", async step => {
+    const { facts, child, read, pinWindowsPaths: pinPaths } = await setup();
+    const failure = new Error("Authoritative launcher failure");
+    const launcher = step === "open" ? openHelper : verifyHelper;
+    launcher.mockImplementationOnce(() => { throw failure; });
+    try {
+      facts.activateWindowsDesktopPathFacts();
+      const writes = child.write.mock.calls.length;
+      try {
+        facts.withWindowsDesktopPathFacts(() => pinPaths([resolve(DIRECTORY.canonical, "settings.json")]));
+        throw new Error("Expected the launcher to throw");
+      } catch (error) {
+        expect(error).toBe(failure);
+      }
+      expect(execute).not.toHaveBeenCalled();
+      expect(read()[0]?.exists).toBe(false);
+      expect(child.write).toHaveBeenCalledTimes(writes);
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
   it("retires when a fresh descriptor shows the root has lost protection", async () => {
     const { facts, child, readDacl } = await setup();
     facts.activateWindowsDesktopPathFacts();

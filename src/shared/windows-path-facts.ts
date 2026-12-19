@@ -216,13 +216,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
   if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
     const keys = paths.map(windowsPathKey);
     if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
-      let desktop: T | undefined;
-      try {
-        desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
-      } catch (error) {
-        if (keys.some(key => key !== home)) retireWindowsDesktopPathFacts();
-        throw error;
-      }
+      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
       if (desktop !== undefined && desktop !== null) return desktop;
     }
   }
@@ -255,16 +249,25 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const input = framed ? encodeParentDaclFrame(paths) : undefined;
-  return withPathFactsHelper(flags, (helper, identify) => {
-    const batches = batch ? windowsPinBatches(helper, paths) : [paths];
-    return batches.flatMap(operands => {
-      const rows = requestNative(helper, mode, flags, operands,
-        output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
-      const seal = windowsDesktopPathFactsHome();
-      if (seal) observeDesktopHome(seal, operands, rows);
-      return rows;
+  const home = windowsDesktopPathFactsHome()?.home;
+  try {
+    return withPathFactsHelper(flags, (helper, identify) => {
+      const batches = batch ? windowsPinBatches(helper, paths) : [paths];
+      return batches.flatMap(operands => {
+        const rows = requestNative(helper, mode, flags, operands,
+          output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
+        const seal = windowsDesktopPathFactsHome();
+        if (seal) observeDesktopHome(seal, operands, rows);
+        return rows;
+      });
     });
-  });
+  } catch (error) {
+    if (home) {
+      const prefix = `${windowsPathKey(home)}\\`;
+      if (paths.some(path => windowsPathKey(path).startsWith(prefix))) retireWindowsDesktopPathFacts();
+    }
+    throw error;
+  }
 }
 
 function observeDesktopHome(seal: { home: string; rootIdentity: string }, paths: readonly string[], rows: readonly WindowsPathFacts[]): void {
