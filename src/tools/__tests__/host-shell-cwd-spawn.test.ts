@@ -68,6 +68,7 @@ import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { HOST_SHELL_CWD_REVOKED_EXIT_CODE } from "../host-shell-cwd-guard.js";
+import * as hostShellCwdGuard from "../host-shell-cwd-guard.js";
 import * as preparedShell from "../prepared-shell-invocation.js";
 import * as windowsJob from "../../main/windows-job-launcher.js";
 import * as childProcess from "node:child_process";
@@ -531,20 +532,18 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
   });
 });
 
-describe("Windows host cwd handoff lifecycle", () => {
-  const platform = process.platform;
-  beforeEach(() => {
-    // Keep the real host interpreter for the analysis probe, and simulate Windows path facts on other hosts.
-    resolveShell("bash");
-    setProcessPlatform("win32");
-    setShellSandboxRequestedAtBoot(false);
-    mkdirSync(join(directory, "current"));
-  });
-  afterEach(() => setProcessPlatform(platform));
+describe("Background Bash availability at handoff", () => {
+  const hostPlatform = process.platform;
+  afterEach(() => setProcessPlatform(hostPlatform));
 
   it.each((["win32", "linux"] as const).flatMap((platform) =>
     (["authority-refresh", "launch-preparation", "directory-hold", "available"] as const)
       .map((step) => ({ platform, step }))))("checks background Bash availability after $step before the $platform spawn", async ({ platform, step }) => {
+    // Resolve the real interpreter for command analysis before simulating the launch platform.
+    resolveShell("bash");
+    setProcessPlatform(platform);
+    setShellSandboxRequestedAtBoot(false);
+    mkdirSync(join(directory, "current"));
     const { input, context } = await authorizedContext("current", "touch marker", ["Bash(touch marker)"], true);
     const sessionId = "background-availability";
     const grant = vi.spyOn(executionRouter, "consumeExecutionGrantForShellInvocation").mockReturnValue({
@@ -563,6 +562,13 @@ describe("Windows host cwd handoff lifecycle", () => {
       pid: 2_147_483_647, exitCode: null, signalCode: null, kill: vi.fn(),
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
     }) as unknown as ReturnType<typeof windowsJob.spawnWindowsJobProcess>;
+    const preparedCommand = preparedShell.preparedShellCommand;
+    const command = vi.spyOn(preparedShell, "preparedShellCommand").mockImplementation((...args) => {
+      const invocation = preparedCommand(...args);
+      return { ...invocation, shell: { ...invocation.shell, windowsFlavor: platform === "win32" ? "msys" : undefined } };
+    });
+    // Use the host-side handoff on both platforms so the fixture can revoke availability during the hold.
+    const prelude = vi.spyOn(hostShellCwdGuard, "hostShellWorkingDirectoryPrelude").mockReturnValue(undefined);
     const native = vi.spyOn(windowsJob, "spawnWindowsJobProcess").mockReturnValue(child);
     const posix = vi.mocked(childProcess.spawn).mockImplementationOnce(() => child);
     posix.mockClear();
@@ -582,27 +588,25 @@ describe("Windows host cwd handoff lifecycle", () => {
         command: (executable, args) => ({ executable, args: [...args] }),
       };
       if (step === "directory-hold") available = false;
-      // Keep permit setup and the handoff identical while exercising both spawners.
-      setProcessPlatform(platform);
       return handoff(hold);
     });
     try {
-      const result = new BashTool().execute(input, { ...context,
-        executionRouteGrant: {} as executionRouter.ShellExecutionGrant, metadata: { ...context.metadata, sessionId } });
+      const result = await new BashTool().execute(input, { ...context,
+        executionRouteGrant: {} as executionRouter.ShellExecutionGrant, metadata: { ...context.metadata, sessionId } }).catch((error: unknown) => error);
+      expect(handoffSpy).toHaveBeenCalledOnce();
       if (step === "available") {
-        await expect(result).resolves.toMatchObject({ isError: false, metadata: { backgrounded: true } });
+        expect(result).toMatchObject({ isError: false, metadata: { backgrounded: true } });
         expect(platform === "win32" ? native : posix).toHaveBeenCalledOnce();
         expect(platform === "win32" ? posix : native).not.toHaveBeenCalled();
       } else {
-        await expect(result).rejects.toBe(unavailable);
         expect(native).not.toHaveBeenCalled();
         expect(posix).not.toHaveBeenCalled();
+        expect(result).toBe(unavailable);
         expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "denied" });
         if (prepared === undefined) throw new Error("The launch check did not receive the preparation");
         const checked = prepared;
         expect(() => preparedShell.preparedShellCommand(checked)).toThrow("Shell preparation was not issued or is no longer live");
       }
-      expect(handoffSpy).toHaveBeenCalledOnce();
     } finally {
       child.emit("exit", 0, null);
       child.emit("close", 0, null);
@@ -610,11 +614,25 @@ describe("Windows host cwd handoff lifecycle", () => {
       grant.mockRestore();
       observe.mockRestore();
       check.mockRestore();
+      command.mockRestore();
+      prelude.mockRestore();
       native.mockRestore();
       handoffSpy.mockRestore();
       posix.mockReset();
     }
   });
+});
+
+describe("Windows host cwd handoff lifecycle", () => {
+  const platform = process.platform;
+  beforeEach(() => {
+    // Keep the real host interpreter for the analysis probe, and simulate Windows path facts on other hosts.
+    resolveShell("bash");
+    setProcessPlatform("win32");
+    setShellSandboxRequestedAtBoot(false);
+    mkdirSync(join(directory, "current"));
+  });
+  afterEach(() => setProcessPlatform(platform));
 
   it("observes cancellation during hold acquisition while the unused hold is being released", async () => {
     const { input, context } = await authorizedContext("current", "touch marker", ["Bash(touch marker)"], true);
