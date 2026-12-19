@@ -1,6 +1,5 @@
 /** Use one credential-free guarded GET with a streaming cap and no redirects. Refresh writes only next-boot cache; failures preserve usable data and share the request interval. */
 import { createHash } from "node:crypto";
-import { FileLockContentionError } from "../../lib/with-file-lock.js";
 import { pruneModelsDevDocument, type CatalogDiagnostic } from "../../shared/model-catalog/normalize.js";
 import { catalogProviderIds } from "../../shared/model-catalog/provider-map.js";
 import type { ModelCatalogDocument } from "../../shared/model-catalog/types.js";
@@ -92,16 +91,19 @@ function coverageFault(refreshed: ModelCatalogDocument, reference: ModelCatalogD
 /** Return refresh failures as results and preserve the last usable catalog. */
 export async function refreshModelCatalogCache(options: ModelCatalogRefreshOptions): Promise<ModelCatalogRefreshResult> {
   try {
-    return await withModelCatalogCacheLock(options.dir, () => refreshLockedModelCatalogCache(options));
+    return await withModelCatalogCacheLock<ModelCatalogRefreshResult>(
+      options.dir,
+      () => refreshLockedModelCatalogCache(options),
+      options.force ? undefined : async () => {
+        const current = await readCurrentModelCatalog(options.dir);
+        return {
+          status: "skipped",
+          reason: "refresh in progress elsewhere",
+          ...(current.ok ? { sha256: current.value.pointer.sha256 } : {}),
+        };
+      },
+    );
   } catch (error) {
-    if (!options.force && error instanceof FileLockContentionError) {
-      const current = await readCurrentModelCatalog(options.dir);
-      return {
-        status: "skipped",
-        reason: "refresh in progress elsewhere",
-        ...(current.ok ? { sha256: current.value.pointer.sha256 } : {}),
-      };
-    }
     return { status: "failed", reason: errorMessage(error) };
   }
 }
