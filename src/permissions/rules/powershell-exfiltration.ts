@@ -1,3 +1,4 @@
+import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../windows-native-invocation.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
@@ -1650,7 +1651,7 @@ export function inspectPowerShellPermissionPaths(
   return withLocalityDecision(() => inspectPowerShellPermissionPathsInDecision(...args));
 }
 
-function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean } = {}): {
+function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   credentialStore: string | null;
@@ -1665,6 +1666,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const paths: PermissionPathEvidence[] = [];
   const inspectHostFiles = options.inspectHostFiles !== false;
   const work = process.platform === "win32" ? new ShellFloorContext("powershell", { inspectHostFiles }) : sharedWork(parsed.context);
+  const native = inspectHostFiles ? windowsNativeInvocationFor(options.windowsNativeInvocation, parsed.command, cwd, "powershell") : undefined;
   const initialDirectory = inspectHostFiles || posix.isAbsolute(cwd) && !cwd.includes("\0") ? cwd : null;
   const shellFacts = (directory: string | null, values: Readonly<Record<string, string | undefined>>): ShellExecutionFacts => ({
     dialect: "bash", environment: values,
@@ -1793,7 +1795,9 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // A literal call target has the same filesystem and credential effects as
     // direct invocation. Keep the original program and rule proof untouched.
     const stage = permissionEffectStage(parsedStage);
-    const literalBodies = literalStageBodies(parsedStage);
+    const nativeRoles = native !== undefined && stages.length === 1 && native.argv.length === stage.raw.length
+      && native.argv.every((word, index) => word === stage.raw[index] && word === stage.argv[index]) ? native : undefined;
+    const literalBodies = nativeRoles === undefined ? literalStageBodies(parsedStage) : [];
     for (const body of literalBodies) {
       const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
       if (body.dialect === "powershell") {
@@ -1826,6 +1830,11 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const archive = stage.name !== undefined && archiveProgram(stage.name) !== undefined;
     if (policy === undefined || policy.native || archive) {
       credentialStore ??= nativeCredentialStore(stage, work);
+      if (nativeRoles !== undefined) {
+        add({ value: nativeRoles.image.path, dynamic: false }, "read", false, true);
+        if (nativeRoles.directoryListing) add({ value: cwd, dynamic: false }, "read", false, true);
+        continue;
+      }
       const values = stage.command.tokens.map((token, index) => stage.argv[index] === undefined ? permissionArgumentBinding(token, stageEnvironment) : { value: stage.argv[index]!, dynamic: false });
       const source = values.map((binding, index) => binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
       unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);

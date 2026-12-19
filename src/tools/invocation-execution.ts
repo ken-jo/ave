@@ -1044,6 +1044,7 @@ export async function executeAuthorizedToolInvocation(
     } } : {}),
     ...(preparedShellInvocation ? { preparedShellInvocation } : {}),
     ...(preCardPowerShellParse ? { preCardPowerShellParse } : {}),
+    ...(invocationPermissionContext.windowsNativeInvocation ? { windowsNativeInvocation: invocationPermissionContext.windowsNativeInvocation } : {}),
     ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
     ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}),
     ...(hostShellExecutionPermit ? { hostShellExecutionPermit } : {}),

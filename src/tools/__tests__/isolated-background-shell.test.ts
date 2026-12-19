@@ -10,6 +10,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
 import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
+import * as chatOrigin from "../../shared/chat-origin.js";
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
   setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
@@ -25,7 +26,19 @@ import { preparedShellCommand } from "../prepared-shell-invocation.js";
 import { backgroundShellManager, BashToolInputSchema, controlShellTask, endShellSession, listShellTasks, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
 
+const preparedAvailability = vi.hoisted(() => ({ current: true }));
+
 vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
+vi.mock("../prepared-shell-invocation.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../prepared-shell-invocation.js")>();
+  return {
+    ...actual,
+    assertPreparedShellAvailable(handle: Parameters<typeof actual.assertPreparedShellAvailable>[0]) {
+      actual.assertPreparedShellAvailable(handle);
+      if (!preparedAvailability.current) throw new Error("The selected Bash interpreter changed before launch");
+    },
+  };
+});
 withSourceHostResources();
 
 const owner = { sessionId: "6e32bdf1-085f-4cea-8f3a-947755d5d237", turnId: "background-turn", toolUseId: "background-invocation" };
@@ -37,10 +50,19 @@ afterEach(() => {
   __resetActiveSandboxCapabilityForTest();
   __resetContainerShellSubstrateForTest();
   __resetSandboxRequestedAtBootForTest();
+  preparedAvailability.current = true;
   vi.clearAllMocks();
 });
 
-function fixture(release?: () => void, changedAtRelease?: "grant" | "environment") {
+type AvailabilityFlipStep = "directory-hold" | "launch-preparation" | "authority-refresh";
+type PosixReleaseBoundary = "grant" | "environment";
+
+function fixture(
+  release?: () => void,
+  changedAtRelease?: PosixReleaseBoundary,
+  availabilityFlipAt?: AvailabilityFlipStep,
+  availabilityReleaseBoundary?: PosixReleaseBoundary,
+) {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "linux") throw new Error("Expected POSIX shell platform");
   setShellSandboxRequestedAtBoot(true);
@@ -73,22 +95,38 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
     }),
     egress: vi.fn(), releaseSessions: vi.fn(),
   });
+  if (availabilityFlipAt === "authority-refresh") {
+    const refresh = chatOrigin.refreshRemoteControllerBoundToSession;
+    vi.spyOn(chatOrigin, "refreshRemoteControllerBoundToSession").mockImplementationOnce(async (...args) => {
+      const current = await refresh(...args);
+      preparedAvailability.current = false;
+      return current;
+    });
+  }
   vi.mocked(prepareMxcPosixShellLaunch).mockImplementation(async (_input, lifecycle) => {
+    if (availabilityFlipAt === "launch-preparation") preparedAvailability.current = false;
     lifecycle.onRevoke(stop);
     if (release) lifecycle.defer(release);
+    const releaseBoundary = changedAtRelease ?? availabilityReleaseBoundary;
     return {
       proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
       retryStop: async () => false,
-      spendsPermitAtGrant: changedAtRelease === "grant", checkBackend: () => {},
+      spendsPermitAtGrant: releaseBoundary === "grant", checkBackend: () => {},
       start: (_label, authorize, authorizeEnvironmentRelease) => {
         lifecycle.jobStarted(completion.promise);
-        const releaseEnvironment = () => authorizeEnvironmentRelease() && releaseWorkload();
-        if (changedAtRelease !== undefined) {
-          routes.set(owner.sessionId, "host");
-          const released = changedAtRelease === "grant" ? authorize(releaseWorkload) : releaseEnvironment();
+        const releaseEnvironment = () => {
+          try { return authorizeEnvironmentRelease() && releaseWorkload(); }
+          catch { return false; }
+        };
+        if (releaseBoundary !== undefined) {
+          if (changedAtRelease !== undefined) routes.set(owner.sessionId, "host");
+          const released = releaseBoundary === "grant" ? authorize(releaseWorkload) : releaseEnvironment();
           void Promise.resolve(released).then((allowed) => {
             ready.resolve(allowed);
-            completion.resolve({ code: -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: !allowed });
+            completion.resolve({ code: allowed ? 0 : -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: !allowed });
+          }, () => {
+            ready.resolve(false);
+            completion.resolve({ code: -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: true });
           });
         } else releaseEnvironment();
         started.resolve();
@@ -104,15 +142,44 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
   const start = (startInBackground: boolean, headless = false, seconds?: number) => {
     const parsed = BashToolInputSchema.parse({ command, run_in_background: startInBackground,
       ...(seconds === undefined ? {} : { timeoutSeconds: seconds }) });
-    return runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
+    const running = runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
         spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
           undefined, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
+    if (availabilityFlipAt === "directory-hold") preparedAvailability.current = false;
+    return running;
   };
   return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, releaseWorkload, start };
 }
 
 describe.skipIf(process.platform === "win32")("isolated background Bash", () => {
+  it.each([
+    ["directory-hold", "environment"],
+    ["launch-preparation", "environment"],
+    ["authority-refresh", "environment"],
+    ["directory-hold", "grant"],
+    ["launch-preparation", "grant"],
+    ["authority-refresh", "grant"],
+  ] as const)("refuses stale prepared Bash after %s at the %s release without starting the workload", async (step, boundary) => {
+    const run = fixture(undefined, undefined, step, boundary);
+    const result = await run.start(false);
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining("The selected Bash interpreter changed before launch"),
+      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
+    });
+    expect(run.releaseWorkload).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+  });
+
+  it.each(["environment", "grant"] as const)("starts the workload when prepared Bash remains available at the %s release", async (boundary) => {
+    const run = fixture(undefined, undefined, undefined, boundary);
+    const result = await run.start(false);
+    expect(result.isError).toBe(false);
+    expect(run.releaseWorkload).toHaveBeenCalledOnce();
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "ran", exitCode: 0 }));
+  });
+
   it.each(["grant", "environment"] as const)("refuses an obsolete plan at the %s release before publishing a background handle", async (release) => {
     const run = fixture(undefined, release);
     await expect(run.start(true)).rejects.toBeInstanceOf(ConversationShellRouteChangedError);

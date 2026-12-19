@@ -52,8 +52,12 @@ function atomicWriteSecretFile(dir: string, path: string, value: string, admit?:
     hardenSecretDirectory(dir);
     writeUtf8FileAtomicSync(path, value, PRIVATE_FILE_MODE);
   };
-  if (admit) withBoundAtomicWrite(path, admit, write);
-  else write();
+  if (admit) {
+    admit();
+    withBoundAtomicWrite(path, admit, write);
+  } else {
+    write();
+  }
 }
 
 function assertSecretReadLimit(maxBytes: number): void {
