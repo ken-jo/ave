@@ -2,6 +2,7 @@ import { getBuiltinModule } from "node:process";
 import { execFileSync } from "node:child_process";
 import { openSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
@@ -49,6 +50,27 @@ describe("native host capture", () => {
       expect(() => native.assertWindowsNativeHost()).toThrow(MESSAGE);
       expect(readType).toHaveBeenCalledOnce();
     } finally { Error.stackTraceLimit = limit; }
+  });
+
+  it("decodes shell output as UTF-8 on a non-Windows host with win32 simulated", async () => {
+    vi.resetModules();
+    vi.spyOn(nativeOs, "type").mockReturnValue("Linux");
+    const native = await import("../windows-native-host.js");
+    const run = vi.spyOn(native, "runWindowsNative").mockImplementation(() => {
+      throw new Error(MESSAGE);
+    });
+    const { _createOutputCollectorForTest } = await import("../../tools/shell-tools.js");
+    setProcessPlatform("win32");
+
+    const collector = _createOutputCollectorForTest({ stdout: new PassThrough(), stderr: new PassThrough() });
+    const output = "UTF-8: \uadf8\ub8f9";
+    const bytes = Buffer.from(output);
+    collector.collect(bytes.subarray(0, 8));
+    collector.collect(bytes.subarray(8));
+    await collector.finish(false);
+
+    expect(collector.format()).toBe(output);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("guards every native entry before process creation or handle access", async () => {

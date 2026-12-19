@@ -84,6 +84,7 @@ import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { queryWindowsOemCodePage } from "../main/windows-path-kind-launcher.js";
+import { isWindowsNativeHost } from "../shared/windows-native-host.js";
 import { resolveOemLabel } from "./windows-output-decoder.js";
 import { WindowsOutputTranscript } from "./windows-output-transcript.js";
 import { createLiveOutputStream, toolOutputProgressFromMetadata, type ToolOutputProgressSink } from "./tool-output-progress.js";
@@ -374,7 +375,8 @@ function captureFactoryFromContext(ctx: ToolExecutionContext): BoundOutputCaptur
 let windowsOemLabel: string | undefined;
 let windowsOemLookup: Promise<string | undefined> | undefined;
 
-function prefetchShellOemLabel(): Promise<string | undefined> {
+function prefetchShellOemLabel(): Promise<string | undefined> | undefined {
+  if (!isWindowsNativeHost()) return undefined;
   windowsOemLookup ??= Promise.resolve().then(queryWindowsOemCodePage).then((page) => {
     windowsOemLabel = resolveOemLabel(() => page ?? 0);
     return windowsOemLabel;
