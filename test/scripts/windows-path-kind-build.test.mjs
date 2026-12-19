@@ -304,11 +304,47 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(existsSync(exe), false);
   });
 
+  it("recovers a terminated build and refuses a live PID with the recorded start time", { skip: process.platform !== "win32" }, (t) => {
+    const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-recovery-"));
+    t.after(() => rmSync(resources, { recursive: true, force: true }));
+    const recover = (arch) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-File",
+      "scripts/recover-windows-git-arch-package.ps1", "-Architecture", arch, "-BuildResourcesDirectory", resources],
+    { encoding: "utf8", windowsHide: true });
+    const live = reserveWindowsGitArchPackage(resources, "x64");
+    assert.throws(() => reserveWindowsGitArchPackage(resources, "x64"), {
+      code: "EEXIST", message: /recover-windows-git-arch-package\.ps1/u,
+    });
+    const refused = recover("x64");
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.match(refused.stderr, /build is active/u);
+    assert.ok(existsSync(live));
+
+    const module = new URL("../../scripts/lib/windows-git-arch-package.mjs", import.meta.url);
+    const interrupted = spawnSync(process.execPath, ["--input-type=module", "--eval",
+      `import { reserveWindowsGitArchPackage } from ${JSON.stringify(module.href)};
+       reserveWindowsGitArchPackage(process.argv[1], "arm64");
+       process.kill(process.pid, "SIGKILL");`, resources], { encoding: "utf8" });
+    const stale = join(resources, ".ave-git-arch-arm64");
+    assert.ok(existsSync(join(stale, "builder.lock")), interrupted.stderr);
+    assert.equal(existsSync(join(stale, "binding.json")), false);
+    const removed = recover("arm64");
+    assert.equal(removed.status, 0, removed.stderr);
+    assert.equal(existsSync(stale), false);
+
+    mkdirSync(stale);
+    const { startedAt } = JSON.parse(readFileSync(join(live, "builder.lock"), "utf8"));
+    writeFileSync(join(stale, "builder.lock"), JSON.stringify({ builderPid: process.pid, startedAt: String(BigInt(startedAt) - 1n) }));
+    const reusedPid = recover("arm64");
+    assert.equal(reusedPid.status, 0, reusedPid.stderr);
+    assert.equal(existsSync(stale), false);
+    assert.equal(reserveWindowsGitArchPackage(resources, "arm64"), stale);
+  });
+
   it("checks the staged helper through the installer compiler launch", async (t) => {
     const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
     t.after(() => rmSync(resources, { recursive: true, force: true }));
-    const directory = reserveWindowsGitArchPackage(resources, "x64");
-    assert.throws(() => reserveWindowsGitArchPackage(resources, "x64"), { code: "EEXIST" });
+    const directory = join(resources, ".ave-git-arch-x64");
+    mkdirSync(directory);
     const image = pathKindPe();
     const exe = join(directory, "ave-git-arch.exe");
     const pin = join(directory, "ave-git-arch.sha256");

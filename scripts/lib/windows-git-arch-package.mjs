@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -8,6 +9,7 @@ import {
   windowsGitArchPath,
   windowsPathKindReceiptPath,
 } from "./windows-path-kind-build.mjs";
+import { windowsPowerShellEnv, windowsPowerShellPath } from "./windows-powershell-env.mjs";
 
 const executable = "ave-git-arch.exe";
 const pin = "ave-git-arch.sha256";
@@ -18,9 +20,31 @@ function sha256(bytes) {
 
 export function reserveWindowsGitArchPackage(buildResourcesDir, arch) {
   const directory = join(buildResourcesDir, `.ave-git-arch-${arch}`);
-  // An existing reservation can belong to another build or a terminated process.
-  // Fail closed before its staging can be reused or overwritten.
-  mkdirSync(directory);
+  const recover = `powershell.exe -NoProfile -File scripts/recover-windows-git-arch-package.ps1 -Architecture ${arch} -BuildResourcesDirectory "${resolve(buildResourcesDir)}"`;
+  const refuseExisting = () => Object.assign(new Error(`Windows Git architecture reservation already exists: ${directory}. Recover with: ${recover}`), { code: "EEXIST" });
+  if (existsSync(directory)) throw refuseExisting();
+
+  const builderPid = process.pid;
+  const startedAt = execFileSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command",
+    `(Get-Process -Id ${builderPid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`], {
+    encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv(),
+  }).trim();
+  if (!/^\d+$/u.test(startedAt)) throw new Error("Could not identify the Windows Git architecture build process");
+
+  // Publish the identity and reservation together. Recovery must never see a
+  // reservation whose live builder has yet to write its lock.
+  const pending = mkdtempSync(`${directory}-pending-`);
+  try {
+    writeFileSync(join(pending, "builder.lock"), JSON.stringify({ builderPid, startedAt }), { flag: "wx" });
+    try {
+      renameSync(pending, directory);
+    } catch (error) {
+      if (existsSync(directory)) throw refuseExisting();
+      throw error;
+    }
+  } finally {
+    rmSync(pending, { recursive: true, force: true });
+  }
   process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
