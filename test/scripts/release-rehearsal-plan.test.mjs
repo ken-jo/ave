@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { repositoryIdentity } from "../../scripts/lib/repository-identity.mjs";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 
@@ -61,11 +61,20 @@ function stage(t) {
   for (const name of INVENTORY.files) {
     if (!Object.hasOwn(INVENTORY.feeds, name)) writeFileSync(join(dir, name), `artifact bytes: ${name}`);
   }
-  for (const [name, { primary, updates }] of Object.entries(INVENTORY.feeds)) {
-    const references = updates.map((url) => {
+  // Mirror the published feed layout independently of the planner's rules.
+  const feeds = {
+    "latest.yml": ["windows-x64-setup.exe"],
+    "latest-mac.yml": ["mac-arm64.zip", "mac-arm64.dmg"],
+    "latest-linux.yml": ["linux-x86_64.AppImage", "linux-amd64.deb", "linux-x86_64.rpm"],
+  };
+  const stem = `${PACKAGE.build.productName}-${VERSION}-`;
+  for (const [name, suffixes] of Object.entries(feeds)) {
+    const references = suffixes.map((suffix) => {
+      const url = stem + suffix;
       const bytes = readFileSync(join(dir, url));
       return `  - url: ${url}\n    sha512: ${hash(bytes, "sha512", "base64")}\n    size: ${bytes.length}\n`;
     });
+    const primary = stem + suffixes[0];
     const primaryHash = hash(readFileSync(join(dir, primary)), "sha512", "base64");
     writeFileSync(join(dir, name), `version: ${VERSION}\nfiles:\n${references.join("")}path: ${primary}\nsha512: ${primaryHash}\n`);
   }
@@ -215,7 +224,7 @@ test("evaluates exact collision observations and refuses collisions and inconclu
   failure(check({ repository: "example/other" }), /must identify/u);
 });
 
-test("verifies staged checksums and macOS transformation without changing any input bytes", (t) => {
+test("accepts the published feed layout and preserves staged bytes", (t) => {
   const dir = stage(t);
   const before = snapshot(dir);
   const result = success(run([...ARGS, "--dir", dir], {
@@ -227,6 +236,30 @@ test("verifies staged checksums and macOS transformation without changing any in
   assert.ok(!readFileSync(join(dir, "latest-mac.yml"), "utf8").includes("minimumSystemVersion"));
   assert.deepEqual(Object.fromEntries(result.draft.assets.map(({ name, sha256 }) => [name, sha256])),
     Object.fromEntries(INVENTORY.files.map((name) => [name, before[name]])));
+});
+
+test("rejects an unknown Linux reference after accepting the DEB", (t) => {
+  const dir = stage(t);
+  const path = join(dir, "latest-linux.yml");
+  const unknown = `${PACKAGE.build.productName}-${VERSION}-unknown.rpm`;
+  const feed = readFileSync(path, "utf8");
+  writeFileSync(path, feed.replace(`${PACKAGE.build.productName}-${VERSION}-linux-x86_64.rpm`, unknown));
+  checksums(dir);
+  const result = run([...ARGS, "--dir", dir]);
+  failure(result, /Unexpected or duplicate update reference in latest-linux\.yml/u);
+  assert.ok(result.stderr.includes(JSON.stringify(unknown)), result.stderr);
+});
+
+test("rejects a duplicate Linux reference after accepting the DEB and RPM", (t) => {
+  const dir = stage(t);
+  const path = join(dir, "latest-linux.yml");
+  const feed = parse(readFileSync(path, "utf8"));
+  feed.files.push({ ...feed.files[0] });
+  writeFileSync(path, stringify(feed));
+  checksums(dir);
+  const result = run([...ARGS, "--dir", dir]);
+  failure(result, /Unexpected or duplicate update reference in latest-linux\.yml/u);
+  assert.ok(result.stderr.includes(JSON.stringify(INVENTORY.byPlatform.linux.installers[0])), result.stderr);
 });
 
 test("preserves the publisher's feed bytes and rejects quoted, conflicting and duplicate floor keys", (t) => {
