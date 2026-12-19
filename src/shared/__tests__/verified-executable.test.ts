@@ -498,7 +498,8 @@ describe("verified native installations", () => {
     expect(nativeFacts.read.mock.calls.map(([paths, options]) => [paths.length, options])).toEqual([
       [2, undefined], [1, undefined], [16, undefined], [16, undefined], [16, undefined], [16, undefined], [7, undefined],
     ]);
-    const normal = nativeFacts.read.getMockImplementation()!;
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
     nativeFacts.read.mockClear().mockImplementation((paths: readonly string[]) => {
       if (nativeFacts.read.mock.calls.length === 5) throw Object.assign(new Error("helper timed out"), { code: "ETIMEDOUT" });
       return normal(paths);
