@@ -1146,6 +1146,9 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-notification-cleanup-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe
+            ave/resources/windows-path-kind/x64/ave-uninstall-dialog-observer-fixture.exe
+            ave/resources/windows-path-kind/x64/ave-owner-flow-probe-fixture.exe
+            ave/resources/windows-path-kind/x64/ave-uninstall-dialog-probe-fixture.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json
             ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe
           if-no-files-found: error
@@ -1726,7 +1729,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64
+          node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64
       - name: Remove isolated system-volume job directory
         if: always() && env.AVE_CI_JOB_ROOT != ''
         shell: powershell

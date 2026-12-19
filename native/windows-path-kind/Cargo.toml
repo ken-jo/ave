@@ -43,3 +43,18 @@ path = "src/notification-cleanup.rs"
 name = "ave-notification-cleanup-fixture"
 path = "src/notification-cleanup-fixture.rs"
 required-features = ["fixture"]
+
+[[bin]]
+name = "ave-uninstall-dialog-observer-fixture"
+path = "src/uninstall-dialog-observer-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-owner-flow-probe-fixture"
+path = "src/owner-flow-probe-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-uninstall-dialog-probe-fixture"
+path = "src/uninstall-dialog-probe-fixture.rs"
+required-features = ["fixture"]

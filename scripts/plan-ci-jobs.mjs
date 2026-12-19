@@ -54,6 +54,7 @@ const NSIS_SMOKE_TRIGGERS = [
   "scripts/lib/windows-job-package.mjs",
   "scripts/lib/electron-launch-options.mjs",
   "scripts/lib/assert-windows-nsis-install-acl.ps1",
+  "scripts/lib/windows-uninstall-dialog-tools.mjs",
   "scripts/smoke-windows-nsis-installer.mjs",
   "scripts/fetch-uv.mjs",
   "scripts/uv-targets.mjs",

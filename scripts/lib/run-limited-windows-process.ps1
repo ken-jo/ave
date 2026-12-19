@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory = $true)][string]$ArgumentsBase64,
   [Parameter(Mandatory = $true)][string]$WorkingDirectory,
   [Parameter(Mandatory = $true)][string]$ReportPath,
-  [Parameter(Mandatory = $true)][long]$DeadlineUnixMs
+  [Parameter(Mandatory = $true)][long]$DeadlineUnixMs,
+  [string]$ExpectedSha256
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:AVE_WINDOWS_SMOKE_OWNER_DIRECTORY -or -not $env:AVE_WINDOWS_SMOKE_OWNER_SID) {
@@ -15,7 +16,12 @@ $requestPath = Join-Path $env:AVE_WINDOWS_SMOKE_OWNER_DIRECTORY ([Guid]::NewGuid
 $responsePath = $requestPath + '.response'
 try {
   $arguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ArgumentsBase64)) | ConvertFrom-Json
-  @{ filePath = $FilePath; arguments = ($arguments -join ' '); workingDirectory = $WorkingDirectory; deadlineUnixMs = $DeadlineUnixMs; userSid = $env:AVE_WINDOWS_SMOKE_OWNER_SID } |
+  $payload = @{ filePath = $FilePath; arguments = ($arguments -join ' '); workingDirectory = $WorkingDirectory; deadlineUnixMs = $DeadlineUnixMs; userSid = $env:AVE_WINDOWS_SMOKE_OWNER_SID }
+  if ($ExpectedSha256) {
+    if ($ExpectedSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'The filtered owner executable pin is invalid' }
+    $payload.expectedSha256 = $ExpectedSha256
+  }
+  $payload |
     ConvertTo-Json -Compress | Set-Content -LiteralPath ($requestPath + '.tmp') -Encoding UTF8
   Move-Item -LiteralPath ($requestPath + '.tmp') -Destination $requestPath
   while (-not (Test-Path -LiteralPath $responsePath)) {
