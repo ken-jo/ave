@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { describe, it } from "node:test";
@@ -47,6 +47,34 @@ function pathKindBuildFixture(t) {
 }
 
 describe("Windows path helper build", { skip: process.platform !== "win32" }, () => {
+  it("stages the helper from the receipt snapshot that matched the build hash", (t) => {
+    const { root, runScript, receiptPath } = pathKindBuildFixture(t);
+    const build = runScript("scripts/build-windows-path-kind.mjs",
+      'const {buildWindowsPathKind} = await import(process.argv[1]); buildWindowsPathKind({root: process.argv[2], gitArch: true});');
+    assert.equal(build.status, 0, build.stderr);
+    const receipt = readFileSync(receiptPath);
+    const digest = createHash("sha256").update(receipt).digest("hex");
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const read = fs.readFileSync;
+    let receiptReads = 0;
+    const mockRead = t.mock.method(fs, "readFileSync", (path, options) => {
+      const bytes = read(path, options);
+      if (path === receiptPath && ++receiptReads === 1) writeFileSync(receiptPath, "{}");
+      return bytes;
+    });
+    syncBuiltinESMExports();
+    try {
+      stageWindowsGitArchPackage(root, process.arch, digest, staged);
+    } finally {
+      mockRead.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(receiptReads, 1);
+    assert.equal(readFileSync(receiptPath, "utf8"), "{}");
+    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), JSON.parse(receipt).gitArch.binarySha256);
+  });
+
   it("pins discovery and records every build tool before using it", { timeout: 60_000 }, (t) => {
     const { root, runBuild, receiptPath } = pathKindBuildFixture(t);
     const clean = runBuild();

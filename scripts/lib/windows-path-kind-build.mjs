@@ -440,9 +440,13 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
 }
 
 // Checks the receipt against its files. Callers establish build provenance.
-export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false } = {}) {
+export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false, expectedReceiptSha256 } = {}) {
+  const receiptBytes = readFileSync(join(root, windowsPathKindReceiptPath(arch)));
+  if (expectedReceiptSha256 !== undefined && sha256(receiptBytes) !== expectedReceiptSha256) {
+    throw new Error("Windows Git architecture helper receipt changed after build");
+  }
   const binary = readFileSync(join(root, windowsPathKindPath(arch)));
-  const receipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
+  const receipt = JSON.parse(receiptBytes.toString("utf8"));
   const pinned = windowsPathKindToolchain(root);
   const { identity, invocation, targetDir } = receipt;
   if (identity?.toolchain !== pinned || identity.target !== windowsPathKindTarget(arch)
