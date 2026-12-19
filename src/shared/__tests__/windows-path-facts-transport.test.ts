@@ -1359,6 +1359,7 @@ describe("Windows desktop facts lease", () => {
   async function setup(handoff = true) {
     vi.doUnmock("../windows-boot-path-facts.js");
     vi.resetModules();
+    vi.stubEnv("SystemRoot", "C:\\Windows");
     const leaseNativeHost = await import("../windows-native-host.js");
     vi.spyOn(leaseNativeHost, "runWindowsNative").mockImplementation(operation => operation());
     vi.spyOn(leaseNativeHost, "assertWindowsNativeHost").mockImplementation(() => {});
@@ -1388,6 +1389,7 @@ describe("Windows desktop facts lease", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("activates at load and stops borrowing at the original handoff expiry", async () => {
@@ -1716,7 +1718,7 @@ describe("Windows desktop facts lease", () => {
 
   it("retires before a home protection attempt", async () => {
     const { facts, home, child } = await setup();
-    expect(() => home.readWindowsDirectoryDacls([], true, undefined, true)).toThrow();
+    expect(() => home.readWindowsDirectoryDacls([], true, undefined, true)).toThrow("Invalid Windows home protection paths");
     await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     expect(child.closed).toBe(true);
   });
