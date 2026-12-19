@@ -1157,7 +1157,7 @@ describe("Windows job root writer precondition", () => {
         const job = fixture(t);
         let executable = process.execPath;
         let path = join(job.localRoot, "shared");
-        let args = ["-e", "process.stdin.resume(); console.log('ready')"];
+        const args = ["-e", "process.stdin.resume(); console.log('ready')"];
         if (reference === "cwd") mkdirSync(path);
         if (reference === "argument") args.push("--", path);
         if (reference === "image") {
