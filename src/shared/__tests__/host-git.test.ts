@@ -246,6 +246,63 @@ describe("host git starts only where the hold is asked", () => {
     : /\.tsx?$/u.test(entry.name) && !/\.d\.ts$/u.test(entry.name) ? [join(dir, entry.name)] : []);
   const tree = (): Map<string, string> => new Map(productSources(src).map(file => [relative(src, file).split(sep).join("/"), readFileSync(file, "utf8")]));
 
+  const SHELL_TOOLS = "tools/shell-tools.ts";
+  const FOREGROUND = "foreground Bash";
+  const uncheckedLaunch = (route: string) => `${SHELL_TOOLS}: ${route} lacks a synchronous availability check at launch`;
+
+  function bashLaunchProblems(sources: ReadonlyMap<string, string>): string[] {
+    const shell = sources.get(SHELL_TOOLS) ?? "";
+    const bash = shell.slice(shell.indexOf("export class BashTool"), shell.indexOf("function reportedHostCwd("));
+    const background = bash.slice(bash.indexOf("async function spawnBackground("), bash.indexOf("function preflightInteractiveCommand("));
+    const foreground = bash.slice(bash.indexOf("async function spawnWithTimeout("));
+    const contained = bash.slice(bash.indexOf("async function runPosixContainerShell("), bash.indexOf("function directoryHoldRefusal("));
+    const bridge = sources.get("tools/mxc-posix-shell-launch.ts") ?? "";
+    const linux = sources.get("sandbox/linux-container-shell.ts") ?? "";
+    const macos = sources.get("permissions/mxc-shell-supervisor-client.ts") ?? "";
+    const windows = sources.get("main/windows-job-launcher.ts") ?? "";
+    const branches = /throw new ConversationShellRouteChangedError\(\);\s*(?<shared>assertPreparedShellAvailable\(prepared\);\s*)?const child = process\.platform === "win32"\s*\?\s*(?<windows>\(assertPreparedShellAvailable\(prepared\),\s*)?spawnWindowsJobProcess\(shell\.cmd, \[\.\.\.argv\], \{ cwd, env \}, hold\)\)?\s*:\s*(?<posix>\(assertPreparedShellAvailable\(prepared\),\s*)?spawn\(shell\.cmd, \[\.\.\.argv\], \{/u.exec(background)?.groups;
+    const checksBackground = (branch: "windows" | "posix") => branches?.shared !== undefined || branches?.[branch] !== undefined;
+    const containedCheck = /const assertLaunchAvailable = \(\): void => \{\s*try \{ input\.assertLaunchAvailable\?\.\(\); \}/u.test(contained)
+      && /assertLaunchAvailable: \(\) => assertPreparedShellAvailable\(prepared\),/u.test(contained);
+
+    // Contained supervisors start first and wait for the environment or grant before running the command.
+    const routes: ReadonlyArray<readonly [string, boolean]> = [
+      [FOREGROUND, /assertPreparedShellAvailable\(prepared\);\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\) throw new ConversationShellRouteChangedError\(\);\s*child = spawn\(target\.executable, target\.args,/u.test(foreground)],
+      ["direct POSIX background Bash", checksBackground("posix")],
+      ["Windows native background job", checksBackground("windows") && /return spawn\(resolveWindowsJobLauncher\(\),/u.test(windows)],
+      ["Linux contained Bash", containedCheck
+        && /\}, \(\) => \{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\) return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}\);/u.test(contained)
+        && /return authorizeEnvironmentRelease\(\);[\s\S]*?startMxcLinuxShell\([^;]+,\s*authorizeEnvironment\);/u.test(bridge)
+        && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],
+      ["macOS contained Bash", containedCheck
+        && /launch\.start\(label, async grant => \{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(contained)
+        && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(\);/u.test(bridge)
+        && /const grant = \(\): boolean => \{[^}]*channel\.send\(\{ type: "spawn-authorized" \}\)[\s\S]*?void authorize\(grant\)/u.test(macos)],
+    ];
+    const found = routes.filter(([, checked]) => !checked).map(([route]) => uncheckedLaunch(route));
+
+    // Inventory launch calls so a new site cannot inherit a passing check.
+    const launchSites: ReadonlyArray<readonly [string, RegExp, readonly string[]]> = [
+      [bash, /\b(?:spawn\w*|execFile\w*|fork|runPosixContainerShell|startMxc\w*)\s*\(/gu,
+        ["spawnWithSandbox", "spawnBackground", "spawnWithTimeout", "spawnBackground", "spawnWindowsJobProcess",
+          "spawn", "runPosixContainerShell", "spawnWithSandbox", "runPosixContainerShell", "spawnWithTimeout", "spawn"]],
+      [bridge, /\b(?:startMxc\w*|spawn\w*)\s*\(/gu, ["startMxcLinuxShell", "startMxcShellSupervisor"]],
+      [windows, DIRECT_PROCESS_START, ["spawn"]],
+      [linux, DIRECT_PROCESS_START, ["spawn"]],
+      [macos, DIRECT_PROCESS_START, ["spawn"]],
+    ];
+    for (const [source, pattern, expected] of launchSites) {
+      const unchecked = Array.from(source.matchAll(pattern), ([call]) => call.slice(0, -1).trim());
+      for (const name of expected) {
+        const index = unchecked.indexOf(name);
+        if (index >= 0) unchecked.splice(index, 1);
+        else found.push(`${SHELL_TOOLS}: missing inventoried Bash launch site ${name}`);
+      }
+      for (const name of new Set(unchecked)) found.push(`${SHELL_TOOLS}: unscanned Bash launch site ${name}`);
+    }
+    return found;
+  }
+
   function problems(sources: ReadonlyMap<string, string>): string[] {
     const found: string[] = [];
     for (const [file, text] of sources) {
@@ -271,12 +328,7 @@ describe("host git starts only where the hold is asked", () => {
       }
     }
     if ((sources.get("shared/host-git.ts") ?? "").match(/\bspawn\(/gu)?.length !== 1) found.push("shared/host-git.ts: starts git other than in the one start");
-    const shellTools = sources.get("tools/shell-tools.ts") ?? "";
-    const hostBash = shellTools.slice(shellTools.indexOf("async function spawnWithTimeout("), shellTools.indexOf("function reportedHostCwd("));
-    // Require the Git hold check and the live route check in the same synchronous launch sequence.
-    if (!/const launch = \(\)[\s\S]*?assertPreparedShellAvailable\(prepared\);\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\) throw new ConversationShellRouteChangedError\(\);\s*child = spawn\(target\.executable, target\.args,/u.test(hostBash)) {
-      found.push("tools/shell-tools.ts: starts verified Bash without checking the hold at launch");
-    }
+    found.push(...bashLaunchProblems(sources));
     return found;
   }
 
@@ -305,11 +357,23 @@ describe("host git starts only where the hold is asked", () => {
     expect(problems(sources)).toContain(`${file}: uses a process launch wrapper ${wrapper}`);
   });
 
-  it("refuses a verified Bash launch with the availability check removed", () => {
+  it.each([
+    ["missing check", ""],
+    ["branch-local check", "if (process.platform === \"win32\") { assertPreparedShellAvailable(prepared); } else { /* unchecked */ }"],
+    ["await after check", "assertPreparedShellAvailable(prepared); await Promise.resolve();"],
+  ])("refuses a background Bash launch with %s", (_plant, replacement) => {
     const sources = tree();
-    const file = "tools/shell-tools.ts";
-    sources.set(file, (sources.get(file) ?? "").replace("assertPreparedShellAvailable(prepared);", ""));
-    expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
+    sources.set(SHELL_TOOLS, (sources.get(SHELL_TOOLS) ?? "").replace("assertPreparedShellAvailable(prepared);", replacement));
+    expect(bashLaunchProblems(sources)).toContain(uncheckedLaunch("direct POSIX background Bash"));
+  });
+
+  it("flags an unscanned Bash launch helper", () => {
+    const sources = tree();
+    sources.set(SHELL_TOOLS, (sources.get(SHELL_TOOLS) ?? "").replace(
+      "const result = await spawnBackground(",
+      "await spawnAnotherBackground(command); const result = await spawnBackground(",
+    ));
+    expect(bashLaunchProblems(sources)).toContain(`${SHELL_TOOLS}: unscanned Bash launch site spawnAnotherBackground`);
   });
 
   it("refuses a Bash launch with the route check removed", () => {
@@ -321,7 +385,7 @@ describe("host git starts only where the hold is asked", () => {
       'if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();',
       "",
     ));
-    expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
+    expect(problems(sources)).toContain(`${file}: foreground Bash lacks a synchronous availability check at launch`);
   });
 
   it("refuses a planted start of the resolved git and a planted hold check", () => {
