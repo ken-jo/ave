@@ -14,7 +14,8 @@ import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "../../permissions/mxc-extension-errors.js";
-import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
+import { t } from "../../i18n/index.js";
+import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
@@ -157,7 +158,7 @@ import { invalidateWindowsBackendEvidence } from "../../permissions/windows-conf
 import { decidePermission } from "../../permissions/decision-pipeline.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import { ObligationRefusedError, setWindowsDenyUnenforceableAtBoot, windowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
-import { assertAveHomePrivacyForConfinement, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../shared/ave-home.js";
+import { assertAveHomePrivacyForConfinement, aveHome, getAveHomePrivacyFailure, isAveHomeConfigurationRefused, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../shared/ave-home.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import {
   __resetActiveSandboxCapabilityForTest,
@@ -649,6 +650,49 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
     );
     expect(h.detectMxc).toHaveBeenCalledOnce();
   });
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32").each(["creation", "legacy upgrade"] as const)(
+    "keeps boot running with the restart notice when runtime directory %s cannot start its helper", async (site) => {
+      const runtime = await vi.importActual<typeof import("../../permissions/mxc-runtime-root.js")>("../../permissions/mxc-runtime-root.js");
+      const { WINDOWS_RUNTIME_HOST } = await import("../../permissions/mxc-runtime-root-windows.js");
+      const cacheHome = realpathSync.native(await mkdtemp(join(tmpdir(), "boot-runtime-helper-")));
+      const root = join(cacheHome, runtime.AVE_APP_ID, "mxc-runtime");
+      const sid = "S-1-5-21-1000";
+      const identity = { volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000002" };
+      const fail = vi.fn(() => { throw windowsPathKindHelperUnavailable("Helper could not start", "ENOENT"); });
+      const home = aveHome();
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home, sid });
+      try {
+        if (site === "legacy upgrade") mkdirSync(root, { recursive: true });
+        h.establishHomes = () => runtime.establishMxcSandboxHomesParent({
+          ...runtime.currentMxcRuntimeHost(), cacheHome, aveHome: home,
+          windows: {
+            ...WINDOWS_RUNTIME_HOST, createPrivateDirectory: fail, upgradeLegacyPrivateDirectory: fail,
+            readFacts: () => ({
+              exists: true, directory: true, attributes: 16, reparseTag: 0, reparseTarget: null, ancestors: [],
+              ...identity, volumeSerialNumber: identity.volumeSerial, fileIndex: "0x0000000000000002", changeTime: "0x0000000000000003",
+              currentUserSid: sid, elevated: false, canonical: root, fileSystemName: "NTFS",
+              dacl: { identity, owner: sid, protected: true, nullDacl: false, aces: [{ type: 0, flags: 3, mask: 2032127, sid }] },
+            }),
+          },
+        });
+        const deliver = vi.fn();
+        const context = {
+          ...harness.context(true, false),
+          host: createBootHostFixture({ desktop: createDesktopHostFixture() }),
+          notificationService: { deliver } as unknown as ReturnType<typeof harness.context>["notificationService"],
+        };
+        await expect(initSandboxGate(context)).resolves.toBeUndefined();
+        expect(fail).toHaveBeenCalledOnce();
+        expect(getAveHomePrivacyFailure()).toMatchObject({ home, enforcement: "none", category: "helper-unavailable" });
+        expect(isAveHomeConfigurationRefused(home)).toBe(true);
+        expect(getHostShellExecutionPlan("host")).toMatchObject({ mode: "blocked", fallbackReason: "home-privacy-helper-unavailable" });
+        expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ body: t("homePrivacy.helperUnavailableNotice") }));
+      } finally {
+        runtime._forgetMxcRuntimeRootForTest(cacheHome);
+        await cleanupTmpDir(cacheHome);
+      }
+    });
 
   const hookBootCases = [false, true].flatMap(workers =>
     (["typed absence", "missing helper", "parent replaced", "parent redirected", "invalid ACL", "reparse point",

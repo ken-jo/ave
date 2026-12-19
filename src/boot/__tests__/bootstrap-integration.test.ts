@@ -624,7 +624,10 @@ import { wireModelCatalogRefresh } from "../steps/model-catalog-refresh.js";
 // Both boots need a scratch AVE_HOME because marketplace setup removes retired caches.
 const savedAveHome = process.env["AVE_HOME"];
 process.env["AVE_HOME"] = `${h.root}/ave-home`;
-beforeAll(() => { createAveHomeIfAbsent(); });
+beforeAll(() => {
+  configureHostResources(createIntegrationHost());
+  createAveHomeIfAbsent();
+});
 const legacyAuditDir = `${h.root}/ave-home/audit`;
 const legacyAuditPath = `${legacyAuditDir}/2026-11-24.permission-audit.jsonl`;
 const legacySealPath = `${legacyAuditDir}/2026-11-24.permission-audit.seal.json`;

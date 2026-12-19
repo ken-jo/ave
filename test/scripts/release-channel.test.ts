@@ -281,13 +281,19 @@ describe("upload-release-r2 upload", () => {
       packager, target: { outDir: dir }, arch: Arch.arm64, file: join(dir, `${prefix}mac-arm64.zip`),
     }, packageJson.build.publish);
     await writeUpdateInfoFiles(tasks, packager);
+    const name = "latest-mac.yml";
+    const generated = readFileSync(join(dir, name), "utf8");
+    expect(generated).toMatch(/^releaseDate: '\d{4}-[\dT:.Z-]+'$/mu);
+    // Golden output for the stable publisher on a feed without a system floor.
+    const golden = Buffer.from(`${generated}${generated.endsWith("\n") ? "" : "\n"}minimumSystemVersion: 24.0.0\n`);
 
     const aws = fakeAws();
     const result = run(["--dir", dir, "--tag", tag], { ...secrets, PATH: `${aws.bin}:${process.env.PATH ?? ""}` });
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    const name = "latest-mac.yml";
-    const published = readFileSync(join(aws.bin, name), "utf8");
+    const bytes = readFileSync(join(aws.bin, name));
+    expect(bytes).toEqual(golden);
+    const published = bytes.toString("utf8");
     const retryPlan = planR2Upload({
       packageJson, tag, files: [...INSTALLERS, ...BLOCKMAPS, ...FEED_FILES],
       readFeed: filename => readFileSync(join(dir, filename), "utf8"),

@@ -15,7 +15,8 @@ for (const file of ["ci.yml", "build-installers.yml", "web-ci.yml", "web-deploy.
             || (file === "ci.yml" || file === "build-installers.yml") && step.run === "bun install --frozen-lockfile"
             || step.run === "node scripts/fetch-uv.mjs"
             || step.run === "node .github/scripts/python-download-mirror.mjs"
-            || step.name === "Build installer";
+            || step.name === "Build installer"
+            || file === "build-installers.yml" && step.name === "Build unsigned installers";
           if (downloads) expect(step.env?.GITHUB_TOKEN).toBe(githubExpression("github.token"));
           else if (step.name !== "Report the total runner budget") expect(step.env?.GITHUB_TOKEN).toBeUndefined();
         }

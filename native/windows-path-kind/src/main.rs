@@ -2,9 +2,11 @@
 
 mod corp_ca;
 mod directory;
+mod drive_session;
 mod executable_acl;
 mod facts;
-#[cfg(feature = "fixture")]
+#[cfg(any(test, feature = "fixture"))]
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
 mod faults;
 mod hold;
 mod home;
@@ -103,19 +105,24 @@ fn print_system() -> u8 {
     }
 }
 
+fn drive_mapping(name: &[u16]) -> Result<String, String> {
+    let mapping =
+        dos_device_mapping(name).map_err(|error| format!("QueryDosDeviceW failed: {error}"))?;
+    if mapping.is_empty() {
+        return Err("QueryDosDeviceW returned an empty mapping".into());
+    }
+    Ok(String::from_utf16_lossy(&mapping))
+}
+
 fn print_mapping(name: &[u16]) -> u8 {
-    let mapping = match dos_device_mapping(name) {
+    let mapping = match drive_mapping(name) {
         Ok(mapping) => mapping,
         Err(error) => {
-            diagnose(&format!("QueryDosDeviceW failed: {error}"));
+            diagnose(&error);
             return 1;
         }
     };
-    if mapping.is_empty() {
-        diagnose("QueryDosDeviceW returned an empty mapping");
-        return 1;
-    }
-    if emit(&String::from_utf16_lossy(&mapping)).is_err() {
+    if emit(&mapping).is_err() {
         diagnose("could not write the mapping");
         return 3;
     }
@@ -144,6 +151,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         Ok("--documents-directory") if rest.is_empty() => print_documents(),
         Ok("--pin") => facts::run(rest, false),
         Ok("--dacl") => facts::run(rest, true),
+        Ok("--drive-session") if rest.is_empty() => drive_session::serve(),
         Ok("--boot-path-facts") if rest.is_empty() => facts::serve_boot(),
         Ok("--executable-acl-facts") if rest.is_empty() => executable_acl::serve(),
         Ok("--hold") => hold::run(rest, hold::Options::default()),
@@ -152,6 +160,8 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         #[cfg(feature = "fixture")]
         Ok("--home-root-fixture") => home::fixture(rest),
         Ok("--protect-home-v1") => home::protocol::run(rest),
+        Ok("--home-boot-v1") => home::boot::run(rest),
+        Ok("--home-offpath-v1") => home::offpath::run(rest),
         Ok("--commit-home-config-v1") => home::configuration::run(rest),
         Ok(mode) if mode.starts_with("--dir-") => directory::run(mode, rest),
         _ if verb.starts_with(&[45, 45, 100, 105, 114, 45]) => directory::run("", rest),

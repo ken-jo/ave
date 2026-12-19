@@ -13,6 +13,7 @@ import {
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
 import { packagedEscapeGateEnvironment } from "./lib/packaged-escape-gate-environment.mjs";
+import { seedRehearsalSettings } from "./lib/release-rehearsal-smoke.mjs";
 import { assertNoWindowsProtocolClaim } from "./lib/windows-protocol-cleanup.mjs";
 
 import { windowsJobLauncherPath } from "./prepare-windows-job.mjs";
@@ -132,8 +133,10 @@ async function measureProbes(executable, scratch) {
 async function measureControl(executable, scratch) {
   const userDataDir = join(scratch, "user-data");
   mkdirSync(userDataDir, { recursive: true });
+  seedRehearsalSettings(userDataDir);
   const env = prepareElectronLaunchEnv({
     ...packagedEscapeGateEnvironment(),
+    ...(process.env.AVE_RELEASE_REHEARSAL === "1" ? { AVE_TELEMETRY: "off", AVE_MARKETPLACE_UPDATE_CHECK: "false" } : {}),
     HOME: join(scratch, "home"),
     USERPROFILE: join(scratch, "home"),
     AVE_HOME: join(scratch, ".ave"),

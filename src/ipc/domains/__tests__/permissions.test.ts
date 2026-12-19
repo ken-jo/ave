@@ -2020,6 +2020,32 @@ describe("home content review IPC", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("returns the restart fix when removal cannot read the home root DACL", async () => {
+    const parent = await pendingHome();
+    const home = join(parent, ".ave");
+    const privacy = await import("../../../shared/ave-home.js");
+    const facts = await import("../../../shared/windows-path-facts.js");
+    const { RESTART } = await import("../../../shared/windows-path-kind-errors.js");
+    privacy.setAveHomePrivacyAtBoot(ensureAveHomePrivate(home));
+    try {
+      await setup();
+      const review = await invoke(PERMISSIONS.homeTrustReview) as { snapshotId: string };
+      const read = vi.spyOn(facts, "readWindowsDacls").mockImplementationOnce(() => { throw new Error("Malformed DACL reply"); });
+      try {
+        expect(await invoke(PERMISSIONS.homeTrustRemove, { snapshotId: review.snapshotId, key: "AGENTS.md", intent: USER_INTENT }))
+          .toEqual({ ok: false, error: "helper-unavailable", message: RESTART });
+        expect(read).toHaveBeenCalledWith([home], { access: true });
+        expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("# instructions");
+      } finally {
+        read.mockRestore();
+      }
+    } finally {
+      privacy._resetAveHomePrivacyForTest();
+      (await import("../../../shared/ave-home-trust.js"))._resetAveHomeTrustForTest();
+      await cleanupTmpDir(parent);
+    }
+  });
+
   it("removes a reviewed item after the user confirmed", async () => {
     const parent = await pendingHome();
     try {

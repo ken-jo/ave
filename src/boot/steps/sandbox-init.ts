@@ -33,10 +33,12 @@ import { errorMessage } from "../../shared/error-message.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
 import { checkSandboxSweepRoot } from "../../shared/ave-home-test-guard.js";
 import { removeOwnedPluginTree } from "../../plugins/installed-entry-fs.js";
-import { AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE, aveHomeBoundaryFailure, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, setAveHomePrivacyAtBoot, setAveHomePrivacyRefusalReporter } from "../../shared/ave-home.js";
+import { AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE, aveHome, aveHomeBoundaryFailure, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, sealAveHomeHelperUnavailable, setAveHomePrivacyAtBoot, setAveHomePrivacyRefusalReporter } from "../../shared/ave-home.js";
 import { isAveHomeTrustPendingAtBoot } from "../../shared/ave-home-trust.js";
 import type { ProcessRunStateProbe } from "../../permissions/windows-process-start-time.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
+import { notifyHomeTrustPending } from "./home-privacy-notice.js";
 
 const log = createLogger("ave");
 
@@ -100,6 +102,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       log.info({ mxcRuntimeRootState: "available" }, "boot: MXC runtime root proved");
     } catch (error) {
       runtimeRootFailure = error instanceof WindowsMxcRuntimeRootAbsentError ? "absent" : "unproved";
+      if (isWindowsPathKindHelperUnavailable(error) && getAveHomePrivacyFailure()?.category !== "helper-unavailable") {
+        sealAveHomeHelperUnavailable(aveHome());
+        notifyHomeTrustPending({ pending: true, unavailable: "permissions" }, ctx);
+      }
       log.warn(
         { mxcRuntimeRootState: "unavailable", mxcRuntimeRootReason: "runtime-root-unproved" },
         "boot: Windows sandbox HOME root unavailable: %s", errorMessage(error),

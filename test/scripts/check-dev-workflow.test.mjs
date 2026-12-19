@@ -61,12 +61,16 @@ test("dev Linux uses the native shared action and packages the prerelease unsign
   });
   const action = parse(readFileSync(".github/actions/package-linux/action.yml", "utf8"));
   assert.equal(action.inputs["allow-cross-build"].default, "false");
+  assert.equal(action.inputs.arch.default, "x64");
   const build = action.runs.steps.find(({ name }) => name === "Build Linux installers");
   assert.equal(build.env.DEV_VERSION, `\${{ inputs.dev-version }}`);
   for (const event of ["schedule", "workflow_dispatch"]) {
     const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
       encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version },
+      env: {
+        PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version,
+        INSTALLER_ARCH: action.inputs.arch.default,
+      },
     });
     assert.ifError(run.error);
     assert.equal(run.status, 0, run.stderr);
@@ -81,9 +85,11 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   const { if: condition, ...installers } = structuredClone(WORKFLOW.jobs.installers);
   assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
   assert.equal(condition, "!cancelled() && needs.release-profile.result == 'success' "
-    + "&& needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'");
+    + "&& needs.dev-plan.result == 'skipped' "
+    + "&& (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' "
+    + "&& (inputs.installer_scope == '' || inputs.installer_scope == 'all' || inputs.installer_scope == 'windows-disposable')))");
   // Remove the dev routing to compare the parsed job against main at 8748385f8c, with the
-  // toolchain step renamed once the macOS directory helper joined the holder sweep helper.
+  // shared architecture inputs and the current macOS toolchain step.
   // Pin its fingerprint so the check also runs in shallow checkouts.
   installers.needs = "release-profile";
   for (const job of ["installers", "dev-installers"]) {
@@ -91,7 +97,7 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   }
   delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
-    "f4a8a7fb55403a585365494fa48fb6006c74806089a1fc43a56a6f3f86bcf890");
+    "21de88cf4a95cef8344e6b004a8d1e8aeb19c50df735a799fabd1d046c7460b8");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {

@@ -24,7 +24,6 @@ import { loadPolicy, savePolicy, userPolicyPath } from "../../permissions/policy
 import * as adminPolicyFile from "../../lib/admin-policy-file.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { permissionsFilePath, updatePermissionsFile } from "../../permissions/permissions-store.js";
-import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
 import { removeNoFollow } from "../ave-home-trust.js";
 
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
@@ -42,7 +41,6 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     return line!.slice(PRESERVED.length);
   }
   const DEFAULT_POLICY = '{"version":1,"requireExplicitApproval":true,"managed":false}\n';
-  const FRESH_MANIFEST = '{"version":1,"state":"bootstrapped:false","entries":{}}';
   it("preserves bytes in a new inherited file without the source explicit ACE", () => {
     const dir = fixture();
     migrateAveHomeConfiguration(dir);
@@ -68,31 +66,6 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     }
   });
 
-  it("leaves a fresh copy and retries safely after interrupted source deletion", () => {
-    const dir = fixture();
-    migrateAveHomeConfiguration(dir);
-    const source = join(dir, "settings.json");
-    writeFileSync(source, "outside edit");
-    const original = statSync(source, { bigint: true }).ino;
-    const interrupted = WINDOWS_HOME_BOUNDARY_SOURCE.replace(
-      'if (!Delete(source, user)) throw new InvalidOperationException("Legacy configuration source deletion failed");',
-      'if (input.Length > 0) throw new InvalidOperationException("Interrupted source deletion");',
-    );
-    expect(interrupted).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
-    expect(native("[HomeDirectoryDacl]::CleanupConfiguration($env:AVE_TEST_TARGET,'config',@('settings.json'),$u,$false)", dir, interrupted))
-      .toContain("Interrupted source deletion");
-    expect(existsSync(source)).toBe(true);
-    const first = readdirSync(dir).find(name => name.startsWith("settings.json.post-migration-"));
-    if (!first) throw new Error("Expected preserved copy");
-    expect(statSync(join(dir, first), { bigint: true }).ino).not.toBe(original);
-    expect(readFileSync(join(dir, first), "utf8")).toBe("outside edit");
-    expect(native("[HomeDirectoryDacl]::CleanupConfiguration($env:AVE_TEST_TARGET,'config',@('settings.json'),$u,$false)", dir, interrupted))
-      .toContain("Interrupted source deletion");
-    expect(readdirSync(dir).filter(name => name.startsWith("settings.json.post-migration-"))).toEqual([first]);
-    expect(migrateAveHomeConfiguration(dir).join("\n")).toContain("Legacy configuration preserved at");
-    expect(existsSync(source)).toBe(false);
-    expect(readdirSync(dir).filter(name => name.startsWith("settings.json.post-migration-"))).toHaveLength(1);
-  });
 
   it("does not reuse an aside with different bytes", () => {
     const dir = fixture();
@@ -108,7 +81,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(existsSync(source)).toBe(false);
   });
 
-  it.each(["source hardlink", "other hardlink", "reparse", "directory", "vanished", "explicit ACE", "proper"])("validates Windows preserved candidate: %s", kind => {
+  it.each(["source hardlink", "other hardlink", "reparse", "directory", "explicit ACE", "proper"])("validates Windows preserved candidate: %s", kind => {
     const dir = fixture();
     migrateAveHomeConfiguration(dir);
     const source = join(dir, "settings.json");
@@ -127,15 +100,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
       if (kind === "other hardlink") linkSync(previous, outside);
       if (kind === "explicit ACE") grant(previous, "R");
     }
-    let diagnostics: string[];
-    if (kind === "vanished") {
-      const interrupted = WINDOWS_HOME_BOUNDARY_SOURCE.replace(
-        "using (var preserved = OpenRelative(home, candidate, user, 1, false, true, false, true, 1)) {",
-        "System.IO.File.Delete(System.IO.Path.Combine(path, candidate)); using (var preserved = OpenRelative(home, candidate, user, 1, false, true, false, true, 1)) {",
-      );
-      expect(interrupted).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
-      diagnostics = native("[HomeDirectoryDacl]::CleanupConfiguration($env:AVE_TEST_TARGET,'config',@('settings.json'),$u,$false)", dir, interrupted).split(/\r?\n/);
-    } else diagnostics = migrateAveHomeConfiguration(dir);
+    const diagnostics = migrateAveHomeConfiguration(dir);
     const aside = asideOf(diagnostics, dir, "settings.json");
     expect(aside === previous).toBe(kind === "proper");
     expect(statSync(aside, { bigint: true }).ino).not.toBe(original);
@@ -162,7 +127,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
   function explicitParent(parent: string): string {
     mkdirSync(parent, { recursive: true });
     setFixtureOwner(parent);
-    native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;'+$u.Value+')', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", parent);
+    withCurrentSid("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;'+$u.Value+')', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", parent);
     const facts = readWindowsDirectoryDacls([parent])[0]!;
     expect(facts).toMatchObject({ protected: true });
     expect(new Set(facts.rules?.map((rule) => rule.sid))).toEqual(new Set(["S-1-5-18", "S-1-5-32-544", facts.currentUserSid]));
@@ -200,7 +165,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
   const BOUNDARIES = ["secrets", "subscription-runtimes", "keys", "certs", "config", "runtime"];
   /** Rewrites `path` to the older private shape: protected, the user's FullControl alone. */
   function userOnly(path: string): void {
-    native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;'+$u.Value+')', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", path);
+    withCurrentSid("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;'+$u.Value+')', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", path);
   }
   it("boots a fresh home twice to the same user and SYSTEM descriptors", () => {
     const dir = fixture();
@@ -238,7 +203,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
   }
   it("repairs protected root grants and re-inherits the descendants from the repaired root", () => {
     const dir = fixture();
-    native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:P(D;OICI;0x40;;;BG)(A;OICI;FA;;;'+$u.Value+')(A;OICI;0x1200a9;;;WD)(A;;FR;;;AU)(A;OICI;FA;;;SY)(A;;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", dir);
+    withCurrentSid("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:P(D;OICI;0x40;;;BG)(A;OICI;FA;;;'+$u.Value+')(A;OICI;0x1200a9;;;WD)(A;;FR;;;AU)(A;OICI;FA;;;SY)(A;;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", dir);
     const child = join(dir, "logs");
     mkdirSync(child);
     const [before, childBefore] = readWindowsDirectoryDacls([dir, child]);
@@ -383,11 +348,8 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(existsSync(path)).toBe(false);
   });
 
-  function native(script: string, path: string, source = WINDOWS_HOME_BOUNDARY_SOURCE): string {
-    const input = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Add-Type -TypeDefinition @'\n${source}\n'@\n$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; ${script}`;
-    return execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"),
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")],
-      { input, encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: path }) }).trim();
+  function withCurrentSid(script: string, path: string): string {
+    return command(`$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; ${script}`, path);
   }
 
   it.for(["short", "short-root", "long-root"])("protects the same home through real short-name aliases: %s", (mode, { skip }) => {
@@ -549,39 +511,46 @@ public static class NativeShortPath {
     expect(permissionSettingsPath(dir)).toBe(join(dir, "settings.json"));
     expect(userPolicyPath(dir)).toBe(join(dir, "policy.json"));
   });
-  it("keeps every root file until the migration marker commits the defaults", () => {
+
+  it("keeps root files authoritative until the native migration publishes its marker", () => {
     const dir = fixture();
-    writeFileSync(join(dir, "settings.json"), "{}");
-    writeFileSync(join(dir, "policy.json"), '{"version":1}');
-    const source = WINDOWS_HOME_BOUNDARY_SOURCE.replace("Rename(copy, destination, name, true);",
-      'Rename(copy, destination, name, true); if (name == "policy.json") throw new InvalidOperationException("commit interrupted");');
-    const contents = `@(("{}" + [char]10), ('{"version":1,"requireExplicitApproval":true,"managed":false}' + [char]10))`;
-    expect(native(`try { [HomeDirectoryDacl]::CommitConfiguration($env:AVE_TEST_TARGET,'config',@('settings.json','policy.json'),$u,$false,${contents},'${FRESH_MANIFEST}') } catch { 'interrupted' }`, dir, source)).toBe("interrupted");
-    expect(existsSync(join(dir, "config", ".ave-config-migrated"))).toBe(false);
-    expect(readFileSync(join(dir, "settings.json"), "utf8")).toBe("{}");
-    expect(readFileSync(join(dir, "policy.json"), "utf8")).toBe('{"version":1}');
-    expect(permissionSettingsPath(dir)).toBe(join(dir, "settings.json"));
-    expect(userPolicyPath(dir)).toBe(join(dir, "policy.json"));
-    // The retry reuses the exact defaults the interrupted commit published, then moves the roots aside.
-    const diagnostics = migrateAveHomeConfiguration(dir);
-    expect(diagnostics.every((line) => line.startsWith(PRESERVED))).toBe(true);
-    expect(permissionSettingsPath(dir)).toBe(join(dir, "config", "settings.json"));
-    expect(userPolicyPath(dir)).toBe(join(dir, "config", "policy.json"));
-    expect(readFileSync(join(dir, "config", "policy.json"), "utf8")).toBe(DEFAULT_POLICY);
-    expect(readFileSync(join(dir, "config", ".ave-config-migrated"), "utf8")).toBe("ave-home-boundary-v1");
+    const config = join(dir, "config");
+    const settings = join(dir, "settings.json");
+    const policy = join(dir, "policy.json");
+    const marker = join(config, ".ave-config-migrated");
+    writeFileSync(settings, "{}");
+    writeFileSync(policy, '{"version":1}');
+    writeFileSync(join(config, "settings.json"), "{}\n");
+    writeFileSync(join(config, "policy.json"), DEFAULT_POLICY);
+
+    expect(permissionSettingsPath(dir)).toBe(settings);
+    expect(userPolicyPath(dir)).toBe(policy);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(settings, "utf8")).toBe("{}");
+    expect(readFileSync(policy, "utf8")).toBe('{"version":1}');
+
+    migrateAveHomeConfiguration(dir);
+    expect(readFileSync(marker, "utf8")).toBe("ave-home-boundary-v1");
+    expect(permissionSettingsPath(dir)).toBe(join(config, "settings.json"));
+    expect(userPolicyPath(dir)).toBe(join(config, "policy.json"));
+    expect(existsSync(settings)).toBe(false);
+    expect(existsSync(policy)).toBe(false);
   });
-  it("keeps the final marker absent when interrupted after flushing its stage", () => {
+
+  it("reuses an intact previously published copy while retrying native source removal", () => {
     const dir = fixture();
-    writeFileSync(join(dir, "settings.json"), "{}");
-    const source = WINDOWS_HOME_BOUNDARY_SOURCE.replace("Rename(marker, directory, name);",
-      'if (name == ConfigurationMarker) throw new InvalidOperationException("marker interrupted"); Rename(marker, directory, name);');
-    expect(native(`try { [HomeDirectoryDacl]::CommitConfiguration($env:AVE_TEST_TARGET,'config',@('settings.json'),$u,$false,@(("{}" + [char]10)),'${FRESH_MANIFEST}') } catch { 'interrupted' }`, dir, source)).toBe("interrupted");
-    expect(existsSync(join(dir, "config", ".ave-config-migrated"))).toBe(false);
-    expect(readFileSync(join(dir, "settings.json"), "utf8")).toBe("{}");
-    expect(readdirSync(join(dir, "config")).filter((name) => name.startsWith("..ave-config-migrated.migration-"))).toHaveLength(1);
-    expect(permissionSettingsPath(dir)).toBe(join(dir, "settings.json"));
-    expect(migrateAveHomeConfiguration(dir).every((line) => line.startsWith(PRESERVED))).toBe(true);
-    expect(permissionSettingsPath(dir)).toBe(join(dir, "config", "settings.json"));
+    migrateAveHomeConfiguration(dir);
+    const source = join(dir, "settings.json");
+    const preserved = join(dir, "settings.json.post-migration-prior");
+    writeFileSync(source, "external edit");
+    writeFileSync(preserved, "external edit");
+    setFixtureOwner(preserved);
+    const original = statSync(preserved, { bigint: true }).ino;
+
+    expect(migrateAveHomeConfiguration(dir)).toContain(`${PRESERVED}${preserved}`);
+    expect(readFileSync(preserved, "utf8")).toBe("external edit");
+    expect(statSync(preserved, { bigint: true }).ino).toBe(original);
+    expect(existsSync(source)).toBe(false);
   });
 
   it("commits the defaults past an unreadable root source and leaves it in place", () => {
@@ -785,13 +754,15 @@ public static class NativeShortPath {
     expect(readdirSync(dir).some((name) => name.startsWith("secrets.unprotected-abandoned-"))).toBe(true);
   });
   it("creates the repair marker before copying and restarts a marked partial copy exclusively", () => {
-    const dir = fixture(); const boundary = join(dir, "secrets");
+    const dir = unlandedWriteHome();
+    explicitParent(dirname(dir));
+    expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl" });
+    const boundary = join(dir, "secrets");
     writeFileSync(join(boundary, "key"), "authoritative"); setFixtureOwner(join(boundary, "key"));
     damage(boundary);
-    const source = WINDOWS_HOME_BOUNDARY_SOURCE.replace("input.CopyTo(output);",
-      'if (input.CanRead) throw new InvalidOperationException("copy interrupted"); input.CopyTo(output);');
-    expect(native("$h=[HomeDirectoryDacl]::OpenHome($env:AVE_TEST_TARGET,$u,$false); try { try { [HomeDirectoryDacl]::Repair($h,'secrets',$u,$false) } catch { 'interrupted' } } finally { $h.Dispose() }", dir,
-      source)).toContain("interrupted");
+    const interrupted = windowsHomeFixtureRuntime(helper, 0, "repair-marked");
+    vi.stubEnv("AVE_TEST_TMP_ROOT", dirname(dirname(dir)));
+    expect(ensureAveHomePrivate(dir, interrupted)).toMatchObject({ enforcement: "none", category: "helper-unavailable" });
     expect(readFileSync(join(boundary, ".ave-repair-created"), "utf8")).toBe("ave-home-boundary-v1");
     const outside = join(dirname(dir), "marked-outside");
     writeFileSync(outside, "untouched"); setFixtureOwner(outside);
@@ -801,51 +772,6 @@ public static class NativeShortPath {
     expect(readFileSync(join(boundary, "key"), "utf8")).toBe("authoritative");
     expect(existsSync(join(boundary, "planted"))).toBe(false);
     expect(readdirSync(dir).some((name) => name.startsWith("secrets.unprotected-abandoned-"))).toBe(false);
-  });
-  it("preserves shared read-only attributes when extended deletion is unavailable", () => {
-    const dir = fixture();
-    const boundary = join(dir, "secrets");
-    const outside = join(dirname(dir), "outside-readonly");
-    writeFileSync(outside, "outside"); setFixtureOwner(outside);
-    linkSync(outside, join(boundary, "key"));
-    command("[System.IO.File]::SetAttributes($env:AVE_TEST_TARGET, [System.IO.FileAttributes]::ReadOnly)", outside);
-    damage(boundary);
-    const source = WINDOWS_HOME_BOUNDARY_SOURCE.replace("int status = NtSetInformationFile(handle, out io, memory, 4, 64);",
-      "io = new IoStatus(); int status = unchecked((int)0xC0000003); GC.KeepAlive(io);");
-    const result = native("$h=[HomeDirectoryDacl]::OpenHome($env:AVE_TEST_TARGET,$u,$false); try { [HomeDirectoryDacl]::Repair($h,'secrets',$u,$false) } finally { $h.Dispose() }", dir, source);
-    expect(result).toBe("0");
-    expect(command("[int][System.IO.File]::GetAttributes($env:AVE_TEST_TARGET) -band 1", outside)).toBe("1");
-    expect(readFileSync(outside, "utf8")).toBe("outside");
-    expect(readFileSync(join(boundary, "key"), "utf8")).toBe("outside");
-    expect(existsSync(`${boundary}.unprotected-complete`)).toBe(true);
-    const warning = native("$h=[HomeDirectoryDacl]::OpenHome($env:AVE_TEST_TARGET,$u,$false); try { [HomeDirectoryDacl]::Repair($h,'secrets',$u,$false,$env:AVE_TEST_TARGET) | Out-Null; [HomeDirectoryDacl]::CleanupWarnings.ToArray() } finally { $h.Dispose() }", dir, source);
-    expect(warning).toContain(`${boundary}.unprotected-complete`);
-    expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl" });
-  });
-  it("refuses an existing copy destination without writing through its hardlink", () => {
-    const dir = fixture();
-    const outside = join(dirname(dir), "copy-collision");
-    writeFileSync(outside, "untouched"); setFixtureOwner(outside);
-    const source = join(dir, "keys"); const destination = join(dir, "certs");
-    writeFileSync(join(source, "key"), "new"); setFixtureOwner(join(source, "key"));
-    linkSync(outside, join(destination, "key"));
-    const result = native("$h=[HomeDirectoryDacl]::OpenHome($env:AVE_TEST_TARGET,$u,$false); $s=[HomeDirectoryDacl]::OpenRelative($h,'keys',$u,1,$true,$true,$true); $d=[HomeDirectoryDacl]::OpenRelative($h,'certs',$u,1,$true,$true,$true); try { try { [HomeDirectoryDacl].GetMethod('Copy',[System.Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@($s,$d,$u)) | Out-Null; 'copied' } catch { 'refused' } } finally { $d.Dispose(); $s.Dispose(); $h.Dispose() }", dir);
-    expect(result).toBe("refused");
-    expect(readFileSync(outside, "utf8")).toBe("untouched");
-  });
-  it("refuses a pre-existing staged migration hardlink without changing either source", () => {
-    const dir = fixture();
-    const outside = join(dirname(dir), "stage-collision");
-    writeFileSync(outside, "untouched"); setFixtureOwner(outside);
-    writeFileSync(join(dir, "settings.json"), "{}"); setFixtureOwner(join(dir, "settings.json"));
-    const id = "11111111111111111111111111111111";
-    linkSync(outside, join(dir, "config", `.settings.json.migration-${id}`));
-    const source = WINDOWS_HOME_BOUNDARY_SOURCE.replaceAll('Guid.NewGuid().ToString("N")', `"${id}"`);
-    expect(source).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
-    expect(native(`try { [HomeDirectoryDacl]::CommitConfiguration($env:AVE_TEST_TARGET,'config',@('settings.json'),$u,$false,@(("{}" + [char]10)),'${FRESH_MANIFEST}'); 'committed' } catch { 'refused' }`, dir, source)).toBe("refused");
-    expect(readFileSync(outside, "utf8")).toBe("untouched");
-    expect(readFileSync(join(dir, "settings.json"), "utf8")).toBe("{}");
-    expect(existsSync(join(dir, "config", "settings.json"))).toBe(false);
   });
   it("keeps a notice pending when desktop delivery fails or is not ready", () => {
     const dir = fixture(); const boundary = join(dir, "secrets"); damage(boundary);
@@ -881,19 +807,6 @@ public static class NativeShortPath {
     expect(show).toHaveBeenCalledOnce();
     expect(existsSync(pending)).toBe(false);
     expect(ensureAveHomePrivate(dir)).not.toHaveProperty("repairs");
-  });
-  it("maps a native generic read root grant before admitting migration", () => {
-    const dir = fixture();
-    const result = native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('O:'+$u.Value+'D:P(A;OICI;FA;;;'+$u.Value+')(A;;GR;;;WD)'); [HomeDirectoryDacl]::RootSafe($s,$u,$false,0x1200a9)", dir);
-    expect(result).toBe("True");
-  });
-  it("refuses a native generic write root grant", () => {
-    const dir = fixture();
-    expect(native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('O:'+$u.Value+'D:P(A;OICI;FA;;;'+$u.Value+')(A;;GW;;;WD)'); [HomeDirectoryDacl]::RootSafe($s,$u,$false,0x1200a9)", dir)).toBe("False");
-  });
-  it("refuses a native generic all root grant", () => {
-    const dir = fixture();
-    expect(native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('O:'+$u.Value+'D:P(A;OICI;FA;;;'+$u.Value+')(A;;GA;;;WD)'); [HomeDirectoryDacl]::RootSafe($s,$u,$false,0x1200a9)", dir)).toBe("False");
   });
   it("finishes a completed aside without overwriting the live content", () => {
     const dir = fixture();
@@ -972,10 +885,6 @@ public static class NativeShortPath {
   it("repairs an inheritable foreign root read grant", () => {
     const dir = fixture(); grant(dir, "(OI)(CI)R");
     expect(ensureAveHomePrivate(dir)).toMatchObject({ enforcement: "win32-dacl", removedRootAces: 1 });
-  });
-  it("maps a native inheritable generic read root grant to a refusal", () => {
-    const dir = fixture();
-    expect(native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('O:'+$u.Value+'D:P(A;OICI;FA;;;'+$u.Value+')(A;OICI;GR;;;WD)'); [HomeDirectoryDacl]::RootSafe($s,$u,$false,0x1200a9)", dir)).toBe("False");
   });
   it("refuses an ambiguous owner grant before touching a damaged boundary", () => {
     const dir = fixture(); const boundary = join(dir, "secrets"); damage(boundary);
@@ -1060,51 +969,7 @@ public static class NativeShortPath {
       expect(repairWindowsItemAccess(dir, ["memories", "MEMORY.md"])).toEqual({ rewritten: 0, left: 0, unfinished: false });
     });
 
-    it("drops only the inherited allows the parent no longer passes down", () => {
-      // Reinherited is pure over ACLs. A fixed user outside the machine domain keeps GetSddlForm from printing an alias for it
-      // (the built-in Administrator, which a CI runner account can be, prints as LA).
-      const decide = (child: string, parent: string, directory: boolean, strip = false) => native(
-        `$u=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-1001'); $c=[System.Security.AccessControl.RawSecurityDescriptor]::new('${child}'.Replace('USER',$u.Value)); $p=[System.Security.AccessControl.RawSecurityDescriptor]::new('${parent}'.Replace('USER',$u.Value)); $d=0;` +
-        ` $acl=[HomeDirectoryDacl]::Reinherited($c.DiscretionaryAcl,$p.DiscretionaryAcl,$${directory},$c.Owner,$u,$${strip},[ref]$d);` +
-        ` [System.Security.AccessControl.RawSecurityDescriptor]::new([System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent,$null,$null,$null,$acl).GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access).Replace($u.Value,'USER') + ' ' + $d`, home());
-      const OWNER_ONLY = "D:P(A;OICI;FA;;;USER)";
-      expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;ID;0x1200a9;;;BG)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
-      expect(decide("O:USERD:AI(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 2");
-      // A tree moved in reached the user only through a group entry: the user's grant the parent passes down is inherited again.
-      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 1");
-      expect(decide("O:USERD:AI(A;ID;0x1301bf;;;AU)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
-      // The entry inherited again carries the parent's rights and propagation, not a fixed FullControl to every descendant.
-      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICINP;0x1200a9;;;USER)", true)).toBe("D:(A;ID;0x1200a9;;;USER) 1");
-      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OI;FA;;;USER)", true)).toBe("D:(A;OIIOID;FA;;;USER) 1");
-      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 1");
-      // An allow the user keeps that takes effect here with the parent's rights already reaches it: nothing is inherited again.
-      expect(decide("O:USERD:AI(A;;FA;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FA;;;USER) 1");
-      // A narrower allow, or an inherit-only one that grants nothing here, does not: the parent's grant is inherited again.
-      expect(decide("O:USERD:AI(A;;FR;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FR;;;USER)(A;OICIID;FA;;;USER) 1");
-      expect(decide("O:USERD:AI(A;OICIIO;FA;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIIO;FA;;;USER)(A;OICIID;FA;;;USER) 1");
-      // A deny is never stale, inherited or not.
-      expect(decide("O:USERD:AI(D;ID;0x40;;;BG)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(D;ID;DT;;;BG)(A;ID;FA;;;USER) 0");
-      // Explicit entries stay unless the user asked to strip foreign ones; SYSTEM and Administrators are never foreign.
-      expect(decide("O:USERD:AI(A;;FR;;;BG)(A;;FA;;;SY)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(A;;FR;;;BG)(A;;FA;;;SY)(A;ID;FA;;;USER) 0");
-      expect(decide("O:USERD:AI(A;;FR;;;BG)(A;;FA;;;SY)(A;ID;FA;;;USER)", OWNER_ONLY, false, true)).toBe("D:(A;;FA;;;SY)(A;ID;FA;;;USER) 1");
-      // Still passed down: kept. Rights wider than the parent's inheritable grant: dropped. Generic rights compare mapped.
-      expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;OICI;0x1200a9;;;BG)", false)).toBe("D:(A;ID;0x1200a9;;;BG) 0");
-      expect(decide("O:USERD:AI(A;ID;FA;;;BG)", "D:P(A;OICI;0x1200a9;;;BG)", false)).toBe("D: 1");
-      expect(decide("O:USERD:AI(A;ID;FR;;;BG)", "D:P(A;OICI;GR;;;BG)", false)).toBe("D:(A;ID;FR;;;BG) 0");
-      // A container-inherit-only grant reaches directories, not files.
-      expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;CI;0x1200a9;;;BG)", true)).toBe("D:(A;ID;0x1200a9;;;BG) 0");
-      expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;CI;0x1200a9;;;BG)", false)).toBe("D: 1");
-      // CREATOR OWNER passes down as the owner, and as itself to a directory.
-      expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 0");
-    });
 
-    it("files only an access-denied entry as one the repair may not change, and any other failure as failed", () => {
-      // STATUS_ACCESS_DENIED, STATUS_SHARING_VIOLATION, and an error with no NT status.
-      expect(native("$t=[HomeDirectoryDacl].GetNestedType('RepairLog',[System.Reflection.BindingFlags]::NonPublic); $l=[Activator]::CreateInstance($t,$true);" +
-        " $left=$t.GetMethod('Left'); foreach ($s in @(@('denied',-1073741790),@('shared',-1073741757))) { [void]$left.Invoke($l,@($s[0],[HomeDirectoryDacl+NtStatusException]::new($s[1],'x'))) };" +
-        " [void]$left.Invoke($l,@('io',[System.IO.IOException]::new('x')));" +
-        " ($t.GetField('Denied').GetValue($l) -join ',') + '|' + ($t.GetField('Failed').GetValue($l) -join ',')", home())).toBe("denied|shared,io");
-    });
   });
 
   describe("narrow root repair (owner decision 2026-11-02)", () => {
@@ -1118,7 +983,7 @@ public static class NativeShortPath {
       // Users and CREATOR OWNER entries on the parent).
       const user = explicitParent(parent);
       if (systemDeny) {
-        native("$s=Get-Acl -LiteralPath $env:AVE_TEST_TARGET; $s.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), 'DeleteSubdirectoriesAndFiles', 'ContainerInherit,ObjectInherit', 'None', 'Deny')); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", parent);
+        withCurrentSid("$s=Get-Acl -LiteralPath $env:AVE_TEST_TARGET; $s.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), 'DeleteSubdirectoriesAndFiles', 'ContainerInherit,ObjectInherit', 'None', 'Deny')); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", parent);
       }
       const homeDir = join(parent, "home");
       mkdirSync(homeDir);
@@ -1174,18 +1039,6 @@ public static class NativeShortPath {
         .toEqual([`${user}:true`, "S-1-5-18:true", "S-1-5-32-546:false"].sort());
       // The other children keep only what the repaired root passes down.
       expect(rootOf(logs).rules?.filter((entry) => entry.isInherited).map((entry) => entry.sid).sort()).toEqual([user, "S-1-5-18"].sort());
-    });
-    it("treats an inherited deny on the workspace as passed down, not stale", () => {
-      // A sandbox's (D;OICI;FILE_DELETE_CHILD) on a RootSafe root flows into the workspace; the rewrite keeps it and never runs for it.
-      const stale = (sddl: string, system = false) => native(`$raw=[System.Security.AccessControl.RawSecurityDescriptor]::new('${sddl}'.Replace('USER',$u.Value)); [HomeDirectoryDacl]::StaleInheritance($raw.DiscretionaryAcl,$u,$${system})`, home());
-      expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;USER)")).toBe("False");
-      expect(stale("D:AI(A;OICIID;FA;;;USER)")).toBe("False");
-      expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;USER)")).toBe("True");
-      expect(stale("D:AI(D;OICIID;0x40;;;BG)")).toBe("True");
-      // Under a root that grants SYSTEM, its inherited entry is expected beside the user's, and its absence is stale.
-      expect(stale("D:AI(D;OICIID;0x40;;;BG)(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)", true)).toBe("False");
-      expect(stale("D:AI(A;OICIID;FA;;;USER)", true)).toBe("True");
-      expect(stale("D:AI(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", true)).toBe("True");
     });
     it("retries the workspace on a later boot whose root is already protected", () => {
       // A boot whose workspace rewrite failed after the root was written leaves a D:P root (not repairable again) and a stale

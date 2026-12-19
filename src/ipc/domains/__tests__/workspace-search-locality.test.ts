@@ -16,6 +16,7 @@ const fixture = vi.hoisted(() => ({
   offWorkspaceWriteDenyPaths: [] as string[],
   atWalk: [] as string[],
   atCollect: [] as string[],
+  activeDriveOperation: undefined as object | undefined,
 }));
 
 vi.unmock("../../../shared/windows-drive-locality.js");
@@ -64,6 +65,21 @@ vi.mock("../workspace-file-search.js", async (original) => {
       fixture.atWalk = (fixture.query?.mock.calls ?? []).map(([drive]) => String(drive).toUpperCase());
       return actual.searchWorkspaceFiles(...args);
     }),
+  };
+});
+vi.mock("../../../shared/windows-boot-path-facts.js", async (original) => {
+  const actual = await original<typeof import("../../../shared/windows-boot-path-facts.js")>();
+  return {
+    ...actual,
+    createWindowsDriveOperation: () => {
+      const scope = actual.createWindowsDriveOperation();
+      return <T>(check: () => T): T => {
+        const previous = fixture.activeDriveOperation;
+        fixture.activeDriveOperation = scope;
+        try { return scope(check); }
+        finally { fixture.activeDriveOperation = previous; }
+      };
+    },
   };
 });
 vi.mock("../../../tools/file-tools.js", async (original) => {
@@ -157,6 +173,32 @@ describe.runIf(process.platform === "win32")("workspace folder search judged onc
       expect(await handler?.({ sender: { id: 1 } }, "redirected")).toEqual({ ok: true, truncated: false, matches: [] });
     } finally {
       fixture.redirectedFile = undefined;
+    }
+  });
+
+  it("shares one drive operation from IPC root resolution through the final read guard", async () => {
+    const root = join(fixture.cwd, "ScopedRoot");
+    mkdirSync(root);
+    writeFileSync(join(root, "Scoped.txt"), "abc");
+    fixture.defaultRoot = root;
+    const operations: Array<object | undefined> = [];
+    query.mockImplementation(() => {
+      operations.push(fixture.activeDriveOperation);
+      return String.raw`\Device\HarddiskVolume1`;
+    });
+    fixture.collectRealFiles = true;
+    try {
+      const handler = fixture.handlers.get(CHANNELS.workspace.searchFiles);
+      expect(await handler?.({ sender: { id: 1 } }, "scoped")).toMatchObject({
+        ok: true, matches: [{ relativePath: "Scoped.txt" }],
+      });
+      expect(operations.length).toBeGreaterThan(2);
+      expect(operations[0]).toBeDefined();
+      expect(new Set(operations).size).toBe(1);
+    } finally {
+      query.mockImplementation(() => String.raw`\Device\HarddiskVolume1`);
+      fixture.collectRealFiles = false;
+      fixture.defaultRoot = fixture.cwd;
     }
   });
 

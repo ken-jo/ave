@@ -234,7 +234,7 @@ describe("installer smoke and packaging discipline", () => {
     };
     expect(parsed.on.workflow_dispatch.inputs.installer_scope).toMatchObject({
       default: "all",
-      options: ["all", "windows-disposable", "dev"],
+      options: ["all", "windows-disposable", "dev", "release-rehearsal"],
     });
     // Every installer entry already runs on a disposable hosted image
     // (workflow-runner-policy.ts needs a statically readable matrix), so the
@@ -261,9 +261,10 @@ describe("installer smoke and packaging discipline", () => {
     expect(build.split("elif")[0]).toContain('args+=("--skip-code-sign" "--publish" "never")');
     expect(build.split("elif")[0]).toContain('echo "skip_sign=true" >> "$GITHUB_OUTPUT"');
     expect(jobs.get("publish-release")).toContain("&& github.event_name == 'push'");
-    expect(jobs.get("publish-r2")).toContain("github.event_name == 'push' && needs.installers.result == 'success'");
-    expect(jobs.get("publish-r2")).toContain("github.ref == 'refs/heads/main' && needs.dev-installers.result == 'success'");
-    expect(jobs.get("dev-plan")).toContain("github.event_name == 'schedule' || inputs.installer_scope == 'dev'");
+    expect(jobs.get("publish-r2")).toContain("github.event_name == 'push' && github.ref_type == 'tag'");
+    expect(jobs.get("publish-r2")).toContain("needs.release-profile.result == 'success' && needs.installers.result == 'success'");
+    expect(jobs.get("publish-r2")).toContain("github.ref == 'refs/heads/main' && needs.dev-plan.result == 'success' && needs.dev-installers.result == 'success'");
+    expect(jobs.get("dev-plan")).toContain("github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'dev')");
     const disposableWindows = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
     const smokeGrant = githubExpression(`${disposableWindows} && '1' || ''`);
     expect(installers).toContain(`AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE: ${smokeGrant}`);
@@ -1301,7 +1302,7 @@ describe("installer smoke and packaging discipline", () => {
     // Each install step verifies first, with the hit flag of the cache step,
     // before it extracts, copies or puts anything on PATH.
     const verifyFirst = '      run: |\n        set -euo pipefail\n        bash "$ACTION_PATH/bun-archive.sh" verify\n';
-    const cacheHitEnv = `        CACHE_HIT: ${githubExpression("steps.bun-archive-cache.outputs.cache-hit")}\n`;
+    const cacheHitEnv = `        CACHE_HIT: ${githubExpression("steps.bun-archive-cache.outputs.cache-hit || steps.bun-archive-restore.outputs.cache-hit")}\n`;
     for (const [step, installs] of [
       [posixStep, ['unzip -q "$work/$ASSET.zip"', 'cp "$work/out/$ASSET/bun" "$bin/bun"', 'cp "$work/out/$ASSET/bun" "$bin/bunx"', 'echo "$bin" >> "$GITHUB_PATH"']],
       [bunStep, ['System32/tar.exe" -xf', 'cp "$work/out/$ASSET/bun.exe" "$bin/bun.exe"', 'cp "$work/out/$ASSET/bun.exe" "$bin/bunx.exe"', '>> "$GITHUB_PATH"']],
@@ -1323,12 +1324,22 @@ describe("installer smoke and packaging discipline", () => {
     const archiveCache = setupSteps.find((step) => step.id === "bun-archive-cache");
     const archiveMetadata = setupSteps.find((step) => step.id === "bun-archive");
     if (!archiveCache || !archiveMetadata) throw new Error("setup-bun lost its archive metadata or cache step");
-    // One archive path for every OS: neither step is conditional.
+    // Both cache modes use the same archive key and verification.
     expect(archiveMetadata.if).toBeUndefined();
-    expect(archiveCache.if).toBeUndefined();
+    expect(archiveCache.if).toBe("inputs.cache-mode != 'restore-only'");
     expect(archiveCache.uses).toBe("actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
     expect(archiveCache.with).toEqual({ path: `${githubExpression("runner.temp")}/bun-download`, key: githubExpression("steps.bun-archive.outputs.key") });
     expect(setupSteps.indexOf(archiveCache)).toBeGreaterThan(setupSteps.indexOf(archiveMetadata));
+    const archiveRestore = setupSteps.find((step) => step.id === "bun-archive-restore");
+    expect(archiveRestore?.if).toBe("inputs.cache-mode == 'restore-only'");
+    expect(archiveRestore?.uses).toBe("actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
+    expect(archiveRestore?.with).toEqual(archiveCache.with);
+    const pythonCache = setupSteps.find((step) => step.id === "python-archive-cache");
+    const pythonRestore = setupSteps.find((step) => step.id === "python-archive-restore");
+    expect(pythonCache?.if).toBe("runner.os == 'Windows' && inputs.cache-mode != 'restore-only'");
+    expect(pythonRestore?.if).toBe("runner.os == 'Windows' && inputs.cache-mode == 'restore-only'");
+    expect(pythonRestore?.uses).toBe(archiveRestore?.uses);
+    expect(pythonRestore?.with).toEqual(pythonCache?.with);
     const pythonCompare = pythonStep.indexOf(
       '        if [ "$actual" != "$PYTHON_NUPKG_SHA256" ]; then\n'
         + "          echo \"python.$PYTHON_VERSION.nupkg SHA-256 '$actual' does not match the pinned $PYTHON_NUPKG_SHA256\" >&2\n"
@@ -2406,7 +2417,7 @@ describe("installer smoke and packaging discipline", () => {
       "await runWindowsInstallerSmoke(releaseDir, timeoutMs)",
     );
     const unpackedSmoke = smoke.indexOf(
-      "await launchSmoke(executable, timeoutMs)",
+      "await launchSmoke(appImage ?? executable, timeoutMs)",
     );
 
     expect(installerSmoke).toBeGreaterThanOrEqual(0);

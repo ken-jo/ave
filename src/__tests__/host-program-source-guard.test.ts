@@ -87,6 +87,7 @@ const LAUNCH_FILES = [
   "shared/host-git-probe.ts",
   "shared/verified-executable.ts",
   "shared/windows-drive-locality.ts",
+  "shared/windows-home-boot.ts",
   "shared/windows-home-protection.ts",
   "shared/windows-path-facts.ts",
   "tools/grep-search.ts",

@@ -18,6 +18,14 @@ function requireString(value, label) {
   return value;
 }
 
+export function requireStableReleaseVersion(value, label) {
+  const version = requireString(value, label);
+  if (!VERSION.test(version)) {
+    fail(`${label} must be X.Y.Z, got ${JSON.stringify(version)}`);
+  }
+  return version;
+}
+
 // Public releases remain unsigned until a signing workflow is reviewed.
 // Manual internal candidates use no secrets and publish no release.
 export function resolveReleaseProfile({ eventName, refName, sourceSha, packageJson }) {
@@ -43,14 +51,15 @@ export function resolveReleaseProfile({ eventName, refName, sourceSha, packageJs
     fail("tag ref name must be vX.Y.Z, got " + JSON.stringify(tag));
   }
 
-  const version = requireString(packageJson?.version, "package.json#version");
-  if (!VERSION.test(version)) {
-    fail("package.json#version must be X.Y.Z, got " + JSON.stringify(version));
-  }
+  const version = requireStableReleaseVersion(packageJson?.version, "package.json#version");
   if (tagMatch[1] !== version) {
     fail("tag " + tag + " must match package.json version " + version);
   }
 
+  return resolvePublicReleaseProfile(packageJson);
+}
+
+export function resolvePublicReleaseProfile(packageJson) {
   const release = packageJson?.aveRelease;
   if (!release || typeof release !== "object" || Array.isArray(release)) {
     fail("package.json#aveRelease must be an object for a public tag");

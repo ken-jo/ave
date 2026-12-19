@@ -17,6 +17,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
@@ -260,7 +261,7 @@ export function readAveHomeTreeDigestSync(root: string): string {
 }
 
 /** A tree's files by POSIX relative path. Inside the gate a link anywhere rejects the tree; outside it (`follow`) links are read through. */
-function readTree(root: string): { files: Map<string, Buffer>; uids: Set<number> } {
+function readTree(root: string, directories?: string[]): { files: Map<string, Buffer>; uids: Set<number> } {
   const files = new Map<string, Buffer>();
   const uids = new Set<number>();
   let total = 0;
@@ -272,7 +273,11 @@ function readTree(root: string): { files: Map<string, Buffer>; uids: Set<number>
       const entry = lstatSync(path);
       const rel = prefix === "" ? name : `${prefix}/${name}`;
       if (entry.isSymbolicLink()) throw new LinkedInputError(path);
-      if (entry.isDirectory()) { walk(path, rel); continue; }
+      if (entry.isDirectory()) {
+        directories?.push(path);
+        walk(path, rel);
+        continue;
+      }
       if (!entry.isFile()) throw new LinkedInputError(path);
       const read = readRegularFile(path, entry);
       total += read.bytes.length;
@@ -721,7 +726,9 @@ function currentHash(input: Omit<CoveredInput, "name">, home: string): { hash: s
 const WINDOWS_TRUSTED_OWNERS = new Set(["S-1-5-18", "S-1-5-32-544"]);
 
 /** The Windows owner/ACL overlay: owner or ACE evidence of another principal withdraws an item's trust for this run (R1). */
-function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean } {
+function windowsEvidence(home: string, inputs: readonly CoveredInput[], requireCompleteInventory = false): {
+  withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean; readFailure?: Error;
+} {
   if (process.platform !== "win32" || inputs.length === 0) return { withdrawn: new Map(), clean: true };
   const paths: string[] = [];
   const keys: string[] = [];
@@ -733,15 +740,27 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withd
     for (let depth = 1; depth < segments.length; depth++) { paths.push(join(resolve(home), ...segments.slice(0, depth))); keys.push(input.key); }
     if (input.kind === "entry") {
       try {
-        if (lstatSync(input.path).isDirectory()) {
-          for (const rel of readTree(input.path).files.keys()) { paths.push(join(input.path, ...rel.split("/"))); keys.push(input.key); }
+        const item = lstatSync(input.path);
+        if (item.isDirectory()) {
+          const directories: string[] | undefined = requireCompleteInventory ? [] : undefined;
+          const { files } = readTree(input.path, directories);
+          for (const path of directories ?? []) { paths.push(path); keys.push(input.key); }
+          for (const rel of files.keys()) { paths.push(join(input.path, ...rel.split("/"))); keys.push(input.key); }
+        } else if (requireCompleteInventory && !item.isFile()) {
+          return { withdrawn: new Map(), clean: false };
         }
-      } catch { /* hashing marks it untrusted */ }
+      } catch {
+        // Hashing already marks the item untrusted. Recording a repair also requires a complete walk.
+        if (requireCompleteInventory) return { withdrawn: new Map(), clean: false };
+      }
     }
   }
   let facts: readonly WindowsDaclFacts[];
-  try { facts = readWindowsDacls(paths); }
-  catch { return { withdrawn: new Map(), clean: false }; }
+  try { facts = readWindowsDacls(paths, { batch: requireCompleteInventory }); }
+  catch {
+    return { withdrawn: new Map(), clean: false,
+      readFailure: windowsPathKindHelperUnavailable(RESTART, "helper-unavailable") };
+  }
   return classifyWindowsHomeEvidence(facts, keys);
 }
 
@@ -1031,8 +1050,12 @@ export async function finishAveHomeInheritanceScan(scan: (home: string) => Promi
   const trust = active;
   if (trust === undefined || trust.inheritanceScanOpen !== true) return;
   let result: StaleHomeScan;
+  let helperFailure: unknown;
   try { result = await scan(trust.home); }
-  catch { result = { stop: "error" }; }
+  catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) helperFailure = error;
+    result = { stop: "error" };
+  }
   // A later evaluation (another boot in this process) owns the review now; this scan's finding is not about it.
   if (active !== trust) return;
   delete trust.inheritanceScanOpen;
@@ -1042,6 +1065,7 @@ export async function finishAveHomeInheritanceScan(scan: (home: string) => Promi
   reviewSnapshot = undefined;
   try { reviewChangeListener?.(); }
   catch { /* the hint is best effort; the review is re-read when it is next opened */ }
+  if (helperFailure !== undefined) throw helperFailure;
 }
 
 let reviewChangeListener: (() => void) | undefined;
@@ -1202,10 +1226,14 @@ export async function repairAveHomeTrustItemAccess(snapshotId: string, key: stri
   const incomplete = () => new AveHomeTrustReviewError("repair-incomplete", `Some permissions of ${row.path} could not be repaired. Close what uses it and try again.`);
   let result: ReturnType<typeof repairWindowsItemAccess>;
   try { result = repairWindowsItemAccess(trust.home, segments); }
-  catch { throw incomplete(); }
+  catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
+    throw incomplete();
+  }
   const input = listAveHomeCoveredInputs(trust.home).find((candidate) => candidate.name === row.key);
-  const after = input === undefined ? undefined : windowsEvidence(trust.home, [input]);
-  if (result.left > 0 || result.unfinished || after === undefined || after.withdrawn.size > 0) throw incomplete();
+  const after = input === undefined ? undefined : windowsEvidence(trust.home, [input], true);
+  if (after?.readFailure) throw after.readFailure;
+  if (result.left > 0 || result.unfinished || !after?.clean) throw incomplete();
   trust.accessRepaired.add(foldKey(row.key));
   reviewSnapshot = undefined;
 }
@@ -1215,7 +1243,10 @@ async function repairHomeInheritance(trust: ActiveTrust): Promise<void> {
   assertAveHomeRootWritable(trust.home, trust.home, "repair permissions");
   let result: WindowsHomeInheritanceRepair;
   try { result = await repairWindowsHomeInheritance(trust.home); }
-  catch { throw new AveHomeTrustReviewError("repair-incomplete", `The permissions in ${trust.home} could not be repaired. Try again.`); }
+  catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
+    throw new AveHomeTrustReviewError("repair-incomplete", `The permissions in ${trust.home} could not be repaired. Try again.`);
+  }
   reviewSnapshot = undefined;
   const named = (paths: readonly string[]) => paths.map((path) => join(trust.home, path)).join(", ");
   if (result.denied.length > 0) {
