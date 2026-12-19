@@ -68,7 +68,10 @@ const electronMock = vi.hoisted(() => {
     minimized = false;
     isMinimized() { return this.minimized; }
     isVisible() { return this.visible; }
-    readonly isFocused = vi.fn(() => false);
+    readonly isFocused = vi.fn(() => {
+      if (this.destroyed) throw new TypeError("Object has been destroyed");
+      return false;
+    });
     isAlwaysOnTop() { return false; }
     lastClosePrevented = false;
     // What Electron does when nothing prevented `close`.
@@ -292,6 +295,24 @@ describe("main windows", () => {
       expect(window.close()).toBe(true);
       expect(window.lastClosePrevented).toBe(false);
     } finally { appState.setAppQuitRequested(false); }
+  });
+
+  it("ignores a queued load event after quit closes the startup window", () => {
+    const window = open();
+    const stopLoading = window.contentsListeners.get("did-stop-loading")?.[0];
+    assert(stopLoading);
+    appState.setAppQuitRequested(true);
+    appState.setAppShutdownStarted(true);
+    appState.setAppShutdownCompleted(true);
+    try {
+      expect(window.close()).toBe(true);
+      expect(stopLoading).not.toThrow();
+      expect(window.isFocused).not.toHaveBeenCalled();
+    } finally {
+      appState.setAppQuitRequested(false);
+      appState.setAppShutdownStarted(false);
+      appState.setAppShutdownCompleted(false);
+    }
   });
 
   it("still asks the document to unload when the user closes a window during bootstrap", () => {

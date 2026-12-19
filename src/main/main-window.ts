@@ -204,7 +204,8 @@ export function createWindow(
     presentMarketplaceOnFocus();
   });
   win.webContents.on("did-stop-loading", () => {
-    if (win.isFocused()) presentMarketplaceOnFocus();
+    // A queued load event can arrive after native quit destroys the window.
+    if (!win.isDestroyed() && win.isFocused()) presentMarketplaceOnFocus();
   });
 
   // Register native state listeners on every new window instance; IPC’s live window lookup does not restore lost instance bindings.
