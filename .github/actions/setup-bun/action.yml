@@ -10,6 +10,9 @@ inputs:
   bun-version-file:
     description: Path, relative to the workspace, of the file holding the exact bun version.
     required: true
+  cache-mode:
+    description: Set to restore-only to avoid saving shared archives.
+    default: read-write
 
 runs:
   using: composite
@@ -32,6 +35,14 @@ runs:
 
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: bun-archive-cache
+      if: inputs.cache-mode != 'restore-only'
+      with:
+        path: ${{ runner.temp }}/bun-download
+        key: ${{ steps.bun-archive.outputs.key }}
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: bun-archive-restore
+      if: inputs.cache-mode == 'restore-only'
       with:
         path: ${{ runner.temp }}/bun-download
         key: ${{ steps.bun-archive.outputs.key }}
@@ -43,7 +54,7 @@ runs:
         VERSION: ${{ steps.bun-archive.outputs.version }}
         ASSET: ${{ steps.bun-archive.outputs.asset }}
         PINNED: ${{ steps.bun-archive.outputs.pinned }}
-        CACHE_HIT: ${{ steps.bun-archive-cache.outputs.cache-hit }}
+        CACHE_HIT: ${{ steps.bun-archive-cache.outputs.cache-hit || steps.bun-archive-restore.outputs.cache-hit }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
@@ -66,7 +77,7 @@ runs:
         VERSION: ${{ steps.bun-archive.outputs.version }}
         ASSET: ${{ steps.bun-archive.outputs.asset }}
         PINNED: ${{ steps.bun-archive.outputs.pinned }}
-        CACHE_HIT: ${{ steps.bun-archive-cache.outputs.cache-hit }}
+        CACHE_HIT: ${{ steps.bun-archive-cache.outputs.cache-hit || steps.bun-archive-restore.outputs.cache-hit }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
@@ -91,9 +102,16 @@ runs:
     # unpacked under RUNNER_TEMP instead, after its SHA-256 matches the pin
     # below (the same bytes NuGet's catalog lists by SHA-512), and only
     # node-gyp is pointed at it through PYTHON; PATH is left alone.
-    - if: runner.os == 'Windows'
+    - if: runner.os == 'Windows' && inputs.cache-mode != 'restore-only'
       id: python-archive-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/python-download
+        key: win-node-gyp-python-v1-3.12.10-0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8
+
+    - if: runner.os == 'Windows' && inputs.cache-mode == 'restore-only'
+      id: python-archive-restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/python-download
         key: win-node-gyp-python-v1-3.12.10-0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8
@@ -104,7 +122,7 @@ runs:
       env:
         PYTHON_VERSION: 3.12.10
         PYTHON_NUPKG_SHA256: 0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8
-        CACHE_HIT: ${{ steps.python-archive-cache.outputs.cache-hit }}
+        CACHE_HIT: ${{ steps.python-archive-cache.outputs.cache-hit || steps.python-archive-restore.outputs.cache-hit }}
       run: |
         set -euo pipefail
         work="$RUNNER_TEMP/python-download"

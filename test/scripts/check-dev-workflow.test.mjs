@@ -85,7 +85,9 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   const { if: condition, ...installers } = structuredClone(WORKFLOW.jobs.installers);
   assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
   assert.equal(condition, "!cancelled() && needs.release-profile.result == 'success' "
-    + "&& needs.dev-plan.result == 'skipped' && github.event_name != 'schedule' && inputs.installer_scope != 'dev'");
+    + "&& needs.dev-plan.result == 'skipped' "
+    + "&& (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' "
+    + "&& (inputs.installer_scope == '' || inputs.installer_scope == 'all' || inputs.installer_scope == 'windows-disposable')))");
   // Remove the dev routing to compare the parsed job against main at 8748385f8c, with the
   // shared architecture inputs and the current macOS toolchain step.
   // Pin its fingerprint so the check also runs in shallow checkouts.

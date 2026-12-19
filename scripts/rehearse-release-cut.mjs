@@ -212,7 +212,7 @@ function collisionStatus(repository, tag, observations) {
     { observation: "releaseByTag", method: "GET", path: `/repos/${repository}/releases/tags/${tag}` },
   ];
   if (observations === undefined) {
-    return { tag, requests, status: "unchecked", reason: "Offline; no remote observations supplied" };
+    return { tag, requests, status: "unchecked", draftVisibility: "inconclusive", reason: "Offline; no remote observations supplied" };
   }
   if (observations?.tag !== tag || observations.repository !== repository) {
     fail(`Collision observations must identify ${tag} in ${repository}`);
@@ -222,7 +222,11 @@ function collisionStatus(repository, tag, observations) {
     if (status === 200) fail(`Release collision for ${tag} (${kind})`);
     if (status !== 404) fail(`Collision observation for ${tag} (${kind}) is inconclusive: ${JSON.stringify(status)}`);
   }
-  return { tag, requests, status: "absent in supplied observations" };
+  return {
+    tag, requests, status: "inconclusive", tagRef: observations.tagRef, releaseByTag: observations.releaseByTag,
+    draftVisibility: "inconclusive",
+    reason: "Both exact lookups returned 404. The read-only lookup can omit an untagged draft.",
+  };
 }
 
 function readChecksums(text, files) {

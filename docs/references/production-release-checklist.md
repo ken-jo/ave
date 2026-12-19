@@ -250,6 +250,23 @@ of all-profile cleanup until the following checks pass on the release candidate:
       the post-uninstall state before it occurs. Verify both artifacts survived
       unchanged in each profile, then verify toast activation for both users.
 
+## Release rehearsal
+
+- [ ] Obtain owner approval for the hosted rehearsal and run **Build Installers**
+      on protected `main` with `release-rehearsal`, a higher stable candidate
+      version, and `skip_code_sign=true`.
+- [ ] Review the exact base SHA, version patch digest, generated schema check,
+      PR text, and tag and release collision results in `ave-rehearsal-patch`.
+- [ ] Confirm Windows ZIP and hosted silent NSIS checks, Linux x64 DEB and
+      AppImage launch checks, and macOS arm64 launch from the DMG. Keep any
+      macOS readiness failure red and retain the launch diagnostics for the
+      distribution-profile decision.
+- [ ] Confirm the three passing receipts match the platform manifests. Inspect
+      the 13-asset draft, ten immutable puts, seven alias copies, and three feed
+      puts, with the transformed macOS feed, in `ave-rehearsal-publication-plan`.
+- [ ] Confirm the aggregate passes and both publishers, the dev jobs, and the
+      ordinary installer matrix show `skipped`.
+
 ## Smoke-Test Checklist
 
 Perform on each platform artifact before uploading:
