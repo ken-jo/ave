@@ -72,6 +72,7 @@ function bindWindowsPathFactsProcess() {
     attribute: kernel.func("int __stdcall UpdateProcThreadAttribute(void *, uint32_t, uintptr_t, void *, size_t, void *, void *)"),
     free: kernel.func("void __stdcall DeleteProcThreadAttributeList(void *)"),
     create: kernel.func("int __stdcall CreateProcessW(str16, void *, void *, void *, int, uint32_t, void *, void *, void *, void *)"),
+    peek: kernel.func("int __stdcall PeekNamedPipe(intptr_t, void *, uint32_t, void *, void *, void *)"),
     read: kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)"),
     write: kernel.func("int __stdcall WriteFile(intptr_t, const void *, uint32_t, void *, void *)"),
     wait: kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)"),
@@ -110,7 +111,7 @@ export interface WindowsBootPathFactsProcess {
 
 /** The host creates the verified helper inside its unnamed job and retains all parent handles. */
 export function startWindowsBootPathFactsProcess(executable: string, deadline: number,
-  onCleanupFailure: (error: Error) => void, confirmExit = true): WindowsBootPathFactsProcess | undefined {
+  onCleanupFailure: (error: Error) => void, confirmExit = true, mode: "facts" | "drive" = "facts"): WindowsBootPathFactsProcess | undefined {
   let api: ReturnType<typeof getNative>;
   try {
     api = getNative();
@@ -147,7 +148,7 @@ export function startWindowsBootPathFactsProcess(executable: string, deadline: n
     parents.push(handle);
     return handle;
   };
-  const command = () => Buffer.from(`${windowsCommandLine(executable, ["--boot-path-facts"])}\0`, "utf16le");
+  const command = () => Buffer.from(`${windowsCommandLine(executable, [mode === "drive" ? "--drive-session" : "--boot-path-facts"])}\0`, "utf16le");
   const launch = (parent?: Handle, streams?: readonly Handle[]): Handle => {
     const entries: [number, readonly Handle[]][] = [[PROC_THREAD_ATTRIBUTE_JOB_LIST, [job]]];
     if (parent !== undefined && streams) {
@@ -254,6 +255,7 @@ interface WindowsBootPathFactsPipeApi {
     encode(pointer: unknown, type: "uint8_t", bytes: Uint8Array, length: number): void;
     decode(pointer: unknown, type: "uint8_t", length: number): Uint8Array;
   };
+  peek?(handle: Handle, buffer: null, size: number, read: null, available: Buffer, left: null): number;
   readonly read: PipeTransfer;
   readonly write: PipeTransfer;
   wait(handle: Handle, timeout: number): number;
@@ -334,6 +336,10 @@ export function windowsBootPathFactsPipe(handles: WindowsBootPathFactsHandles, _
     read(limit = PIPE_CHUNK_BYTES): Buffer {
       return transfer(api.read, handles.output, limit,
         (buffer, size) => size ? Buffer.from(api.ffi.decode(buffer, "uint8_t", size)) : Buffer.alloc(0));
+    },
+    hasPendingOutput(): boolean {
+      if (!api.peek?.(handles.output, null, 0, null, count, null)) throw new Error("Windows path facts pipe peek failed");
+      return count.readUInt32LE() > 0;
     },
     write(frame: Uint8Array): boolean {
       return transfer(api.write, handles.input, frame.length, (_buffer, size) => size === frame.length, frame);

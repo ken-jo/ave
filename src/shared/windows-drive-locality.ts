@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import {
+  isWindowsPathKindHelperImageMismatch, isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
+  windowsPathKindHelperUnavailable, withWindowsPathKindHelper,
+} from "../main/windows-path-kind-launcher.js";
+import {
+  readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
+  type WindowsBootPathFactsFailure,
+} from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 
@@ -10,9 +17,45 @@ const EXIT_NO_MAPPING = 1;
 type DriveQuery = (drive: string, resourcePath?: string) => string | null;
 
 function queryWithHelper(drive: string, resourcePath?: string): string | null {
-  const result = runWindowsNative(() => withWindowsPathKindHelper(helper => spawnSync(helper, [drive], {
-    windowsHide: true, shell: false, timeout: TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs, encoding: "buffer",
-  }), resourcePath));
+  const budget = TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs;
+  const entry = /^[A-Z]:$/u.test(drive) ? windowsDriveSessionEntry() : undefined;
+  const deadline = entry === undefined ? Infinity : performance.now() + budget;
+  const timeoutError = () => windowsPathKindHelperUnavailable(
+    `the Windows folder classifier for ${drive} gave no answer (ETIMEDOUT)`, "ETIMEDOUT",
+  );
+  let fault: WindowsBootPathFactsFailure["kind"] | undefined;
+  if (entry !== undefined) {
+    const warm = runWindowsNative(() => {
+      let imageVerified = false;
+      try {
+        return withWindowsPathKindHelper((helper, identify) => {
+          imageVerified = true;
+          const image = identify?.();
+          if (image === undefined) {
+            retireWindowsDriveSession();
+            return undefined;
+          }
+          // Reserve half the original budget for a fresh one-shot observation.
+          return readWindowsDriveSession(entry, helper, image, drive, deadline - budget / 2);
+        }, resourcePath);
+      } catch (error) {
+        retireWindowsDriveSession();
+        if (!imageVerified && !isWindowsPathKindHelperImageMismatch(error)) throw error;
+        // The CLI re-verifies the current image after an image or identity mismatch.
+        return undefined;
+      }
+    });
+    if (warm?.kind === "facts") return decodeMapping(warm.bytes, drive, 0);
+    if (warm?.kind === "native-refusal") return null;
+    if (warm && warm.kind !== "identity-changed" && warm.kind !== "retired") fault = warm.kind;
+  }
+  const result = runWindowsNative(() => withWindowsPathKindHelper(helper => {
+    const remaining = entry === undefined ? budget : Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw timeoutError();
+    return spawnSync(helper, [drive], {
+      windowsHide: true, shell: false, timeout: remaining, encoding: "buffer",
+    });
+  }, resourcePath));
   if (result.error) {
     // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
     const { code } = result.error as NodeJS.ErrnoException;
@@ -21,9 +64,15 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
     }
     throw result.error;
   }
-  if (result.status === EXIT_NO_MAPPING) return null;
-  const mapping = decodeWindowsNativeReply(result.stdout).replace(/\r?\n$/u, "");
-  if (result.status !== 0 || mapping.length === 0 || /[\r\n]/u.test(mapping)) throw new Error(`The Windows drive classifier gave no mapping for ${drive}`);
+  const mapping = result.status === EXIT_NO_MAPPING ? null : decodeMapping(result.stdout, drive, result.status);
+  if (entry !== undefined && performance.now() >= deadline) throw timeoutError();
+  if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
+  return mapping;
+}
+
+function decodeMapping(stdout: Uint8Array, drive: string, status: number | null): string {
+  const mapping = decodeWindowsNativeReply(stdout).replace(/\r?\n$/u, "");
+  if (status !== 0 || mapping.length === 0 || /[\r\n]/u.test(mapping)) throw new Error(`The Windows drive classifier gave no mapping for ${drive}`);
   return mapping;
 }
 

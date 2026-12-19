@@ -1,3 +1,4 @@
+import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";
 import { windowsBootPathFactsPipe } from "../shared/windows-boot-path-facts-job.js";
 import {
   WindowsBootPathFactsState, type WindowsBootPathFactsFailure, type WindowsBootPathFactsRequest,
@@ -6,8 +7,11 @@ import {
 const REPLY_ID_BYTES = 8;
 const REPLY_PREFIX_BYTES = REPLY_ID_BYTES + 1;
 const STARTUP_FRAME = Buffer.from("AVBF1\r\n");
+const DRIVE_STARTUP_FRAME = Buffer.from("AVDR1\r\n");
+const DRIVE_HEADER_BYTES = 9;
+const DRIVE_COMPLETION_BYTES = 8;
 
-export function serveWindowsBootPathFacts({ port, handles, state, runtime }: WindowsBootPathFactsWorkerData): void {
+export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive }: WindowsBootPathFactsWorkerData): void {
   const { waiting, replied, closed } = WindowsBootPathFactsState;
   let pipe: ReturnType<typeof windowsBootPathFactsPipe> | undefined;
   let ready = false;
@@ -15,11 +19,14 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime }: Win
   let chunks: Buffer[] = [];
   let size = 0;
   let stopped = false;
+  const magic = drive ? DRIVE_STARTUP_FRAME : STARTUP_FRAME;
+  let driveHeader: Buffer | undefined;
 
   function finish(result: WindowsBootPathFactsResult): void {
     const request = pending;
     pending = undefined;
     chunks = [];
+    driveHeader = undefined;
     size = 0;
     if (!request) return;
     port.postMessage({ ...result, id: request.id });
@@ -41,6 +48,39 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime }: Win
       return;
     }
     size += chunk.length;
+    if (drive) {
+      if (size > pending.maxBytes + DRIVE_HEADER_BYTES + DRIVE_COMPLETION_BYTES) {
+        stop({ kind: "overflow" });
+        return;
+      }
+      chunks.push(chunk);
+      if (size < DRIVE_HEADER_BYTES) return;
+      driveHeader ??= Buffer.concat(chunks, DRIVE_HEADER_BYTES);
+      const length = driveHeader.readUInt32LE(5);
+      const status = driveHeader[4];
+      const expected = DRIVE_HEADER_BYTES + length + DRIVE_COMPLETION_BYTES;
+      if (driveHeader.readUInt32LE() !== pending.id || length > pending.maxBytes || size > expected
+        || (status === 0 ? length < 3 : status !== 1 || length !== 0)) {
+        stop({ kind: "framing" });
+        return;
+      }
+      if (size < expected) return;
+      const bytes = Buffer.concat(chunks, size);
+      const end = DRIVE_HEADER_BYTES + length;
+      if (bytes.toString("latin1", end, end + 4) !== "DONE" || bytes.readUInt32LE(end + 4) !== pending.id
+        || pipe?.hasPendingOutput()) {
+        stop({ kind: "framing" });
+        return;
+      }
+      const payload = bytes.subarray(DRIVE_HEADER_BYTES, end);
+      if (status === 0 && (payload.at(-2) !== 13 || payload.at(-1) !== 10
+        || /[\r\n\0]/u.test(decodeWindowsNativeReply(payload.subarray(0, -2))))) {
+        stop({ kind: "framing" });
+        return;
+      }
+      finish(status === 0 ? { kind: "facts", bytes: payload } : { kind: "native-refusal", status: 1 });
+      return;
+    }
     if (size > pending.maxBytes + REPLY_PREFIX_BYTES) {
       stop({ kind: "overflow" });
       return;
@@ -66,9 +106,9 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime }: Win
 
   function handshake(channel: ReturnType<typeof windowsBootPathFactsPipe>): void {
     let offset = 0;
-    while (offset < STARTUP_FRAME.length) {
-      const bytes = channel.read(STARTUP_FRAME.length - offset);
-      if (!bytes.length || !bytes.equals(STARTUP_FRAME.subarray(offset, offset + bytes.length))) {
+    while (offset < magic.length) {
+      const bytes = channel.read(magic.length - offset);
+      if (!bytes.length || !bytes.equals(magic.subarray(offset, offset + bytes.length))) {
         throw new Error("Invalid Windows path facts startup frame");
       }
       offset += bytes.length;
@@ -107,7 +147,7 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime }: Win
         if (!pending) return;
       }
       // EOF before a complete runtime reply leaves the CLI to observe the request.
-      if (runtime) {
+      if (runtime || drive) {
         stop({ kind: "framing" });
         return;
       }

@@ -50,20 +50,21 @@ vi.mock("../windows-boot-path-facts.js", async original => {
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity } = vi.hoisted(() => ({
+const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity, spawnDrive } = vi.hoisted(() => ({
   execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding; timeout: number }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
   startHost: vi.fn<() => Promise<void>>(),
   verifyHelper: vi.fn(),
   imageIdentity: vi.fn(() => "verified-image"),
   startProcess: vi.fn(),
+  spawnDrive: vi.fn(),
 }));
 vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
 vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
 vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
 vi.mock("node:child_process", async original => ({
-  ...await original<typeof import("node:child_process")>(), execFileSync: execute,
+  ...await original<typeof import("node:child_process")>(), execFileSync: execute, spawnSync: spawnDrive,
 }));
 vi.mock("node:worker_threads", async original => ({
   ...await original<typeof import("node:worker_threads")>(),
@@ -143,7 +144,7 @@ class BootWorker extends EventEmitter {
 }
 
 class BootChild {
-  chunks = [Buffer.from("AVBF1\r\n")];
+  chunks: Buffer[] = [Buffer.from("AVBF1\r\n")];
   write = vi.fn((frame: Uint8Array) => {
     this.respond(Buffer.from(frame));
     return true;
@@ -154,6 +155,7 @@ class BootChild {
   terminate = () => { this.killed = true; };
   exited = () => this.killed;
   exitStatus = () => 0;
+  hasPendingOutput = () => this.chunks.length > 0;
   drained = (): Promise<readonly Buffer[]> | undefined => undefined;
 
   read(limit = 64 * 1024): Buffer {
@@ -1326,5 +1328,220 @@ describe("Windows path facts transport", () => {
     const failed = thrown(() => pinWindowsPaths([resolve("failed")]));
     expect(failed.message).toBe("Windows path facts helper failed (exit 5)");
     expect(isWindowsPathKindHelperUnavailable(failed)).toBe(false);
+  });
+});
+
+describe("Windows drive session", () => {
+  const mapping = Buffer.from("\\Device\\HarddiskVolume1\r\n");
+  function driveChild(change: (reply: Buffer, child: BootChild) => void = (reply, child) => {
+    child.chunks.push(reply.subarray(0, 6), reply.subarray(6));
+  }): BootChild {
+    const child = new BootChild();
+    child.chunks = [Buffer.from("AVDR"), Buffer.from("1\r\n")];
+    child.respond = frame => {
+      const header = Buffer.alloc(9);
+      frame.copy(header, 0, 0, 4);
+      header.writeUInt32LE(mapping.length, 5);
+      change(Buffer.concat([header, mapping, Buffer.from("DONE"), frame.subarray(0, 4)]), child);
+    };
+    startChild(child);
+    return child;
+  }
+
+  async function setup() {
+    vi.doUnmock("../windows-boot-path-facts.js");
+    vi.resetModules();
+    startProcess.mockReset();
+    verifyHelper.mockReset();
+    imageIdentity.mockReset();
+    spawnDrive.mockReset().mockReturnValue({ stdout: mapping, status: 0 });
+    delayWorkerStart = false;
+    const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats } = await import("../windows-boot-path-facts.js");
+    vi.doUnmock("../windows-drive-locality.js");
+    const { queryDriveIdentity } = await import("../windows-drive-locality.js");
+    vi.spyOn(await import("../windows-native-host.js"), "runWindowsNative").mockImplementation(operation => operation());
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "pinned-image");
+    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, queryDriveIdentity };
+  }
+
+  it.each(["magic", "id", "bounds", "malformed", "status", "newline", "truncated", "DONE", "surplus", "queued surplus", "death", "timeout"] as const)(
+    "recovers from %s within the original deadline and counts the discarded fault",
+    async fault => {
+      const facts = await setup();
+      const check = facts.createWindowsDriveOperation();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const wait = fault === "timeout" ? vi.spyOn(Atomics, "wait").mockReturnValueOnce("timed-out") : undefined;
+      const child = driveChild((reply, session) => {
+        if (fault === "death") return;
+        if (fault === "id") reply.writeUInt32LE(9);
+        if (fault === "bounds") reply.writeUInt32LE(65537, 5);
+        if (fault === "malformed") reply[9] = 0xff;
+        if (fault === "status") reply[4] = 2;
+        if (fault === "newline") reply[9] = 10;
+        if (fault === "truncated") {
+          session.chunks.push(reply.subarray(0, -1));
+          return;
+        }
+        if (fault === "DONE") reply[reply.length - 8] = 0;
+        session.chunks.push(fault === "surplus" ? Buffer.concat([reply, reply]) : reply);
+        if (fault === "queued surplus") session.chunks.push(reply);
+      });
+      if (fault === "magic") child.chunks = [Buffer.from("AVBF1\r\n")];
+      try {
+        const result = check(() => facts.queryDriveIdentity("C:"));
+        expect(result).toEqual(facts.queryDriveIdentity("C:"));
+        expect(spawnDrive).toHaveBeenNthCalledWith(1, helper, ["C:"], expect.objectContaining({ timeout: expect.any(Number) }));
+        expect(spawnDrive.mock.calls[0]?.[2]?.timeout).toBeGreaterThan(0);
+        expect(spawnDrive.mock.calls[0]?.[2]?.timeout).toBeLessThanOrEqual(5000);
+        expect(facts.windowsDriveSessionStats.discardedFaults).toBe(1);
+        expect(verifyHelper).toHaveBeenCalledTimes(3);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(child.closed).toBe(true);
+      } finally {
+        wait?.mockRestore();
+        warn.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+
+  it("treats a complete absent reply as an answer and queries again on the next observation", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    const child = driveChild((reply, session) => {
+      reply[4] = 1;
+      reply.writeUInt32LE(0, 5);
+      session.chunks.push(Buffer.concat([reply.subarray(0, 9), reply.subarray(-8)]));
+    });
+    try {
+      const absent = check(() => facts.queryDriveIdentity("Z:"));
+      expect(absent).toMatchObject({ local: false, absent: true });
+      expect(check(() => facts.queryDriveIdentity("Z:"))).toEqual(absent);
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(spawnDrive).not.toHaveBeenCalled();
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("discards a one-shot observation that arrives after the shared deadline", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    driveChild((_reply, _child) => { now = 2501; });
+    spawnDrive.mockImplementationOnce(() => {
+      now = 5001;
+      return { stdout: mapping, status: 0 };
+    });
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({
+        local: false, unavailable: expect.objectContaining({ code: "ETIMEDOUT" }),
+      });
+      expect(spawnDrive.mock.calls[0]?.[2]?.timeout).toBe(2499);
+      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(0);
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retires a changed identity and preserves a failed one-shot result", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    const child = driveChild();
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      imageIdentity.mockReturnValue("changed-image");
+      spawnDrive.mockReturnValue({ error: Object.assign(new Error("unavailable"), { code: "ENOENT" }) });
+      expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({
+        local: false, absent: false, unavailable: expect.any(Error),
+      });
+      expect(verifyHelper).toHaveBeenCalledTimes(3);
+      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(0);
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(child.closed).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+
+  it.each([false, true])("keeps helper verification failures authoritative (image mismatch: %s)", async imageMismatch => {
+    const facts = await setup();
+    const launcher = await import("../../main/windows-path-kind-launcher.js");
+    const mismatch = vi.spyOn(launcher, "isWindowsPathKindHelperImageMismatch").mockReturnValue(imageMismatch);
+    const check = facts.createWindowsDriveOperation();
+    const child = driveChild();
+    const error = windowsPathKindHelperUnavailable("Windows folder classifier verification failed");
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      verifyHelper.mockImplementation(() => { throw error; });
+      expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({ local: false, unavailable: error });
+      expect(verifyHelper).toHaveBeenCalledTimes(imageMismatch ? 3 : 2);
+      expect(child.closed).toBe(true);
+      expect(spawnDrive).not.toHaveBeenCalled();
+      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(0);
+    } finally {
+      mismatch.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps warming within the synchronous operation, retires idle sessions and drains on quit", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const idle = driveChild();
+    try {
+      check(() => facts.queryDriveIdentity("C:"));
+      facts.queryDriveIdentity("C:");
+      await check(async () => {
+        await Promise.resolve();
+        facts.queryDriveIdentity("C:");
+      });
+      expect(idle.write).toHaveBeenCalledOnce();
+      expect(spawnDrive).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(idle.closed).toBe(true);
+      const active = driveChild();
+      check(() => facts.queryDriveIdentity("C:"));
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      expect(active.closed).toBe(true);
+      check(() => facts.queryDriveIdentity("C:"));
+      expect(startProcess).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("allows one replacement after a fault and opens the breaker across operations", async () => {
+    const facts = await setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const check = facts.createWindowsDriveOperation();
+    const next = facts.createWindowsDriveOperation();
+    try {
+      driveChild(() => {});
+      check(() => facts.queryDriveIdentity("C:"));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      driveChild(() => {});
+      check(() => facts.queryDriveIdentity("C:"));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      check(() => facts.queryDriveIdentity("C:"));
+      expect(startProcess).toHaveBeenCalledTimes(2);
+      driveChild(() => {});
+      next(() => facts.queryDriveIdentity("C:"));
+      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(3);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      facts.createWindowsDriveOperation()(() => facts.queryDriveIdentity("C:"));
+      expect(startProcess).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });
