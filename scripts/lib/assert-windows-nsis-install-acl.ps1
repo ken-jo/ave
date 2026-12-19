@@ -3,7 +3,9 @@ param(
   [Parameter(Mandatory, ParameterSetName = 'Installed')][string]$InstallDirectory,
   [Parameter(Mandatory, ParameterSetName = 'Installed')][string]$Uninstaller,
   [Parameter(Mandatory, ParameterSetName = 'Installed')][ValidateSet('x64', 'arm64')][string]$Architecture,
-  [Parameter(Mandatory, ParameterSetName = 'Extraction')][string]$ExtractionDirectory
+  [Parameter(Mandatory, ParameterSetName = 'Extraction')][string]$ExtractionDirectory,
+  [Parameter(ParameterSetName = 'Extraction')][string]$ExpectedInstallingUserSid,
+  [Parameter(Mandatory, ParameterSetName = 'FunctionsOnly')][switch]$FunctionsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +51,59 @@ function Assert-MutationProtectedPath([System.IO.FileSystemInfo]$item) {
     }
   }
 }
+# Exclude only DELETE and FILE_DELETE_CHILD from the leaf mutation mask.
+# On ancestors those rights can permit path replacement.
+$extractionLeafMask = 0x500C0116
+$extractionReplaceMask = 0x100D0040
+
+function Assert-ExtractionEntryDescriptor(
+  [string]$Path,
+  [System.Security.AccessControl.RawSecurityDescriptor]$Descriptor,
+  [bool]$IsLeaf,
+  [string]$InstallingUserSid,
+  [string]$ExpectedInstallingUserSid = '',
+  [bool]$RequireExpectedInstallingUserSid = $false
+) {
+  if (-not $InstallingUserSid) {
+    throw "NSIS extraction probing user SID mismatch: missing probing TokenUser SID"
+  }
+  if ($RequireExpectedInstallingUserSid -and
+      (-not $ExpectedInstallingUserSid -or $InstallingUserSid -ne $ExpectedInstallingUserSid)) {
+    throw "NSIS extraction probing user SID mismatch: expected $ExpectedInstallingUserSid, got $InstallingUserSid"
+  }
+  if ($null -eq $Descriptor.DiscretionaryAcl) {
+    throw "NSIS extraction path has an unrestricted DACL: $Path"
+  }
+  $allowedOwners = @($trustedSids)
+  # OWNER RIGHTS applies to the owner, whose SID is checked below.
+  $exemptSids = $trustedSids + 'S-1-3-4'
+  $mask = $extractionLeafMask
+  if (-not $IsLeaf) {
+    $mask = $extractionReplaceMask
+    # Tolerate the installing user's TokenUser SID only on ancestors (both owner
+    # and ACEs) for the "installing user's %TEMP% ancestor rename" accepted limit:
+    # an owner can rewrite its own DACL, so it holds no more than the full access
+    # it already has. The leaf stays SY, BA or TrustedInstaller only.
+    $allowedOwners += $InstallingUserSid
+    $exemptSids += $InstallingUserSid
+  }
+  if ($null -eq $Descriptor.Owner -or $Descriptor.Owner.Value -notin $allowedOwners) {
+    throw "NSIS extraction path has an untrusted owner: $Path"
+  }
+  foreach ($ace in $Descriptor.DiscretionaryAcl) {
+    if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) {
+      throw "Unsupported NSIS extraction DACL entry: $Path"
+    }
+    if ($ace.AceQualifier -eq 'AccessAllowed' -and
+        -not ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -and
+        ($ace.AccessMask -band $mask) -and $ace.SecurityIdentifier.Value -notin $exemptSids) {
+      throw "NSIS extraction path grants mutation or replacement rights to $($ace.SecurityIdentifier.Value): $Path"
+    }
+  }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'FunctionsOnly') { return }
+
 if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
   $directory = Get-Item -LiteralPath $ExtractionDirectory -Force
   if (-not $directory.PSIsContainer) { throw 'NSIS extraction path is not a directory' }
@@ -60,42 +115,17 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
         ConvertTo-Json -Compress | Write-Host
     }
   )
-  # Exclude only DELETE and FILE_DELETE_CHILD from the leaf mutation mask.
-  # On ancestors those rights can permit path replacement.
-  $leafMask = 0x500C0116
-  $replaceMask = 0x100D0040
   $installingUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $hasExpectedSid = $PSBoundParameters.ContainsKey('ExpectedInstallingUserSid')
   foreach ($entry in $chain) {
     $path = $entry.Item.FullName
     if ($entry.Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
       throw "NSIS extraction path crosses a reparse point: $path"
     }
     $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($entry.Acl.GetSecurityDescriptorBinaryForm(), 0)
-    if ($null -eq $descriptor.DiscretionaryAcl) {
-      throw "NSIS extraction path has an unrestricted DACL: $path"
-    }
-    if ($descriptor.Owner.Value -notin $trustedSids) {
-      throw "NSIS extraction path has an untrusted owner: $path"
-    }
-    # OWNER RIGHTS applies to the owner, whose SID was checked above.
-    $exemptSids = $trustedSids + 'S-1-3-4'
-    $mask = $leafMask
-    if ($path -ne $directory.FullName) {
-      $mask = $replaceMask
-      # Tolerate the installing user's TokenUser SID only on ancestors for the
-      # same-user %TEMP% parent rename limit. The leaf keeps its existing checks.
-      $exemptSids += $installingUserSid
-    }
-    foreach ($ace in $descriptor.DiscretionaryAcl) {
-      if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) {
-        throw "Unsupported NSIS extraction DACL entry: $path"
-      }
-      if ($ace.AceQualifier -eq 'AccessAllowed' -and
-          -not ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -and
-          ($ace.AccessMask -band $mask) -and $ace.SecurityIdentifier.Value -notin $exemptSids) {
-        throw "NSIS extraction path grants mutation or replacement rights to $($ace.SecurityIdentifier.Value): $path"
-      }
-    }
+    Assert-ExtractionEntryDescriptor -Path $path -Descriptor $descriptor -IsLeaf ($path -eq $directory.FullName) `
+      -InstallingUserSid $installingUserSid -ExpectedInstallingUserSid $ExpectedInstallingUserSid `
+      -RequireExpectedInstallingUserSid $hasExpectedSid
   }
   Write-Output '[windows-installer-smoke] protected NSIS extraction ACLs verified'
   exit 0

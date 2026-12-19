@@ -2168,7 +2168,7 @@ function isHostedRunner() {
 // Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
 // probe runs while the pair exists, and both files must be gone after exit.
 // Refusal texts thrown by assert-windows-nsis-install-acl.ps1 -ExtractionDirectory.
-const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
+const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL|probing user SID mismatch)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
 
 function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
   const observedHelpers = new Set();
@@ -2187,10 +2187,12 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
       if (dirname(directory).toLowerCase() !== root.toLowerCase()) return;
       if (file === exe && existsSync(join(directory, exe))) observedHelpers.add(directory);
       if (file !== script || probes.has(directory) || !existsSync(join(directory, script))) return;
+      const expectedInstallingUserSid = process.env.AVE_WINDOWS_SMOKE_OWNER_SID;
       const probe = runProcess(powershellExecutable(), [
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
         fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
         "-ExtractionDirectory", directory,
+        ...(expectedInstallingUserSid !== undefined ? ["-ExpectedInstallingUserSid", expectedInstallingUserSid] : []),
       ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
       probes.set(directory, probe.then(() => null, error => error));
     });
@@ -2207,10 +2209,10 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
       for (const [directory, probe] of probes) {
         const error = await probe;
         if (error && EXTRACTION_ACL_REFUSAL.test(String(error.message))) {
-          throw new Error(`NSIS ${label} extraction ACL refused: ${directory}`, { cause: error });
+          throw new Error(`NSIS ${label} extraction ACL refused: ${directory}: ${error.message}`, { cause: error });
         }
         if (error) {
-          throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete`, { cause: error });
+          throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete: ${error.message}`, { cause: error });
         }
         if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
         for (const file of [script, exe]) {
