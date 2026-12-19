@@ -870,6 +870,9 @@ jobs:
           skip-code-sign: 'true'
       - *installer-path-toolchain
       - *installer-holder-toolchain
+      - name: Scope the restore-only builder cache as CommonJS
+        if: matrix.target != 'linux'
+        uses: ./.github/actions/scope-builder-cache
       - name: Build unsigned installers
         if: matrix.target != 'linux'
         env:
