@@ -45,6 +45,7 @@ export class WindowsOutputTranscript {
   }
 
   get length(): number { return this.observed; }
+  get needsOem(): boolean { return STREAMS.some((stream) => this.decoders[stream].needsOem); }
   get switched(): boolean { return STREAMS.some((stream) => this.decoders[stream].switched); }
 
   write(stream: Stream, chunk: Buffer): string {
@@ -97,7 +98,7 @@ export class WindowsOutputTranscript {
   }
 
   async resolveEncoding(label: Promise<string | undefined>): Promise<void> {
-    if (!STREAMS.some((stream) => this.decoders[stream].needsOem)) return;
+    if (!this.needsOem) return;
     const resolved = await label;
     for (const stream of STREAMS) this.decoders[stream].selectFinalEncoding(resolved);
   }

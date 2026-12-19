@@ -1553,6 +1553,11 @@ function createManager(): BackgroundShellManager {
           entry.outputTruncated = replay.truncated;
           entry.output = replay.output;
         };
+        if (native && !native.needsOem && !capture && !adoptedOutput) {
+          native.dispose();
+          finish();
+          return;
+        }
         if (adoptedOutput || (native && oemLookup)) {
           const finalize = async (): Promise<SettledBackgroundOutput> => {
             if (adoptedOutput) return adoptedOutput;
