@@ -230,8 +230,9 @@ class ArtifactCapture implements ToolOutputCapture {
     while (this.pump) await this.pump;
   }
 
-  finish(interrupted = false): Promise<ToolOutputArtifactInfo> {
+  finish(interrupted = false, sourceTruncated = false): Promise<ToolOutputArtifactInfo> {
     if (!this.settlement) {
+      if (sourceTruncated) this.reason ??= "artifact-limit";
       if (interrupted) this.reason ??= "interrupted";
       this.settlement = this.settle();
     }

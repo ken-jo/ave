@@ -357,3 +357,34 @@ describe("native system directory launcher", () => {
     else await expect(queryWindowsSystemDirectory()).rejects.toThrow("invalid path");
   });
 });
+
+
+it.skipIf(process.platform !== "win32").each([false, true])(
+  "queries the OEM code page once per process, including failure %s",
+  async (fails) => {
+    vi.resetModules();
+    const { configureHostResources } = await import("../host-resources.js");
+    const { queryWindowsOemCodePage, windowsPathKindHelperIn } = await import("../windows-path-kind-launcher.js");
+    const resourcePath = resolve("trusted", "resources");
+    configureHostResources({ resourcePath, isPackaged: false });
+    const close = vi.fn();
+    const image = helperImage("OEM query fixture");
+    const binary = windowsPathKindHelperIn(resourcePath);
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(image));
+    mocks.lockWindowsExecutableAsync.mockReset().mockResolvedValue({ path: binary, bytes: image, close });
+    mocks.execFile.mockReset().mockImplementation(helperReply("949\r\n", "", fails ? new Error("lookup failed") : null));
+    try {
+      const first = queryWindowsOemCodePage();
+      expect(queryWindowsOemCodePage()).toBe(first);
+      await expect(first).resolves.toBe(fails ? undefined : 949);
+      await expect(queryWindowsOemCodePage()).resolves.toBe(fails ? undefined : 949);
+      expect(mocks.lockWindowsExecutableAsync).toHaveBeenCalledExactlyOnceWith(binary, expect.any(Function));
+      expect(mocks.execFile).toHaveBeenCalledExactlyOnceWith(binary, ["--oem-code-page"], {
+        encoding: "utf8", windowsHide: true, signal: expect.any(AbortSignal), maxBuffer: 1024,
+      }, expect.any(Function));
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

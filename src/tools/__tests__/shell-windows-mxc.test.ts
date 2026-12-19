@@ -348,6 +348,21 @@ describe("builtin shell — Windows MXC containers", () => {
     },
   );
 
+  it("classifies from the MXC parser without looking up the output code page", async () => {
+    bootMxcShells();
+    const lookup = vi.spyOn(pathKindLauncher, "queryWindowsOemCodePage").mockResolvedValue(949);
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    try {
+      const plan = context("parser-code-page").hostShellExecutionPlan;
+      if (!plan) throw new Error("Expected the container plan");
+      expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, "parser-code-page")).toBeDefined();
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("uses a permit's admitted cwd for both starts and preserves a command exit 125", async () => {
     bootMxcShells();
     const ctx = context("mxc-permit-cwd");

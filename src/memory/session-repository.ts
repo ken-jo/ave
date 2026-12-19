@@ -1430,8 +1430,8 @@ export class SessionRepository {
       read: (info) => info.captureId === capture.captureId ? this.toolOutputArtifacts.read(sessionId, toolUseId, info) : null,
       append: (chunk) => capture.append(chunk),
       waitForDrain: () => capture.waitForDrain(),
-      finish: async (interrupted) => {
-        const info = await capture.finish(interrupted);
+      finish: async (interrupted, sourceTruncated) => {
+        const info = await (sourceTruncated ? capture.finish(interrupted, true) : capture.finish(interrupted));
         if (info.status === "unavailable") pending.delete(capture.captureId);
         return info;
       },

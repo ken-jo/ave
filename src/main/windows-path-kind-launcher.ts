@@ -47,6 +47,31 @@ export function resolveWindowsPathKindHelper(resourcePath = getHostResources().r
   return binary;
 }
 
+let windowsOemCodePage: Promise<number | undefined> | undefined;
+
+export function queryWindowsOemCodePage(): Promise<number | undefined> {
+  windowsOemCodePage ??= readWindowsOemCodePage().catch(() => undefined);
+  return windowsOemCodePage;
+}
+
+async function readWindowsOemCodePage(): Promise<number> {
+  runWindowsNative(() => undefined);
+  const binary = windowsPathKindHelperIn(getHostResources().resourcePath);
+  const signal = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);
+  const executable = pinned() ? await lockWindowsExecutableAsync(binary, () => signal.throwIfAborted()) : undefined;
+  try {
+    if (executable === undefined) await access(binary);
+    else assertBuiltHelper(executable.bytes);
+    return new Promise((resolve, reject) => {
+      execFile(executable?.path ?? binary, ["--oem-code-page"], {
+        encoding: "utf8", windowsHide: true, signal, maxBuffer: 1024,
+      }, (error, stdout) => error ? reject(error) : resolve(Number(stdout.trim())));
+    });
+  } finally {
+    executable?.close();
+  }
+}
+
 /** Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns. */
 export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?: () => string) => T, resourcePath = getHostResources().resourcePath): T {
   if (!pinned()) {

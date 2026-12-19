@@ -15,7 +15,7 @@ import type {
   ToolOutputArtifactInfo,
   ToolOutputCapture,
 } from "../shared/tool-output-artifact.js";
-import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
+import { MAX_TOOL_RESULT_ARTIFACT_BYTES, normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isUnicodeBoundary, readBoundedTextWindow, TOOL_RESULT_WIRE_PREVIEW_CHARS } from "../shared/bounded-tool-output.js";
 import type { ConversationShellTask, ShellTask, ShellTaskAction, ShellTaskActionResult, ShellTaskEndReason } from "../shared/shell-tasks.js";
 import { SHELL_TASK_OUTPUT_PREVIEW_CHARS } from "../shared/shell-tasks.js";
@@ -83,6 +83,10 @@ import { getCachedBashInterpreter, hostPathForShellPath, shellPathForHostPath, s
 import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
+import { queryWindowsOemCodePage } from "../main/windows-path-kind-launcher.js";
+import { isWindowsNativeHost } from "../shared/windows-native-host.js";
+import { resolveOemLabel } from "./windows-output-decoder.js";
+import { WindowsOutputTranscript } from "./windows-output-transcript.js";
 import { createLiveOutputStream, toolOutputProgressFromMetadata, type ToolOutputProgressSink } from "./tool-output-progress.js";
 import {
   createShellPathCanonicalizer,
@@ -368,6 +372,18 @@ function captureFactoryFromContext(ctx: ToolExecutionContext): BoundOutputCaptur
   return typeof factory === "function" ? factory as BoundOutputCaptureFactory : undefined;
 }
 
+let windowsOemLabel: string | undefined;
+let windowsOemLookup: Promise<string | undefined> | undefined;
+
+function prefetchShellOemLabel(): Promise<string | undefined> | undefined {
+  if (!isWindowsNativeHost()) return undefined;
+  windowsOemLookup ??= Promise.resolve().then(queryWindowsOemCodePage).then((page) => {
+    windowsOemLabel = resolveOemLabel(() => page ?? 0);
+    return windowsOemLabel;
+  }, () => undefined);
+  return windowsOemLookup;
+}
+
 interface OutputCollectorOptions {
   readonly captureFactory?: BoundOutputCaptureFactory;
   readonly cwdProbe?: Pick<ShellCwdProbe, "start" | "end">;
@@ -383,6 +399,9 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   // Four bytes cover any UTF-8 code point. The display cap remains in UTF-16
   // characters; raw whitespace also counts against this capture budget.
   const buffer = Buffer.alloc(OUTPUT_CAP * 4);
+  const oemLookup = process.platform === "win32" ? prefetchShellOemLabel() : undefined;
+  const native = oemLookup === undefined ? undefined : new WindowsOutputTranscript(() => windowsOemLabel,
+    factory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : options.retainForHandoff ? MAX_OUTPUT_CHARS * 4 : buffer.length, buffer.length);
   let size = 0;
   let truncated = false;
   let capture: ToolOutputCapture | undefined;
@@ -395,6 +414,12 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   const handoffStderrDecoder = new StringDecoder("utf8");
   const observationDecoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
   let observationFinished = false;
+  let nativeFinish: Promise<Record<string, unknown>> | undefined;
+  let nativePreview: string | undefined;
+  let resolveBackgroundReplay: ((replay: BackgroundOutputReplay | undefined) => void) | undefined;
+  const backgroundReplay = native && options.retainForHandoff
+    ? new Promise<BackgroundOutputReplay | undefined>((resolve) => { resolveBackgroundReplay = resolve; })
+    : undefined;
   const observe = (stream: "stdout" | "stderr", chunk: Buffer): void => {
     if (observationFinished || !options.observation) return;
     const text = observationDecoders[stream].write(chunk);
@@ -439,13 +464,32 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     size += retained;
     if (retained < chunk.length) truncated = true;
   };
+  const sendText = (text: string): void => {
+    if (!observationFinished && text.length > 0) options.observation?.write(text);
+    if (backgroundOutput) backgroundOutput(text);
+    else {
+      retainHandoffOutput(text);
+      live?.writeText(text);
+    }
+  };
+  const collectNative = (stream: "stdout" | "stderr", chunk: Buffer): void => {
+    if (!native || finalized || chunk.length === 0) return;
+    const text = native.write(stream, chunk);
+    if (!capture && factory && native.length > OUTPUT_CAP) {
+      capture = factory();
+      if (backgroundOutput) capture.retainForShellTask?.();
+    }
+    sendText(text);
+  };
   const collectStderrBytes = (chunk: Buffer): void => {
+    if (native) { collectNative("stderr", chunk); return; }
     observe("stderr", chunk);
     collect(chunk);
     if (chunk.length > 0) live?.write("stderr", chunk);
   };
   return {
     collect(chunk: Buffer): void {
+      if (native) { collectNative("stdout", chunk); return; }
       observe("stdout", chunk);
       if (backgroundOutput) {
         backgroundOutput(handoffStdoutDecoder.write(chunk));
@@ -458,6 +502,10 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       live?.write("stdout", chunk);
     },
     collectStderr(chunk: Buffer): void {
+      if (native) {
+        if (!finalized) collectNative("stderr", probeFilter === undefined ? chunk : probeFilter.push(chunk));
+        return;
+      }
       if (backgroundOutput) {
         const filtered = probeFilter === undefined ? chunk : probeFilter.push(chunk);
         observe("stderr", filtered);
@@ -471,6 +519,24 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       collectStderrBytes(filtered);
     },
     async finish(interrupted: boolean): Promise<Record<string, unknown>> {
+      if (native && oemLookup) {
+        nativeFinish ??= (async () => {
+          try {
+            if (probeFilter && !finalized) collectNative("stderr", probeFilter.flush());
+            sendText(native.end());
+            live?.close();
+            finalized = true;
+            await native.resolveEncoding(oemLookup);
+            nativePreview = native.text(buffer.length);
+            resolveBackgroundReplay?.(native.switched ? native.backgroundTail(MAX_OUTPUT_CHARS) : undefined);
+            return capture ? { outputArtifact: await native.publish(capture, interrupted) } : {};
+          } finally {
+            resolveBackgroundReplay?.(undefined);
+            native.dispose();
+          }
+        })();
+        return nativeFinish;
+      }
       if (probeFilter !== undefined && !finalized && !backgroundOutput) collectStderrBytes(probeFilter.flush());
       live?.close();
       finalized = true;
@@ -484,6 +550,12 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       child.stderr.resume();
     },
     finishBackground(): void {
+      if (native) {
+        if (probeFilter && !finalized) collectNative("stderr", probeFilter.flush());
+        sendText(native.end());
+        backgroundOutput = undefined;
+        return;
+      }
       if (backgroundOutput) {
         if (probeFilter) {
           const rest = probeFilter.flush();
@@ -502,10 +574,11 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       if (observationFinished) return;
       observationFinished = true;
       if (!options.observation) return;
-      const rest = observationDecoders.stdout.end() + observationDecoders.stderr.end();
+      const rest = native?.end() ?? (observationDecoders.stdout.end() + observationDecoders.stderr.end());
       if (rest.length > 0) options.observation.write(rest);
       options.observation.finish(outcome);
     },
+    backgroundReplay,
     abandonCapture(): void { capture?.abandon?.(); },
     handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
       return { output: handoffOutput, outputStart: handoffStart, truncated: handoffStart > 0 };
@@ -517,12 +590,15 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     format(completion?: ShellCompletion): string {
       const prefix = buffer.subarray(0, size);
       // An incomplete final code point belongs to the discarded suffix.
-      const text = truncated ? new StringDecoder("utf8").write(prefix) : prefix.toString("utf8");
-      const output = formatOutput(text, truncated);
-      return completion === undefined ? output : formatShellCompletion(output, text.trim().length === 0 && !truncated, completion);
+      const text = nativePreview ?? native?.text(buffer.length) ?? (truncated ? new StringDecoder("utf8").write(prefix) : prefix.toString("utf8"));
+      const clipped = native ? native.isTruncated(buffer.length) : truncated;
+      const output = formatOutput(text, clipped);
+      return completion === undefined ? output : formatShellCompletion(output, text.trim().length === 0 && !clipped, completion);
     },
   };
 }
+
+export { createOutputCollector as _createOutputCollectorForTest };
 
 /** Checked output cannot be validated while its child may still read metadata. */
 function checkedShellClose(child: ChildProcess, required: boolean, held?: HeldWindowsRun): Promise<void> | undefined {
@@ -686,6 +762,7 @@ interface BackgroundShellEntry {
   outputStart: number;
   spill?: BackgroundShellSpill;
   outputSettled?: boolean;
+  awaitingOutputReplay?: boolean;
   abandonSpill?: () => void;
   writeSpill?: (text: string) => void;
   outputTruncated: boolean;
@@ -802,6 +879,18 @@ interface MutableBrokerSessionCleanup {
   readonly outcomes: Map<string, BrokerBackgroundCleanupOutcome>;
 }
 
+type BackgroundOutputReplay = ReturnType<WindowsOutputTranscript["backgroundTail"]>;
+
+interface SettledBackgroundOutput {
+  capture?: ToolOutputCapture;
+  artifact?: ToolOutputArtifactInfo;
+}
+
+interface AdoptedBackgroundOutput {
+  replay: Promise<BackgroundOutputReplay | undefined>;
+  publication: Promise<SettledBackgroundOutput>;
+}
+
 export interface BackgroundShellManager {
   register(input: {
     sessionId: string;
@@ -816,6 +905,7 @@ export interface BackgroundShellManager {
     initialOutputStart?: number;
     initialOutputTruncated?: boolean;
     outputCaptureFactory?: BoundOutputCaptureFactory;
+    adoptedOutput?: AdoptedBackgroundOutput;
     observation?: AgentTerminalObservationLease;
     control?: HostShellControl;
     /** The working-directory hold's report, read once the child closes. */
@@ -1347,7 +1437,7 @@ function createManager(): BackgroundShellManager {
   };
 
   return {
-    register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, observation, control, held }): string {
+    register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, adoptedOutput, observation, control, held }): string {
       for (const entry of shells.values()) if (entry.sessionId === sessionId) reapReadEntry(entry);
       const shellId = randomUUID();
       // Held launchers belong to the hold's stop protocol, including during emergency shutdown.
@@ -1398,9 +1488,13 @@ function createManager(): BackgroundShellManager {
       shells.set(shellId, entry);
 
       const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+      const oemLookup = captureOutput && process.platform === "win32" ? prefetchShellOemLabel() : undefined;
+      const native = oemLookup === undefined ? undefined : new WindowsOutputTranscript(() => windowsOemLabel,
+        outputCaptureFactory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : MAX_OUTPUT_CHARS * 4);
       let capture: ToolOutputCapture | undefined;
       let pipesPaused = false;
-      if (outputCaptureFactory) {
+      if (native && outputCaptureFactory) entry.abandonSpill = () => capture?.abandon?.();
+      if (!native && outputCaptureFactory) {
         entry.abandonSpill = () => capture?.abandon?.();
         entry.writeSpill = (chunk) => {
           try {
@@ -1426,8 +1520,20 @@ function createManager(): BackgroundShellManager {
           }
         };
       }
-      const onStdout = (c: Buffer): void => append(entry, decoders.stdout.write(c));
-      const onStderr = (c: Buffer): void => append(entry, decoders.stderr.write(c));
+      const collectOutput = (stream: "stdout" | "stderr", chunk: Buffer): void => {
+        const text = native ? native.write(stream, chunk) : decoders[stream].write(chunk);
+        if (native && !capture && outputCaptureFactory && native.length > MAX_OUTPUT_CHARS) {
+          try {
+            capture = outputCaptureFactory();
+            capture.retainForShellTask?.();
+          } catch (err) {
+            shellTaskLog.warn({ err }, "background shell output spill could not be captured");
+          }
+        }
+        append(entry, text);
+      };
+      const onStdout = (chunk: Buffer): void => collectOutput("stdout", chunk);
+      const onStderr = (chunk: Buffer): void => collectOutput("stderr", chunk);
       if (captureOutput) {
         child.stdout?.on("data", onStdout);
         child.stderr?.on("data", onStderr);
@@ -1440,17 +1546,60 @@ function createManager(): BackgroundShellManager {
         else terminationRequested = true;
       });
       const settle = (code: number | null, signal: NodeJS.Signals | null, pin?: WindowsHoldVerdict): void => {
-        if (captureOutput) append(entry, decoders.stdout.end() + decoders.stderr.end());
+        if (captureOutput) append(entry, native?.end() ?? (decoders.stdout.end() + decoders.stderr.end()));
         entry.exitCode = code;
         entry.signal = signal;
         entry.pin = pin;
         if (failedPin(pin)) entry.status = "failed";
         else if (entry.status === "running") entry.status = signal === null && !entry.stopRequested ? "exited" : "killed";
+        entry.awaitingOutputReplay = adoptedOutput !== undefined || native?.needsOem === true;
         observation?.finish(hostProcessOutcome(child, control, { exitCode: code,
           status: entry.status === "killed" ? "cancelled" : entry.status === "failed" || code !== 0 ? "failed" : "completed",
         }));
-        const finish = () => { entry.outputSettled = true; settled(); notify(entry); };
-        if (capture === undefined) finish();
+        const finish = () => {
+          entry.awaitingOutputReplay = false;
+          entry.outputSettled = true;
+          settled();
+          notify(entry);
+        };
+        const completeOutputReplay = (replay: BackgroundOutputReplay | undefined): void => {
+          if (replay !== undefined && entry.readCursor === 0) {
+            entry.outputStart = replay.outputStart;
+            entry.outputTruncated = replay.truncated;
+            entry.output = replay.output;
+          }
+          if (entry.awaitingOutputReplay) {
+            entry.awaitingOutputReplay = false;
+            notify(entry);
+          }
+        };
+        if (native && !native.needsOem && !capture && !adoptedOutput) {
+          native.dispose();
+          finish();
+          return;
+        }
+        if (adoptedOutput || (native && oemLookup)) {
+          const finalize = async (): Promise<SettledBackgroundOutput> => {
+            if (adoptedOutput) {
+              completeOutputReplay(await adoptedOutput.replay);
+              return adoptedOutput.publication;
+            }
+            if (native && oemLookup) {
+              await native.resolveEncoding(oemLookup);
+              completeOutputReplay(native.switched ? native.backgroundTail(MAX_OUTPUT_CHARS) : undefined);
+            }
+            return { capture, artifact: capture ? await native?.publish(capture, false) : undefined };
+          };
+          void finalize().then((output) => {
+            if (output.capture && output.artifact && output.artifact.status !== "unavailable") {
+              entry.spill = backgroundShellSpill(output.capture, output.artifact);
+            }
+          }).catch((err: unknown) => {
+            shellTaskLog.warn({ err }, "background shell output spill could not be published");
+            capture?.abandon?.();
+          }).finally(() => { native?.dispose(); finish(); });
+        }
+        else if (capture === undefined) finish();
         else {
           const spill = capture;
           entry.writeSpill = undefined;
@@ -1473,6 +1622,7 @@ function createManager(): BackgroundShellManager {
       }
       child.on("close", (code, signal: NodeJS.Signals | null = null) => settle(code, signal));
       child.on("error", (err) => {
+        native?.dispose();
         entry.outputSettled = true;
         settled();
         if (entry.status === "running") {
@@ -1773,8 +1923,10 @@ function createManager(): BackgroundShellManager {
       const condition = backgroundOutputWaitForSchema.parse(waitFor);
       signal?.throwIfAborted();
       const entry = owned(sessionId, shellId);
-      if (!entry || delay === 0 || entry.status !== "running"
-        || (condition === "output" && entry.outputStart + entry.output.length > entry.readCursor)) return;
+      if (!entry || delay === 0) return;
+      const completionPending = () => entry.status === "running" || entry.awaitingOutputReplay;
+      if (condition === "completion" ? !completionPending()
+        : entry.status !== "running" || entry.outputStart + entry.output.length > entry.readCursor) return;
       await new Promise<void>((resolve, reject) => {
         const cleanup = (): void => {
           clearTimeout(timer);
@@ -1786,7 +1938,7 @@ function createManager(): BackgroundShellManager {
           resolve();
         };
         const wake = (): void => {
-          if (condition === "completion" && entry.status === "running" && owned(sessionId, shellId) === entry) return;
+          if (condition === "completion" && completionPending() && owned(sessionId, shellId) === entry) return;
           finish();
         };
         const abort = (): void => {
@@ -3680,6 +3832,11 @@ async function spawnWithTimeout(
 
     const lifetime = watchShellLifetime(child, timeoutSeconds, signal, undefined, held);
     let backgrounded = false;
+    let resolveAdoptedOutput!: (output: SettledBackgroundOutput | PromiseLike<SettledBackgroundOutput>) => void;
+    const adoptedOutput = outputCollector.backgroundReplay === undefined ? undefined : {
+      replay: outputCollector.backgroundReplay,
+      publication: new Promise<SettledBackgroundOutput>((resolve) => { resolveAdoptedOutput = resolve; }),
+    };
     const taskId = randomUUID();
     const startedAt = new Date().toISOString();
     if (sessionId !== undefined && !waitForClose) foregroundShellTasks.set(taskId, {
@@ -3702,7 +3859,7 @@ async function spawnWithTimeout(
           shellId = backgroundShellManager.register({
             sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
             initialOutput: initialOutput.output, initialOutputTruncated: initialOutput.truncated,
-            initialOutputStart: initialOutput.outputStart,
+            initialOutputStart: initialOutput.outputStart, adoptedOutput,
           });
         } catch (err) {
           shellTaskLog.warn({ err }, "shell handoff refused by lifecycle admission");
@@ -3716,7 +3873,9 @@ async function spawnWithTimeout(
         observation?.markBackground?.(shellId);
         stopTracking?.();
         outputCollector.handOffOutput((chunk) => backgroundShellManager.appendOutput(sessionId, shellId, chunk));
-        void outputCollector.finish(true).catch(() => {
+        if (adoptedOutput) outputCollector.retainCaptureForShellTask();
+        const handoffMetadata = adoptedOutput ? Promise.resolve({}) : outputCollector.finish(true);
+        void handoffMetadata.catch(() => {
           try { outputCollector.abandonCapture(); } catch { /* The continuing child still has its session owner. */ }
           return { outputCaptureFailed: true };
         }).then((artifactMetadata) => resolve({
@@ -3740,6 +3899,17 @@ async function spawnWithTimeout(
       if (backgrounded) {
         outputCollector.finishBackground();
         outputCollector.finishObservation(outcome);
+        if (adoptedOutput) {
+          const capture = outputCollector.outputCapture();
+          try {
+            const metadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
+            resolveAdoptedOutput({ capture,
+              artifact: normalizeToolOutputArtifactInfo(metadata.outputArtifact) ?? undefined });
+          } catch (error) {
+            capture?.abandon?.();
+            resolveAdoptedOutput(Promise.reject(error));
+          }
+        }
       }
       if (settled) return;
       settled = true;
@@ -6235,13 +6405,17 @@ async function spawnPowerShellInMxc(
       closed = checkedShellClose(spawned, waitForClose, run);
       if (run === undefined) trackManagedChildProcess(spawned, { killProcessGroup: false, label: MXC_SHELL_LABEL });
       if (launch.bindHeldPolicy === undefined) launch.bindChild(spawned);
-      const outputCollector = createOutputCollector(spawned, { captureFactory: outputCaptureFactory, progress, observation });
-      collector = outputCollector;
-      spawned.stdout.on("data", parserResponse === undefined ? outputCollector.collect : parserResponse.collect);
+      if (parserResponse === undefined) {
+        collector = createOutputCollector(spawned, { captureFactory: outputCaptureFactory, progress, observation });
+        spawned.stdout.on("data", collector.collect);
+      } else {
+        spawned.stdout.on("data", parserResponse.collect);
+      }
       spawned.stdout.on("data", (chunk: Buffer) => { stdoutBytes += chunk.length; });
       spawned.stderr.on("data", (chunk: Buffer) => {
+        // This is launcher protocol input for startup verification, separate from captured output.
         if (shellDiagnostics.length < 4096) shellDiagnostics += chunk.toString().slice(0, 4096 - shellDiagnostics.length);
-        if (parserResponse === undefined) outputCollector.collectStderr(chunk);
+        collector?.collectStderr(chunk);
       });
       // Timeout and cancellation revoke the invocation before the kill starts.
       lifetime = watchShellLifetime(spawned, timeoutSeconds, signal, () => lifecycle.revoke(), run);
@@ -6272,7 +6446,7 @@ async function spawnPowerShellInMxc(
         let completed: SpawnResult = { output: "", isError: true, metadata };
         const failures = await runReleaseSteps([
           async () => {
-            const artifactMetadata = await output.finish(watch.timedOut || watch.aborted || exitSignal !== null);
+            const artifactMetadata = await output?.finish(watch.timedOut || watch.aborted || exitSignal !== null) ?? {};
             const backendError = watch.aborted || watch.timedOut ? undefined : parseMxcLauncherBackendError(code, shellDiagnostics, stdoutBytes);
             const backendCause = backendError === undefined ? "" : `${mxcLauncherBackendCause(backendError.hresult)}\n`;
             if (backendError !== undefined) {
@@ -6287,6 +6461,7 @@ async function spawnPowerShellInMxc(
             }
             // The refusals recorded under this call's token outlive its release.
             const exitCode = watch.timedOut || watch.aborted || failedPin(pin) || exitSignal !== null ? undefined : code;
+            if (!output) throw new Error("PowerShell output collector was not initialized");
             const formatted = watch.output(output.format(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
