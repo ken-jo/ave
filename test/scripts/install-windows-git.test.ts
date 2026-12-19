@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -176,6 +176,33 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
     const result = run(staged, shell);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(findInstallerGit(path.join(staged.install, "git"))?.prefix).toBe(native.prefix);
+  });
+
+  it.each(["helper symlink", "parent junction"] as const)("rejects a %s before hashing", (kind) => {
+    const staged = stage();
+    const link = kind === "parent junction" ? path.join(dir, "junction") : path.join(dir, "ave-git-arch.exe");
+    const target = kind === "parent junction" ? dir : path.join(dir, "ordinary.exe");
+    if (kind === "helper symlink") {
+      copyFileSync(link, target);
+      rmSync(link);
+    }
+    try {
+      symlinkSync(target, link, kind === "parent junction" ? "junction" : "file");
+      if (kind === "parent junction") staged.scriptPath = path.join(link, path.basename(staged.scriptPath));
+    } catch (error) {
+      if (!["EPERM", "EACCES", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      if (kind === "helper symlink") copyFileSync(target, link);
+      const mockPath = kind === "parent junction" ? "$PSScriptRoot" : "$helper";
+      const script = readFileSync(staged.scriptPath, "utf8").replace(
+        "[IO.File]::GetAttributes($path) -band",
+        "$(if ($path -eq " + mockPath + ") { [IO.FileAttributes]::ReparsePoint } else { [IO.File]::GetAttributes($path) }) -band",
+      );
+      writeFileSync(staged.scriptPath, script);
+    }
+    const result = run(staged);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain("helper path contains a reparse point");
+    expect(readdirSync(staged.install)).toEqual([]);
   });
 
   it("keeps exit 5 for an unsupported native machine", () => {

@@ -21,15 +21,35 @@ $Assets = @{
 
 # Resolve the embedded helper relative to this script and deny writes and deletes through execution.
 $helper = Join-Path $PSScriptRoot 'ave-git-arch.exe'
-$handle = [IO.File]::Open($helper, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+function Assert-OrdinaryGitHelperPath {
+  foreach ($path in @($PSScriptRoot, $helper)) {
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+      throw 'Ave Git architecture helper path contains a reparse point'
+    }
+  }
+}
+Assert-OrdinaryGitHelperPath
+
+# Windows PowerShell's FileStream path constructor cannot pass OPEN_REPARSE_POINT.
+# Use the framework's CreateFile binding and check the path again with the leaf held.
+$native = [IO.File].Assembly.GetType('Microsoft.Win32.Win32Native', $true)
+$createFile = $native.GetMethod('SafeCreateFile', [Reflection.BindingFlags]'Static,NonPublic,Public')
+$genericRead = [int]0x80000000
+$openReparsePoint = [int]0x00200000
+$handle = $createFile.Invoke($null, @($helper.PSObject.BaseObject, $genericRead, [IO.FileShare]::Read, $null,
+    [IO.FileMode]::Open, $openReparsePoint, [IntPtr]::Zero))
 try {
+  if ($handle.IsInvalid) { throw 'Cannot open Ave Git architecture helper' }
+  Assert-OrdinaryGitHelperPath
+  $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
   if ($GitArchSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
-      (Get-FileHash -InputStream $handle -Algorithm SHA256).Hash.ToLowerInvariant() -cne $GitArchSha256) {
+      (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() -cne $GitArchSha256) {
     throw 'Ave Git architecture helper hash mismatch'
   }
   $reply = @(& $helper)
   $queryExit = $LASTEXITCODE
 } finally {
+  if ($stream) { $stream.Dispose() }
   $handle.Dispose()
 }
 if ($reply.Count -ne 1) { throw 'Invalid Ave Git architecture query reply' }
