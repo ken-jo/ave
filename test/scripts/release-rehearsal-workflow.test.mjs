@@ -462,7 +462,11 @@ test("scopes the rehearsal builder cache as CommonJS before building installers"
   const build = steps.findIndex((step) => step.name === "Build unsigned installers");
   assert.ok(scope >= 0 && scope < build, "the restore-only rehearsal build must scope the icon helper cache");
   assert.equal(steps[scope].if, steps[build].if);
+  assert.match(jobs.installers.env.ELECTRON_BUILDER_CACHE, /\/\.cache\/electron-builder$/u);
   assert.equal(jobs["rehearsal-installers"].env.ELECTRON_BUILDER_CACHE, jobs.installers.env.ELECTRON_BUILDER_CACHE);
+  const [marker] = parse(read(".github/actions/scope-builder-cache/action.yml")).runs.steps;
+  assert.match(marker.run, /mkdir -p "\$ELECTRON_BUILDER_CACHE"/u);
+  assert.match(marker.run, /printf '\{ "type": "commonjs" \}\\n' > "\$ELECTRON_BUILDER_CACHE\/package\.json"/u);
   const cache = parse(read(".github/actions/cache-installer-downloads/action.yml"));
   assert.ok(cache.runs.steps.some((step) => step.uses === "./.github/actions/scope-builder-cache"));
 });
