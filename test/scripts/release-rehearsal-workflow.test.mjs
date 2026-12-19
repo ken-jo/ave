@@ -367,6 +367,10 @@ test("requires successful NSIS validation before running the Windows escape gate
     steps: { payload: { outcome: "success" }, [nsis.id]: { outcome: "failure" } },
     cancelled: false,
   };
+  assert.equal(evaluate(nsis.if, context), true);
+  context.steps.payload.outcome = "failure";
+  assert.equal(evaluate(nsis.if, context), false);
+  context.steps.payload.outcome = "success";
   assert.equal(evaluate(escape.if, context, false), false);
   context.steps[nsis.id].outcome = "success";
   assert.equal(evaluate(escape.if, context, false), true);
