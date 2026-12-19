@@ -44,6 +44,7 @@ import {
 } from "./lib/electron-launch-options.mjs";
 import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
 import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
+import { verifyWindowsPathKindReceipt, windowsNotificationCleanupPath } from "./lib/windows-path-kind-build.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -1187,33 +1188,76 @@ async function cleanupOwnedRuntimeNotificationArtifacts(machineInstall) {
       "refusing failure cleanup without pre-launch absence provenance",
     );
   }
-  const cleanupScript = fileURLToPath(
-    new URL(
-      "../build/uninstall-windows-notification-artifacts.ps1",
-      import.meta.url,
-    ),
-  );
-  await runProcess(
-    powershellExecutable(),
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-File",
-      cleanupScript,
-      "-InstalledExecutable",
-      machineInstall.installedExe,
-      "-ShortcutName",
-      requiredPackageString(packageJson.build?.productName, "build.productName"),
-      "-AppUserModelId",
-      requiredPackageString(packageJson.build?.appId, "build.appId"),
-      "-InstallMarker",
-      machineInstall.markerPath,
-    ],
-    { timeoutMs: 30_000, env: windowsPowerShellEnv() },
-  );
+  const recovery = prepareNotificationRecoveryPair();
+  try {
+    await runProcess(
+      powershellExecutable(),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        recovery.script,
+        "-InstalledExecutable",
+        machineInstall.installedExe,
+        "-ShortcutName",
+        requiredPackageString(packageJson.build?.productName, "build.productName"),
+        "-AppUserModelId",
+        requiredPackageString(packageJson.build?.appId, "build.appId"),
+        "-InstallMarker",
+        machineInstall.markerPath,
+        "-CleanupSha256",
+        recovery.sha256,
+      ],
+      { timeoutMs: 30_000, env: windowsPowerShellEnv() },
+    );
+  } finally {
+    rmSync(recovery.directory, { recursive: true, force: true });
+  }
+}
+
+// Failure recovery runs the source wrapper beside the production cleanup executable
+// of the build that produced the installer: the same-runner checkout, or the
+// rehearsal's handed-off receipt with the executable beside it. No other source.
+export function resolveNotificationRecoveryHelper({
+  env = process.env,
+  arch = process.arch,
+  root = fileURLToPath(new URL("..", import.meta.url)),
+  verifyReceipt = verifyWindowsPathKindReceipt,
+} = {}) {
+  if (env.AVE_RELEASE_REHEARSAL === "1") {
+    const receiptPath = env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT;
+    if (!receiptPath) throw new Error("notification failure recovery requires the producing helper receipt");
+    const sha256 = JSON.parse(readFileSync(receiptPath, "utf8")).notificationCleanup?.binarySha256;
+    return { helper: join(dirname(receiptPath), "ave-notification-cleanup.exe"), sha256 };
+  }
+  return {
+    helper: join(root, windowsNotificationCleanupPath(arch)),
+    sha256: verifyReceipt(root, arch, { gitArch: true }).notificationCleanupSha256,
+  };
+}
+
+export function prepareNotificationRecoveryPair(options = {}) {
+  const { helper, sha256 } = resolveNotificationRecoveryHelper(options);
+  if (!/^[0-9a-f]{64}$/u.test(sha256 ?? "")) {
+    throw new Error("notification failure recovery has no producing-build digest");
+  }
+  const directory = mkdtempSync(join(tmpdir(), "ave-notification-recovery-"));
+  try {
+    const script = join(directory, "uninstall-windows-notification-artifacts.ps1");
+    const copy = join(directory, "ave-notification-cleanup.exe");
+    copyFileSync(fileURLToPath(new URL("../build/uninstall-windows-notification-artifacts.ps1", import.meta.url)), script);
+    copyFileSync(helper, copy);
+    if (createHash("sha256").update(readFileSync(copy)).digest("hex") !== sha256) {
+      throw new Error("notification failure recovery executable is not the producing build's output");
+    }
+    return { directory, script, sha256 };
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 export async function assertRuntimeNotificationArtifactsRemoved(

@@ -145,9 +145,11 @@ describe("machine uninstaller removal", () => {
       /^(?:\s*;[^\n]*)+\s+\$\{if\} \$R4 == 2\s+DetailPrint "[^"\n]+unattributable quarantine entry[^"\n]+"\s+StrCpy \$R4 "0"\s+\$\{endif\}\s+DetailPrint "\$R5"\s+\$\{if\} \$R4 != 0\s+SetErrorLevel 1\s+Abort /,
     );
     expect(uninstall.match(/StrCpy \$R4 "0"/g)).toHaveLength(1);
-    const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
-    expect(cleanup.match(/^\s*exit \d+$/gm)?.map((line) => line.trim())).toEqual(["exit 2", "exit 0", "exit 1"]);
-    expect(cleanup).toMatch(/if \(\$unattributedQuarantine\) \{\s+#[^\n]+\s+exit 2\s+\}\s+exit 0\s+\}\s+catch \{/);
+    const launcher = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
+    expect(launcher).toContain("if ($childExit -in @(0, 1, 2)) { exit $childExit }");
+    expect(launcher.match(/^\s*exit \d+$/gm)?.map((line) => line.trim())).toEqual(["exit 1", "exit 1"]);
+    expect(readRepoFile("native/windows-path-kind/src/notification/transaction.rs"))
+      .toContain("if unattributed { 2 } else { 0 }");
   });
 
   it("rejects an updater jump target before notification dispatch", () => {

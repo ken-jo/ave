@@ -198,6 +198,15 @@ fn main() -> ExitCode {
     let scenario = env("AVE_FIXTURE_SCENARIO");
     let directory = env("AVE_FIXTURE_DIRECTORY");
     let clsid = env("AVE_FIXTURE_CLSID");
+    // Launcher contract checks: the exact received arguments, and a result outside 0, 1 and 2.
+    if scenario == "echo-arguments" {
+        let received: Vec<String> = std::env::args().skip(1).map(|arg| notification::events::json_string(&arg)).collect();
+        println!("[{}]", received.join(","));
+        return ExitCode::SUCCESS;
+    }
+    if scenario == "unexpected-exit" {
+        return ExitCode::from(3);
+    }
     if scenario == "unrelated-lock" {
         // Another process holds a foreign lock file without sharing.
         let lock = std::fs::OpenOptions::new()

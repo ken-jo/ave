@@ -429,8 +429,13 @@ test("downloads the Windows producer receipt without rebuilding helpers", () => 
   const download = jobs["rehearsal-smoke"].steps.find((step) => step.with?.name === name);
   assert.equal(upload?.if, "matrix.target == 'win'");
   assert.equal(download?.if, "matrix.target == 'win'");
-  assert.equal(upload.with.path, "resources/windows-path-kind/x64/ave-path-kind.exe.build.json");
+  assert.deepEqual(upload.with.path.trimEnd().split("\n"), [
+    "resources/windows-path-kind/x64/ave-path-kind.exe.build.json",
+    "resources/windows-path-kind/x64/ave-notification-cleanup.exe",
+  ]);
   assert.equal(download.with.path, "rehearsal-helper-receipt");
+  const nsis = jobs["rehearsal-smoke"].steps.find((step) => step.uses === "./.github/actions/windows-nsis-smoke");
+  assert.equal(nsis.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT, "rehearsal-helper-receipt/ave-path-kind.exe.build.json");
   assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /export AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT="\$PWD\/rehearsal-helper-receipt\/ave-path-kind\.exe\.build\.json"/u);
 });
 

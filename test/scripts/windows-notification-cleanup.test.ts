@@ -1,71 +1,103 @@
 import { type SpawnSyncReturns, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { windowsNotificationCleanupFixturePath, windowsPathKindReceiptPath } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { prepareNotificationRecoveryPair } from "../../scripts/smoke-windows-nsis-installer.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
-const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
-const registryFixture = readRepoFile("test/fixtures/windows-notification-registry.ps1");
-
+const wrapper = "build/uninstall-windows-notification-artifacts.ps1";
 const shortcutEvidence = "fixture shortcut evidence";
 const productClsid = "{62FD3EFB-B3D2-4235-9402-6979F52C0286}";
 const legacyClsid = "{762333EB-F45E-4825-9E7A-61BBADC1AEE6}";
 const lockName = ".ave-notification-cleanup.lock";
-const lockLookup = /\[Environment\]::GetFolderPath\(\[Environment\+SpecialFolder\]::ApplicationData\)/;
 const quarantineName = (id: string) => `.Ave.ave-uninstall-${id.repeat(32)}.lnk`;
 
-function prepareRegistryFixture(clsid = legacyClsid) {
+type RegistryValues = Record<string, string | number>;
+type RegistryState = { root: RegistryValues | null; server: RegistryValues | null; foreign: RegistryValues | null };
+const roles = ["root", "server", "foreign"] as const;
+
+// The fixture executable stores its in-memory registry as `<role>` key lines and
+// `<role>\t<name>\t<sz|dword>\t<text>` value lines. `defaultValue` is the unnamed value.
+function toFixtureLines(state: RegistryState) {
+  const lines: string[] = [];
+  for (const role of roles) {
+    const values = state[role];
+    if (!values) continue;
+    lines.push(role);
+    for (const [name, value] of Object.entries(values)) {
+      const key = name === "defaultValue" ? "" : name;
+      lines.push([role, key, typeof value === "number" ? "dword" : "sz", String(value)].join("\t"));
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function fromFixtureLines(text: string): RegistryState {
+  const state: RegistryState = { root: null, server: null, foreign: null };
+  for (const line of text.split(/\r?\n/u).filter(Boolean)) {
+    const [role, name, kind, value] = line.split("\t") as [(typeof roles)[number], string?, string?, string?];
+    const values = (state[role] ??= {});
+    if (name === undefined) continue;
+    values[name === "" ? "defaultValue" : name] = kind === "dword" ? Number(value) : (value ?? "");
+  }
+  return state;
+}
+
+// Stage the source wrapper beside the receipt-bound fixture executable under the production name and pin.
+function stageLauncher(directory: string) {
+  const receipt = JSON.parse(readFileSync(windowsPathKindReceiptPath(process.arch), "utf8"));
+  mkdirSync(directory);
+  const script = join(directory, "uninstall-windows-notification-artifacts.ps1");
+  const helper = join(directory, "ave-notification-cleanup.exe");
+  writeFileSync(script, readRepoFile(wrapper));
+  copyFileSync(windowsNotificationCleanupFixturePath(process.arch), helper);
+  const pin = createHash("sha256").update(readFileSync(helper)).digest("hex");
+  expect(pin, "fixture executable must come from the recorded build").toBe(receipt.notificationCleanupFixtureSha256);
+  return { script, helper, pin };
+}
+
+function powerShell() {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
-  if (!systemRoot) throw new Error("SystemRoot/WINDIR is required for registry fixtures");
-  const installDir = mkdtempSync(join(tmpdir(), "ave-toast-registry-"));
-  onTestFinished(() => rmSync(installDir, { recursive: true, force: true }));
+  if (!systemRoot) throw new Error("SystemRoot/WINDIR is required for cleanup fixtures");
+  return join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+function prepareRegistryFixture(clsid = legacyClsid) {
+  // The space checks that the launcher keeps each argument bounded.
+  const root = mkdtempSync(join(tmpdir(), "ave toast registry-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const installDir = join(root, "install");
+  mkdirSync(installDir);
+  const launcher = stageLauncher(join(root, "launcher"));
 
   const executable = join(installDir, "Ave.exe");
   const marker = join(installDir, ".ave-nsis-per-machine-v1");
   const shortcut = join(installDir, "Ave.lnk");
-  const script = join(installDir, "cleanup.ps1");
-  const registry = join(installDir, "registry.json");
-  const overlapResult = join(installDir, "overlap.json");
-  const signal = join(installDir, "product-start.signal");
+  const registry = join(root, "registry.state");
+  const overlapResult = join(root, "overlap.json");
+  const signal = join(root, "product-start.signal");
   writeFileSync(marker, "");
   writeFileSync(shortcut, shortcutEvidence);
 
-  // Substitute external lookups in the copied script. Its quarantine, cleanup and exit path run unchanged.
-  const programsLookup =
-    /\[Environment\]::GetFolderPath\(\s*\[Environment\+SpecialFolder\]::Programs,\s*\[Environment\+SpecialFolderOption\]::DoNotVerify\s*\)/;
-  const registryOpen = /\[ToastRegistryKey\]::OpenCurrentUser\(/g;
-  const shortcutDeleteBoundary =
-    /^ {4}(?:\[System\.IO\.File\]::Delete\(\$entry\.Path\)|\$deleteFile = \[ToastShortcutFile\]::Open\(\$entry\.Path, \$true\))/m;
-  const parkedShortcutCheck = "        $verifiedClsid = Get-OwnedShortcutClsid $quarantinePath $expectedShortcut";
-  expect(cleanup.match(registryOpen)).toHaveLength(2);
-  expect(cleanup).toMatch(programsLookup);
-  expect(cleanup).toMatch(shortcutDeleteBoundary);
-  expect(cleanup).toContain(parkedShortcutCheck);
-  expect(cleanup).toContain("$shortcutMoved = $false");
-  // The lock must land in the fixture directory, never in the real profile.
-  if (cleanup.includes(lockName)) expect(cleanup).toMatch(lockLookup);
-  const fixtureScript = cleanup
-    .replace(programsLookup, "$env:AVE_FIXTURE_DIRECTORY")
-    .replace(lockLookup, "$env:AVE_FIXTURE_DIRECTORY")
-    .replace(registryOpen, "[FixtureRegistryKey]::OpenCurrentUser(")
-    .replace(shortcutDeleteBoundary, (statement) => `    Update-ShortcutBeforeDelete $entry.Path\n${statement}`)
-    .replace(parkedShortcutCheck, (check) => `        Wait-AfterShortcutMove\n${check}`)
-    .replace("$shortcutMoved = $false", () => `${registryFixture}\n$shortcutMoved = $false`);
-  writeFileSync(script, fixtureScript);
-
-  const powerShell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-
-  const args = [
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy", "Bypass",
-    "-File", script,
-    "-InstalledExecutable", executable,
-    "-ShortcutName", "Ave",
-    "-AppUserModelId", "ai.example.toast",
-    "-InstallMarker", marker,
-  ];
+  const cleanupArgs = (overrides: Record<string, string | undefined> = {}, script = launcher.script) => {
+    const parameters: Record<string, string | undefined> = {
+      InstalledExecutable: executable,
+      ShortcutName: "Ave",
+      AppUserModelId: "ai.example.toast",
+      InstallMarker: marker,
+      CleanupSha256: launcher.pin,
+      ...overrides,
+    };
+    return [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+      ...Object.entries(parameters).flatMap(([name, value]) => value === undefined ? [] : [`-${name}`, value]),
+    ];
+  };
   const environment = (scenario: string) => ({
     ...process.env,
     AVE_FIXTURE_DIRECTORY: installDir,
@@ -73,13 +105,11 @@ function prepareRegistryFixture(clsid = legacyClsid) {
     AVE_FIXTURE_REGISTRY: registry,
     AVE_FIXTURE_OVERLAP_RESULT: overlapResult,
     AVE_FIXTURE_SIGNAL: signal,
-    // The scan that precedes shortcut disposal, however many the script runs.
-    AVE_FIXTURE_FINAL_SCANS: cleanup.match(/for \(\$pass = 0; \$pass -lt (\d+)/)?.[1] ?? "1",
     AVE_FIXTURE_SCENARIO: scenario,
   });
 
-  function run(scenario = "") {
-    return spawnSync(powerShell, args, {
+  function run(scenario = "", overrides?: Record<string, string | undefined>, script?: string) {
+    return spawnSync(powerShell(), cleanupArgs(overrides, script), {
       env: environment(scenario),
       encoding: "utf8",
       timeout: 30_000,
@@ -88,8 +118,7 @@ function prepareRegistryFixture(clsid = legacyClsid) {
   }
 
   async function waitForPause(scenario: string) {
-    const child = spawn(powerShell, args, { env: environment(scenario), windowsHide: true });
-    onTestFinished(() => void child.kill());
+    const child = spawn(powerShell(), cleanupArgs(), { env: environment(scenario), windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -102,7 +131,13 @@ function prepareRegistryFixture(clsid = legacyClsid) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     expect(existsSync(signal), `${stdout}\n${stderr}`).toBe(true);
-    return { child, closed };
+    // The signal names the paused cleanup executable; the launcher waits for it.
+    const pid = Number(readFileSync(signal, "utf8"));
+    onTestFinished(() => {
+      try { process.kill(pid); } catch {}
+      child.kill();
+    });
+    return { pid, closed };
   }
 
   async function runPaused(onPaused: () => "provisioned" | "exited", scenario = "product-start") {
@@ -113,8 +148,8 @@ function prepareRegistryFixture(clsid = legacyClsid) {
   }
 
   async function interruptAfterShortcutMove() {
-    const { child, closed } = await waitForPause("interrupt-after-move");
-    expect(child.kill()).toBe(true);
+    const { pid, closed } = await waitForPause("interrupt-after-move");
+    process.kill(pid);
     expect((await closed).status).not.toBe(0);
   }
 
@@ -123,14 +158,16 @@ function prepareRegistryFixture(clsid = legacyClsid) {
     server: { defaultValue: executable, ForeignValue: "server data" },
     foreign: { defaultValue: "subkey data" },
   };
-  writeFileSync(registry, JSON.stringify(initialState));
+  writeFileSync(registry, toFixtureLines(initialState));
 
   return {
     run,
+    launcher,
     initialState,
-    readState: () => JSON.parse(readFileSync(registry, "utf8")),
-    writeState: (state: unknown) => writeFileSync(registry, JSON.stringify(state)),
+    readState: () => fromFixtureLines(readFileSync(registry, "utf8")),
+    writeState: (state: RegistryState) => writeFileSync(registry, toFixtureLines(state)),
     removeShortcut: () => unlinkSync(shortcut),
+    root,
     installDir,
     runPaused,
     interruptAfterShortcutMove,
@@ -174,7 +211,16 @@ function expectCleanupSucceeded(result: { error?: Error; status: number | null; 
   expect(result.stdout).not.toContain('"artifact":"notification-artifacts"');
 }
 
-function foreignOnly(state: { root: { ForeignValue: string }; server: { ForeignValue: string }; foreign: unknown }) {
+function expectLauncherRefused(fixture: ReturnType<typeof prepareRegistryFixture>, result: SpawnSyncReturns<string>, detail: string) {
+  expect(result.error).toBeUndefined();
+  expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+  expect(result.stdout).toContain('{"component":"ave-notification-cleanup","status":"contract-failed","artifact":"notification-artifacts"');
+  expect(result.stderr).toContain(`Ave current-user notification artifact cleanup failed: ${detail}`);
+  expect(fixture.readState()).toEqual(fixture.initialState);
+  fixture.expectShortcutPreserved();
+}
+
+function foreignOnly(state: { root: RegistryValues; server: RegistryValues; foreign: RegistryValues }) {
   return {
     root: { ForeignValue: state.root.ForeignValue },
     server: { ForeignValue: state.server.ForeignValue },
@@ -182,39 +228,101 @@ function foreignOnly(state: { root: { ForeignValue: string }; server: { ForeignV
   };
 }
 
+describe.runIf(process.platform === "win32")("pinned notification cleanup launcher", () => {
+  it("passes each argument to the pinned executable exactly", () => {
+    const fixture = prepareRegistryFixture();
+    const appUserModelId = 'ai "quoted" \\ value\\';
+    const result = fixture.run("echo-arguments", { AppUserModelId: appUserModelId });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      join(fixture.installDir, "Ave.exe"), "Ave", appUserModelId, join(fixture.installDir, ".ave-nsis-per-machine-v1"),
+    ]);
+  });
+
+  it.each([
+    ["an uppercase pin", (pin: string) => pin.toUpperCase(), "Ave notification cleanup helper pin is invalid"],
+    ["a short pin", (pin: string) => pin.slice(1), "Ave notification cleanup helper pin is invalid"],
+    ["a different build's pin", () => "0".repeat(64), "Ave notification cleanup helper hash mismatch"],
+  ])("refuses %s before launching cleanup", (_label, pin, detail) => {
+    const fixture = prepareRegistryFixture();
+    expectLauncherRefused(fixture, fixture.run("", { CleanupSha256: pin(fixture.launcher.pin) }), detail);
+  });
+
+  it("requires the pin parameter", () => {
+    const fixture = prepareRegistryFixture();
+    const result = fixture.run("", { CleanupSha256: undefined });
+    expect(result.status).not.toBe(0);
+    expect(fixture.readState()).toEqual(fixture.initialState);
+    fixture.expectShortcutPreserved();
+  });
+
+  it("refuses a helper reached through a reparse point and a missing helper", () => {
+    const fixture = prepareRegistryFixture();
+    const linked = join(fixture.root, "linked");
+    symlinkSync(join(fixture.root, "launcher"), linked, "junction");
+    // Remove the link itself before the recursive fixture teardown can follow it.
+    onTestFinished(() => { if (existsSync(linked)) unlinkSync(linked); });
+    const throughLink = fixture.run("", {}, join(linked, "uninstall-windows-notification-artifacts.ps1"));
+    expectLauncherRefused(fixture, throughLink, "Ave notification cleanup helper path contains a reparse point");
+    unlinkSync(linked);
+
+    rmSync(fixture.launcher.helper);
+    const missing = fixture.run();
+    expectLauncherRefused(fixture, missing, "");
+    // The framework message is localized; it names the missing helper path.
+    expect(missing.stderr).toContain(fixture.launcher.helper);
+  });
+
+  it("refuses an installation that does not match the fixed marker contract", () => {
+    const fixture = prepareRegistryFixture();
+    expectLauncherRefused(
+      fixture,
+      fixture.run("", { InstallMarker: join(fixture.root, ".ave-nsis-per-machine-v1") }),
+      "InstallMarker must be the fixed NSIS marker under the install directory",
+    );
+  });
+
+  it("reports an unexpected cleanup result as a failure", () => {
+    const fixture = prepareRegistryFixture();
+    expectLauncherRefused(fixture, fixture.run("unexpected-exit"), "the native notification cleanup returned an unexpected result: 3");
+  });
+});
+
+describe.runIf(process.platform === "win32")("smoke failure recovery pair", () => {
+  function handedOffReceipt(fixture: ReturnType<typeof prepareRegistryFixture>, digest: string | undefined) {
+    const directory = join(fixture.root, "handoff");
+    mkdirSync(directory);
+    copyFileSync(fixture.launcher.helper, join(directory, "ave-notification-cleanup.exe"));
+    const receipt = join(directory, "ave-path-kind.exe.build.json");
+    writeFileSync(receipt, JSON.stringify({ notificationCleanup: digest === undefined ? undefined : { binarySha256: digest } }));
+    return { AVE_RELEASE_REHEARSAL: "1", AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: receipt };
+  }
+
+  it("runs cleanup through the wrapper beside the producing build's executable", () => {
+    const fixture = prepareRegistryFixture();
+    const pair = prepareNotificationRecoveryPair({ env: handedOffReceipt(fixture, fixture.launcher.pin) });
+    onTestFinished(() => rmSync(pair.directory, { recursive: true, force: true }));
+    expectCleanupSucceeded(fixture.run("", { CleanupSha256: pair.sha256 }, pair.script));
+    expect(fixture.readState()).toEqual(foreignOnly(fixture.initialState));
+  });
+
+  it.each([
+    ["a different executable", "0".repeat(64), "notification failure recovery executable is not the producing build's output"],
+    ["a receipt without the cleanup digest", undefined, "notification failure recovery has no producing-build digest"],
+  ])("refuses %s", (_label, digest, message) => {
+    const fixture = prepareRegistryFixture();
+    expect(() => prepareNotificationRecoveryPair({ env: handedOffReceipt(fixture, digest) })).toThrow(message);
+  });
+
+  it("requires the producing receipt in the rehearsal and the verified checkout receipt otherwise", () => {
+    expect(() => prepareNotificationRecoveryPair({ env: { AVE_RELEASE_REHEARSAL: "1" } }))
+      .toThrow("notification failure recovery requires the producing helper receipt");
+    const verifyReceipt = () => { throw new Error("receipt refused"); };
+    expect(() => prepareNotificationRecoveryPair({ env: {}, verifyReceipt })).toThrow("receipt refused");
+  });
+});
+
 describe("current-user toast cleanup", () => {
-  it("preserves a same-target shortcut with missing ownership fields", () => {
-    expect(cleanup).toMatch(/\[AllowNull\(\)\]\[AllowEmptyString\(\)\]\[string\]\$Left/);
-    expect(cleanup).toContain("if ([string]::IsNullOrWhiteSpace($Left)) { return $false }");
-    expect(cleanup).toMatch(
-      /if \(-not \(Test-SamePath \$Record\.WorkingDirectory \$ExpectedWorkingDirectory\)\) \{\s+\$mismatches \+= "workingDirectory"/,
-    );
-    expect(cleanup).toMatch(
-      /if \(\$mismatches\.Count -ne 0\) \{\s+Write-CleanupEvent "foreign-preserved" "shortcut"/,
-    );
-  });
-
-  it("continues to registry cleanup when Programs or its shortcut is missing", () => {
-    expect(cleanup).toMatch(
-      /\[Environment\]::GetFolderPath\(\s+\[Environment\+SpecialFolder\]::Programs,\s+\[Environment\+SpecialFolderOption\]::DoNotVerify\s+\)/,
-    );
-    expect(cleanup).toMatch(
-      /\$shortcutAttributes = Get-ShortcutAttributes \$shortcutPath\s+if \(\$null -eq \$shortcutAttributes\) \{\s+Write-CleanupEvent "verified-absent" "shortcut"[^}]+\}\s+elseif/,
-    );
-    expect(cleanup).toMatch(
-      /\n {2}foreach \(\$registration in @\(Read-ToastRegistrations \$installedExe \$candidateClsids\)\) \{[\s\S]+?if \(Remove-OwnedToastRegistration/,
-    );
-  });
-
-  it("fails closed when either lookup is denied", () => {
-    expect(cleanup).toMatch(
-      /function Get-ShortcutAttributes \{[^}]+\{\s+return \[System\.IO\.File\]::GetAttributes\(\$Path\)\s+\}\s+catch \[System\.IO\.FileNotFoundException\], \[System\.IO\.DirectoryNotFoundException\] \{\s+return \$null\s+\}\s+\}/,
-    );
-    expect(cleanup).toContain("$shortcutAttributes = Get-ShortcutAttributes $shortcutPath");
-    expect(cleanup).toContain("$shortcutResidue = Get-ShortcutAttributes $shortcutPath");
-    expect(cleanup).toMatch(/\ncatch \{[\s\S]+Write-CleanupEvent "contract-failed" "notification-artifacts"[\s\S]+exit 1/);
-  });
-
   it.runIf(process.platform === "win32").each([
     ["value read throws", "read-error", "fixture denied the value read"],
     ["a delete silently leaves a value", "delete-noop", "CustomActivator"],
@@ -256,11 +364,7 @@ describe("current-user toast cleanup", () => {
     const retry = fixture.run();
     expect(retry.error).toBeUndefined();
     expect(retry.status, `${retry.stdout}\n${retry.stderr}`).toBe(0);
-    expect(fixture.readState()).toEqual({
-      root: { ForeignValue: fixture.initialState.root.ForeignValue },
-      server: { ForeignValue: fixture.initialState.server.ForeignValue },
-      foreign: fixture.initialState.foreign,
-    });
+    expect(fixture.readState()).toEqual(foreignOnly(fixture.initialState));
   });
 
   it.runIf(process.platform === "win32")("preserves a pre-existing nonempty cleanup lock byte for byte", () => {
@@ -444,20 +548,11 @@ describe("current-user toast cleanup", () => {
     expect(result.stdout.trim()).toBe("provisioned");
   });
 
-  it("takes the lock that the product startup probes before checking for a running Ave", async () => {
+  it("uses the lock name that the product startup probes before provisioning", async () => {
     const lock = await import("../../src/main/windows-notification-cleanup-lock.js");
     expect(lock.WINDOWS_NOTIFICATION_CLEANUP_LOCK).toBe(lockName);
-    expect(cleanup).toMatch(lockLookup);
-    expect(cleanup).toMatch(
-      /\(Join-Path \$lockDirectory "\.ave-notification-cleanup\.lock"\),\s+\[System\.IO\.FileMode\]::CreateNew,\s+\[System\.IO\.FileAccess\]::ReadWrite,\s+\(\[System\.IO\.FileShare\]::Read -bor \[System\.IO\.FileShare\]::Delete\),\s+1,\s+\[System\.IO\.FileOptions\]::DeleteOnClose/,
-    );
-    const stopped = [...cleanup.matchAll(/^\s*Assert-AveStopped /gm)];
-    expect(stopped).toHaveLength(1);
-    expect(cleanup).toContain('$cleanupLock.Lock(0, 1)');
-    expect(stopped[0].index).toBeGreaterThan(cleanup.indexOf("$cleanupLock.Flush()"));
-    expect(stopped[0].index).toBeLessThan(cleanup.indexOf("Get-QuarantinedShortcuts $programs"));
-    expect(cleanup).not.toMatch(/Mutex/);
-
+    expect(readRepoFile("native/windows-path-kind/src/notification/files.rs"))
+      .toContain(`pub const LOCK_NAME: &str = "${lockName}";`);
     const boot = readRepoFile("src/main/early-boot-env.ts");
     const probe = boot.indexOf('isWindowsNotificationCleanupInProgress(app.getPath("appData"))');
     expect(probe).toBeGreaterThan(-1);
@@ -476,9 +571,10 @@ describe("current-user toast cleanup", () => {
         root: { CustomActivator: 1, ForeignValue: fixture.initialState.root.ForeignValue },
       });
     }
+    const current = fixture.readState();
     const replaced = {
-      ...fixture.readState(),
-      root: { ...fixture.readState().root, CustomActivator: "foreign data" },
+      ...current,
+      root: { ...current.root, CustomActivator: "foreign data" },
       server: { ForeignValue: fixture.initialState.server.ForeignValue },
     };
 
@@ -573,57 +669,19 @@ describe("current-user toast cleanup", () => {
     expect(result.error).toBeUndefined();
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain('"status":"verified-absent","artifact":"toast-registration"');
-    expect(fixture.readState()).toEqual({
-      root: { ForeignValue: fixture.initialState.root.ForeignValue },
-      server: { ForeignValue: fixture.initialState.server.ForeignValue },
-      foreign: fixture.initialState.foreign,
-    });
+    expect(fixture.readState()).toEqual(foreignOnly(fixture.initialState));
     fixture.expectShortcutRemoved();
   });
 
-  it("matches registrations at the product CLSID and the exact CLSID from a verified shortcut", () => {
+  it("matches registrations at the product CLSID the app pins", () => {
     const boot = readRepoFile("src/main/early-boot-env.ts");
     const pinnedClsid = boot.match(/const WINDOWS_TOAST_ACTIVATOR_CLSID =\s*"([^"]+)"/)?.[1];
-    expect(pinnedClsid).toBe("{62FD3EFB-B3D2-4235-9402-6979F52C0286}");
-    expect(cleanup).toContain(`$productClsid = "${pinnedClsid}"`);
-    expect(cleanup).toContain("$candidateClsids = @($productClsid)");
-    // A CLSID becomes a candidate only from a shortcut whose exact ownership was read at its quarantine path.
-    expect(cleanup).toMatch(
-      /function Get-OwnedShortcutClsid \{[\s\S]+?Get-ShortcutOwnershipMismatches \$record [^)]+\)\s+if \(\$ownershipMismatches\.Count -ne 0\) \{\s+throw [^\n]+\s+\}\s+return \(\[guid\]\$record\.ToastClsid\)\.ToString\("B"\)\s+\}/,
-    );
-    expect(cleanup).toMatch(
-      /\$verifiedClsid = Get-OwnedShortcutClsid \$quarantinePath \$expectedShortcut\s+if \(\$verifiedClsid -ne \(\[guid\]\$record\.ToastClsid\)\.ToString\("B"\)\) \{\s+throw [^}]+\}[\s\S]+?if \(\$candidateClsids -notcontains \$verifiedClsid\) \{ \$candidateClsids \+= \$verifiedClsid \}/,
-    );
-    expect(cleanup).toMatch(/try \{ \$clsid = Get-OwnedShortcutClsid \$entry \$Expected \}\s+catch \{\}/);
-    expect(cleanup.match(/^\s*(?:if \([^\n]+\) \{ )?\$candidateClsids\s*(?:\+?=)/gm)).toHaveLength(3);
-    expect(cleanup).toContain("-AllowPartial:($registration.Clsid -eq $productClsid)");
-    expect(cleanup).toContain("Confirm-ToastRegistrationsAbsent $installedExe $candidateClsids");
-    expect(cleanup).not.toMatch(/GetSubKeyNames|ProfileList|HKEY_USERS|NTUSER\.DAT|UsrClass\.dat|RegLoad(?:App)?Key/i);
-    const hives = [...cleanup.matchAll(/\bRegistryHive\.(\w+)/g)];
-    expect(new Set(hives.map((match) => match[1]))).toEqual(new Set(["CurrentUser"]));
-    const registered = cleanup.indexOf("Confirm-ToastRegistrationsAbsent $installedExe $candidateClsids");
-    expect(cleanup.indexOf("$deleteFile.Delete()")).toBeGreaterThan(registered);
-    expect(cleanup).toMatch(/\$restoreFile\.Matches\(\$parkedFile, \$parkedDigest\)[\s\S]+?\$restoreFile\.RenameTo\(\$shortcutPath\)/);
+    expect(pinnedClsid).toBe(productClsid);
+    expect(readRepoFile("native/windows-path-kind/src/notification/mod.rs"))
+      .toContain(`pub const PRODUCT_CLSID: &str = "${pinnedClsid}";`);
   });
 
-  it("removes only owned values and allows empty keys in the smoke postcondition", () => {
-    expect(cleanup).not.toMatch(/\b(?:DeleteSubKey(?:Tree)?|Remove-Item(?:Property)?)\b/i);
-    // Each delete is gated by a reread of that slot at the deletion boundary.
-    expect(
-      cleanup.match(/Test-ToastSlotStillOwned \$(?:root|server) "[^"]*" \$\w+ \w+ \$ExpectedExecutable\)+ \{\s+\$(?:root|server)\.DeleteValue\(/g),
-    ).toHaveLength(3);
-    expect(cleanup.match(/\$(root|server)\.DeleteValue\("[^"]*"\)/g)).toEqual([
-      '$server.DeleteValue("")',
-      '$root.DeleteValue("CustomActivator")',
-      '$root.DeleteValue("")',
-    ]);
-    const readback = cleanup.slice(cleanup.indexOf("$remainingValues = @("));
-    expect(readback.match(/\$(root|server)\.HasValue\("[^"]*"\)/g)).toEqual([
-      '$server.HasValue("")',
-      '$root.HasValue("CustomActivator")',
-      '$root.HasValue("")',
-    ]);
-
+  it("allows empty keys in the smoke postcondition", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     expect(smoke).toMatch(
       /if \(\s+rootDefault\.valueExists \|\|\s+customActivator\.valueExists \|\|\s+localServer\.valueExists\s+\) \{\s+registrations\.push/,
