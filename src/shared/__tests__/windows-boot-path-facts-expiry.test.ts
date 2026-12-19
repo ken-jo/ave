@@ -5,17 +5,16 @@ import { join, resolve } from "node:path";
 import { MessageChannel, Worker, receiveMessageOnPort } from "node:worker_threads";
 import { buildSync } from "esbuild";
 import { expect, it } from "vitest";
-import { WindowsBootPathFactsCleanup, WindowsBootPathFactsState, type WindowsBootPathFactsCommand } from "../windows-boot-path-facts.js";
+import { WindowsBootPathFactsState, type WindowsBootPathFactsCommand } from "../windows-boot-path-facts.js";
 import { startWindowsBootPathFactsProcess } from "../windows-boot-path-facts-job.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 
-it.skipIf(process.platform !== "win32")("closes native handles at lease expiry while the host thread is blocked", async () => {
+it.skipIf(process.platform !== "win32")("terminates the helper at lease expiry while the host thread is blocked", async () => {
   const directory = mkdtempSync(join(tmpdir(), "ave-facts-expiry-"));
   const entry = join(directory, "worker.mjs");
   const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe");
   const { windowsAclRequestMs } = TOOL_TIMEOUT_POLICY;
-  const { index, unclaimed, host, worker, completionIndex, completed, stateLength } = WindowsBootPathFactsCleanup;
-  const state = new Int32Array(new SharedArrayBuffer(stateLength * Int32Array.BYTES_PER_ELEMENT));
+  const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const { port1, port2 } = new MessageChannel();
   const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
   const kernel = koffi.load("kernel32.dll");
@@ -54,7 +53,7 @@ it.skipIf(process.platform !== "win32")("closes native handles at lease expiry w
     expect(Atomics.load(state, 0)).toBe(replied);
     expect(receiveMessageOnPort(port1)?.message).toMatchObject({ kind: "facts" });
 
-    port1.postMessage({ expiry: performance.now() + 100, retirement: child.retirement } satisfies WindowsBootPathFactsCommand);
+    port1.postMessage({ expiry: performance.now() + 100, job: child.retirement.job } satisfies WindowsBootPathFactsCommand);
     // Native wait blocks this thread until the lease worker terminates the child.
     const status = wait(processHandle, windowsAclRequestMs);
     if (status !== 0) {
@@ -63,21 +62,17 @@ it.skipIf(process.platform !== "win32")("closes native handles at lease expiry w
     }
     expect(status).toBe(0);
     expect(Atomics.load(state, 0)).toBe(WindowsBootPathFactsState.closed);
-    expect(Atomics.load(state, index)).toBe(worker);
     expect(await exited).toBe(0);
-    expect(Atomics.load(state, completionIndex)).toBe(completed);
     expect(workerError).toBeUndefined();
     const { job, parents, processes } = child.retirement;
     for (const handle of [job, ...parents, ...processes]) {
-      expect(getHandleInformation(handle, [0])).toBe(0);
+      expect(getHandleInformation(handle, [0])).toBe(1);
     }
   } finally {
-    if (Atomics.compareExchange(state, index, unclaimed, host) === unclaimed) {
-      child.signalStop();
-      child.terminate();
-      await exchange.terminate();
-      child.close();
-    }
+    child.signalStop();
+    child.terminate();
+    await exchange.terminate();
+    child.close();
     close(processHandle);
     port1.close();
     rmSync(directory, { recursive: true, force: true });

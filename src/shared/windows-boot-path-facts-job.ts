@@ -105,9 +105,9 @@ export interface WindowsBootPathFactsProcess {
   handles: WindowsBootPathFactsHandles;
   retirement: WindowsBootPathFactsRetirement;
   signalStop(): void;
-  terminate(closedHandles?: Int32Array): void;
-  exited(deadline: number, closedHandles?: Int32Array): boolean;
-  close(closedHandles?: Int32Array): void;
+  terminate(): void;
+  exited(deadline: number): boolean;
+  close(): void;
 }
 
 export interface WindowsBootPathFactsRetirement {
@@ -116,50 +116,38 @@ export interface WindowsBootPathFactsRetirement {
   readonly processes: readonly Handle[];
 }
 
-export function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
+export function terminateWindowsBootPathFactsJob(job: Handle, process: Handle): void {
+  const api = getNative();
+  if (!api.terminate(job, 1)) {
+    const status = api.lastError();
+    if (api.wait(process, 0) !== WAIT_OBJECT_0) {
+      throw windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
+    }
+  }
+}
+
+function windowsBootPathFactsProcess(handles: WindowsBootPathFactsHandles,
   retirement: WindowsBootPathFactsRetirement): WindowsBootPathFactsProcess {
   const api = getNative();
   const { job, parents, processes } = retirement;
-  const fail = (step: string) => windowsPathKindHelperUnavailable(`Windows path facts helper startup failed (${step}, Windows error ${api.lastError()})`);
-  // The job closes first. The remaining handles close only after all processes exit.
-  const exited = (until: number, closedHandles?: Int32Array) =>
-    (closedHandles !== undefined && Atomics.load(closedHandles, 0) > 1)
-    || processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
   return {
     handles,
     retirement,
     signalStop() {
-      if (!api.signal(handles.stopEvent)) throw fail("stop event");
-    },
-    terminate(closedHandles) {
-      if (closedHandles && Atomics.load(closedHandles, 0) > 0) return;
-      let failure: Error | undefined;
-      try {
-        if (!api.terminate(job, 1)) {
-          const status = api.lastError();
-          if (!exited(0)) {
-            failure = windowsPathKindHelperUnavailable(`Windows path facts helper could not be stopped (Windows error ${status})`);
-          }
-        }
-      } finally {
-        if (!api.close(job)) failure ??= windowsPathKindHelperUnavailable(`Windows path facts helper job could not be closed (Windows error ${api.lastError()})`);
-        else if (closedHandles) Atomics.store(closedHandles, 0, 1);
+      if (!api.signal(handles.stopEvent)) {
+        throw windowsPathKindHelperUnavailable(`Windows path facts helper stop event failed (Windows error ${api.lastError()})`);
       }
-      if (failure) throw failure;
     },
-    exited,
-    close(closedHandles) {
-      if (closedHandles && Atomics.load(closedHandles, 0) === 0) {
-        if (!api.close(job)) throw fail("job teardown");
-        Atomics.store(closedHandles, 0, 1);
-      }
-      const handles = [...parents, ...processes];
-      const first = closedHandles ? Math.max(0, Atomics.load(closedHandles, 0) - 1) : 0;
-      for (let index = first; index < handles.length; index++) {
-        if (api.close(handles[index])) {
-          if (closedHandles) Atomics.store(closedHandles, 0, index + 2);
-        } else if (closedHandles) {
-          throw fail("handle teardown");
+    terminate() {
+      terminateWindowsBootPathFactsJob(job, handles.process);
+    },
+    exited(until) {
+      return processes.every(process => api.wait(process, timeoutUntil(until)) === WAIT_OBJECT_0);
+    },
+    close() {
+      for (const handle of [job, ...parents, ...processes]) {
+        if (!api.close(handle)) {
+          throw windowsPathKindHelperUnavailable(`Windows path facts helper handle teardown failed (Windows error ${api.lastError()})`);
         }
       }
     },

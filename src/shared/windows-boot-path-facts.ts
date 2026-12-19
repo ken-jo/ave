@@ -19,7 +19,7 @@ export interface WindowsBootPathFactsRequest {
 }
 
 export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire"
-  | { readonly expiry: number; readonly retirement: WindowsBootPathFactsRetirement };
+  | { readonly expiry: number; readonly job: WindowsBootPathFactsRetirement["job"] };
 
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
@@ -32,12 +32,6 @@ type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: num
 
 // A reply or refusal wakes the synchronous caller through shared state.
 export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
-
-// Cleanup ownership, close progress and completion are independent of reply state.
-export const WindowsBootPathFactsCleanup = {
-  index: 1, unclaimed: 0, host: 1, worker: 2,
-  closedHandlesIndex: 2, completionIndex: 3, completed: 1, stateLength: 4,
-} as const;
 
 export interface WindowsBootPathFactsWorkerData {
   readonly port: MessagePort;
@@ -104,7 +98,7 @@ class WindowsBootPathFactsSession {
 
   private start(executable: string, deadline: number, onSpawnTiming?: (step: string, durationMs: number) => void): WindowsBootPathFactsConnection | undefined {
     // requestNative holds the verified helper path across this synchronous creation.
-    const state = new Int32Array(new SharedArrayBuffer(WindowsBootPathFactsCleanup.stateLength * Int32Array.BYTES_PER_ELEMENT));
+    const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     if (this.drive) state[0] = WindowsBootPathFactsState.starting;
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsProcess | undefined;
@@ -155,9 +149,7 @@ class WindowsBootPathFactsSession {
         connection.workerExited = true;
         if ((this.ownsHelper || this.drive) && code !== 0) this.workerFailed = true;
         if (this.connection === connection) stopped();
-        else if (Atomics.load(connection.state, WindowsBootPathFactsCleanup.index) === WindowsBootPathFactsCleanup.worker) {
-          try { this.stopConnection(connection, 0, false); } catch (error) { this.recordCleanupFailure(error); }
-        } else if (connection.childExited) {
+        else if (connection.childExited) {
           this.release(connection);
         }
         this.retiringWorkers.delete(worker);
@@ -320,7 +312,7 @@ class WindowsBootPathFactsSession {
       || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return undefined;
     try { if (connection.child.exited(0)) return undefined; } catch { return undefined; }
     try {
-      connection.port.postMessage({ expiry, retirement: connection.child.retirement } satisfies WindowsBootPathFactsCommand);
+      connection.port.postMessage({ expiry, job: connection.child.retirement.job } satisfies WindowsBootPathFactsCommand);
     } catch {
       return undefined;
     }
@@ -371,30 +363,18 @@ class WindowsBootPathFactsSession {
   private stopConnection(connection: WindowsBootPathFactsConnection, deadline: number, confirmSynchronously: boolean): boolean {
     Atomics.store(connection.state, 0, WindowsBootPathFactsState.closed);
     Atomics.notify(connection.state, 0);
-    const { index, unclaimed, host, worker, closedHandlesIndex, completionIndex, completed } = WindowsBootPathFactsCleanup;
-    let closedHandles: Int32Array | undefined;
-    if (Atomics.compareExchange(connection.state, index, unclaimed, host) === worker) {
-      if (!connection.workerExited) return false;
-      if (Atomics.load(connection.state, completionIndex) === completed) {
-        this.release(connection);
-        return true;
-      }
-      Atomics.store(connection.state, index, host);
-      closedHandles = connection.state.subarray(closedHandlesIndex, closedHandlesIndex + 1);
-    }
     try {
-      if (!closedHandles || Atomics.load(closedHandles, 0) === 0) connection.child.signalStop();
+      connection.child.signalStop();
     } catch (error) {
       this.recordCleanupFailure(error);
     }
     try {
-      if (closedHandles) connection.child.terminate(closedHandles);
-      else connection.child.terminate();
+      connection.child.terminate();
     } catch (error) {
       this.recordCleanupFailure(error);
     }
     const confirmExit = (until: number): boolean => {
-      const exited = closedHandles ? connection.child.exited(until, closedHandles) : connection.child.exited(until);
+      const exited = connection.child.exited(until);
       if (!exited) {
         if (!this.shutdownSignal?.aborted) {
           const timer = setTimeout(() => {
@@ -406,7 +386,7 @@ class WindowsBootPathFactsSession {
         return false;
       }
       connection.childExited = true;
-      if (connection.workerExited) this.release(connection, closedHandles);
+      if (connection.workerExited) this.release(connection);
       else connection.port.postMessage("retire" satisfies WindowsBootPathFactsCommand);
       return true;
     };
@@ -417,14 +397,14 @@ class WindowsBootPathFactsSession {
     return confirmed && !this.cleanupFailed;
   }
 
-  private release(connection: WindowsBootPathFactsConnection, closedHandles?: Int32Array): void {
+  private release(connection: WindowsBootPathFactsConnection): void {
     connection.port.close();
-    const { completionIndex, completed } = WindowsBootPathFactsCleanup;
-    if (Atomics.load(connection.state, completionIndex) !== completed) {
-      connection.child.close(closedHandles);
-      Atomics.store(connection.state, completionIndex, completed);
+    try {
+      connection.child.close();
+      connection.onRelease?.();
+    } catch (error) {
+      this.recordCleanupFailure(error);
     }
-    connection.onRelease?.();
   }
 
   async close(signal?: AbortSignal): Promise<void> {

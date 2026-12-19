@@ -83,7 +83,7 @@ vi.mock("node:worker_threads", async original => ({
 }));
 vi.mock("../windows-boot-path-facts-job.js", () => ({
   startWindowsBootPathFactsProcess: startProcess,
-  windowsBootPathFactsProcess: (_handles: unknown, retirement: { process: number }) => children.get(retirement.process),
+  terminateWindowsBootPathFactsJob: (_job: number, process: number) => children.get(process)?.terminate(),
   windowsBootPathFactsPipe: ({ process }: { process: number }) => children.get(process),
 }));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
@@ -207,7 +207,7 @@ function startChild(child: BootChild): void {
     children.set(id, child);
     const childProcess = {
       handles: { input: id, output: id, process: id },
-      retirement: { process: id },
+      retirement: { job: id },
       terminate: child.terminate,
       signalStop: child.signalStop,
       exited: child.exited,
@@ -1425,16 +1425,17 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it.each([true, false])("reclaims native cleanup after worker exit (host retired first: %s)", async (hostRetiredFirst) => {
+  it.each([true, false])("closes native handles once after worker exit (host retired first: %s)", async (hostRetiredFirst) => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const { facts, child, worker } = await setup();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       child.exited.mockClear().mockReturnValueOnce(false).mockReturnValueOnce(true);
-      const { index, worker: owner } = facts.WindowsBootPathFactsCleanup;
-      Atomics.store(worker.state, index, owner);
-      if (hostRetiredFirst) facts.retireWindowsDesktopPathFacts();
+      if (hostRetiredFirst) {
+        facts.retireWindowsDesktopPathFacts();
+        expect(child.close).not.toHaveBeenCalled();
+      }
       worker.emit("exit", 1);
       expect(child.terminate).toHaveBeenCalledOnce();
       expect(child.close).not.toHaveBeenCalled();
@@ -1448,15 +1449,18 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it("releases completed worker cleanup without closing the child twice", async () => {
+  it("retains native handles until the worker exits after terminating the helper", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { facts, child, worker } = await setup();
+    worker.deferExit = true;
     now = 10_000;
     await vi.advanceTimersByTimeAsync(now);
-    const { completionIndex, completed } = facts.WindowsBootPathFactsCleanup;
-    expect(Atomics.load(worker.state, completionIndex)).toBe(completed);
+    expect(worker.retired).toBe(true);
+    expect(child.killed).toBe(true);
+    expect(child.close).not.toHaveBeenCalled();
+    worker.emit("exit", 0);
     await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     expect(child.signalStop).toHaveBeenCalledOnce();
     expect(child.close).toHaveBeenCalledOnce();
