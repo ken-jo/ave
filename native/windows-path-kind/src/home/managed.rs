@@ -103,14 +103,15 @@ pub(super) fn owner_only_acl(acl: &RawAcl, user: &[u8]) -> Option<bool> {
         // Canonical access rules combine adjacent compatible explicit grants
         // for the same SID. The raw descriptor remains untouched.
         grants.sort_by_key(|rule| (rule.flags & 16, rule.sid != SYSTEM));
-        let mut compacted: Vec<Allow<'_>> = Vec::with_capacity(grants.len());
-        for grant in grants {
-            if !compacted
-                .last_mut()
-                .is_some_and(|previous| previous.merge(grant))
-            {
-                compacted.push(grant);
+        let mut compacted = Vec::with_capacity(grants.len());
+        let mut pairs = grants.into_iter().peekable();
+        while let Some(mut grant) = pairs.next() {
+            // A successful merge consumes the pair. The resulting rule is
+            // never considered for the next merge.
+            if pairs.peek().is_some_and(|next| grant.merge(*next)) {
+                pairs.next();
             }
+            compacted.push(grant);
         }
         grants = compacted;
     }
@@ -156,6 +157,18 @@ mod tests {
             aces: vec![own.clone(), deny, own],
         };
         assert_eq!(owner_only_acl(&acl, ADMINISTRATORS), Some(false));
+    }
+
+    #[test]
+    fn compaction_advances_past_each_merged_pair() {
+        let own = rule(0, 3, 0x001f01ff, ADMINISTRATORS);
+        for (count, owner_only) in [(2, true), (3, false), (4, false)] {
+            let acl = RawAcl {
+                revision: 2,
+                aces: vec![own.clone(); count],
+            };
+            assert_eq!(owner_only_acl(&acl, ADMINISTRATORS), Some(owner_only));
+        }
     }
 
     #[test]
