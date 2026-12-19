@@ -41,6 +41,10 @@ function failure(result, pattern) {
   assert.equal(result.stdout, "");
 }
 
+function asModule(source) {
+  return `data:text/javascript,${encodeURIComponent(source)}`;
+}
+
 function directory(t) {
   const path = mkdtempSync(join(tmpdir(), "release-rehearsal-"));
   t.after(() => rmSync(path, { recursive: true, force: true }));
@@ -220,25 +224,99 @@ test("verifies staged checksums and macOS transformation without changing any in
     Object.fromEntries(INVENTORY.files.map((name) => [name, before[name]])));
 });
 
-test("sets one macOS floor through YAML and rejects conflicting floor keys", (t) => {
+test("preserves the publisher's feed bytes and rejects quoted, conflicting and duplicate floor keys", (t) => {
   const dir = stage(t);
   const path = join(dir, "latest-mac.yml");
   const original = readFileSync(path, "utf8");
   const args = [...ARGS, "--dir", dir];
-  writeFileSync(path, `${original}"minimumSystemVersion": "24.0.0"\n`);
+  const input = `${original}releaseDate: '2026-10-14T00:00:00.000Z'\n`;
+  writeFileSync(path, input);
   checksums(dir);
   const { inventory } = success(run(args));
-  assert.deepEqual(parse(inventory.macFeed, { uniqueKeys: true }), {
-    ...parse(original), minimumSystemVersion: "24.0.0",
-  });
-  for (const key of ['"minimumSystemVersion"', "'minimumSystemVersion'", '"minimumSystem\\u0056ersion"', "minimum-system-version"]) {
-    writeFileSync(path, `${original}${key}: 23.0.0\n`);
+  assert.equal(inventory.macFeed, `${input}minimumSystemVersion: 24.0.0\n`);
+  assert.equal(readFileSync(path, "utf8"), input);
+  for (const key of ['"minimumSystemVersion"', "'minimumSystemVersion'", '"minimumSystem\\u0056ersion"']) {
+    for (const floor of ["23.0.0", "24.0.0"]) {
+      writeFileSync(path, `${original}${key}: "${floor}"\n`);
+      checksums(dir);
+      failure(run(args), /keys must be unique/u);
+    }
+  }
+  for (const floor of ["23.0.0", "24.0.0"]) {
+    writeFileSync(path, `${original}minimum-system-version: ${floor}\n`);
     checksums(dir);
     failure(run(args), /must contain one minimumSystemVersion/u);
   }
   writeFileSync(path, `${original}minimumSystemVersion: 24.0.0\n"minimumSystemVersion": 24.0.0\n`);
   checksums(dir);
   failure(run(args), /keys must be unique/u);
+});
+
+test("runs only version and fixed object reads through the isolated Git process", () => {
+  const preload = asModule(`
+    import assert from "node:assert/strict";
+    import childProcess from "node:child_process";
+    import { devNull } from "node:os";
+    import { isAbsolute, sep } from "node:path";
+    const execFileSync = childProcess.execFileSync;
+    const expected = [
+      ["--version"],
+      ["rev-parse", "--verify", "HEAD^{commit}"],
+      ["cat-file", "blob", "package.json"],
+      ["cat-file", "blob", ".github/workflows/build-installers.yml"],
+      ["cat-file", "blob", ${JSON.stringify(SCHEMA)}],
+      ["cat-file", "blob", ".github/release-bodies/public-unsigned.md"],
+    ];
+    let resolvedGit;
+    let baseSha;
+    childProcess.execFileSync = (git, args, options) => {
+      assert.ok(isAbsolute(git));
+      resolvedGit ??= git;
+      assert.equal(git, resolvedGit);
+      assert.deepEqual(options.env, {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+        GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0", GIT_TRACE: "0",
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull,
+        GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
+      });
+      const next = expected.shift();
+      assert.ok(next, "Unexpected Git invocation");
+      if (next[0] === "--version") assert.deepEqual(args, next);
+      else {
+        if (next[0] === "cat-file") next[2] = baseSha + ":" + next[2];
+        assert.deepEqual(args, ["--no-replace-objects", "--no-lazy-fetch", "-C", ${JSON.stringify(ROOT)} + sep, ...next]);
+      }
+      const output = execFileSync(git, args, options);
+      if (next[0] === "rev-parse") baseSha = output.trim();
+      return output;
+    };
+    process.on("exit", () => assert.deepEqual(expected, []));
+  `);
+  const { draft } = success(run(ARGS, {
+    nodeArgs: ["--import", preload],
+    env: {
+      ...process.env, GIT_TRACE2: "1", GIT_TRACE2_EVENT: "1", GIT_TRACE2_PERF: "1", GIT_TRACE: "1",
+      GIT_CONFIG_NOSYSTEM: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_GLOBAL: "ignored",
+      GIT_NO_LAZY_FETCH: "0", GIT_TERMINAL_PROMPT: "1",
+    },
+  }));
+  assert.equal(draft.tag, TAG);
+});
+
+test("refuses an older Git before any repository read", () => {
+  const preload = asModule(`
+    import assert from "node:assert/strict";
+    import childProcess from "node:child_process";
+    let calls = 0;
+    childProcess.execFileSync = (_git, args) => {
+      assert.equal(++calls, 1);
+      assert.deepEqual(args, ["--version"]);
+      return "git version 2.44.9\\n";
+    };
+    process.on("exit", () => assert.equal(calls, 1));
+  `);
+  failure(run(ARGS, { nodeArgs: ["--import", preload] }),
+    /require Git 2\.45 or newer with GIT_NO_LAZY_FETCH support.*2\.44\.9/u);
 });
 
 test("rejects missing, extra and non-file staged entries", (t) => {
@@ -306,7 +384,6 @@ test("offline tripwires fail before HTTP, SDK and command execution", () => {
 });
 
 test("the CLI installs the offline tripwires before loading its planner", () => {
-  const asModule = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
   const probe = asModule('await fetch("https://example.invalid");');
   const loader = asModule(`
     export function resolve(specifier, context, next) {

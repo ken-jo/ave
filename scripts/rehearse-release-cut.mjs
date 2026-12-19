@@ -2,13 +2,14 @@
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import dns from "node:dns";
-import { createReadStream, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, createReadStream, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import http from "node:http";
 import http2 from "node:http2";
 import https from "node:https";
 import Module, { register, syncBuiltinESMExports } from "node:module";
 import net from "node:net";
-import { join, resolve } from "node:path";
+import { devNull } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import { repositoryIdentity } from "./lib/repository-identity.mjs";
@@ -16,15 +17,63 @@ import { requireStableReleaseVersion } from "./release-profile.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SCHEMA_PATH = "schemas/plugin-host-protocol/5/protocol.schema.json";
+const WORKFLOW_PATH = ".github/workflows/build-installers.yml";
+const DRAFT_BODY_PATH = ".github/release-bodies/public-unsigned.md";
+const BASE_PATHS = Object.freeze(["package.json", WORKFLOW_PATH, SCHEMA_PATH, DRAFT_BODY_PATH]);
 const SKIPPED = "SKIPPED(dry-run)";
 // The planner can read local Git objects even after general process execution is blocked.
 const readLocalGit = childProcess.execFileSync.bind(childProcess);
 
-function readGit(...args) {
-  return readLocalGit("git", ["--no-replace-objects", "-C", ROOT, ...args], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_NO_LAZY_FETCH: "1" },
+function resolveGit(path) {
+  const name = process.platform === "win32" ? "git.exe" : "git";
+  for (const dir of path.split(delimiter).filter(Boolean)) {
+    const candidate = resolve(dir, name);
+    if (!statSync(candidate, { throwIfNoEntry: false })?.isFile()) continue;
+    try {
+      accessSync(candidate, constants.X_OK);
+    } catch {
+      continue;
+    }
+    return realpathSync(candidate);
+  }
+  fail("Cannot find an executable Git on PATH for offline release reads");
+}
+
+function openReleaseBase() {
+  const env = {
+    PATH: process.env.PATH ?? "",
+    SystemRoot: process.env.SystemRoot,
+    GIT_TRACE2: "0",
+    GIT_TRACE2_EVENT: "0",
+    GIT_TRACE2_PERF: "0",
+    GIT_TRACE: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  const git = resolveGit(env.PATH);
+  const version = readLocalGit(git, ["--version"], { encoding: "utf8", env }).trim();
+  // Git 2.45 introduced the documented no-lazy-fetch control.
+  const match = /^git version (\d+)\.(\d+)\.\d+(?:\.windows\.\d+)?(?: \([^\r\n]+\))?$/u.exec(version);
+  const major = Number(match?.[1]);
+  const minor = Number(match?.[2]);
+  if (!match || major < 2 || (major === 2 && minor < 45)) {
+    fail(`Offline release reads require Git 2.45 or newer with GIT_NO_LAZY_FETCH support (found ${JSON.stringify(version)})`);
+  }
+  const read = (args) => readLocalGit(git, ["--no-replace-objects", "--no-lazy-fetch", "-C", ROOT, ...args], {
+    encoding: "utf8", env,
   });
+  const baseSha = read(["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+  if (!/^[0-9a-f]{40}$/u.test(baseSha)) fail("Invalid release base commit SHA");
+
+  return {
+    baseSha,
+    readBase(path) {
+      if (!BASE_PATHS.includes(path)) fail(`Unsupported release base path ${JSON.stringify(path)}`);
+      return read(["cat-file", "blob", `${baseSha}:${path}`]);
+    },
+  };
 }
 
 function blocked(effect) {
@@ -219,6 +268,14 @@ function verifyFeed(name, feed, rule, version, digests) {
   }
 }
 
+function verifyMacFeedFloor(feed) {
+  if (!feed || typeof feed !== "object" || Array.isArray(feed)) fail("latest-mac.yml must be a YAML mapping");
+  const floors = Object.keys(feed).filter((key) => key.replace(/[\s_-]/gu, "").toLowerCase() === "minimumsystemversion");
+  if (floors.length !== 1 || floors[0] !== "minimumSystemVersion") {
+    fail("latest-mac.yml must contain one minimumSystemVersion field");
+  }
+}
+
 async function verifyStaging(dir, inventory, version, parseYaml) {
   if (!lstatSync(dir).isDirectory()) fail("Staging must be a real directory");
   const entries = readdirSync(dir, { withFileTypes: true });
@@ -281,14 +338,12 @@ function externalWrites(inventory) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const [{ releaseInventory }, { parse }] = await Promise.all([import("./lib/release-inventory.mjs"), import("yaml")]);
-  const baseSha = readGit("rev-parse", "--verify", "HEAD^{commit}").trim();
-  if (!/^[0-9a-f]{40}$/u.test(baseSha)) fail("Invalid release base commit SHA");
-  const readBase = (path) => readGit("cat-file", "blob", `${baseSha}:${path}`);
+  const { baseSha, readBase } = openReleaseBase();
   const packageText = readBase("package.json");
   const packageJson = JSON.parse(packageText);
   const version = options["--version"];
   const profile = options["--profile"];
-  const workflow = parse(readBase(".github/workflows/build-installers.yml"));
+  const workflow = parse(readBase(WORKFLOW_PATH));
   const input = { packageJson, workflow, version, profile };
   const inventory = releaseInventory(input);
   const bump = planVersionBump(baseSha, packageText, packageJson.version, version, readBase(SCHEMA_PATH));
@@ -296,14 +351,16 @@ async function main() {
   if (options["--receipt"]) verifyReceipt(bump.receipt, readJson(options["--receipt"]));
   const repository = repositoryIdentity(packageJson).slug;
   const collisions = collisionStatus(repository, inventory.tag, options["--collisions"] ? readJson(options["--collisions"]) : undefined);
-  const staged = options["--dir"] ? await verifyStaging(options["--dir"], inventory, version, parse) : undefined;
+  const parseFeed = (text) => parse(text, { uniqueKeys: true });
+  const staged = options["--dir"] ? await verifyStaging(options["--dir"], inventory, version, parseFeed) : undefined;
   const release = staged ? releaseInventory({ ...input, readFeed: staged.readFeed }) : inventory;
+  if (staged) verifyMacFeedFloor(parseFeed(release.macFeed));
   const draft = {
     repository,
     tag: release.tag,
     draft: true,
     target: { baseSha, patchSha256: bump.receipt.patchSha256 },
-    body: readBase(".github/release-bodies/public-unsigned.md"),
+    body: readBase(DRAFT_BODY_PATH),
     assets: staged?.assets ?? release.files.map((name) => ({ name })),
   };
   console.log(JSON.stringify({
