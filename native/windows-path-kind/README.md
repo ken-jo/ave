@@ -470,3 +470,24 @@ information. When requested, the reply also includes rounded phase durations.
 The caller still reads the descriptors through the sealed helper to verify
 protection independently. The fixture command accepts separate interruption
 arguments for tests that exercise the on-disk recovery state after restart.
+
+# Test-only native fixtures and MXC kernel-objects probe
+
+Three `required-features = ["fixture"]` binaries live in this package and are
+never packaged into the application (`fixture: false` builds omit them):
+
+- `ave-native-test-fixture.exe` (`src/native-test-fixture.rs`): closed subcommand
+  dispatch for Windows test fixtures (`set-reparse`, `dos-device`,
+  `pending-delete`, `short-path`, `load-library` via `EXAMPLE_DLL`, and
+  `hold-temp-file` via `TEMP`).
+- `ave-argv-echo-fixture.exe` (`src/argv-echo-fixture.rs`): minimal PE32+ image
+  that echoes `argv[1]` for native invocation path-conversion tests.
+- `ave-mxc-kernel-objects-probe.exe` (`src/mxc-kernel-objects-probe.rs`):
+  ephemeral `ave-mxc-probe-*` named pipe, section, ALPC, and read-only HKLM
+  probe used by `tools/mxc-probes/sdk-supervisor.mjs`.
+
+All three binaries record full `{ invocation, sourceSha256, binarySha256 }`
+entries in `ave-path-kind.exe.build.json` when built with `--fixture`, import
+only approved `SYSTEM_DLLS` (no `user32.dll` or `oleaut32.dll`), and stay under
+`src/main/browser/__tests__/browser-download-mutations.test.ts` with only
+`fn mark_delete_pending(` scoped in `PRIMITIVES`.
