@@ -78,7 +78,7 @@ struct ExcepInfo {
     help_file: *mut u16,
     help_context: u32,
     reserved_pointer: Raw,
-    deferred_fill_in: Raw,
+    deferred_fill_in: Option<unsafe extern "system" fn(*mut ExcepInfo) -> i32>,
     scode: i32,
 }
 
@@ -159,6 +159,24 @@ fn bstr_text(raw: *const u16) -> String {
     // A BSTR carries its length; the units are valid for that many elements.
     let units = unsafe { std::slice::from_raw_parts(raw, SysStringLen(raw) as usize) };
     String::from_utf16_lossy(units)
+}
+
+fn take_exception_description(status: i32, exception: &mut ExcepInfo) -> String {
+    if status == DISP_E_EXCEPTION {
+        if let Some(fill_in) = exception.deferred_fill_in.take() {
+            let _ = unsafe { fill_in(exception) };
+        }
+    }
+    let description = bstr_text(exception.description);
+    for text in [exception.source, exception.description, exception.help_file] {
+        if !text.is_null() {
+            unsafe { SysFreeString(text) };
+        }
+    }
+    exception.source = null_mut();
+    exception.description = null_mut();
+    exception.help_file = null_mut();
+    description
 }
 
 /// A result variant owned by this process and cleared on drop.
@@ -274,12 +292,7 @@ impl Dispatch {
         let status = unsafe {
             (self.vtbl().invoke)(self.0, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &mut params, &mut result.0, &mut exception, &mut argument_error)
         };
-        let description = bstr_text(exception.description);
-        for text in [exception.source, exception.description, exception.help_file] {
-            if !text.is_null() {
-                unsafe { SysFreeString(text) };
-            }
-        }
+        let description = take_exception_description(status, &mut exception);
         if status < 0 {
             if status == DISP_E_EXCEPTION && !description.trim().is_empty() {
                 return Err(format!("{member}: {}", description.trim()));
@@ -557,5 +570,48 @@ mod tests {
         assert_eq!(record.description, "Ave fixture");
         assert_eq!(record.app_user_model_id, "");
         assert_eq!(record.toast_clsid, "");
+    }
+
+    #[test]
+    fn fills_in_deferred_com_exception_description() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use super::{take_exception_description, Bstr, ExcepInfo, DISP_E_EXCEPTION};
+
+        assert_eq!(
+            std::mem::size_of::<Option<unsafe extern "system" fn(*mut ExcepInfo) -> i32>>(),
+            std::mem::size_of::<*mut std::ffi::c_void>(),
+        );
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn populate(info: *mut ExcepInfo) -> i32 {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            let message = Bstr::new("deferred WMI failure").unwrap();
+            let raw = message.0;
+            std::mem::forget(message);
+            unsafe { (*info).description = raw };
+            0
+        }
+        unsafe extern "system" fn fail(_info: *mut ExcepInfo) -> i32 {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            -1
+        }
+
+        CALLS.store(0, Ordering::SeqCst);
+        let mut info: ExcepInfo = unsafe { std::mem::zeroed() };
+        info.deferred_fill_in = Some(populate);
+        assert_eq!(take_exception_description(DISP_E_EXCEPTION, &mut info), "deferred WMI failure");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        assert!(info.description.is_null());
+        assert!(info.deferred_fill_in.is_none());
+
+        let mut skipped: ExcepInfo = unsafe { std::mem::zeroed() };
+        skipped.deferred_fill_in = Some(populate);
+        assert_eq!(take_exception_description(0, &mut skipped), "");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+
+        let mut failed: ExcepInfo = unsafe { std::mem::zeroed() };
+        failed.deferred_fill_in = Some(fail);
+        assert_eq!(take_exception_description(DISP_E_EXCEPTION, &mut failed), "");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }
 }
