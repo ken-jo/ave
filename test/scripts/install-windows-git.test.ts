@@ -43,7 +43,7 @@ describe("install-windows-git.ps1 pins", () => {
   it("logs destination-open errors, skips Git and cleans up both extracted inputs", () => {
     const nsh = readFileSync(NSH, "utf8");
     const guardedExtracts = [...nsh.matchAll(/SetOverwrite try\s+ClearErrors\s+File \/oname=\$PLUGINSDIR\\(\S+) "[^"]+"\s+SetOverwrite lastused\s+IfErrors ave_git_extract_failed/gu)];
-    expect(guardedExtracts.map((match) => match[1])).toEqual(["${AVE_GIT_INSTALL_SCRIPT}", "ave-git-arch.exe"]);
+    expect(guardedExtracts.map((match) => match[1])).toEqual([expect.stringMatching(/^\$\{AVE_GIT_INSTALL_SCRIPT\}$/u), "ave-git-arch.exe"]);
     expect(nsh).toMatch(/ave_git_extract_failed:\s+StrCpy \$R7 "1"\s+ave_git_query_failed:\s+DetailPrint "[^"]+"\s+ave_git_done:\s+Delete "\$PLUGINSDIR\\ave-git-arch\.exe"\s+Delete "\$PLUGINSDIR\\\$\{AVE_GIT_INSTALL_SCRIPT\}"/u);
   });
 
