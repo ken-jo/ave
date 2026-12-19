@@ -16,6 +16,7 @@ describe("BootContext readiness", () => {
       /boot-context-incomplete: missing tracing, networkFetch, singleHopNetworkFetch, llmFetch/,
     );
     expect(() => assertBootContextReady(ctx)).toThrowError(/rationaleHostService/);
+    expect(() => assertBootContextReady(ctx)).toThrowError(/rationaleHostWiring/);
   });
 
   it("distinguishes an explicitly unavailable optional service from a skipped producer", () => {
@@ -27,6 +28,7 @@ describe("BootContext readiness", () => {
     });
 
     ctx.rationaleHostService = undefined;
+    ctx.rationaleHostWiring = { settled: Promise.resolve(), stop() {} };
     let readinessError: unknown;
     try {
       assertBootContextReady(ctx);
@@ -36,5 +38,6 @@ describe("BootContext readiness", () => {
     expect(readinessError).toBeInstanceOf(Error);
     expect((readinessError as Error).message).toMatch(/^boot-context-incomplete:/u);
     expect((readinessError as Error).message).not.toContain("rationaleHostService");
+    expect((readinessError as Error).message).not.toContain("rationaleHostWiring");
   });
 });

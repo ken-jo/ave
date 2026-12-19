@@ -37,6 +37,11 @@ export interface RationaleHostWiringOverrides {
   ) => RationaleHostService;
 }
 
+export interface RationaleHostWiring {
+  readonly settled: Promise<void>;
+  stop(): void;
+}
+
 async function checkDirectory(path: string): Promise<void> {
   try {
     const entry = await lstat(path);
@@ -50,15 +55,27 @@ async function checkDirectory(path: string): Promise<void> {
 
 async function openExecutionState(
   encryption: BootContext["host"]["encryption"],
+  admitLifecycleWrite: () => void,
 ): Promise<DurableHostInvocationStartCasStoreOptions> {
   await checkDirectory(namespace.dir);
   await checkDirectory(join(namespace.dir, "keys"));
   const keyDir = await namespace.childDir("keys");
   await checkDirectory(keyDir);
   const filePath = join(namespace.dir, "invocations.json");
-  const admit = process.platform === "win32" ? bindAveHomeAuthority(filePath) : undefined;
+  const admitAuthorityWrite = process.platform === "win32" ? bindAveHomeAuthority(filePath) : undefined;
+  const admitWrite = () => {
+    admitLifecycleWrite();
+    admitAuthorityWrite?.();
+  };
   return withAveHomeAuthorityLock(filePath, async () => {
-    const checkpointStore = await SafeStorageSecretStore.open(encryption, keyDir, "reject", undefined, undefined, admit);
+    const checkpointStore = await SafeStorageSecretStore.open(
+      encryption,
+      keyDir,
+      "reject",
+      undefined,
+      undefined,
+      admitWrite,
+    );
     let executionKey = checkpointStore.read(EXECUTION_KEY_NAME, 128);
     if (executionKey === null) {
       const existing = await lstat(filePath).catch((error: unknown) => {
@@ -70,42 +87,75 @@ async function openExecutionState(
       checkpointStore.write(EXECUTION_KEY_NAME, executionKey);
     }
     if (!/^[0-9a-f]{64}$/.test(executionKey)) throw new Error("Invalid invocation execution key");
-    return { filePath, executionKey, checkpointStore, ...(admit ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}) };
+    return {
+      filePath,
+      executionKey,
+      checkpointStore,
+      ...(admitAuthorityWrite ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}),
+    };
   }, { createTarget: false });
 }
 
 /** Publish execution authority after recovery and resolve the reviewer at invocation. */
-export async function wireRationaleHost(
+export function wireRationaleHost(
   ctx: BootContext,
   overrides: RationaleHostWiringOverrides = {},
-): Promise<void> {
+): RationaleHostWiring {
   ctx.rationaleHostService = undefined;
   const productionEnabled =
     overrides.productionEnabled ?? FOREGROUND_RATIONALE_PRODUCTION_ENABLED;
+  let stopped = false;
+  let publishedService: RationaleHostService | undefined;
+  const admitLifecycleWrite = () => {
+    if (stopped) throw new Error("Rationale host wiring is stopped");
+  };
 
-  try {
-    const journalOptions = await openExecutionState(ctx.host.encryption);
-    const invocationStartCas =
-      overrides.createInvocationJournal?.(journalOptions) ??
-      new DurableHostInvocationStartCasStore(journalOptions);
+  const settled = (async () => {
+    try {
+      const journalOptions = await openExecutionState(ctx.host.encryption, admitLifecycleWrite);
+      if (stopped) return;
+      const invocationStartCas =
+        overrides.createInvocationJournal?.(journalOptions) ??
+        new DurableHostInvocationStartCasStore(journalOptions);
 
-    if (productionEnabled) await invocationStartCas.recoverAfterCrash();
+      if (productionEnabled) await invocationStartCas.recoverAfterCrash();
+      if (stopped) return;
 
-    const serviceOptions: RationaleHostServiceOptions = {
-      approvalGate: ctx.approvalGate,
-      onReviewerChoiceResolved: (sessionId, requestId, decision) =>
-        ctx.permissionManager.resolveReviewerChoice(sessionId, requestId, decision),
-      getRationaleScopeReviewer: () => ctx.rationaleScopeReviewer,
-      getRegistryGeneration: () => ctx.toolRegistry.getGeneration(),
-      getSandboxGeneration,
-      invocationStartCas,
-    };
-    bindAveHomeAuthority()();
-    ctx.rationaleHostService =
-      overrides.createHostService?.(serviceOptions) ??
-      new RationaleHostService(serviceOptions);
-  } catch {
-    ctx.rationaleHostService = undefined;
-    logPermissionEvent("rationale_unavailable", { reasonCode: "execution-state-unavailable" }, "warn");
-  }
+      const serviceOptions: RationaleHostServiceOptions = {
+        approvalGate: ctx.approvalGate,
+        onReviewerChoiceResolved: (sessionId, requestId, decision) =>
+          ctx.permissionManager.resolveReviewerChoice(sessionId, requestId, decision),
+        getRationaleScopeReviewer: () => ctx.rationaleScopeReviewer,
+        getRegistryGeneration: () => ctx.toolRegistry.getGeneration(),
+        getSandboxGeneration,
+        invocationStartCas,
+      };
+      bindAveHomeAuthority()();
+      const service =
+        overrides.createHostService?.(serviceOptions) ??
+        new RationaleHostService(serviceOptions);
+      if (stopped) {
+        service.shutdown();
+        return;
+      }
+      publishedService = service;
+      ctx.rationaleHostService = service;
+    } catch {
+      if (stopped) return;
+      ctx.rationaleHostService = undefined;
+      logPermissionEvent("rationale_unavailable", { reasonCode: "execution-state-unavailable" }, "warn");
+    }
+  })();
+
+  return {
+    settled,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      const service = publishedService;
+      publishedService = undefined;
+      if (ctx.rationaleHostService === service) ctx.rationaleHostService = undefined;
+      service?.shutdown();
+    },
+  };
 }

@@ -123,6 +123,11 @@ pub struct IntegrityLabel {
     pub flags: u8,
 }
 
+pub(crate) enum DescriptorReadError {
+    System(u32),
+    Invalid,
+}
+
 impl Descriptor {
     fn extent(&self, value: Raw) -> Option<usize> {
         backing_extent(self.allocation.0, self.size, value)
@@ -168,6 +173,11 @@ impl Descriptor {
     }
 
     pub fn read(handle: Raw) -> Option<Self> {
+        Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION).ok()
+    }
+
+    #[cfg(feature = "fixture")]
+    pub(crate) fn read_home(handle: Raw) -> Result<Self, DescriptorReadError> {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION)
     }
 
@@ -176,12 +186,13 @@ impl Descriptor {
             handle,
             OWNER_GROUP_DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION
                 | ATTRIBUTE_SECURITY_INFORMATION | SCOPE_SECURITY_INFORMATION,
-        )?;
+        ).ok()?;
         let (label, dynamic_access_control) = descriptor.file_sacl()?;
         Some((descriptor, label, dynamic_access_control))
     }
 
-    fn read_security(handle: Raw, security_information: u32) -> Option<Self> {
+    fn read_security(handle: Raw, security_information: u32) -> Result<Self, DescriptorReadError> {
+        use DescriptorReadError::{Invalid, System};
         let mut owner = null_mut();
         let mut group = null_mut();
         let mut acl = null_mut();
@@ -200,13 +211,15 @@ impl Descriptor {
                 &mut allocation.0,
             )
         };
-        if result != 0
-            || allocation.0.is_null()
+        if result != 0 {
+            return Err(System(result));
+        }
+        if allocation.0.is_null()
             || unsafe { LocalSize(allocation.0) } < 20
             || unsafe { GetSecurityDescriptorControl(allocation.0, &mut control, &mut revision) }
                 == 0
         {
-            return None;
+            return Err(Invalid);
         }
         let descriptor = Self {
             size: unsafe { LocalSize(allocation.0) },
@@ -218,17 +231,18 @@ impl Descriptor {
         };
         for sid in [owner, group] {
             if !sid.is_null() {
-                unsafe { bounded_sid(sid, descriptor.extent(sid)?) }?;
+                unsafe { bounded_sid(sid, descriptor.extent(sid).ok_or(Invalid)?) }.ok_or(Invalid)?;
             }
         }
         if !acl.is_null() {
-            descriptor.checked_acl_size(acl)?;
+            descriptor.checked_acl_size(acl).ok_or(Invalid)?;
             if unsafe { IsValidAcl(acl) } == 0 {
-                return None;
+                return Err(Invalid);
             }
         }
-        descriptor.check_sacl()?;
-        (unsafe { IsValidSecurityDescriptor(descriptor.allocation.0) } != 0).then_some(descriptor)
+        descriptor.check_sacl().ok_or(Invalid)?;
+        (unsafe { IsValidSecurityDescriptor(descriptor.allocation.0) } != 0)
+            .then_some(descriptor).ok_or(Invalid)
     }
 
     pub fn null_dacl(&self) -> bool {

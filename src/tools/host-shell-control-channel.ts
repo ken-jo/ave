@@ -56,10 +56,12 @@ export function attachHostShellControlChannel(
   plan: HostShellExecutionPlan,
   signal?: AbortSignal,
   validateInputs?: () => Promise<boolean>,
-): { readonly rejected: boolean; readonly ruleRefusal: HeadlessHostRuleRequiredError | undefined; readonly ready: Promise<ShellGrantResult>; dispose(): void } {
+  assertRelease?: () => void,
+): { readonly releaseRefusal: Error | undefined; readonly rejected: boolean; readonly ruleRefusal: HeadlessHostRuleRequiredError | undefined; readonly ready: Promise<ShellGrantResult>; dispose(): void } {
   const authorize = hostShellGrantAuthorizer(authorization, plan, validateInputs);
   const channel = child.stdio[3] as Duplex | null | undefined;
   let state: "waiting" | "validating" | "granted" | "rejected" = "waiting";
+  let releaseRefusal: Error | undefined;
   let ruleRefusal: HeadlessHostRuleRequiredError | undefined;
   let finish!: (result: ShellGrantResult) => void;
   const ready = new Promise<ShellGrantResult>((resolve) => { finish = resolve; });
@@ -84,6 +86,11 @@ export function attachHostShellControlChannel(
       state = "validating";
       void authorize(() => {
         if (state !== "validating" || channel.destroyed || !channel.writable || child.exitCode !== null) return false;
+        try { assertRelease?.(); }
+        catch (error) {
+          if (error instanceof Error) releaseRefusal = error;
+          throw error;
+        }
         channel.end("G");
         state = "granted";
         signal?.removeEventListener("abort", refuse);
@@ -100,6 +107,7 @@ export function attachHostShellControlChannel(
   }
   return {
     get rejected() { return state !== "granted"; },
+    get releaseRefusal() { return releaseRefusal; },
     get ruleRefusal() { return ruleRefusal; },
     ready,
     dispose() {
