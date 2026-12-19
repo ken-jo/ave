@@ -126,7 +126,10 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
       const helper = join(outDir, "ave-path-kind.exe");
       writeFileSync(helper, binary, { flag: "wx" });
       writeFileSync(join(outDir, "ave-owner-claim.exe"), claimBinary, { flag: "wx" });
-      if (gitArchBinary) writeFileSync(join(outDir, "ave-git-arch.exe"), gitArchBinary, { flag: "wx" });
+      if (gitArchBinary) {
+        writeFileSync(join(outDir, "ave-git-arch.exe"), gitArchBinary, { flag: "wx" });
+        evidence.gitArchBinarySha256 = receipt.gitArch.binarySha256;
+      }
       if (!fixtureBytes) return { ...evidence, helper };
       const pinFixture = join(outDir, "ave-path-pin-test.exe");
       const fixtureSha256 = createHash("sha256").update(fixtureBytes).digest("hex");
