@@ -4,7 +4,8 @@ mod corp_ca;
 mod directory;
 mod executable_acl;
 mod facts;
-#[cfg(feature = "fixture")]
+#[cfg(any(test, feature = "fixture"))]
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
 mod faults;
 mod hold;
 mod home;

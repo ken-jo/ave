@@ -359,6 +359,7 @@ fn upgrade(home: &Handle, creation: &Creation, user: &Identity) -> Result<&'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::faults::{move_fixture_entry, remove_fixture_directory};
 
     #[test]
     fn marker_verification_holds_the_entry_through_disposition() -> std::io::Result<()> {
@@ -378,8 +379,8 @@ mod tests {
         std::fs::write(&path, b"ave-home-boundary-v1")?;
 
         // Verify the fixture can be renamed when no operation holds the entry.
-        std::fs::rename(&path, &moved)?;
-        std::fs::rename(&moved, &path)?;
+        move_fixture_entry(&path, &moved)?;
+        move_fixture_entry(&moved, &path)?;
 
         let user = Identity::current().unwrap();
         let creation = Creation::new(&user.sid).unwrap();
@@ -405,7 +406,7 @@ mod tests {
         // A second caller requests a rename while the verified marker is still held.
         let source = path.clone();
         let target = moved.clone();
-        let rename = std::thread::spawn(move || std::fs::rename(source, target))
+        let rename = std::thread::spawn(move || move_fixture_entry(&source, &target))
             .join()
             .unwrap();
         assert_eq!(rename.unwrap_err().raw_os_error(), Some(32));
@@ -414,6 +415,6 @@ mod tests {
         assert!(!path.exists());
         assert!(!moved.exists());
         drop(parent);
-        std::fs::remove_dir(fixture)
+        remove_fixture_directory(&fixture)
     }
 }

@@ -1,8 +1,22 @@
+#[cfg(feature = "fixture")]
 use crate::directory::NameIdentity;
 use crate::windows::*;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
+
+#[cfg(test)]
+pub fn move_fixture_entry(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    std::fs::rename(source, target)
+}
+
+#[cfg(test)]
+pub fn remove_fixture_directory(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_dir(path)
+}
 
 #[derive(Default, Eq, PartialEq)]
 enum Boundary {
@@ -213,6 +227,7 @@ pub fn stop_replacement(boundary: &str) {
     }
 }
 
+#[cfg(feature = "fixture")]
 pub fn commit_result(result: NameIdentity) -> NameIdentity {
     let Some(faults) = FAULTS.get() else {
         return result;
