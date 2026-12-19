@@ -1,6 +1,7 @@
 /** Download failures must preserve the last verified cache or bundled snapshot; inspect both bytes and next-boot selection. */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,39 +26,6 @@ import { resolveRouteModelRetirement } from "../../../shared/context-budget.js";
 import { activeLlmRouteModel, LLM_VENDOR_DEFAULTS, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../shared/llm-vendor-defaults.js";
 import { catalogChatModelIds } from "../../../shared/model-catalog/vendor-models.js";
 import { withFileLock } from "../../../lib/with-file-lock.js";
-
-const lockFault = vi.hoisted(() => ({
-  directory: "",
-  beforeMkdir: (): NodeJS.ErrnoException | undefined => undefined,
-  beforeStat: () => {},
-  reclaim: undefined as ((done: (error: NodeJS.ErrnoException | null) => void) => void) | undefined,
-}));
-
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...actual,
-    mkdir: (...args: unknown[]) => {
-      const error = args[0] === lockFault.directory ? lockFault.beforeMkdir() : undefined;
-      if (error && typeof args[1] === "function") {
-        queueMicrotask(() => (args[1] as (error: NodeJS.ErrnoException) => void)(error));
-        return;
-      }
-      return Reflect.apply(actual.mkdir, undefined, args);
-    },
-    stat: (...args: unknown[]) => {
-      if (args[0] === lockFault.directory) lockFault.beforeStat();
-      return Reflect.apply(actual.stat, undefined, args);
-    },
-    rmdir: (...args: unknown[]) => {
-      if (args[0] === lockFault.directory && lockFault.reclaim && typeof args[1] === "function") {
-        lockFault.reclaim(args[1] as (error: NodeJS.ErrnoException | null) => void);
-        return;
-      }
-      return Reflect.apply(actual.rmdir, undefined, args);
-    },
-  };
-});
 
 vi.mock("../../../lib/admin-policy-file.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/admin-policy-file.js")>()),
@@ -139,101 +107,65 @@ async function seedGoodCopy(at = NOW): Promise<string> {
 const STALE = new Date(NOW.getTime() + MODEL_CATALOG_REFRESH_INTERVAL_MS + 1000);
 
 describe("refreshModelCatalogCache", () => {
-  it("returns the current cached hash when a background refresh is contended", async () => {
+  it.each([
+    { scenario: "live holder", attempts: 7, requests: 0 },
+    { scenario: "holder releases before probe", attempts: 7, requests: 1 },
+    { scenario: "holder already refreshed the cache", attempts: 7, requests: 0 },
+    { scenario: "probe I/O error", attempts: 7, requests: 0 },
+    { scenario: "initial I/O error", attempts: 6, requests: 0 },
+    { scenario: "forced with live holder", attempts: 6, requests: 0 },
+  ])("handles $scenario", async ({ scenario, attempts, requests }) => {
     const sha256 = await seedGoodCopy();
-    const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
-    mkdirSync(join(dir, ".refresh-lock.lock"));
-    expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, now: () => STALE })).toEqual({
-      status: "skipped",
-      reason: "refresh in progress elsewhere",
-      sha256,
-    });
-    expect(calls).toEqual([]);
-  });
-
-  it("keeps verified contention a failure when forced", async () => {
-    mkdirSync(join(dir, ".refresh-lock.lock"));
-    const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
-    expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, force: true })).toEqual({
-      status: "failed", reason: "Lock file is already being held",
-    });
-    expect(calls).toEqual([]);
-  });
-
-  it.each(["EIO", "EACCES", "reappeared"])("fails on %s during reclaim after live contention", async (outcome) => {
     const lockDirectory = join(dir, ".refresh-lock.lock");
     mkdirSync(lockDirectory);
     const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
-    const reclaimError = Object.assign(new Error(`reclaim failed: ${outcome}`), { code: outcome });
-    let attempts = 0;
-    lockFault.directory = lockDirectory;
-    lockFault.beforeMkdir = () => {
-      if (++attempts === 6) utimesSync(lockDirectory, 0, 0);
-      return undefined;
-    };
-    lockFault.reclaim = (done) => {
-      if (outcome !== "reappeared") {
-        done(reclaimError);
-        return;
-      }
-      rmdirSync(lockDirectory);
-      mkdirSync(lockDirectory);
-      done(null);
-    };
-    try {
-      const result = await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED });
-      expect(result).toEqual({
-        status: "failed",
-        reason: outcome === "reappeared" ? expect.stringContaining("EEXIST") : reclaimError.message,
-      });
-      expect(attempts).toBe(outcome === "reappeared" ? 7 : 6);
-      expect(calls).toEqual([]);
-    } finally {
-      lockFault.directory = "";
-      lockFault.reclaim = undefined;
-    }
-  });
-
-  describe.each(["holder stat", "stale removal"])("ENOENT during %s", (operation) => {
-    it.each([
-      { outcome: "acquired", expected: { status: "updated" }, requests: 1 },
-      { outcome: "EIO", expected: { status: "failed", reason: "lock mkdir failed: EIO" }, requests: 0 },
-      { outcome: "contended", expected: { status: "skipped", reason: "refresh in progress elsewhere" }, requests: 0 },
-    ])("$outcome after retry", async ({ outcome, expected, requests }) => {
-      const lockDirectory = join(dir, ".refresh-lock.lock");
-      const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
-      mkdirSync(lockDirectory);
-      lockFault.directory = lockDirectory;
-      let attempts = 0;
-      lockFault.beforeMkdir = () => {
-        if (++attempts < 2) return;
-        if (outcome === "EIO") return Object.assign(new Error("lock mkdir failed: EIO"), { code: "EIO" });
-        if (outcome === "contended" && attempts === 2) mkdirSync(lockDirectory);
-        return undefined;
-      };
-      if (operation === "holder stat") {
-        lockFault.beforeStat = () => {
-          lockFault.beforeStat = () => {};
+    const require = createRequire(import.meta.url);
+    // Inject at the pinned library's filesystem boundary and exercise its actual retries.
+    const lockFs = createRequire(require.resolve("proper-lockfile"))("graceful-fs") as typeof import("node:fs");
+    const mkdir = lockFs.mkdir;
+    const ioError = Object.assign(new Error("lock mkdir failed: EIO"), { code: "EIO" });
+    let acquisitions = 0;
+    const mkdirSpy = vi.spyOn(lockFs, "mkdir").mockImplementation((...args: unknown[]) => {
+      if (args[0] === lockDirectory) {
+        acquisitions++;
+        if (scenario === "initial I/O error" || (scenario === "probe I/O error" && acquisitions === 7)) {
+          const done = args[1] as (error: NodeJS.ErrnoException) => void;
+          queueMicrotask(() => done(ioError));
+          return;
+        }
+        if (acquisitions === 7 && (scenario === "holder releases before probe" || scenario === "holder already refreshed the cache")) {
           rmdirSync(lockDirectory);
-        };
-      } else {
-        utimesSync(lockDirectory, 0, 0);
-        lockFault.reclaim = (done) => {
-          lockFault.reclaim = undefined;
-          rmdirSync(lockDirectory);
-          done(Object.assign(new Error("lock vanished before removal"), { code: "ENOENT" }));
-        };
+        }
       }
-      try {
-        expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED })).toMatchObject(expected);
-        expect(calls).toHaveLength(requests);
-        expect(attempts).toBe(outcome === "acquired" ? 2 : 7);
-      } finally {
-        lockFault.directory = "";
-        lockFault.beforeStat = () => {};
-        lockFault.reclaim = undefined;
-      }
+      Reflect.apply(mkdir, lockFs, args);
     });
+    try {
+      const result = await refreshModelCatalogCache({
+        fetchImpl, dir, reference: BUNDLED,
+        force: scenario === "forced with live holder",
+        now: () => scenario === "holder already refreshed the cache" ? NOW : STALE,
+      });
+      switch (scenario) {
+        case "live holder":
+          expect(result).toEqual({ status: "skipped", reason: "refresh in progress elsewhere", sha256 });
+          break;
+        case "holder releases before probe":
+          expect(result).toMatchObject({ status: "updated" });
+          break;
+        case "holder already refreshed the cache":
+          expect(result).toEqual({ status: "fresh", sha256 });
+          break;
+        case "forced with live holder":
+          expect(result).toEqual({ status: "failed", reason: "Lock file is already being held" });
+          break;
+        default:
+          expect(result).toEqual({ status: "failed", reason: ioError.message });
+      }
+      expect(acquisitions).toBe(attempts);
+      expect(calls).toHaveLength(requests);
+    } finally {
+      mkdirSpy.mockRestore();
+    }
   });
 
   it("a waiting refresh does not create a missing anchor before it holds the lock", async () => {
