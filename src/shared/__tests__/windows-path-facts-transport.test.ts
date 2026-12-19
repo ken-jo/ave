@@ -1490,6 +1490,28 @@ describe("Windows drive session", () => {
     }
   });
 
+  it.each(["at quit", "before quit"])("reports unconfirmed drive teardown started %s", async timing => {
+    const facts = await setup();
+    const { retireWindowsDriveSession } = await import("../windows-boot-path-facts.js");
+    const check = facts.createWindowsDriveOperation();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const child = driveChild();
+    child.terminate = () => { throw new Error("Job termination failed"); };
+    child.exited = () => true;
+    try {
+      expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      if (timing === "before quit") {
+        retireWindowsDriveSession();
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      await expect(facts.stopWindowsRuntimePathFacts(new AbortController().signal))
+        .rejects.toThrow("helper teardown could not be confirmed");
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps warming within the synchronous operation, retires idle sessions and drains on quit", async () => {
     const facts = await setup();
     const check = facts.createWindowsDriveOperation();

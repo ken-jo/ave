@@ -513,10 +513,14 @@ export function retireWindowsDriveSession(signal?: AbortSignal): void {
   const session = driveSession;
   if (!session) return;
   driveSession = undefined;
-  driveRetirement = session.transport.close(signal).catch(() => {
+  driveRetirement = session.transport.close(signal);
+  // Shutdown can observe a failed retirement even after background cleanup has finished.
+  void driveRetirement.then(() => {
+    driveRetirement = undefined;
+  }, () => {
     driveClosed = true;
     console.warn("Windows drive classifier teardown could not be confirmed");
-  }).finally(() => { driveRetirement = undefined; });
+  });
 }
 
 async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
