@@ -9,7 +9,7 @@ const CRATE = "native/windows-path-kind";
 const TARGETS = { x64: ["x86_64-pc-windows-msvc", 0x8664], arm64: ["aarch64-pc-windows-msvc", 0xaa64] };
 const SYSTEM_IMPORT_LIBRARIES = [
   "advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib",
-  "shell32.lib", "userenv.lib", "ws2_32.lib",
+  "oleaut32.lib", "shell32.lib", "userenv.lib", "ws2_32.lib",
 ];
 const RUST_SYSROOT_CRATES = [
   "alloc", "cfg_if", "compiler_builtins", "core", "getopts", "hashbrown", "panic_abort", "panic_unwind",
@@ -29,6 +29,8 @@ const SYSTEM_DLLS = new Set([
   "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "bcrypt.dll", "crypt32.dll", "dbghelp.dll", "kernel32.dll",
   "ntdll.dll", "ole32.dll", "shell32.dll", "userenv.dll", "ws2_32.dll",
 ]);
+// Only the notification cleanup helper drives automation objects.
+const TARGET_DLLS = new Map([["ave-notification-cleanup", new Set(["oleaut32.dll"])]]);
 export const WINDOWS_PATH_KIND_PROFILE = "release";
 export const WINDOWS_PATH_KIND_PROFILE_SETTINGS = Object.freeze({
   "opt-level": 3,
@@ -233,6 +235,8 @@ const PATH_KIND_TARGETS = new Map([
   ["ave-owner-claim-fixture", "owner-claim-fixture.rs"],
   ["ave-path-pin-test", "fixture.rs"],
   ["ave-path-kind-hold-fixture", "hold-fixture.rs"],
+  ["ave-notification-cleanup", "notification-cleanup.rs"],
+  ["ave-notification-cleanup-fixture", "notification-cleanup-fixture.rs"],
 ]);
 
 export function windowsPathKindCompilerCommand(identity, targetDir, metadata, name = "ave-path-kind") {
@@ -311,6 +315,14 @@ export function windowsGitArchPath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-git-arch.exe");
 }
 
+export function windowsNotificationCleanupPath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-notification-cleanup.exe");
+}
+
+export function windowsNotificationCleanupFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-notification-cleanup-fixture.exe");
+}
+
 export function windowsOwnerClaimPath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-owner-claim.exe");
 }
@@ -358,7 +370,8 @@ export function assertWindowsPathKindMachine(bytes, arch) {
   }
 }
 
-function assertSystemImports(bytes) {
+function assertSystemImports(bytes, name = "ave-path-kind") {
+  const allowed = TARGET_DLLS.get(name) ?? new Set();
   const pe = bytes.readUInt32LE(60);
   const optional = pe + 24;
   const optionalSize = bytes.readUInt16LE(pe + 20);
@@ -401,7 +414,7 @@ function assertSystemImports(bytes) {
       const end = name.indexOf(0);
       if (end <= 0) throw invalid();
       const dll = name.toString("latin1", 0, end);
-      if (!SYSTEM_DLLS.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
+      if (!SYSTEM_DLLS.has(dll.toLowerCase()) && !allowed.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
     }
     if (offset + descriptorSize > size) throw invalid();
   }
@@ -409,7 +422,7 @@ function assertSystemImports(bytes) {
 
 export function windowsPathKindReceipt(root, arch, build, binary, name) {
   assertWindowsPathKindMachine(binary, arch);
-  assertSystemImports(binary);
+  assertSystemImports(binary, name);
   assertWindowsPathKindInvocation(build, name);
   const { identity, invocation, targetDir } = build;
   return { identity, invocation, targetDir, sourceSha256: windowsPathKindSourceDigest(root), binarySha256: sha256(binary) };
@@ -418,13 +431,19 @@ export function windowsPathKindReceipt(root, arch, build, binary, name) {
 export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256, receiptSha256, holdFixtureSha256, gitArch = false }) {
   for (const [file, expected] of [
     [windowsPathKindPath(arch), binarySha256],
-    [windowsPathKindReceiptPath(arch), receiptSha256],
     [windowsPathKindHoldFixturePath(arch), holdFixtureSha256],
   ]) {
     if (!/^[0-9a-f]{64}$/u.test(expected ?? "")) throw new Error(`Missing the producing build's digest for ${file}`);
     if (sha256(readFileSync(join(root, file))) !== expected) throw new Error(`${file} is not the output of the producing build`);
   }
-  const { ownerClaim, ownerClaimFixtureSha256, gitArch: query } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
+  // Hash and parse one snapshot of the receipt.
+  const receiptFile = windowsPathKindReceiptPath(arch);
+  const receiptBytes = readFileSync(join(root, receiptFile));
+  if (!/^[0-9a-f]{64}$/u.test(receiptSha256 ?? "")) throw new Error(`Missing the producing build's digest for ${receiptFile}`);
+  if (sha256(receiptBytes) !== receiptSha256) throw new Error(`${receiptFile} is not the output of the producing build`);
+  const {
+    ownerClaim, ownerClaimFixtureSha256, gitArch: query, notificationCleanup, notificationCleanupFixtureSha256,
+  } = JSON.parse(receiptBytes.toString("utf8"));
   if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
     throw new Error("The Windows owner claim helper is not the output of the producing build");
@@ -437,9 +456,18 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
     || sha256(readFileSync(join(root, windowsGitArchPath(arch)))) !== query.binarySha256)) {
     throw new Error("The Windows Git architecture helper is not the output of the producing build");
   }
+  if (gitArch && (!/^[0-9a-f]{64}$/u.test(notificationCleanup?.binarySha256 ?? "")
+    || sha256(readFileSync(join(root, windowsNotificationCleanupPath(arch)))) !== notificationCleanup.binarySha256)) {
+    throw new Error("The Windows notification cleanup helper is not the output of the producing build");
+  }
+  if (gitArch && (!/^[0-9a-f]{64}$/u.test(notificationCleanupFixtureSha256 ?? "")
+    || sha256(readFileSync(join(root, windowsNotificationCleanupFixturePath(arch)))) !== notificationCleanupFixtureSha256)) {
+    throw new Error("The Windows notification cleanup fixture is not the output of the producing build");
+  }
 }
 
 // Checks the receipt against its files. Callers establish build provenance.
+// With `gitArch` the installer helpers are verified too and their digests returned.
 export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false, expectedReceiptSha256 } = {}) {
   const receiptBytes = readFileSync(join(root, windowsPathKindReceiptPath(arch)));
   if (expectedReceiptSha256 !== undefined && sha256(receiptBytes) !== expectedReceiptSha256) {
@@ -474,11 +502,17 @@ export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false, expe
     throw new Error("Windows owner claim helper build inputs or binary changed");
   }
   if (!gitArch) return;
-  const query = receipt.gitArch;
-  const queryBuild = windowsPathKindReceipt(root, arch, { identity, invocation: query?.invocation, targetDir },
-    readFileSync(join(root, windowsGitArchPath(arch))), "ave-git-arch");
-  if (query.sourceSha256 !== queryBuild.sourceSha256 || query.binarySha256 !== queryBuild.binarySha256) {
-    throw new Error("Windows Git architecture helper build inputs or binary changed");
-  }
-  return queryBuild.binarySha256;
+  const installerHelper = (entry, path, name, label) => {
+    const build = windowsPathKindReceipt(root, arch, { identity, invocation: entry?.invocation, targetDir },
+      readFileSync(join(root, path)), name);
+    if (entry.sourceSha256 !== build.sourceSha256 || entry.binarySha256 !== build.binarySha256) {
+      throw new Error(`${label} build inputs or binary changed`);
+    }
+    return build.binarySha256;
+  };
+  return {
+    gitArchSha256: installerHelper(receipt.gitArch, windowsGitArchPath(arch), "ave-git-arch", "Windows Git architecture helper"),
+    notificationCleanupSha256: installerHelper(receipt.notificationCleanup, windowsNotificationCleanupPath(arch),
+      "ave-notification-cleanup", "Windows notification cleanup helper"),
+  };
 }

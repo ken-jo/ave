@@ -34,3 +34,12 @@ required-features = ["fixture"]
 [[bin]]
 name = "ave-git-arch"
 path = "src/git-arch.rs"
+
+[[bin]]
+name = "ave-notification-cleanup"
+path = "src/notification-cleanup.rs"
+
+[[bin]]
+name = "ave-notification-cleanup-fixture"
+path = "src/notification-cleanup-fixture.rs"
+required-features = ["fixture"]

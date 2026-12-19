@@ -103,6 +103,7 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
   const leaf = join(root, "leaf");
   mkdirSync(leaf);
   const hosted = "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)";
+  const filteredLeaf = "O:INSTALLER_SIDG:BAD:P(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;INSTALLER_SID)";
   const command = `
     $ErrorActionPreference = 'Stop'
     $installingUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -116,21 +117,61 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
       $acl.SetSecurityDescriptorSddlForm($sddl.Replace('INSTALLER_SID', $installingUserSid))
       return $acl
     }
-    & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+    if ($env:AVE_ACL_FIXTURE_OMIT_SID -eq '1') {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+    } elseif ($env:AVE_ACL_FIXTURE_ROUTE) {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT -ExpectedInstallingUserSid $env:AVE_ACL_FIXTURE_EXPECTED_SID.Replace('INSTALLER_SID', $installingUserSid) -ExpectedRoute $env:AVE_ACL_FIXTURE_ROUTE
+    } else {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT -ExpectedInstallingUserSid $env:AVE_ACL_FIXTURE_EXPECTED_SID.Replace('INSTALLER_SID', $installingUserSid)
+    }
   `;
   const protectedParent = "O:BAG:BAD:P(A;;FA;;;BA)";
   const mutationDiagnostic = /mutation or replacement rights/u;
-  for (const [sddl, diagnostic, parent = protectedParent] of [
-    [hosted, null],
-    [`${hosted}(A;;0x40000;;;OW)`, null],
-    [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
-    [`${hosted}(A;;0x2;;;WD)`, mutationDiagnostic],
-    [`${hosted}(A;;0x40000;;;BU)`, mutationDiagnostic],
-    [`${hosted}(A;;0x2;;;INSTALLER_SID)`, mutationDiagnostic],
-    [hosted, null, `${protectedParent}(A;OICI;FA;;;INSTALLER_SID)`],
-    [hosted, mutationDiagnostic, `${protectedParent}(A;;FA;;;S-1-5-21-111-222-333-1001)`],
+  const untrustedTrusteeDiagnostic = /leaf ACE to untrusted trustee/u;
+  const foreignUserSid = "S-1-5-21-111-222-333-1001";
+  // This test process runs non-elevated locally (filtered token) or elevated on hosted runners;
+  // check the current token so the live -ExtractionDirectory matrix asserts the real token behavior.
+  const tokenCheck = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    ". $env:AVE_ACL_FIXTURE_SCRIPT -FunctionsOnly; (Get-CurrentTokenState).IsElevated"], {
+    encoding: "utf8", windowsHide: true, env: {
+      ...process.env,
+      AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+    },
+  });
+  assert.equal(tokenCheck.status, 0, tokenCheck.stderr);
+  const runningElevated = tokenCheck.stdout.trim().toLowerCase() === "true";
+  const actualRoute = runningElevated ? "elevated" : "filtered";
+  const oppositeRoute = runningElevated ? "filtered" : "elevated";
+  const liveLeaf = runningElevated ? hosted : filteredLeaf;
+  for (const [sddl, diagnostic, parent = protectedParent, expectedSid = "INSTALLER_SID", route = actualRoute] of [
+    [liveLeaf, null],
+    ...(runningElevated
+      ? [
+        [`${hosted}(A;;0x40000;;;OW)`, null],
+        [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
+        [`${hosted}(A;;0x2;;;WD)`, mutationDiagnostic],
+        [`${hosted}(A;;0x40000;;;BU)`, mutationDiagnostic],
+        [`${hosted}(A;;0x2;;;INSTALLER_SID)`, mutationDiagnostic],
+      ]
+      : [
+        [hosted, untrustedTrusteeDiagnostic],
+        [`${filteredLeaf}(A;;FR;;;WD)`, untrustedTrusteeDiagnostic],
+        [`${filteredLeaf}(A;;FR;;;BU)`, untrustedTrusteeDiagnostic],
+        [`${filteredLeaf}(A;;FR;;;AU)`, untrustedTrusteeDiagnostic],
+      ]),
+    [liveLeaf, /NSIS extraction route token mismatch/u, protectedParent, "INSTALLER_SID", oppositeRoute],
+    [liveLeaf, null, `${protectedParent}(A;OICI;FA;;;INSTALLER_SID)`],
+    [liveLeaf, null, "O:INSTALLER_SIDG:BAD:P(A;OICI;FA;;;INSTALLER_SID)(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, `O:${foreignUserSid}G:BAD:P(A;;FA;;;BA)`, "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, "O:BUG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, "O:AUG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, "O:WDG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /probing user SID mismatch/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", foreignUserSid],
+    [liveLeaf, /probing user SID mismatch/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", ""],
+    [liveLeaf, /ExpectedInstallingUserSid/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", null],
+    [liveLeaf, mutationDiagnostic, `${protectedParent}(A;;FA;;;${foreignUserSid})`],
     ...["WD", "BU", "AU"].flatMap(sid => ["0x40", "0x10000", "0x40000"].map(mask =>
-      [hosted, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
+      [liveLeaf, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
     )),
   ]) {
     const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
@@ -140,13 +181,131 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
         AVE_ACL_FIXTURE_ROOT: leaf,
         AVE_ACL_FIXTURE_LEAF: sddl,
         AVE_ACL_FIXTURE_PARENT: parent,
+        AVE_ACL_FIXTURE_EXPECTED_SID: expectedSid ?? "",
+        AVE_ACL_FIXTURE_OMIT_SID: expectedSid === null ? "1" : "",
+        AVE_ACL_FIXTURE_ROUTE: route ?? "",
         AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
       },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, diagnostic ? 1 : 0, `${sddl}\n${parent}\n${result.stdout}${result.stderr}`);
+    assert.equal(result.status, diagnostic ? 1 : 0, `${sddl}\n${parent}\n${expectedSid}\n${route}\n${result.stdout}${result.stderr}`);
     if (diagnostic) assert.match(result.stderr, diagnostic);
   }
+});
+
+it("checks extraction descriptors through Assert-ExtractionEntryDescriptor without touching files", { skip: process.platform !== "win32" }, () => {
+  const installingSid = "S-1-5-21-10-20-30-1001";
+  const foreignSid = "S-1-5-21-111-222-333-1002";
+  const capabilitySid = "S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575";
+  const filteredLeafSddl = `O:${installingSid}G:BAD:P(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${installingSid})`;
+  const cases = [
+    { name: "ancestor owned by foreign standard user", sddl: `O:${foreignSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by BU", sddl: "O:BUG:BAD:P(A;;FA;;;BA)", isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by AU", sddl: "O:AUG:BAD:P(A;;FA;;;BA)", isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by Everyone (WD)", sddl: "O:WDG:BAD:P(A;;FA;;;BA)", isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by installing user (elevated)", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: null },
+    { name: "ancestor owned by installing user (filtered)", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: false, expectedSid: installingSid, expected: null },
+    { name: "elevated token with user-owned leaf", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "elevated token with BA-owned hosted leaf", sddl: "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)", isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expected: null },
+    { name: "elevated token with user write ACE on leaf", sddl: `O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)(A;;0x2;;;${installingSid})`, isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expected: /mutation or replacement rights/u },
+    { name: "filtered route with SY/BA/user-only leaf", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: null },
+    { name: "filtered route with WD ACE on leaf", sddl: `${filteredLeafSddl}(A;OICI;0x130041;;;WD)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-1-0/u },
+    { name: "filtered route with BU ACE on leaf", sddl: `${filteredLeafSddl}(A;;FR;;;BU)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-5-32-545/u },
+    { name: "filtered route with AU ACE on leaf", sddl: `${filteredLeafSddl}(A;;FR;;;AU)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-5-11/u },
+    { name: "filtered route with capability SID ACE on leaf", sddl: `${filteredLeafSddl}(A;;0x100020;;;${capabilitySid})`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-15-3-/u },
+    { name: "filtered route with foreign-user owner on leaf", sddl: `O:${foreignSid}G:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /untrusted owner/u },
+    { name: "filtered route with foreign-user ACE on leaf", sddl: `${filteredLeafSddl}(A;;FR;;;${foreignSid})`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-5-21-111-222-333-1002/u },
+    { name: "route switch filtered disagrees with elevated token", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expectedRoute: "filtered", expected: /NSIS extraction route token mismatch: expected filtered, got elevated/u },
+    { name: "route switch elevated disagrees with filtered token", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "elevated", expected: /NSIS extraction route token mismatch: expected elevated, got filtered/u },
+    { name: "expected SID mismatch", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: foreignSid, expected: /NSIS extraction probing user SID mismatch/u },
+    { name: "empty expected SID", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: "", expected: /NSIS extraction probing user SID mismatch/u },
+    { name: "no expected SID supplied", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: false, expectedSid: null, expected: /NSIS extraction probing user SID mismatch/u },
+  ];
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    . $env:AVE_ACL_FIXTURE_SCRIPT -FunctionsOnly
+    $cases = $env:AVE_ACL_CASES | ConvertFrom-Json
+    $results = foreach ($c in $cases) {
+      $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($c.sddl)
+      $err = $null
+      try {
+        $params = @{
+          Path = 'C:\\synthetic\\entry'
+          Descriptor = $descriptor
+          IsLeaf = [bool]$c.isLeaf
+          InstallingUserSid = '${installingSid}'
+          TokenIsElevated = [bool]$c.tokenIsElevated
+        }
+        if ($null -ne $c.expectedSid) { $params.ExpectedInstallingUserSid = [string]$c.expectedSid }
+        if ($c.expectedRoute) { $params.ExpectedRoute = [string]$c.expectedRoute }
+        Assert-ExtractionEntryDescriptor @params
+      } catch {
+        $err = $_.Exception.Message
+      }
+      [pscustomobject]@{ name = $c.name; error = $err }
+    }
+    $results | ConvertTo-Json -Compress
+  `;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(command, "utf16le").toString("base64")], {
+    encoding: "utf8", windowsHide: true, env: {
+      ...process.env,
+      AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+      AVE_ACL_CASES: JSON.stringify(cases.map(({ name, sddl, isLeaf, tokenIsElevated, expectedSid, expectedRoute = "" }) => ({
+        name, sddl, isLeaf, tokenIsElevated, expectedSid, expectedRoute,
+      }))),
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const outcomes = JSON.parse(result.stdout.trim());
+  for (let i = 0; i < cases.length; i += 1) {
+    const { name, expected } = cases[i];
+    const { error } = outcomes[i];
+    if (expected === null) assert.equal(error, null, `${name}: unexpected error: ${error}`);
+    else assert.match(error ?? "", expected, `${name}: expected ${expected}, got ${error}`);
+  }
+});
+
+it("classifies NSIS extraction identity mismatch distinctly from ACL refusal and incomplete capture", () => {
+  const smoke = readFileSync(new URL("../../scripts/smoke-windows-nsis-installer.mjs", import.meta.url), "utf8");
+  const acl = readFileSync(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url), "utf8");
+  const observer = smoke.slice(
+    smoke.indexOf("function observeHostedHelperExtraction("),
+    smoke.indexOf("function assertHostedGitPlacement("),
+  );
+  assert.ok(observer.includes('"-ExpectedInstallingUserSid", expectedInstallingUserSid'));
+  assert.match(
+    observer,
+    /EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused: \$\{directory\}: \$\{error\.message\}`[\s\S]*capture incomplete[\s\S]*was not observed/u,
+  );
+  const routeLiteral = smoke.match(/const EXTRACTION_ROUTE_MISMATCH = (\/.*\/u);/)?.[1];
+  const identityLiteral = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
+  const refusalLiteral = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+  assert.ok(routeLiteral);
+  assert.ok(identityLiteral);
+  assert.ok(refusalLiteral);
+  const routePattern = new RegExp(routeLiteral.slice(1, -2), "u");
+  const identityPattern = new RegExp(identityLiteral.slice(1, -2), "u");
+  const refusalPattern = new RegExp(refusalLiteral.slice(1, -2), "u");
+  let routeThrows = 0;
+  let identityThrows = 0;
+  let refusalThrows = 0;
+  for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/gu)) {
+    const isRoute = routePattern.test(text);
+    const isIdentity = identityPattern.test(text);
+    const isRefusal = refusalPattern.test(text);
+    assert.equal([isRoute, isIdentity, isRefusal].filter(Boolean).length, 1, `throw must belong to exactly one outcome: ${text}`);
+    if (isRoute) routeThrows += 1;
+    else if (isIdentity) identityThrows += 1;
+    else refusalThrows += 1;
+  }
+  assert.ok(routeThrows >= 2, "expected route mismatch throws");
+  assert.ok(identityThrows >= 2, "expected SID mismatch throws");
+  assert.ok(refusalThrows >= 9, "expected ACL refusal throws");
+  assert.equal(routePattern.test("Cannot find path because it does not exist."), false);
+  assert.equal(identityPattern.test("Cannot find path because it does not exist."), false);
+  assert.equal(refusalPattern.test("Cannot find path because it does not exist."), false);
 });
 
 it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
@@ -863,7 +1022,7 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
+    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   ]);
   assert.equal(cleanup.if, "always() && env.AVE_CI_JOB_ROOT != ''");
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
@@ -897,7 +1056,7 @@ it("registers both ARM64 disk test receipts in the manifest", async () => {
   }, {
     id: "verify-windows-folder-classification-2",
     receipt: "verify-windows-folder-classification-2.receipt",
-    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
+    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   }]);
   await assert.rejects(containedStepManifest("example"), /Unknown contained Windows job/u);
 });

@@ -1142,6 +1142,8 @@ jobs:
             ave/resources/windows-job/x64/ave-job-policy-reader-test.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe
             ave/resources/windows-path-kind/x64/ave-git-arch.exe
+            ave/resources/windows-path-kind/x64/ave-notification-cleanup.exe
+            ave/resources/windows-path-kind/x64/ave-notification-cleanup-fixture.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim.exe
             ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json
@@ -1724,7 +1726,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64
+          node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64
       - name: Remove isolated system-volume job directory
         if: always() && env.AVE_CI_JOB_ROOT != ''
         shell: powershell

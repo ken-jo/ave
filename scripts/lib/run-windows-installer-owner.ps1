@@ -120,8 +120,64 @@ if ($OwnerBootstrap -or $ElevatedOwner) {
   if ($admin) { throw 'The owner bootstrap did not receive a filtered token' }
   if (((& whoami.exe /groups /fo csv /nh) -match 'S-1-16-8192').Count -ne 1) { throw 'The owner bootstrap is not at medium integrity' }
   $command = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -ElevatedOwner -NodeExecutable "{1}" -ArgumentsBase64 {2} -WorkingDirectory "{3}" -OutputDirectory "{4}" -ExpectedUserSid {5} -DeadlineUnixMs {6} -SmokeEnvironmentBase64 {7}' -f $PSCommandPath, $NodeExecutable, $ArgumentsBase64, $WorkingDirectory, $OutputDirectory, $ExpectedUserSid, $DeadlineUnixMs, $SmokeEnvironmentBase64
-  $child = Start-Process -FilePath $powershell -ArgumentList $command -Verb RunAs -WorkingDirectory $OutputDirectory -PassThru
-  $code = Wait-OwnerProcess $child 10000
+  # Concurrent non-elevated probe runner so extraction ACL checks on the filtered
+  # route run under this process's own filtered token while Invoke-OwnerRequests waits on the uninstaller.
+  $probeStop = [System.Threading.ManualResetEventSlim]::new($false)
+  $probeRunspace = [PowerShell]::Create()
+  [void]$probeRunspace.AddScript({
+    param([string]$Dir, [string]$Sid, [long]$HardDeadline, [System.Threading.ManualResetEventSlim]$StopEvent)
+    $ErrorActionPreference = 'Stop'
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $pr = New-Object Security.Principal.WindowsPrincipal($id)
+    $isAdmin = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    while (-not $StopEvent.IsSet) {
+      foreach ($file in @(Get-ChildItem -LiteralPath $Dir -Filter '*.probe.json' -File -ErrorAction SilentlyContinue)) {
+        $responsePath = $file.FullName + '.response'
+        $proc = $null
+        $report = @{ administrator = $isAdmin; userSid = $id.User.Value; exitCode = $null; stdout = ''; stderr = '' }
+        try {
+          $req = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+          Remove-Item -LiteralPath $file.FullName -Force
+          if ($isAdmin -or $req.userSid -ne $id.User.Value -or $id.User.Value -ne $Sid) { throw 'The filtered probe has the wrong owner or elevation' }
+          $deadline = [Math]::Min([long]$req.deadlineUnixMs, $HardDeadline) - 5000
+          $remaining = [int]($deadline - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+          if ($remaining -le 0) { throw 'The filtered probe request expired before launch' }
+          $psi = New-Object Diagnostics.ProcessStartInfo
+          $psi.FileName = $req.filePath
+          $psi.Arguments = $req.arguments
+          $psi.WorkingDirectory = $req.workingDirectory
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $proc = [Diagnostics.Process]::Start($psi)
+          $outTask = $proc.StandardOutput.ReadToEndAsync()
+          $errTask = $proc.StandardError.ReadToEndAsync()
+          if (-not $proc.WaitForExit($remaining)) {
+            & taskkill.exe /PID $proc.Id /T /F | Out-Null
+            throw 'The filtered probe exceeded its deadline'
+          }
+          $proc.WaitForExit()
+          $report.exitCode = $proc.ExitCode
+          $report.stdout = $outTask.GetAwaiter().GetResult()
+          $report.stderr = $errTask.GetAwaiter().GetResult()
+        } catch { $report.error = $_.Exception.Message }
+        finally { if ($proc) { $proc.Dispose() } }
+        $report | ConvertTo-Json -Compress | Set-Content -LiteralPath ($responsePath + '.tmp') -Encoding UTF8
+        Move-Item -LiteralPath ($responsePath + '.tmp') -Destination $responsePath
+      }
+      [void]$StopEvent.Wait(25)
+    }
+  }).AddArgument($OutputDirectory).AddArgument($ExpectedUserSid).AddArgument($DeadlineUnixMs).AddArgument($probeStop)
+  $probeAsync = $probeRunspace.BeginInvoke()
+  try {
+    $child = Start-Process -FilePath $powershell -ArgumentList $command -Verb RunAs -WorkingDirectory $OutputDirectory -PassThru
+    $code = Wait-OwnerProcess $child 10000
+  } finally {
+    $probeStop.Set()
+    try { [void]$probeRunspace.EndInvoke($probeAsync) } catch {}
+    $probeRunspace.Dispose()
+    $probeStop.Dispose()
+  }
   exit $code
 }
 

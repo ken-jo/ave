@@ -53,12 +53,14 @@ export function windowsPathKindRustflags(linker: string, inputs: WindowsPathKind
 export function windowsPathKindToolchain(root: string): string;
 export function windowsPathKindTarget(arch: string): string;
 export function windowsPathKindCompiler(root: string, arch: string): WindowsPathKindCompiler;
-type WindowsPathKindTarget = "ave-path-kind" | "ave-path-pin-test" | "ave-path-kind-hold-fixture" | "ave-owner-claim" | "ave-owner-claim-fixture" | "ave-git-arch";
+type WindowsPathKindTarget = "ave-path-kind" | "ave-path-pin-test" | "ave-path-kind-hold-fixture" | "ave-owner-claim" | "ave-owner-claim-fixture" | "ave-git-arch" | "ave-notification-cleanup" | "ave-notification-cleanup-fixture";
 export function windowsPathKindCompilerCommand(identity: WindowsPathKindCompiler, targetDir: string, metadata: string, name?: WindowsPathKindTarget): string;
 export function assertWindowsPathKindInvocation(build: WindowsPathKindBuild, name?: WindowsPathKindTarget): void;
 export function windowsPathKindPath(arch: string): string;
 export function windowsPathKindHoldFixturePath(arch: string): string;
 export function windowsGitArchPath(arch: string): string;
+export function windowsNotificationCleanupPath(arch: string): string;
+export function windowsNotificationCleanupFixturePath(arch: string): string;
 export function windowsOwnerClaimPath(arch: string): string;
 export function windowsOwnerClaimFixturePath(arch: string): string;
 export function windowsPathKindReceiptPath(arch: string): string;
@@ -77,5 +79,8 @@ export function assertWindowsPathKindArtifactDigests(root: string, arch: string,
   holdFixtureSha256?: string;
   gitArch?: boolean;
 }): void;
-export function verifyWindowsPathKindReceipt(root: string, arch: string, options: { gitArch: true; expectedReceiptSha256?: string }): string;
+export function verifyWindowsPathKindReceipt(root: string, arch: string, options: { gitArch: true; expectedReceiptSha256?: string }): {
+  gitArchSha256: string;
+  notificationCleanupSha256: string;
+};
 export function verifyWindowsPathKindReceipt(root: string, arch: string): void;

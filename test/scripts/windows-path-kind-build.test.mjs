@@ -8,11 +8,13 @@ import { dirname, join, resolve, win32 } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage, stageWindowsGitArchPackage,
+  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage,
+  retainNotificationRecoveryCopy, stageWindowsGitArchPackage, windowsNotificationRecoveryPath,
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
-import { windowsGitArchPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { windowsGitArchPath, windowsNotificationCleanupPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
+import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "../../scripts/lib/windows-notification-recovery.mjs";
 
 function pathKindBuildFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "ave-windows-job-"));
@@ -72,7 +74,19 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     }
     assert.equal(receiptReads, 1);
     assert.equal(readFileSync(receiptPath, "utf8"), "{}");
-    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), JSON.parse(receipt).gitArch.binarySha256);
+    const recorded = JSON.parse(receipt);
+    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), recorded.gitArch.binarySha256);
+    assert.equal(readFileSync(join(staged, "ave-notification-cleanup.sha256"), "utf8"), recorded.notificationCleanup.binarySha256);
+    assert.deepEqual(JSON.parse(readFileSync(join(staged, "binding.json"), "utf8")).digests, {
+      gitArch: recorded.gitArch.binarySha256, notificationCleanup: recorded.notificationCleanup.binarySha256,
+    });
+    // Staging removes the checkout helpers; hosted failure recovery uses the retained copy.
+    assert.equal(existsSync(join(root, windowsNotificationCleanupPath(process.arch))), false);
+    writeFileSync(receiptPath, receipt);
+    assert.throws(() => prepareNotificationRecoveryPair({ root, env: {} }), /explicit build arch or receipt target/u);
+    const pair = prepareNotificationRecoveryPair({ root, arch: process.arch, env: {} });
+    t.after(() => rmSync(pair.directory, { recursive: true, force: true }));
+    assert.equal(pair.sha256, recorded.notificationCleanup.binarySha256);
   });
 
   it("pins discovery and records every build tool before using it", { timeout: 60_000 }, (t) => {
@@ -239,6 +253,12 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     for (const [index, result] of [first, second].entries()) {
       const gitArch = readFileSync(join(outputs[index], "ave-git-arch.exe"));
       assert.equal(createHash("sha256").update(gitArch).digest("hex"), result.gitArchBinarySha256);
+      for (const [name, digest] of [
+        ["ave-notification-cleanup.exe", result.notificationCleanupBinarySha256],
+        ["ave-notification-cleanup-fixture.exe", result.notificationCleanupFixtureSha256],
+      ]) {
+        assert.equal(createHash("sha256").update(readFileSync(join(outputs[index], name))).digest("hex"), digest);
+      }
     }
     assert.equal(readFileSync(first.fixture).equals(selected), true);
     assert.equal(createHash("sha256").update(readFileSync(first.helper)).digest("hex"), first.binarySha256);
@@ -332,6 +352,249 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(existsSync(exe), false);
   });
 
+  it("retains the notification recovery copy exclusively and rejects copy or kept-copy hash mismatches", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-notification-recovery-retain-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const bytes = Buffer.from("producing notification cleanup image");
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(staged, "ave-notification-cleanup.exe"), bytes);
+
+    const receiptPath = join(root, windowsPathKindReceiptPath("x64"));
+    mkdirSync(dirname(receiptPath), { recursive: true });
+    const receipt = Buffer.from(JSON.stringify({
+      identity: { target: "x86_64-pc-windows-msvc" },
+      notificationCleanup: { binarySha256: digest },
+    }));
+    writeFileSync(receiptPath, receipt);
+    const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+
+    const recovery = join(root, windowsNotificationRecoveryPath("x64"));
+    const keptExe = join(recovery, "ave-notification-cleanup.exe");
+    const bindingPath = join(recovery, "binding.json");
+
+    // 1. Exclusive create refuses an existing file without overwriting or deleting it.
+    mkdirSync(recovery, { recursive: true });
+    writeFileSync(keptExe, "pre-existing file");
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged),
+      { code: "EEXIST" },
+    );
+    assert.equal(readFileSync(keptExe, "utf8"), "pre-existing file");
+    assert.equal(existsSync(bindingPath), false);
+
+    // Pre-existing binding.json is also refused exclusively and cleans up the newly created copy.
+    rmSync(keptExe);
+    writeFileSync(bindingPath, "pre-existing binding");
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged),
+      { code: "EEXIST" },
+    );
+    assert.equal(existsSync(keptExe), false);
+    assert.equal(readFileSync(bindingPath, "utf8"), "pre-existing binding");
+    invalidateWindowsGitArchPackage(root, "x64");
+    assert.equal(existsSync(recovery), false);
+
+    // 2. Copy re-hash mismatch fails closed and removes the bad copy.
+    const wrongDigest = "0".repeat(64);
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, wrongDigest, staged),
+      /does not match the producing build/u,
+    );
+    assert.equal(existsSync(keptExe), false);
+    assert.equal(existsSync(bindingPath), false);
+
+    // Valid retention creates the bound copy and passes re-hash.
+    retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged);
+    assert.equal(readFileSync(keptExe).equals(bytes), true);
+    assert.deepEqual(JSON.parse(readFileSync(bindingPath, "utf8")), { arch: "x64", receiptSha256, sha256: digest });
+
+    // Post-copy re-hash mismatch in prepareNotificationRecoveryPair rejects and removes the bad pair dir.
+    const originalCopy = fs.copyFileSync;
+    let copiedTarget;
+    const mockCopy = t.mock.method(fs, "copyFileSync", (source, destination, mode) => {
+      originalCopy(source, destination, mode);
+      if (source === keptExe) {
+        copiedTarget = destination;
+        writeFileSync(destination, "corrupted copy");
+      }
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => prepareNotificationRecoveryPair({ root, arch: "x64", env: {} }),
+        /not the producing build's output/u,
+      );
+    } finally {
+      mockCopy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(copiedTarget);
+    assert.equal(existsSync(copiedTarget), false);
+    assert.equal(existsSync(dirname(copiedTarget)), false);
+
+    // 3. Reusing an existing kept copy re-hashes it before trusting or copying it.
+    writeFileSync(keptExe, "tampered kept copy");
+    let copyCalled = false;
+    const spyCopy = t.mock.method(fs, "copyFileSync", (...args) => {
+      copyCalled = true;
+      return originalCopy(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => prepareNotificationRecoveryPair({ root, arch: "x64", env: {} }),
+        /not the producing build's output/u,
+      );
+    } finally {
+      spyCopy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(copyCalled, false);
+  });
+
+  it("resolves recovery architecture from the explicit build arch or receipt and fails closed when missing", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-notification-recovery-arch-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const nonHostArch = process.arch === "arm64" ? "x64" : "arm64";
+    const nonHostTarget = nonHostArch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const bytes = Buffer.from(`cleanup binary for ${nonHostArch}`);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(staged, "ave-notification-cleanup.exe"), bytes);
+
+    const receiptPath = join(root, windowsPathKindReceiptPath(nonHostArch));
+    mkdirSync(dirname(receiptPath), { recursive: true });
+    const receipt = Buffer.from(JSON.stringify({
+      identity: { target: nonHostTarget },
+      notificationCleanup: { binarySha256: digest },
+    }));
+    writeFileSync(receiptPath, receipt);
+    const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+    retainNotificationRecoveryCopy(root, nonHostArch, receiptSha256, digest, staged);
+
+    // Omitting arch fails closed instead of defaulting to process.arch.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, env: {} }),
+      /explicit build arch or receipt target/u,
+    );
+    // Unsupported arch fails closed.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, arch: "ia32", env: {} }),
+      /arch is unsupported/u,
+    );
+    // Explicit non-host arch resolves the matching arch directory and receipt.
+    const explicitPair = prepareNotificationRecoveryPair({ root, arch: nonHostArch, env: {} });
+    t.after(() => rmSync(explicitPair.directory, { recursive: true, force: true }));
+    assert.equal(explicitPair.sha256, digest);
+
+    // Rehearsal mode resolves arch from the receipt when arch is omitted.
+    const recoveryDir = join(root, windowsNotificationRecoveryPath(nonHostArch));
+    const rehearsalEnv = {
+      AVE_RELEASE_REHEARSAL: "1",
+      AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: receiptPath,
+      AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: recoveryDir,
+    };
+    const receiptPair = prepareNotificationRecoveryPair({ env: rehearsalEnv });
+    t.after(() => rmSync(receiptPair.directory, { recursive: true, force: true }));
+    assert.equal(receiptPair.sha256, digest);
+
+    // Mismatch between explicit arch and receipt target fails closed.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ env: rehearsalEnv, arch: process.arch }),
+      /arch does not match the producing receipt/u,
+    );
+
+    // Missing arch in both call and receipt fails closed.
+    const archlessReceipt = join(root, "archless.build.json");
+    const archlessBytes = Buffer.from(JSON.stringify({ notificationCleanup: { binarySha256: digest } }));
+    writeFileSync(archlessReceipt, archlessBytes);
+    const archlessRecovery = join(root, "archless-recovery");
+    mkdirSync(archlessRecovery);
+    writeFileSync(join(archlessRecovery, "ave-notification-cleanup.exe"), bytes);
+    writeFileSync(join(archlessRecovery, "binding.json"), JSON.stringify({
+      receiptSha256: createHash("sha256").update(archlessBytes).digest("hex"),
+      sha256: digest,
+    }));
+    assert.throws(
+      () => prepareNotificationRecoveryPair({
+        env: {
+          AVE_RELEASE_REHEARSAL: "1",
+          AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: archlessReceipt,
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: archlessRecovery,
+        },
+      }),
+      /explicit build arch or receipt target/u,
+    );
+
+    // Mismatch between resolved arch and retained binding arch fails closed.
+    writeFileSync(join(archlessRecovery, "binding.json"), JSON.stringify({
+      arch: process.arch,
+      receiptSha256: createHash("sha256").update(archlessBytes).digest("hex"),
+      sha256: digest,
+    }));
+    assert.throws(
+      () => prepareNotificationRecoveryPair({
+        arch: nonHostArch,
+        env: {
+          AVE_RELEASE_REHEARSAL: "1",
+          AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: archlessReceipt,
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: archlessRecovery,
+        },
+      }),
+      /arch does not match the retained binding/u,
+    );
+
+    // Installed-tree fallback: uses installed tree when present, falls back to explicit
+    // build arch / installer path / receipt target when absent, and fails closed when none exist.
+    const installDir = join(root, "installed-app");
+    mkdirSync(join(installDir, "resources", "windows-path-kind", nonHostArch), { recursive: true });
+    assert.equal(resolveNotificationRecoveryArch({ installDir }), nonHostArch);
+    rmSync(installDir, { recursive: true, force: true });
+
+    // Once the installed tree is gone, explicit build arch, installer path, or receipt target resolve it.
+    const archFromBuild = resolveNotificationRecoveryArch({ installDir, buildArch: nonHostArch });
+    assert.equal(archFromBuild, nonHostArch);
+    const pairFromBuild = prepareNotificationRecoveryPair({ root, arch: archFromBuild, env: {} });
+    t.after(() => rmSync(pairFromBuild.directory, { recursive: true, force: true }));
+    assert.equal(pairFromBuild.sha256, digest);
+
+    const archFromInstaller = resolveNotificationRecoveryArch({
+      installDir,
+      installerPath: `C:\\release\\Ave-1.2.3-windows-${nonHostArch}-setup.exe`,
+    });
+    assert.equal(archFromInstaller, nonHostArch);
+    const pairFromInstaller = prepareNotificationRecoveryPair({ root, arch: archFromInstaller, env: {} });
+    t.after(() => rmSync(pairFromInstaller.directory, { recursive: true, force: true }));
+    assert.equal(pairFromInstaller.sha256, digest);
+
+    const archFromReceipt = resolveNotificationRecoveryArch({ installDir, receiptPath });
+    assert.equal(archFromReceipt, nonHostArch);
+    const pairFromReceipt = prepareNotificationRecoveryPair({ root, arch: archFromReceipt, env: {} });
+    t.after(() => rmSync(pairFromReceipt.directory, { recursive: true, force: true }));
+    assert.equal(pairFromReceipt.sha256, digest);
+
+    // Conflicting sources fail closed.
+    assert.throws(
+      () => resolveNotificationRecoveryArch({
+        installDir,
+        buildArch: process.arch,
+        installerPath: `C:\\release\\Ave-1.2.3-windows-${nonHostArch}-setup.exe`,
+      }),
+      /architecture sources disagree/u,
+    );
+
+    // When the installed tree is absent and no fallback source provides an arch, recovery fails closed.
+    const missingArch = resolveNotificationRecoveryArch({ installDir, installerPath: "C:\\release\\custom-setup.exe" });
+    assert.equal(missingArch, undefined);
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, arch: missingArch, env: {} }),
+      /explicit build arch or receipt target/u,
+    );
+  });
+
   it("frees the reservation for the next build when exit cleanup is interrupted", { skip: process.platform !== "win32" }, (t) => {
     const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-exit-"));
     t.after(() => rmSync(resources, { recursive: true, force: true }));
@@ -403,20 +666,33 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(reserveWindowsGitArchPackage(resources, "arm64"), stale);
   });
 
-  it("checks the staged helper through the installer compiler launch", async (t) => {
+  it("checks the staged helpers through both installer compiler launches", async (t) => {
     const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
     t.after(() => rmSync(resources, { recursive: true, force: true }));
     const directory = join(resources, ".ave-git-arch-x64");
     mkdirSync(directory);
     const image = pathKindPe();
-    const exe = join(directory, "ave-git-arch.exe");
-    const pin = join(directory, "ave-git-arch.sha256");
+    const helpers = {
+      gitArch: { exe: join(directory, "ave-git-arch.exe"), pin: join(directory, "ave-git-arch.sha256") },
+      notificationCleanup: {
+        exe: join(directory, "ave-notification-cleanup.exe"), pin: join(directory, "ave-notification-cleanup.sha256"),
+      },
+    };
+    const { exe, pin } = helpers.notificationCleanup;
     const binding = join(directory, "binding.json");
     const digest = createHash("sha256").update(image).digest("hex");
-    writeFileSync(exe, image);
-    writeFileSync(pin, digest);
-    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    const receiptSha256 = "1".repeat(64);
+    const bind = (arch, digests = { gitArch: digest, notificationCleanup: digest }) =>
+      writeFileSync(binding, JSON.stringify({ arch, receiptSha256, digests, builderPid: process.pid }));
+    for (const helper of Object.values(helpers)) {
+      writeFileSync(helper.exe, image);
+      writeFileSync(helper.pin, digest);
+    }
+    bind("x64");
     assert.doesNotThrow(() => assertWindowsGitArchPackage("x64", resources));
+    bind("x64", { gitArch: digest });
+    assert.throws(() => assertWindowsGitArchPackage("x64", resources), /invocation is invalid/u);
+    bind("x64");
 
     const require = createRequire(import.meta.url);
     const builderRequire = createRequire(require.resolve("electron-builder"));
@@ -441,17 +717,23 @@ describe("Windows installer Git helper staging", () => {
       });
     const project = fileURLToPath(new URL("../../", import.meta.url));
     const script = readFileSync(join(project, "build", "installer.nsh"), "utf8");
-    const compile = () => NsisTarget.prototype.executeMakensis.call(
+    assert.ok(script.indexOf("!system 'node") < script.indexOf("!ifndef BUILD_UNINSTALLER"),
+      "the helper set check runs in the uninstaller pass too");
+    const compileWith = (extra) => NsisTarget.prototype.executeMakensis.call(
       { options: {}, packager: { config: {}, debugLogger: { isEnabled: false } } },
-      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z") },
+      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z"), ...extra },
       { OutFile: `"${join(resources, "stub.exe")}"` }, script, { skipSizeVerification: true },
     );
+    const compile = async () => {
+      await compileWith({ BUILD_UNINSTALLER: null });
+      await compileWith({});
+    };
 
     await compile();
-    assert.equal(spawnCompiler.mock.callCount(), 1);
-    writeFileSync(binding, JSON.stringify({ arch: "arm64", digest, builderPid: process.pid }));
+    assert.equal(spawnCompiler.mock.callCount(), 2);
+    bind("arm64");
     await assert.rejects(compile, /invocation is invalid/u);
-    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    bind("x64");
     const armImage = Buffer.from(image);
     armImage.writeUInt16LE(0xaa64, 68);
     writeFileSync(exe, armImage);

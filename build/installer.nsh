@@ -17,19 +17,23 @@
   !endif
 !macroend
 
-!ifndef BUILD_UNINSTALLER
+; Both compiler passes verify the complete installer helper set staged from one
+; producing build: the installer embeds the Git architecture query and the
+; uninstaller embeds the notification cleanup helper.
 !ifdef APP_64
   !ifdef APP_ARM64
-    !error "The Git architecture helper requires a single package architecture"
+    !error "The installer helpers require a single package architecture"
   !endif
   !define AVE_GIT_ARCH_MACHINE "x64"
 !else ifdef APP_ARM64
   !define AVE_GIT_ARCH_MACHINE "arm64"
 !else
-  !error "The Git architecture helper requires an x64 or arm64 package"
+  !error "The installer helpers require an x64 or arm64 package"
 !endif
 !define AVE_GIT_ARCH_DIR "${BUILD_RESOURCES_DIR}\.ave-git-arch-${AVE_GIT_ARCH_MACHINE}"
 !system 'node "${PROJECT_DIR}\scripts\lib\windows-git-arch-package.mjs" "${AVE_GIT_ARCH_MACHINE}" "${BUILD_RESOURCES_DIR}"' = 0
+
+!ifndef BUILD_UNINSTALLER
 !define /file AVE_GIT_ARCH_SHA256 "${AVE_GIT_ARCH_DIR}\ave-git-arch.sha256"
 
 ; Marketplace sources are git repositories. Like Hermes Agent's installer, fetch the pinned official MinGit release
@@ -105,6 +109,7 @@ FunctionEnd
 !define AVE_KEY_WOW64_32KEY 0x00000200
 !define AVE_NSIS_PER_MACHINE_MARKER ".ave-nsis-per-machine-v1"
 !define AVE_NOTIFICATION_CLEANUP_SCRIPT "uninstall-windows-notification-artifacts.ps1"
+!define AVE_NOTIFICATION_CLEANUP_HELPER "ave-notification-cleanup.exe"
 
 ; The stock app-running box says "Click OK to close it" under OK/Cancel
 ; buttons; ask a question instead so the buttons match. customCheckAppRunning
@@ -386,9 +391,21 @@ Var pid
 !macroend
 
 !ifdef BUILD_UNINSTALLER
+!define /file AVE_NOTIFICATION_CLEANUP_SHA256 "${AVE_GIT_ARCH_DIR}\ave-notification-cleanup.sha256"
 Function un.aveCleanupCurrentUserNotificationArtifacts
   InitPluginsDir
+  ; IfErrors handles a returned error flag for either extraction.
+  ; A fatal write error inside File aborts the uninstaller before this guard.
+  SetOverwrite try
+  ClearErrors
   File /oname=$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT} "${BUILD_RESOURCES_DIR}\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+  SetOverwrite lastused
+  IfErrors ave_notification_extract_failed
+  SetOverwrite try
+  ClearErrors
+  File /oname=$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER} "${AVE_GIT_ARCH_DIR}\${AVE_NOTIFICATION_CLEANUP_HELPER}"
+  SetOverwrite lastused
+  IfErrors ave_notification_extract_failed
   ; electron-builder's NSIS is x86. IsWow64Process is ambiguous on ARM64, so
   ; use IsWow64Process2's native-machine result to select native PowerShell on
   ; both AMD64 and ARM64. Unknown architectures and API failures fail closed.
@@ -415,12 +432,21 @@ Function un.aveCleanupCurrentUserNotificationArtifacts
     StrCpy $R4 "1"
     StrCpy $R5 "Ave notification cleanup failed: PowerShell executable is missing at $R6"
     Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+    Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER}"
+    Return
+
+  ave_notification_extract_failed:
+    StrCpy $R4 "1"
+    StrCpy $R5 "Ave notification cleanup failed: the cleanup files could not be extracted"
+    Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+    Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER}"
     Return
 
   ave_notification_arch_probe_failed:
     StrCpy $R4 "1"
     StrCpy $R5 "Ave notification cleanup failed: Windows native architecture detection failed"
     Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+    Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER}"
     Return
 
   ave_notification_powershell_ready:
@@ -439,7 +465,7 @@ Function un.aveCleanupCurrentUserNotificationArtifacts
   System::Call 'kernel32::SetEnvironmentVariableW(w "PSModulePath", p 0) i .R8'
   IntCmp $R8 0 ave_notification_module_env_failed
   ave_notification_module_env_ready:
-  nsExec::ExecToStack '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}" -InstalledExecutable "$R0" -ShortcutName "$R1" -AppUserModelId "$R2" -InstallMarker "$R3"'
+  nsExec::ExecToStack '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}" -InstalledExecutable "$R0" -ShortcutName "$R1" -AppUserModelId "$R2" -InstallMarker "$R3" -CleanupSha256 "${AVE_NOTIFICATION_CLEANUP_SHA256}"'
   Pop $R4
   Pop $R5
   StrCmp $R7 "0" ave_notification_module_env_restored
@@ -448,6 +474,7 @@ Function un.aveCleanupCurrentUserNotificationArtifacts
   ave_notification_module_env_restored:
   System::Free $R7
   Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+  Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER}"
   StrCmp $R4 "error" 0 ave_notification_cleanup_done
     StrCpy $R4 "1"
     StrCpy $R5 "Ave notification cleanup failed: PowerShell process could not be started"
@@ -461,6 +488,7 @@ Function un.aveCleanupCurrentUserNotificationArtifacts
   StrCpy $R4 "1"
   StrCpy $R5 "Ave notification cleanup failed: PSModulePath could not be cleared for Windows PowerShell"
   Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+  Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER}"
   Return
 
   ave_notification_module_env_restore_failed:
@@ -468,6 +496,7 @@ Function un.aveCleanupCurrentUserNotificationArtifacts
   StrCpy $R5 "Ave notification cleanup failed: PSModulePath could not be restored after cleanup (cleanup exit $R4)"
   StrCpy $R4 "1"
   Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_SCRIPT}"
+  Delete "$PLUGINSDIR\${AVE_NOTIFICATION_CLEANUP_HELPER}"
 FunctionEnd
 !endif
 

@@ -15,9 +15,18 @@ import { _descriptorFileOperationsForTest } from "../browser-download-files.js";
 const ROOT = join(import.meta.dirname, "../../../..");
 const NATIVE_DIRECTORIES = ["native/windows-path-kind", "native/macos-dir-ops"] as const;
 // Test-only programs that model competing filesystem actors, and prose.
-const NATIVE_FIXTURES = new Set(["native/windows-path-kind/src/fixture.rs", "native/windows-path-kind/src/faults.rs", "native/windows-path-kind/README.md", "native/macos-dir-ops/README.md"]);
+const NATIVE_FIXTURES = new Set([
+  "native/windows-path-kind/src/fixture.rs",
+  "native/windows-path-kind/src/faults.rs",
+  "native/windows-path-kind/src/notification-cleanup-fixture.rs",
+  "native/windows-path-kind/src/notification/tests.rs",
+  "native/windows-path-kind/README.md",
+  "native/macos-dir-ops/README.md",
+]);
 const PRIMITIVES: Readonly<Record<string, readonly string[]>> = {
   "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked(", "unsafe fn set_entry_information("],
+  "native/windows-path-kind/src/notification/files.rs": ["pub fn acquire_lock("],
+  "native/windows-path-kind/src/notification/shortcut.rs": ["fn rename_shortcut_handle(", "fn delete_shortcut_handle("],
   "native/macos-dir-ops/src/entry.rs": ["fn mutate_inner<"],
   "native/macos-dir-ops/src/darwin.rs": ["pub fn rename_exclusive(", "pub fn unlink(", "pub fn swap_fixture("],
 };
