@@ -58,3 +58,18 @@ required-features = ["fixture"]
 name = "ave-uninstall-dialog-probe-fixture"
 path = "src/uninstall-dialog-probe-fixture.rs"
 required-features = ["fixture"]
+
+[[bin]]
+name = "ave-native-test-fixture"
+path = "src/native-test-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-argv-echo-fixture"
+path = "src/argv-echo-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-mxc-kernel-objects-probe"
+path = "src/mxc-kernel-objects-probe.rs"
+required-features = ["fixture"]

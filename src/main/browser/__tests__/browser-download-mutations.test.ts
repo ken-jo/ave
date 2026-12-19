@@ -25,6 +25,7 @@ const NATIVE_FIXTURES = new Set([
 ]);
 const PRIMITIVES: Readonly<Record<string, readonly string[]>> = {
   "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked(", "unsafe fn set_entry_information("],
+  "native/windows-path-kind/src/native-test-fixture.rs": ["fn mark_delete_pending("],
   "native/windows-path-kind/src/notification/files.rs": ["pub fn acquire_lock("],
   "native/windows-path-kind/src/notification/shortcut.rs": ["fn rename_shortcut_handle(", "fn delete_shortcut_handle("],
   "native/macos-dir-ops/src/entry.rs": ["fn mutate_inner<"],
