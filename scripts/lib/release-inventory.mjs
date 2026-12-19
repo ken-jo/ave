@@ -9,7 +9,7 @@ const { archFromString } = builderRequire("builder-util/out/arch.js");
 const { computeArchToTargetNamesMap } = builderRequire("./out/targets/targetFactory.js");
 const { valid } = builderRequire("semver");
 
-export const CHECKSUM_FILE = "SHA256SUMS";
+const CHECKSUM_FILE = "SHA256SUMS";
 
 // Describe the artifacts produced by each supported target. The workflow and
 // builder configuration select the platforms, architectures and targets.
