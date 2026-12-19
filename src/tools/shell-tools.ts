@@ -371,12 +371,12 @@ function captureFactoryFromContext(ctx: ToolExecutionContext): BoundOutputCaptur
   return typeof factory === "function" ? factory as BoundOutputCaptureFactory : undefined;
 }
 
-let windowsOemLabel: string | null | undefined;
+let windowsOemLabel: string | undefined;
+let windowsOemLookup: Promise<string | undefined> | undefined;
 
-function shellOemLabel(): string | undefined {
-  if (process.platform !== "win32") return undefined;
-  if (windowsOemLabel === undefined) windowsOemLabel = resolveOemLabel(queryWindowsOemCodePage) ?? null;
-  return windowsOemLabel ?? undefined;
+function prefetchShellOemLabel(): Promise<string | undefined> {
+  return windowsOemLookup ??= Promise.resolve().then(queryWindowsOemCodePage)
+    .then((page) => windowsOemLabel = resolveOemLabel(() => page ?? 0), () => undefined);
 }
 
 interface OutputCollectorOptions {
@@ -394,8 +394,8 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   // Four bytes cover any UTF-8 code point. The display cap remains in UTF-16
   // characters; raw whitespace also counts against this capture budget.
   const buffer = Buffer.alloc(OUTPUT_CAP * 4);
-  const label = shellOemLabel();
-  const native = label === undefined ? undefined : new WindowsOutputTranscript(label,
+  const oemLookup = process.platform === "win32" ? prefetchShellOemLabel() : undefined;
+  const native = oemLookup === undefined ? undefined : new WindowsOutputTranscript(() => windowsOemLabel,
     factory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : options.retainForHandoff ? MAX_OUTPUT_CHARS * 4 : buffer.length);
   let size = 0;
   let truncated = false;
@@ -508,11 +508,12 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       collectStderrBytes(filtered);
     },
     async finish(interrupted: boolean): Promise<Record<string, unknown>> {
-      if (native) {
+      if (native && oemLookup) {
         if (probeFilter && !finalized) collectNative("stderr", probeFilter.flush());
         sendText(native.end());
         live?.close();
         finalized = true;
+        await native.resolveEncoding(oemLookup);
         return capture ? { outputArtifact: await native.publish(capture, interrupted) } : {};
       }
       if (probeFilter !== undefined && !finalized && !backgroundOutput) collectStderrBytes(probeFilter.flush());
@@ -1461,8 +1462,8 @@ function createManager(): BackgroundShellManager {
       shells.set(shellId, entry);
 
       const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
-      const label = captureOutput ? shellOemLabel() : undefined;
-      const native = label === undefined ? undefined : new WindowsOutputTranscript(label,
+      const oemLookup = captureOutput && process.platform === "win32" ? prefetchShellOemLabel() : undefined;
+      const native = oemLookup === undefined ? undefined : new WindowsOutputTranscript(() => windowsOemLabel,
         outputCaptureFactory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : MAX_OUTPUT_CHARS * 4);
       let capture: ToolOutputCapture | undefined;
       let pipesPaused = false;
@@ -1536,10 +1537,13 @@ function createManager(): BackgroundShellManager {
           entry.output = text.slice(entry.outputStart);
         };
         const limit = outputCaptureFactory ? MAX_TOOL_RESULT_ARTIFACT_BYTES : MAX_OUTPUT_CHARS * 4;
-        if (native?.switched && native.length <= limit) replaceUnreadOutput(native.text(limit));
-        if (adoptedOutput || (native && capture)) {
+        if (adoptedOutput || (native && oemLookup)) {
           const finalize = async (): Promise<SettledBackgroundOutput> => {
             if (adoptedOutput) return adoptedOutput;
+            if (native && oemLookup) {
+              await native.resolveEncoding(oemLookup);
+              if (native.switched && native.length <= limit) replaceUnreadOutput(native.text(limit));
+            }
             return { capture, artifact: capture ? await native?.publish(capture, false) : undefined };
           };
           void finalize().then((output) => {
@@ -6349,14 +6353,17 @@ async function spawnPowerShellInMxc(
       closed = checkedShellClose(spawned, waitForClose, run);
       if (run === undefined) trackManagedChildProcess(spawned, { killProcessGroup: false, label: MXC_SHELL_LABEL });
       if (launch.bindHeldPolicy === undefined) launch.bindChild(spawned);
-      const outputCollector = createOutputCollector(spawned, { captureFactory: outputCaptureFactory, progress, observation });
-      collector = outputCollector;
-      spawned.stdout.on("data", parserResponse === undefined ? outputCollector.collect : parserResponse.collect);
+      if (parserResponse === undefined) {
+        collector = createOutputCollector(spawned, { captureFactory: outputCaptureFactory, progress, observation });
+        spawned.stdout.on("data", collector.collect);
+      } else {
+        spawned.stdout.on("data", parserResponse.collect);
+      }
       spawned.stdout.on("data", (chunk: Buffer) => { stdoutBytes += chunk.length; });
       spawned.stderr.on("data", (chunk: Buffer) => {
         // This is launcher protocol input for startup verification, separate from captured output.
         if (shellDiagnostics.length < 4096) shellDiagnostics += chunk.toString().slice(0, 4096 - shellDiagnostics.length);
-        if (parserResponse === undefined) outputCollector.collectStderr(chunk);
+        collector?.collectStderr(chunk);
       });
       // Timeout and cancellation revoke the invocation before the kill starts.
       lifetime = watchShellLifetime(spawned, timeoutSeconds, signal, () => lifecycle.revoke(), run);
@@ -6402,7 +6409,7 @@ async function spawnPowerShellInMxc(
             }
             // The refusals recorded under this call's token outlive its release.
             const exitCode = watch.timedOut || watch.aborted || failedPin(pin) || exitSignal !== null ? undefined : code;
-            const formatted = watch.output(output.format(
+            const formatted = watch.output(output!.format(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,

@@ -31,13 +31,32 @@ export class WindowsOutputDecoder {
   private pending: Buffer = Buffer.alloc(0);
   private oem?: TextDecoder;
 
-  constructor(private readonly oemLabel?: string) {}
+  private invalid = false;
+  private finalLabel?: string;
 
-  get switched(): boolean { return this.oem !== undefined; }
+  constructor(private readonly label?: string | (() => string | undefined)) {}
+
+  get needsOem(): boolean { return this.invalid; }
+
+  selectFinalEncoding(label: string | undefined): void {
+    if (this.invalid) this.finalLabel = label;
+  }
+
+  private get oemLabel(): string | undefined {
+    return typeof this.label === "function" ? this.label() : this.label;
+  }
+
+  get switched(): boolean { return this.oem !== undefined || this.finalLabel !== undefined; }
 
   write(chunk: Buffer): string {
     if (this.oem) return this.oem.decode(chunk, { stream: true });
-    if (!this.oemLabel || chunk.length === 0) return this.utf8.write(chunk);
+    if (chunk.length === 0) return "";
+    const label = this.oemLabel;
+    if (this.invalid) {
+      if (!label) return this.utf8.write(chunk);
+      this.oem = new TextDecoder(label);
+      return this.utf8.end() + this.oem.decode(chunk, { stream: true });
+    }
     const bytes = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk]);
     let prefix: string;
     try {
@@ -53,7 +72,9 @@ export class WindowsOutputDecoder {
       }
       prefix = strictPrefix(bytes.subarray(0, low));
       this.pending = Buffer.alloc(0);
-      this.oem = new TextDecoder(this.oemLabel);
+      this.invalid = true;
+      if (!label) return prefix + this.utf8.write(bytes.subarray(Buffer.byteLength(prefix)));
+      this.oem = new TextDecoder(label);
       return prefix + this.oem.decode(bytes.subarray(Buffer.byteLength(prefix)), { stream: true });
     }
     this.pending = Buffer.from(bytes.subarray(Buffer.byteLength(prefix)));
@@ -62,16 +83,19 @@ export class WindowsOutputDecoder {
 
   end(): string {
     if (this.oem) return this.oem.decode();
-    if (!this.oemLabel) return this.utf8.end();
+    if (this.invalid) return this.utf8.end();
     if (this.pending.length === 0) return "";
     // At EOF an unfinished sequence is invalid, unlike at a chunk boundary.
-    this.oem = new TextDecoder(this.oemLabel);
-    const text = this.oem.decode(this.pending);
+    this.invalid = true;
+    const label = this.oemLabel;
+    if (label) this.oem = new TextDecoder(label);
+    const text = this.oem?.decode(this.pending) ?? this.pending.toString("utf8");
     this.pending = Buffer.alloc(0);
     return text;
   }
 
   replay(): StringDecoder | TextDecoder {
-    return this.oem && this.oemLabel ? new TextDecoder(this.oemLabel) : new StringDecoder("utf8");
+    const label = this.finalLabel ?? (this.oem ? this.oemLabel : undefined);
+    return label ? new TextDecoder(label) : new StringDecoder("utf8");
   }
 }

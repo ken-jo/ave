@@ -14,7 +14,7 @@ import { WindowsOutputTranscript } from "../windows-output-transcript.js";
 
 vi.mock("../../main/windows-path-kind-launcher.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../main/windows-path-kind-launcher.js")>(),
-  queryWindowsOemCodePage: () => 949,
+  queryWindowsOemCodePage: async () => 949,
 }));
 
 const WHOAMI_HEADING = Buffer.from("0d0ab1d7b7ec20c1a4bab80d0a", "hex");

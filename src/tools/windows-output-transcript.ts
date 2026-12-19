@@ -13,7 +13,7 @@ export class WindowsOutputTranscript {
   private ended = false;
   private readonly decoders: Record<Stream, WindowsOutputDecoder>;
 
-  constructor(label: string, private readonly limit: number) {
+  constructor(label: string | (() => string | undefined), private readonly limit: number) {
     this.decoders = { stdout: new WindowsOutputDecoder(label), stderr: new WindowsOutputDecoder(label) };
   }
 
@@ -48,6 +48,12 @@ export class WindowsOutputTranscript {
     if (this.ended) return "";
     this.ended = true;
     return this.decoders.stdout.end() + this.decoders.stderr.end();
+  }
+
+  async resolveEncoding(label: Promise<string | undefined>): Promise<void> {
+    if (!STREAMS.some((stream) => this.decoders[stream].needsOem)) return;
+    const resolved = await label;
+    for (const stream of STREAMS) this.decoders[stream].selectFinalEncoding(resolved);
   }
 
   text(limit: number): string {
