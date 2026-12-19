@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -186,12 +186,16 @@ describe("Windows installation proof", () => {
   });
 
   it("never queues a permission proof behind a running scope walk, and stops that walk when the scope is cancelled", async () => {
-    // A caller scope's walk blocks its worker for 3 s; the shared scope's walk answers at once.
-    paths.mainDir = standInWorker(`if (request.scope !== 0) { const end = Date.now() + 3_000; while (Date.now() < end) {} }
+    // The first walk, the caller scope's, blocks its worker for 3 s and then leaves a marker; later walks, in any worker, answer at once.
+    const marker = join(root, "scope-walk-finished");
+    const started = join(root, "scope-walk-started");
+    paths.mainDir = standInWorker(`const fs = require("node:fs");
+      if (!fs.existsSync(${JSON.stringify(started)})) { fs.writeFileSync(${JSON.stringify(started)}, ""); const end = Date.now() + 3_000;
+        while (Date.now() < end) {} fs.writeFileSync(${JSON.stringify(marker)}, ""); }
       ${READY}`);
     const scope = client.createWindowsInstallationProofScope();
     expect(await client.provenWindowsInstallation([installation], scope)).toBeNull();
-    await vi.waitFor(() => expect(walks()).toBe(1));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true));
     const asked = performance.now();
     expect(await client.provenWindowsInstallation([installation])).toBeNull();
     await settled();
@@ -199,13 +203,12 @@ describe("Windows installation proof", () => {
     expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-1");
     expect(client.windowsInstallationProofState(installation, scope)?.state).toBe("pending");
 
-    // Cancelled mid-walk: the scope's worker is stopped, nothing is kept and no refusal is recorded.
+    // Cancelled mid-walk: the scope's worker is stopped before the walk ends, and no refusal is recorded.
     client.cancelWindowsInstallationProofs(scope);
     await new Promise(resolve => setTimeout(resolve, 3_500));
+    expect(existsSync(marker)).toBe(false);
     expect(client.windowsInstallationProofState(installation, scope)).toBeUndefined();
     expect(client.lastWindowsInstallationProofRefusal()).toBeUndefined();
-    expect(permissionEvents().some(event => event.phase === "settle" && event.elapsedMs === 7
-      && event.proofRequestId === 0)).toBe(false);
     expect((await client.provenWindowsInstallation([installation]))?.identity).toBe("volume:file-1");
   });
 
@@ -269,57 +272,6 @@ describe("Windows installation proof", () => {
     await vi.waitFor(() => expect(client.windowsInstallationProofState(installation, next)?.state).toBe("ready"));
     expect((await client.provenWindowsInstallation([installation], next))?.identity).toBe("volume:file-1");
     client.cancelWindowsInstallationProofs(next);
-  });
-
-  it("keeps no worker snapshot for a scope cancelled during the synchronous walk", async () => {
-    let onMessage: ((message: unknown) => void) | undefined;
-    const replies: { id: number; identity: string | null }[] = [];
-    const walk = { during: (): void => undefined };
-    vi.doMock("node:worker_threads", () => ({
-      parentPort: { on: (_event: string, listener: (message: unknown) => void) => { onMessage = listener; },
-        postMessage: (reply: { id: number; identity: string | null }) => { replies.push(reply); } },
-      workerData: { hostResources: HOST_RESOURCES },
-    }));
-    vi.doMock("../../shared/verified-executable.js", () => ({
-      proveWindowsInstallationIdentity: (executable: string, _roots: readonly string[], observe: (path: string, facts: object) => void) => {
-        observe(executable, {});
-        walk.during();
-        return "volume:file";
-      },
-    }));
-    vi.doMock("../../shared/windows-configuration-handles.js", () => ({ matchesWindowsConfigurationFacts: () => true }));
-    try {
-      vi.resetModules();
-      await import("../rules/windows-installation-proof-worker-main.js");
-      if (onMessage === undefined) throw new Error("the worker listens for requests");
-      const send = onMessage;
-      const request = (id: number, scope: number, cancelled: SharedArrayBuffer, validationOf?: number) => {
-        send({ id, executable: installation.executable, roots: installation.roots, validationOf, scope, cancelled });
-        return replies.at(-1);
-      };
-      const flag = () => new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
-
-      // Control: an uncancelled scope keeps its snapshot, so its validation reuses the walk.
-      const kept = flag();
-      expect(request(1, 1, kept)).toEqual(expect.objectContaining({ id: 1, identity: "volume:file" }));
-      expect(request(2, 1, kept, 1)).toEqual(expect.objectContaining({ id: 2, identity: "volume:file" }));
-
-      // The cancel lands while the walk runs: nothing is kept, and a validation of that walk finds no snapshot.
-      const cancelled = flag();
-      walk.during = () => { Atomics.store(new Int32Array(cancelled), 0, 1); };
-      expect(request(3, 2, cancelled)).toEqual(expect.objectContaining({ id: 3, identity: null }));
-      walk.during = () => undefined;
-      expect(request(4, 2, flag(), 3)).toEqual(expect.objectContaining({ id: 4, identity: null }));
-
-      // A cancelled scope's kept snapshot is dropped, and no other scope reads it.
-      expect(request(5, 3, flag(), 1)).toEqual(expect.objectContaining({ id: 5, identity: null }));
-      Atomics.store(new Int32Array(kept), 0, 1);
-      expect(request(6, 1, flag(), 1)).toEqual(expect.objectContaining({ id: 6, identity: null }));
-    } finally {
-      vi.doUnmock("node:worker_threads");
-      vi.doUnmock("../../shared/verified-executable.js");
-      vi.doUnmock("../../shared/windows-configuration-handles.js");
-    }
   });
 
   it("keeps the main event loop running while the walk is busy", async () => {

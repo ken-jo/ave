@@ -47,13 +47,9 @@ export interface WindowsInstallationProofScope {
 }
 
 class ProofScope implements WindowsInstallationProofScope {
-  readonly token = nextScopeToken++;
-  readonly flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   readonly proofs = new Map<string, ProofEntry>();
   worker: Worker | undefined;
-  get cancelled(): boolean {
-    return Atomics.load(this.flag, 0) !== 0;
-  }
+  cancelled = false;
 }
 
 interface PendingProof {
@@ -63,12 +59,9 @@ interface PendingProof {
   readonly settle: (reply: { identity: string | null; elapsedMs: number } | null) => void;
 }
 
-let nextScopeToken = 0;
 const sharedScope = new ProofScope();
 const scopes = new Set<ProofScope>([sharedScope]);
 const pending = new Map<number, PendingProof>();
-// Requests their caller cancelled: the worker's late reply to one is dropped, not taken as a malformed reply.
-const abandoned = new Map<number, Worker>();
 let resident: Worker | undefined;
 let nextRequestId = 0;
 let lastRefusal: WindowsInstallationProofRefusal | undefined;
@@ -120,7 +113,6 @@ function refuse(id: number, reason: WindowsInstallationProofRefusal): void {
 function retire(worker: Worker, reason: WindowsInstallationProofRefusal): void {
   if (resident === worker) resident = undefined;
   for (const scope of scopes) if (scope.worker === worker) scope.worker = undefined;
-  for (const [id, owner] of [...abandoned]) if (owner === worker) abandoned.delete(id);
   for (const [id, request] of [...pending]) if (request.worker === worker) refuse(id, reason);
   void worker.terminate();
 }
@@ -139,10 +131,6 @@ function workerFor(scope: ProofScope): Worker {
   worker.on("message", (message: unknown) => {
     const reply = message as { id?: unknown; identity?: unknown; elapsedMs?: unknown } | null;
     const id = reply !== null && typeof reply === "object" && typeof reply.id === "number" ? reply.id : undefined;
-    if (id !== undefined && abandoned.get(id) === worker) {
-      abandoned.delete(id);
-      return;
-    }
     const request = id === undefined ? undefined : pending.get(id);
     if (id === undefined || request === undefined || request.worker !== worker
       || !(reply?.identity === null || typeof reply?.identity === "string" && reply.identity.length > 0)
@@ -169,8 +157,7 @@ function workerFor(scope: ProofScope): Worker {
 
 function requestProof(scope: ProofScope, installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
   const id = nextRequestId++;
-  const key = JSON.stringify([installation.executable, installation.roots]);
-  const candidateId = permissionLogDigestId(key);
+  const candidateId = permissionLogDigestId(JSON.stringify([installation.executable, installation.roots]));
   logPermissionEvent("windows_installation_proof", { phase: "start", proofRequestId: id, candidateId, validationOf });
   if (missingEntry !== undefined && missingEntry === workerEntry()) {
     lastRefusal = "worker-entry-missing";
@@ -194,9 +181,7 @@ function requestProof(scope: ProofScope, installation: WindowsInstallation, vali
     pending.set(id, { scope, worker, timer, settle });
     worker.ref();
     try {
-      worker.postMessage({
-        id, executable: installation.executable, roots: [...installation.roots], validationOf, scope: scope.token, cancelled: scope.flag.buffer,
-      });
+      worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots], validationOf });
     } catch {
       retire(worker, "worker-failed");
     }
@@ -315,17 +300,16 @@ export function createWindowsInstallationProofScope(): WindowsInstallationProofS
 /**
  * Its caller no longer wants any proof of this scope: each, pending or settled, is forgotten and none starts again for
  * it. Each pending request of the scope settles as no verdict and records no refusal, and the scope's worker is
- * stopped, even mid-walk; the worker keeps no snapshot for the scope.
+ * stopped, even mid-walk, with every snapshot it kept.
  */
 export function cancelWindowsInstallationProofs(proofScope: WindowsInstallationProofScope): void {
   const scope = scopeOf(proofScope);
   if (scope === sharedScope) throw new TypeError("The shared Windows installation proof scope cannot be cancelled");
-  Atomics.store(scope.flag, 0, 1);
+  scope.cancelled = true;
   scopes.delete(scope);
   scope.proofs.clear();
   for (const [id, request] of [...pending]) {
     if (request.scope !== scope) continue;
-    abandoned.set(id, request.worker);
     release(id, request);
     logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: "cancelled" });
     request.settle(null);
