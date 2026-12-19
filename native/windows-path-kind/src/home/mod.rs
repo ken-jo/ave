@@ -3,11 +3,15 @@ mod admission;
 #[cfg(feature = "fixture")]
 mod handles;
 #[cfg(feature = "fixture")]
+mod boundary;
+#[cfg(feature = "fixture")]
 mod recovery;
 #[cfg(feature = "fixture")]
 mod walk;
 #[cfg(any(test, feature = "fixture"))]
 mod inheritance;
+#[cfg(any(test, feature = "fixture"))]
+mod managed;
 mod descriptor;
 #[cfg(feature = "fixture")]
 mod identity;
@@ -39,21 +43,21 @@ pub(crate) fn fixture(args: &[Vec<u16>]) -> u8 {
             }
         }
         Err(error) => {
-            diagnose(&error);
+            diagnose(&error.to_string());
             2
         }
     }
 }
 
 #[cfg(feature = "fixture")]
-fn fixture_output(args: &[Vec<u16>]) -> admission::Result<String> {
+fn fixture_output(args: &[Vec<u16>]) -> handles::Result<String> {
     use crate::windows::{eq, hex};
     use descriptor::Dacl;
     use root::Root;
     use std::os::windows::ffi::OsStrExt;
 
     let user =
-        identity::Identity::current().map_err(|error| format!("Token is unverified ({error})"))?;
+        identity::Identity::current().map_err(handles::Error::system("Token is unverified"))?;
     let token = format!(
         r#""sid":"{}","administrator":{},"elevated":{}"#,
         String::from_utf16_lossy(&user.sid_text),
@@ -70,17 +74,16 @@ fn fixture_output(args: &[Vec<u16>]) -> admission::Result<String> {
     if !repair && !eq(mode, "inspect") {
         return Err("Unknown home fixture mode".into());
     }
-    let suppress_write = match options {
-        [] => false,
-        [option] if repair && eq(option, "simulate-unlanded-write") => true,
+    let fault = match options {
+        [] => recovery::Fault::None,
+        [option] if repair && eq(option, "simulate-unlanded-write") => recovery::Fault::UnlandedRootWrite,
         _ => return Err("Unknown home fixture option".into()),
     };
     let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").ok_or("AVE_TEST_TMP_ROOT is required")?;
-    let scratch = admission::full_path(&scratch.encode_wide().collect::<Vec<_>>())
-        .map_err(|error| format!("Fixture containment: {error}"))?;
+    let scratch = admission::full_path(&scratch.encode_wide().collect::<Vec<_>>())?;
     let path = admission::full_path(target)?;
-    let containment = admission::FixtureContainment::check(&scratch, &path)?;
-    let (home, removed) = admission::open(&path, &user, repair, &containment, suppress_write)?;
+    let containment = admission::FixtureContainment::check(&scratch, &path, r"\home-primitives-")?;
+    let (home, removed) = admission::open(&path, &user, repair, &containment, fault)?;
     let (raw, snapshot) = admission::read(&home)?;
     let class = match Root::classify(&snapshot, &user.sid) {
         Root::Refused => "refused",
