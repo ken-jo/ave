@@ -244,7 +244,7 @@ test("keeps reachable rehearsal actions and artifacts scoped to read-only and th
   const allowed = new Set([
     "actions/checkout", "actions/setup-node", "actions/upload-artifact", "actions/download-artifact",
     "actions/cache/restore", "actions/cache", "./.github/actions/setup-bun", "./.github/actions/package-linux",
-    "./.github/actions/windows-nsis-smoke",
+    "./.github/actions/windows-nsis-smoke", "./.github/actions/scope-builder-cache",
   ]);
   const seenRoutes = new Set();
   function inspect(steps, context) {
@@ -454,4 +454,15 @@ test("runs the actual object uploader dry-run with no credentials or AWS effects
   assert.equal(existsSync(marker) || existsSync(join(dir, "aws.called")), false);
   assert.deepEqual(snapshot(), before);
   assert.deepEqual(JSON.parse(out.stdout).operations, inventory.r2.operations);
+});
+
+test("scopes the rehearsal builder cache as CommonJS before building installers", () => {
+  const steps = jobs["rehearsal-installers"].steps;
+  const scope = steps.findIndex((step) => step.uses === "./.github/actions/scope-builder-cache");
+  const build = steps.findIndex((step) => step.name === "Build unsigned installers");
+  assert.ok(scope >= 0 && scope < build, "the restore-only rehearsal build must scope the icon helper cache");
+  assert.equal(steps[scope].if, steps[build].if);
+  assert.equal(jobs["rehearsal-installers"].env.ELECTRON_BUILDER_CACHE, jobs.installers.env.ELECTRON_BUILDER_CACHE);
+  const cache = parse(read(".github/actions/cache-installer-downloads/action.yml"));
+  assert.ok(cache.runs.steps.some((step) => step.uses === "./.github/actions/scope-builder-cache"));
 });
