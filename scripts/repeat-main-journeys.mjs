@@ -274,7 +274,9 @@ export async function runSample({ evidence, identity, budgetEndsAt, tempRoot, cw
         writeFileSync(log, "Not run: the job budget could not hold this observation's deadline.\n");
         records.push({ ...record, exit: null, signal: null, timedOut: false, durationMs: 0, notRun: "job budget exhausted" });
       } else {
-        const home = mkdtempSync(join(tempRoot, `repeat-r${iteration}-${suite.id}-`));
+        // Short names: Chromium's singleton socket lives under TMPDIR, and Unix socket
+        // paths stop at about 107 bytes (the background UI job uses a similar depth).
+        const home = mkdtempSync(join(tempRoot, `rmj-${iteration}-${SUITES.indexOf(suite) + 1}.`));
         mkdirSync(join(home, "tmp"));
         const observationEnv = {
           ...childEnv, HOME: home, AVE_HOME: join(home, ".ave"), TMPDIR: join(home, "tmp"), AVE_E2E_OS_FOCUS: "0",
@@ -590,8 +592,7 @@ async function main([command, ...args]) {
     if (!process.env.RUNNER_TEMP) fail("RUNNER_TEMP is required");
     const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     const identity = sampleIdentity(process.env, head);
-    const tempRoot = mkdtempSync(join(process.env.RUNNER_TEMP, "repeat-main-journeys-"));
-    await runSample({ evidence, identity, tempRoot, budgetEndsAt: started * 1000 + (jobMinutes - reserveMinutes) * MINUTE });
+    await runSample({ evidence, identity, tempRoot: process.env.RUNNER_TEMP, budgetEndsAt: started * 1000 + (jobMinutes - reserveMinutes) * MINUTE });
     return 0;
   }
   if (command === "report") {

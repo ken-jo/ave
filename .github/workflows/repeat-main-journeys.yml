@@ -119,7 +119,7 @@ jobs:
       # observations whose deadline would cross the job budget less the reserve,
       # and records them as incomplete.
       - name: Run three rounds of the four suites
-        timeout-minutes: 52
+        timeout-minutes: 54
         run: node scripts/repeat-main-journeys.mjs run --evidence "$EVIDENCE_DIR" --job-minutes 67 --reserve-minutes 5
       - name: Redact evidence and report the sample
         if: always() && steps.enter.outcome == 'success'

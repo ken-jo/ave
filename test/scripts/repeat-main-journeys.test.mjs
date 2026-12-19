@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  actionsReader, attemptEnteredRepetition, classifySample, EVIDENCE_ARTIFACT, listPages, observationCommand, planRequest,
+  actionsReader, attemptEnteredRepetition, classifySample, EVIDENCE_ARTIFACT, executeObservation, listPages, observationCommand, planRequest,
   playwrightObservation, redactText, renderSummary, REPEAT_JOB, reportSample, ROUNDS, runSample, sampleIdentity,
   samplingHistory, scriptObservation, START_MARKER, SUITES, WORKFLOW_PATH,
 } from "../../scripts/repeat-main-journeys.mjs";
@@ -269,6 +269,43 @@ test("runs 3 x 4 serial observations, each in fresh state, and records every one
   assert.equal(plan.rounds, 3);
 });
 
+test("keeps observation temp paths no deeper than the background UI job's", async (t) => {
+  const dir = await scratch(t);
+  const temps = [];
+  await runSample({
+    evidence: join(dir, "evidence"), identity: IDENTITY, tempRoot: dir, cwd: dir, env: {}, budgetEndsAt: Number.MAX_SAFE_INTEGER,
+    execute: async (_argv, { log, env }) => {
+      temps.push(env.TMPDIR);
+      await writeFile(log, "");
+      return { exit: 0, signal: null, timedOut: false, durationMs: 1 };
+    },
+  });
+  // ci.yml background-ui: mktemp -d "$RUNNER_TEMP/background-ui-home.XXXXXX" with tmp/ inside.
+  const precedent = "/background-ui-home.XXXXXX/tmp".length;
+  for (const temp of temps) {
+    assert.ok(temp.startsWith(`${dir}/rmj-`), temp);
+    assert.ok(temp.length - dir.length <= precedent, temp);
+  }
+});
+
+test("a real observation records its exit, and a deadline kills its process group", async (t) => {
+  const dir = await scratch(t);
+  const env = { PATH: process.env.PATH };
+  const clean = await executeObservation([process.execPath, "-e", "console.log('observed'); process.exit(3)"], { cwd: dir, env, log: join(dir, "clean.log"), deadlineMs: 30_000 });
+  assert.equal(clean.exit, 3);
+  assert.equal(clean.timedOut, false);
+  assert.ok(Number.isFinite(clean.durationMs));
+  assert.equal(await readFile(join(dir, "clean.log"), "utf8"), "observed\n");
+  const started = Date.now();
+  const sleeper = await executeObservation([process.execPath, "-e", "setInterval(() => {}, 1000)"], { cwd: dir, env, log: join(dir, "sleep.log"), deadlineMs: 200 });
+  assert.equal(sleeper.timedOut, true);
+  assert.equal(sleeper.signal, "SIGTERM");
+  assert.ok(Date.now() - started < 5_000);
+  const missing = await executeObservation(["/nonexistent/repeat-main-journeys-binary"], { cwd: dir, env, log: join(dir, "missing.log"), deadlineMs: 1_000 });
+  assert.equal(missing.exit, null);
+  assert.match(missing.error, /ENOENT/u);
+});
+
 test("records observations the job budget cannot hold as not run", async (t) => {
   const dir = await scratch(t);
   let clock = 0;
@@ -485,7 +522,7 @@ test("report redacts evidence in place, writes the matrix and stays red after re
   assert.equal(result.red, true);
   assert.deepEqual(result.counts.suites, { pass: 3, flake: 1, failure: 0, incomplete: 0 });
   const log = await readFile(join(evidence, "round-1/approval-ui/output.log"), "utf8");
-  assert.doesNotMatch(log, /ghs_|repeat-r1-approval-ui-/u);
+  assert.doesNotMatch(log, /ghs_|rmj-1-1\./u);
   assert.match(log, /<observation-home>\/trace leaked <redacted-token>/u);
   assert.doesNotMatch(await readFile(join(evidence, "observations.json"), "utf8"), new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
   const summary = await readFile(summaryFile, "utf8");
