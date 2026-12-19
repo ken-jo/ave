@@ -213,13 +213,20 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
   const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
-  const desktop = home && paths.every(path => {
-    const key = windowsPathKey(path);
-    return key === home || key.startsWith(`${home}\\`);
-  }) && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))
-    ? readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify)
-    : undefined;
-  return boot ?? desktop ?? oneShot();
+  if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
+    const keys = paths.map(windowsPathKey);
+    if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
+      let desktop: T | undefined;
+      try {
+        desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
+      } catch (error) {
+        if (keys.some(key => key !== home)) retireWindowsDesktopPathFacts();
+        throw error;
+      }
+      if (desktop !== undefined && desktop !== null) return desktop;
+    }
+  }
+  return boot ?? oneShot();
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {

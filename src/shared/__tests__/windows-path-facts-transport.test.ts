@@ -853,9 +853,9 @@ describe("Windows path facts transport", () => {
 
   it("refuses lease return when the helper job teardown cannot be verified", async () => {
     const child = new BootChild();
-    child.terminate = () => { throw new Error("Job termination failed"); };
+    child.terminate.mockImplementation(() => { throw new Error("Job termination failed"); });
     let exited = false;
-    child.exited = () => exited;
+    child.exited.mockImplementation(() => exited);
     startChild(child);
     const scope = createPinScope();
     scope.run(() => pinWindowsPaths([resolve("lease path")]));
@@ -874,7 +874,7 @@ describe("Windows path facts transport", () => {
   it("blocks the next effect when termination succeeds without confirming exit", async () => {
     const child = new BootChild();
     let exited = false;
-    child.exited = () => exited;
+    child.exited.mockImplementation(() => exited);
     startChild(child);
     const scope = createPinScope();
     const publish = vi.fn();
@@ -961,8 +961,8 @@ describe("Windows path facts transport", () => {
     let delayed: Buffer | undefined;
     late.respond = frame => { delayed = frame; };
     if (!confirmed) {
-      late.terminate = () => { throw new Error("Job termination failed"); };
-      late.exited = () => true;
+      late.terminate.mockImplementation(() => { throw new Error("Job termination failed"); });
+      late.exited.mockReturnValue(true);
     }
     current.respond = frame => {
       if (!delayed) throw new Error("Missing delayed request");
@@ -1031,7 +1031,7 @@ describe("Windows path facts transport", () => {
     const child = new BootChild();
     let confirmed = false;
     const drain = deferred<readonly Buffer[]>();
-    child.exited = () => confirmed;
+    child.exited.mockImplementation(() => confirmed);
     child.respond = () => { child.drained = () => drain.promise; };
     startChild(child);
     const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("timed-out");
@@ -1170,8 +1170,8 @@ describe("Windows path facts transport", () => {
     const crashed = new BootChild();
     crashed.respond = () => {};
     crashed.exitStatus = () => 0xc0000005;
-    crashed.terminate = () => { throw new Error("Job termination failed after helper exit"); };
-    crashed.exited = () => true;
+    crashed.terminate.mockImplementation(() => { throw new Error("Job termination failed after helper exit"); });
+    crashed.exited.mockReturnValue(true);
     for (const child of [startup, exit, framing, overrun, crashed]) startChild(child);
     vi.stubEnv("SystemRoot", "C:\\Windows");
     try {
@@ -1375,7 +1375,9 @@ describe("Windows desktop facts lease", () => {
     // The fixture ships a missing row by default. Return the sealed object for healthy lease reads.
     setReply(child, JSON.stringify([DIRECTORY]));
     const readDacl = () => facts.withWindowsDesktopPathFacts(() => readWindowsDacls([DIRECTORY.canonical]));
-    return { facts, home, child, read, readDacl, pinWindowsPaths };
+    const worker = workers.at(-1);
+    if (!worker) throw new Error("Expected a boot path facts worker");
+    return { facts, home, child, worker, read, readDacl, pinWindowsPaths };
   }
 
   afterEach(() => {
@@ -1426,10 +1428,9 @@ describe("Windows desktop facts lease", () => {
   it.each([true, false])("reclaims native cleanup after worker exit (host retired first: %s)", async (hostRetiredFirst) => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    const { facts, child } = await setup();
+    const { facts, child, worker } = await setup();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const worker = workers.at(-1)!;
       child.exited.mockClear().mockReturnValueOnce(false).mockReturnValueOnce(true);
       const { index, worker: owner } = facts.WindowsBootPathFactsCleanup;
       Atomics.store(worker.state, index, owner);
@@ -1451,11 +1452,11 @@ describe("Windows desktop facts lease", () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { facts, child } = await setup();
+    const { facts, child, worker } = await setup();
     now = 10_000;
     await vi.advanceTimersByTimeAsync(now);
     const { completionIndex, completed } = facts.WindowsBootPathFactsCleanup;
-    expect(Atomics.load(workers.at(-1)!.state, completionIndex)).toBe(completed);
+    expect(Atomics.load(worker.state, completionIndex)).toBe(completed);
     await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     expect(child.signalStop).toHaveBeenCalledOnce();
     expect(child.close).toHaveBeenCalledOnce();
@@ -1489,21 +1490,23 @@ describe("Windows desktop facts lease", () => {
   it("discards a successful reply published across the deadline and reads once with the full budget", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    const { facts, child, read } = await setup();
+    const { facts, child, worker, read } = await setup();
     const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
     const actual = await vi.importActual<typeof import("../tool-timeout-policy.js")>("../tool-timeout-policy.js");
     vi.spyOn(TOOL_TIMEOUT_POLICY, "windowsAclRequestMs", "get").mockReturnValue(actual.TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
     try {
       facts.activateWindowsDesktopPathFacts();
       now = 9_999;
-      const port = workers.at(-1)!.port;
+      const { port } = worker;
+      const hostPort = port.peer;
+      if (!hostPort) throw new Error("Expected a connected host port");
       const enqueue = port.postMessage.bind(port);
       const publish = vi.spyOn(port, "postMessage").mockImplementation(message => {
         expect(now).toBe(9_999);
         now = 10_000;
         enqueue(message);
       });
-      vi.spyOn(port.peer!, "postMessage").mockImplementationOnce(message => { port.messages.push({ message }); });
+      vi.spyOn(hostPort, "postMessage").mockImplementationOnce(message => { port.messages.push({ message }); });
       vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
         port.emit("message", port.messages.shift()?.message);
         return "timed-out";
@@ -1566,6 +1569,36 @@ describe("Windows desktop facts lease", () => {
     expect(read).toThrow("Invalid Windows path facts response");
     expect(execute).not.toHaveBeenCalled();
     facts.retireWindowsDesktopPathFacts();
+  });
+
+  it.each(["refusal", "decode error"])("retires a leased descendant read on %s and preserves its error", async failure => {
+    const { facts, child, pinWindowsPaths: pinPaths } = await setup();
+    const path = resolve(DIRECTORY.canonical, "config", "settings.json");
+    const pin = () => pinPaths([path]);
+    const capture = (read: () => unknown) => {
+      try { read(); } catch (error) {
+        const original = error as Error;
+        return JSON.stringify({ ...original, name: original.name, message: original.message });
+      }
+      throw new Error("Expected a path facts failure");
+    };
+    if (failure === "refusal") {
+      execute.mockImplementationOnce(() => { throw Object.assign(new Error("Native helper failed"), { status: 4 }); });
+      setReply(child, "", 4);
+    } else {
+      execute.mockReturnValueOnce(Buffer.from("[]"));
+      setReply(child, "[]");
+    }
+    try {
+      const expected = capture(pin);
+      execute.mockClear();
+      facts.activateWindowsDesktopPathFacts();
+      expect(capture(() => facts.withWindowsDesktopPathFacts(pin))).toBe(expected);
+      expect(execute).not.toHaveBeenCalled();
+      expect(child.close).toHaveBeenCalledOnce();
+    } finally {
+      facts.retireWindowsDesktopPathFacts();
+    }
   });
 
   it("retires when a fresh descriptor shows the root has lost protection", async () => {
@@ -1971,8 +2004,8 @@ describe("Windows drive session", () => {
     const check = facts.createWindowsDriveOperation();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const child = driveChild();
-    child.terminate = () => { throw new Error("Job termination failed"); };
-    child.exited = () => true;
+    child.terminate.mockImplementation(() => { throw new Error("Job termination failed"); });
+    child.exited.mockReturnValue(true);
     try {
       expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
       if (timing === "before quit") {
