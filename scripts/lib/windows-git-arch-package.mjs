@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +44,17 @@ export function reserveWindowsGitArchPackage(buildResourcesDir, arch) {
   } finally {
     rmSync(pending, { recursive: true, force: true });
   }
-  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  process.once("exit", () => {
+    // Free the published path before cleanup so an interruption cannot block the next build.
+    const stale = `${directory}-stale-${randomUUID()}`;
+    try {
+      renameSync(directory, stale);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    rmSync(stale, { recursive: true, force: true });
+  });
   return directory;
 }
 

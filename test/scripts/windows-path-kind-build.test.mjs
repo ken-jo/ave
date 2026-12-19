@@ -332,6 +332,41 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(existsSync(exe), false);
   });
 
+  it("frees the reservation for the next build when exit cleanup is interrupted", { skip: process.platform !== "win32" }, (t) => {
+    const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-exit-"));
+    t.after(() => rmSync(resources, { recursive: true, force: true }));
+    const module = new URL("../../scripts/lib/windows-git-arch-package.mjs", import.meta.url);
+    const runBuilder = (setup = "") => spawnSync(process.execPath, ["--input-type=module", "--eval",
+      `${setup}
+       const { reserveWindowsGitArchPackage } = await import(${JSON.stringify(module.href)});
+       reserveWindowsGitArchPackage(process.argv[1], "x64");`, resources], { encoding: "utf8", windowsHide: true });
+
+    const interrupted = runBuilder(`
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { join } from "node:path";
+      const remove = fs.rmSync;
+      fs.rmSync = (path, options) => {
+        const lock = join(path, "builder.lock");
+        if (options?.recursive && fs.existsSync(lock)) {
+          remove(lock);
+          throw new Error("Simulated interruption during reservation deletion");
+        }
+        return remove(path, options);
+      };
+      syncBuiltinESMExports();`);
+    assert.equal(interrupted.status, 1, interrupted.stderr);
+    assert.match(interrupted.stderr, /Simulated interruption during reservation deletion/u);
+    assert.equal(existsSync(join(resources, ".ave-git-arch-x64")), false);
+    const leftovers = readdirSync(resources);
+    assert.equal(leftovers.length, 1);
+    assert.match(leftovers[0], /^\.ave-git-arch-x64-stale-/u);
+
+    const next = runBuilder();
+    assert.equal(next.status, 0, next.stderr);
+    assert.deepEqual(readdirSync(resources), leftovers);
+  });
+
   it("recovers a terminated build and refuses a live PID with the recorded start time", { skip: process.platform !== "win32" }, (t) => {
     const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-recovery-"));
     t.after(() => rmSync(resources, { recursive: true, force: true }));
