@@ -512,7 +512,7 @@ let runtimePathFactsScoped = false;
 let runtimePathFactsClosed = false;
 
 const WINDOWS_DESKTOP_LEASE_MS = 10_000;
-// Calibrated from the p99 of each eligible native exchange.
+// Bound the speculative exchange independently of the full one-shot budget.
 const WINDOWS_DESKTOP_EXCHANGE_MS = 100;
 
 interface DesktopHomeSeal {
