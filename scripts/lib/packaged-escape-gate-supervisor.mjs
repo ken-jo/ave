@@ -146,9 +146,9 @@ export async function ownPosixControl(executable) {
         server.close();
         for (const socket of connections) socket.destroy();
         if (!pgid) return;
-        function signalGroup(signal) {
+        function groupExists() {
           try {
-            process.kill(-pgid, signal);
+            process.kill(-pgid, 0);
             return true;
           } catch (error) {
             if (error.code === "ESRCH") return false;
@@ -156,10 +156,13 @@ export async function ownPosixControl(executable) {
           }
         }
         try {
-          if (!signalGroup(0) || !signalGroup("SIGKILL")) return;
+          // Disconnect asks the wrapper to kill its own group. The saved ID
+          // is only safe to probe because the wrapper may have already exited.
           const deadline = performance.now() + JOB_STOP_MS;
-          while (signalGroup(0)) {
-            if (performance.now() >= deadline) throw new Error("process group survived SIGKILL");
+          while (groupExists()) {
+            if (performance.now() >= deadline) {
+              throw new Error("process group still present; ownership unconfirmed, signal skipped");
+            }
             await delay(25);
           }
         } catch (error) {

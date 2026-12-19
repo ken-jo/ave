@@ -3,6 +3,7 @@ import childProcess, { execFileSync, spawn, spawnSync } from "node:child_process
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { connect } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -83,12 +84,7 @@ else if (fixture === "--posix-worker") {
   launcher.stdout.once("data", (chunk) => {
     writeFileSync(join(directory, "group.json"), JSON.stringify([launcher.pid, Number(chunk)]));
     const reportLaunch = () => reportGatePhase({ phase: "control running", budget: "control" });
-    if (mode === "wrapper-exits") {
-      launcher.once("exit", reportLaunch);
-      launcher.kill("SIGKILL");
-    } else {
-      reportLaunch();
-    }
+    reportLaunch();
     if (mode === "root-exits") process.exit(7);
   });
 }
@@ -177,7 +173,31 @@ else {
     }
   });
 
-  for (const scenario of ["deadline", "root-exits", "wrapper-exits"]) {
+  test("POSIX cleanup reports a live group after its owner disconnects without signaling it", {
+    skip: process.platform === "win32", timeout: 8_000,
+  }, async (context) => {
+    const control = await ownPosixControl(process.execPath);
+    const groupId = 456;
+    const socket = connect({ host: "127.0.0.1", port: Number(control.env.AVE_GATE_CONTROL_PORT) });
+    const kill = context.mock.method(process, "kill", (pid, signal) => {
+      assert.equal(pid, -groupId);
+      assert.equal(signal, 0);
+    });
+    try {
+      socket.write(`${control.env.AVE_GATE_CONTROL_TOKEN} ${groupId}\n`);
+      for await (const chunk of socket) {
+        assert.equal(chunk.toString(), "1");
+        socket.end();
+      }
+      await assert.rejects(control.stop(), /cleanup unconfirmed: process group still present; ownership unconfirmed, signal skipped/);
+      assert(kill.mock.callCount() > 0);
+    } finally {
+      socket.destroy();
+      await control.stop().catch(() => {});
+    }
+  });
+
+  for (const scenario of ["deadline", "root-exits"]) {
     test(`POSIX control group is reaped when the ${scenario} scenario fails`, {
       skip: process.platform === "win32", timeout: 10_000,
     }, async () => {
