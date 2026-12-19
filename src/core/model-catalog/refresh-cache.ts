@@ -80,8 +80,16 @@ export async function pruneModelCatalogCache(dir: string, nextSha256: string, cu
   }
 }
 
+function isLockContention(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ELOCKED";
+}
+
 /** Lock the entire check and publication across cache-sharing processes. */
-export async function withModelCatalogCacheLock<T>(dir: string, work: () => Promise<T>): Promise<T> {
+export async function withModelCatalogCacheLock<T>(
+  dir: string,
+  work: () => Promise<T>,
+  onContention?: () => Promise<T>,
+): Promise<T> {
   await prepareModelCatalogCache(dir);
   const path = join(dir, LOCK_FILE);
   return withInProcessFileQueue(path, async () => {
@@ -96,6 +104,23 @@ export async function withModelCatalogCacheLock<T>(dir: string, work: () => Prom
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    return withFileLock(path, work);
+    let workStarted = false;
+    const run = () => {
+      workStarted = true;
+      return work();
+    };
+    try {
+      return await withFileLock(path, run);
+    } catch (error) {
+      if (!onContention || workStarted || !isLockContention(error)) throw error;
+    }
+
+    // The retry loop can report a prior error. Classify contention using one attempt.
+    try {
+      return await withFileLock(path, run, { retries: 0 });
+    } catch (error) {
+      if (workStarted || !isLockContention(error)) throw error;
+      return onContention();
+    }
   });
 }
