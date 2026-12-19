@@ -50,10 +50,12 @@ vi.mock("../windows-boot-path-facts.js", async original => {
 
 type OutputEncoding = BufferEncoding | "buffer" | null | undefined;
 
-const { execute, helper, startHost, verifyHelper, startProcess, imageIdentity, spawnDrive } = vi.hoisted(() => ({
+const { execute, helper, startHost, openHelper, closeHelper, verifyHelper, startProcess, imageIdentity, spawnDrive } = vi.hoisted(() => ({
   execute: vi.fn<(file: string, args: string[], options: { input?: Buffer; encoding?: OutputEncoding; timeout: number }) => string | Buffer>(),
   helper: "C:\\path kind\\helper.exe",
   startHost: vi.fn<() => Promise<void>>(),
+  openHelper: vi.fn(),
+  closeHelper: vi.fn(),
   verifyHelper: vi.fn(),
   imageIdentity: vi.fn(() => "verified-image"),
   startProcess: vi.fn(),
@@ -86,8 +88,13 @@ vi.mock("../windows-boot-path-facts-job.js", () => ({
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
   withWindowsPathKindHelper: <T>(launch: (path: string, identify?: () => string) => T) => {
-    verifyHelper();
-    return launch(helper, imageIdentity);
+    openHelper();
+    try {
+      verifyHelper();
+      return launch(helper, imageIdentity);
+    } finally {
+      closeHelper();
+    }
   },
 }));
 vi.mock("../tool-timeout-policy.js", async original => {
@@ -1426,6 +1433,41 @@ describe("Windows drive session", () => {
     }
   });
 
+  it("runs the one-shot under the original verified lock after a warm timeout", async () => {
+    const facts = await setup();
+    const check = facts.createWindowsDriveOperation();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const child = driveChild();
+    const oneShot = facts.queryDriveIdentity("D:");
+    primeDrive(check, facts.queryDriveIdentity);
+    openHelper.mockClear();
+    closeHelper.mockClear();
+    verifyHelper.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+      throw windowsPathKindHelperUnavailable("Windows folder classifier could not be verified again");
+    });
+    spawnDrive.mockImplementationOnce(() => {
+      expect(closeHelper).not.toHaveBeenCalled();
+      expect(child.closed).toBe(false);
+      return { stdout: mapping, status: 0 };
+    });
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValueOnce("timed-out");
+    try {
+      expect(check(() => facts.queryDriveIdentity("D:"))).toEqual(oneShot);
+      expect(openHelper).toHaveBeenCalledOnce();
+      expect(verifyHelper).toHaveBeenCalledOnce();
+      expect(closeHelper).toHaveBeenCalledOnce();
+      expect(spawnDrive).toHaveBeenCalledOnce();
+      expect(wait).toHaveBeenCalledOnce();
+      expect(child.closed).toBe(true);
+      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(1);
+    } finally {
+      wait.mockRestore();
+      warn.mockRestore();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["id", "bounds", "malformed", "status", "newline", "truncated", "DONE", "surplus", "queued surplus", "death", "timeout"] as const)(
     "recovers from %s through the one-shot query and counts the discarded fault",
     async fault => {
@@ -1454,7 +1496,7 @@ describe("Windows drive session", () => {
         expect(result).toEqual(facts.queryDriveIdentity("C:"));
         expect(spawnDrive).toHaveBeenNthCalledWith(1, helper, ["C:"], expect.objectContaining({ timeout: 5000 }));
         expect(facts.windowsDriveSessionStats.discardedFaults).toBe(1);
-        expect(verifyHelper).toHaveBeenCalledTimes(3);
+        expect(verifyHelper).toHaveBeenCalledTimes(2);
         expect(warn).toHaveBeenCalledOnce();
         expect(child.closed).toBe(true);
       } finally {
@@ -1570,7 +1612,7 @@ describe("Windows drive session", () => {
       expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({
         local: false, absent: false, unavailable: expect.any(Error),
       });
-      expect(verifyHelper).toHaveBeenCalledTimes(4);
+      expect(verifyHelper).toHaveBeenCalledTimes(3);
       expect(facts.windowsDriveSessionStats.discardedFaults).toBe(0);
       expect(child.write).toHaveBeenCalledOnce();
       expect(child.closed).toBe(true);

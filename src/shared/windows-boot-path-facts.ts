@@ -539,11 +539,9 @@ async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
 
 export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
   if (driveSession && (driveSession.image !== image || driveSession.executable !== executable)) {
-    retireWindowsDriveSession();
     return { kind: "identity-changed" } as const;
   }
   if (driveSession?.transport.exhaustedDriveIds) {
-    retireWindowsDriveSession();
     return { kind: "retired" } as const;
   }
   if (!driveSession) {
@@ -563,7 +561,6 @@ export function readWindowsDriveSession(entry: string, executable: string, image
   }
   driveFaults++;
   if (driveScope) driveScope.faults++;
-  retireWindowsDriveSession();
   return result;
 }
 

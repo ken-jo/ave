@@ -33,6 +33,7 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
     let oneShot: ReturnType<typeof spawnOneShot> | undefined;
     if (entry !== undefined) {
       const warm = runWindowsNative(() => {
+        let keepSession = false;
         try {
           return withWindowsPathKindHelper((helper, identify) => {
             let image: string | undefined;
@@ -42,23 +43,29 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
               identityFailure = error;
             }
             if (image === undefined) {
-              retireWindowsDriveSession();
               // The one-shot query needs only the image already verified and held by this callback.
               return { kind: "one-shot", result: spawnOneShot(helper) } as const;
             }
             const result = readWindowsDriveSession(entry, helper, image, drive, WARM_DRIVE_REQUEST_MS);
-            if (result.kind === "not-ready") return { kind: "one-shot", result: spawnOneShot(helper) } as const;
-            return result;
+            if (result.kind === "facts" || result.kind === "native-refusal") {
+              keepSession = true;
+              return result;
+            }
+            if (result.kind !== "not-ready" && result.kind !== "identity-changed" && result.kind !== "retired") {
+              fault = result.kind;
+            }
+            const oneShot = spawnOneShot(helper);
+            keepSession = result.kind === "not-ready";
+            return { kind: "one-shot", result: oneShot } as const;
           }, resourcePath);
-        } catch (error) {
-          retireWindowsDriveSession();
-          throw error;
+        } finally {
+          // Finish the verified one-shot before doing any synchronous retirement work.
+          if (!keepSession) retireWindowsDriveSession();
         }
       });
       if (warm.kind === "facts") return decodeMapping(warm.bytes, drive, 0);
       if (warm.kind === "native-refusal") return null;
-      if (warm.kind === "one-shot") oneShot = warm.result;
-      else if (warm.kind !== "identity-changed" && warm.kind !== "retired") fault = warm.kind;
+      oneShot = warm.result;
     }
 
     const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(spawnOneShot, resourcePath));
