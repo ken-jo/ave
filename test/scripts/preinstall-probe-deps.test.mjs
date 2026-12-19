@@ -91,6 +91,10 @@ function walkImportGraph(entryFile, rootDir) {
         visitFile(target);
         continue;
       }
+      if (!specifier.startsWith("node:") && isBuiltin(specifier)) {
+        violations.push(`${relFrom}: ${kind} uses bare builtin "${specifier}" (use the node: prefix)`);
+        continue;
+      }
       violations.push(`${relFrom}: ${kind} uses bare or non-node: specifier "${specifier}"`);
     }
   };
@@ -134,6 +138,16 @@ describe("pre-install workflow probes and scripts", () => {
     assert.equal(violations.length, 2);
     assert.match(violations[0], /helper\.mjs: import uses bare or non-node: specifier "yaml"/u);
     assert.match(violations[1], /helper\.mjs: dynamic-import uses bare or non-node: specifier "@electron\/asar"/u);
+  });
+
+  it("reports bare Node built-ins with a node: prefix hint", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-preinstall-builtin-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const entry = join(dir, "probe.mjs");
+    writeFileSync(entry, 'import fs from "fs";\nimport { join } from "node:path";\nexport { fs, join };\n');
+    const { violations } = walkImportGraph(entry, dir);
+    assert.equal(violations.length, 1);
+    assert.match(violations[0], /probe\.mjs: import uses bare builtin "fs" \(use the node: prefix\)/u);
   });
 
   it("exposes disposable gate and dialog report validation from the dependency-free module", () => {
