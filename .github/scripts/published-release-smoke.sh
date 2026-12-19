@@ -11,7 +11,7 @@ case "$phase/$target" in
   prepare/linux)
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends --no-upgrade \
-      xvfb dbus dbus-x11 gnome-keyring rpm rpm2cpio cpio libnss3-tools
+      xvfb dbus dbus-x11 gnome-keyring rpm rpm2cpio cpio
     bash "$smoke" prepare linux
     deb=(rehearsal-assets/files/*.deb)
     test "${#deb[@]}" -eq 1 && test -f "${deb[0]}"

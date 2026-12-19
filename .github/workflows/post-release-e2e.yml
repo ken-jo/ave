@@ -21,6 +21,9 @@ defaults:
 jobs:
   inventory:
     name: Verify published assets and feeds
+    # A prerelease or draft event is out of scope, not a failure. Replay still
+    # requires a stable tag, and the verifier rechecks the release state.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     outputs:
@@ -189,7 +192,7 @@ jobs:
 
   gate:
     name: Require complete published verification
-    if: always()
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false)) }}
     needs: [inventory, install, final]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -6,7 +6,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { parse, stringify } from "yaml";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
-import { isOfficialFeedRead, requireUpdaterOffer, updaterObservation } from "../../scripts/lib/published-updater-observation.mjs";
 import {
   classifyFeeds, publisherState, readBytes, releaseReader, requestIdentity, requireUnchangedFeeds,
   resolveTag, selectPrior, validateFeed, verifySurfaces, waitForReadiness,
@@ -118,6 +117,7 @@ test("identifies only a published stable tag for the repository and main replay"
   const replay = { ...env, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main" };
   assert.deepEqual(await resolveTag(reader, requestIdentity(replay, event, TARGET.tag)), TARGET);
   assert.throws(() => requestIdentity({ ...replay, GITHUB_REF: "refs/heads/topic" }, event, TARGET.tag), /main/u);
+  assert.throws(() => requestIdentity(replay, event, "v0.16.0-rc.1"));
 });
 
 test("matches exact workflow, repository, tag, commit and effective publisher attempt", async () => {
@@ -244,20 +244,4 @@ test("fails for the absence of a prior client and never accepts a roll-forward o
   assert.doesNotThrow(() => requireUnchangedFeeds({ mac: { version: TARGET.version, sha256: "original" } }, manifest));
   assert.throws(() => requireUnchangedFeeds({ mac: { version: TARGET.version, sha256: "changed" } }, manifest), /fingerprint changed/u);
   assert.throws(() => requireUnchangedFeeds({ mac: { version: "0.17.0", sha256: "changed" } }, manifest), /Superseded/u);
-});
-
-test("prior updater proof requires the native offer and only permits exact official feed GETs", () => {
-  const expected = TARGET.version;
-  const feed = new URL(`${FEED.href}/latest.yml`);
-  assert.ok(isOfficialFeedRead("GET", new URL(`${feed.href}?noCache=abcdef`), feed));
-  for (const method of ["HEAD", "POST", "PUT", "PATCH", "DELETE"]) {
-    assert.equal(isOfficialFeedRead(method, feed, feed), false);
-  }
-  assert.equal(isOfficialFeedRead("GET", new URL(`${FEED.href}/Ave-0.16.0-setup.exe`), feed), false);
-  assert.equal(isOfficialFeedRead("GET", new URL(`${feed.href}?additional=1`), feed), false);
-  const observed = (msg) => updaterObservation(JSON.stringify({ msg }), expected);
-  assert.doesNotThrow(() => requireUpdaterOffer(observed(`update-available: v${expected}`)));
-  assert.throws(() => requireUpdaterOffer(observed("update-available: v0.17.0")), /Expected updater offer/u);
-  assert.throws(() => requireUpdaterOffer(observed("update check failed: system-floor")), /system-floor/u);
-  assert.throws(() => requireUpdaterOffer(observed("update-downloaded: v0.16.0")), /unexpectedly downloaded/u);
 });

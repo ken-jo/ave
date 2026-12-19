@@ -1949,6 +1949,8 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
   }
+  const updateConfig = join(dirname(executable), "resources", "app-update.yml");
+  const feedConfig = offerPath && existsSync(updateConfig) ? readFileSync(updateConfig, "utf8") : undefined;
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
     ...process.env,
@@ -1984,7 +1986,9 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
           if (offerPath) {
-            writeFileSync(offerPath, JSON.stringify(updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER)));
+            writeFileSync(offerPath, JSON.stringify({
+              ...updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER), feedConfig,
+            }));
           }
           process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
           const readyAt = bootReadinessTimestamp(productionLog);

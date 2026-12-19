@@ -141,9 +141,12 @@ the ZIP. macOS launches the arm64 bundle copied from the read-only DMG.
 Linux boots the installed DEB and launches the native x64 AppImage. A fresh
 prior-version client on each platform checks its configured feed. The
 observation requires the client's production update offer to match the tag.
-The relay accepts only a GET for that platform's official feed and compares
-the body to the recorded fingerprint. The disposable runner removes its
-temporary relay trust after the check.
+A loopback proxy opens tunnels only to the official feed host on port 443 and
+never decrypts them. The offer must follow an accepted tunnel, and the client
+must not download the update. The prior package's embedded feed URL must name
+the official feed host and path. The run changes no trust store. The feed
+fingerprints before and after the run cover the bytes the client could read.
+A prerelease or draft publication event skips the workflow.
 
 For a missed or failed event, open **Verify Published Release** in Actions,
 choose **Run workflow** on `main`, and enter the exact published tag, for

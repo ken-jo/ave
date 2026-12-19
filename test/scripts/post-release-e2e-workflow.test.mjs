@@ -6,6 +6,15 @@ import { incompleteJobs } from "../../scripts/published-release-summary.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const workflow = parse(read(".github/workflows/post-release-e2e.yml"));
+const STABLE_EVENT = "github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false)";
+// The scripts and workflows this verification adds or changes.
+const VERIFIER_FILES = [
+  ".github/scripts/published-release-smoke.sh", ".github/scripts/release-rehearsal-smoke.sh",
+  ".github/workflows/post-release-e2e.yml", "scripts/lib/published-updater-observation.mjs",
+  "scripts/lib/release-rehearsal-smoke.mjs", "scripts/published-release-summary.mjs",
+  "scripts/published-release-updater.mjs", "scripts/smoke-packaged-app.mjs",
+  "scripts/smoke-windows-nsis-installer.mjs", "scripts/verify-published-release.mjs",
+];
 
 test("routes only published release and explicit replay with read permissions and no publisher graph", () => {
   assert.deepEqual(workflow.on.release, { types: ["published"] });
@@ -66,7 +75,7 @@ test("keeps read credentials scoped to metadata steps and uploads diagnostics on
 
 test("requires success from every job and fails missing, cancelled, skipped or red results", () => {
   const { gate } = workflow.jobs;
-  assert.equal(gate.if, "always()");
+  assert.equal(gate.if, `\${{ always() && (${STABLE_EVENT}) }}`);
   assert.deepEqual(gate.needs, ["inventory", "install", "final"]);
   const results = Object.fromEntries(gate.needs.map((job) => [job, { result: "success" }]));
   assert.deepEqual(incompleteJobs(results), []);
@@ -75,4 +84,23 @@ test("requires success from every job and fails missing, cancelled, skipped or r
       assert.deepEqual(incompleteJobs({ ...results, [job]: result && { result } }), [job]);
     }
   }
+});
+
+test("skips prerelease and draft publication events while replay keeps the stable-tag check", () => {
+  const { inventory, install, final, gate } = workflow.jobs;
+  assert.equal(inventory.if, `\${{ ${STABLE_EVENT} }}`);
+  assert.deepEqual([install.needs, install.if], ["inventory", undefined]);
+  assert.match(final.if, /needs\.inventory\.result == 'success'/u);
+  assert.match(gate.if, /^\$\{\{ always\(\) && \(/u);
+  assert.match(read("scripts/verify-published-release.mjs"), /"Release is a prerelease"/u);
+});
+
+test("observes the prior client through a feed-only tunnel without any trust store change", () => {
+  for (const path of VERIFIER_FILES) {
+    assert.doesNotMatch(read(path), /certutil|add-trusted-cert|addstore|\bsecurity |openssl|libnss3-tools/u, path);
+  }
+  const updater = read("scripts/published-release-updater.mjs");
+  assert.match(updater, /startFeedTunnel\(\{ host: upstream\.hostname, port: 443 \}\)/u);
+  assert.match(updater, /AVE_EXTRA_ELECTRON_FLAGS: `--proxy-server=\$\{tunnel\.url\} --disable-quic`/u);
+  assert.doesNotMatch(updater, /proxy-bypass-list|node:https|createSecureContext/u);
 });
