@@ -23,6 +23,7 @@ export type ModelCatalogRefreshResult =
   | { status: "not-modified"; sha256: string }
   | { status: "updated"; sha256: string; diagnostics: CatalogDiagnostic[] }
   | { status: "throttled" }
+  | { status: "skipped"; reason: string; sha256?: string }
   | { status: "failed"; reason: string };
 
 export interface ModelCatalogRefreshOptions {
@@ -92,6 +93,14 @@ export async function refreshModelCatalogCache(options: ModelCatalogRefreshOptio
   try {
     return await withModelCatalogCacheLock(options.dir, () => refreshLockedModelCatalogCache(options));
   } catch (error) {
+    if (!options.force && error instanceof Error && "code" in error && error.code === "ELOCKED") {
+      const current = await readCurrentModelCatalog(options.dir);
+      return {
+        status: "skipped",
+        reason: "refresh in progress elsewhere",
+        ...(current.ok ? { sha256: current.value.pointer.sha256 } : {}),
+      };
+    }
     return { status: "failed", reason: errorMessage(error) };
   }
 }
