@@ -1,5 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { windowsPathKindHelperUnavailable } from "../../../shared/windows-path-kind-errors.js";
+
+import { _resetAveHomePrivacyForTest, getAveHomePrivacyFailure, isAveHomeConfigurationRefused } from "../../../shared/ave-home.js";
+
+afterEach(_resetAveHomePrivacyForTest);
 
 const warn = vi.hoisted(() => vi.fn());
 const acknowledge = vi.hoisted(() => vi.fn());
@@ -151,13 +155,20 @@ it("keeps boot repair and configuration records until the real renderer subscrib
   expect(show).toHaveBeenCalledTimes(2);
 });
 
-it("propagates a missing acknowledgement reply after the repair notice is delivered", () => {
-  const { show, notificationService } = notificationFixture();
+it("seals the home and shows the restart notice when acknowledgement cannot start", () => {
+  const { show, present, notificationService } = notificationFixture();
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
   const unavailable = windowsPathKindHelperUnavailable("No acknowledgement reply");
   acknowledge.mockImplementationOnce(() => { throw unavailable; });
-  expect(() => notifyHomeBoundaryRepairs({
+  const ctx = { host, notificationService };
+  notifyHomeBoundaryRepairs({
     enforcement: "win32-dacl", home: "/fixture", sid: "fixture", repairs: ["/fixture/keys"],
-  }, { host, notificationService })).toThrow(unavailable);
-  expect(show).toHaveBeenCalledOnce();
+  }, ctx);
+  expect(getAveHomePrivacyFailure()).toMatchObject({ home: "/fixture", category: "helper-unavailable" });
+  expect(isAveHomeConfigurationRefused("/fixture")).toBe(true);
+  notifyHomeTrustPending({ pending: false }, ctx);
+  expect(show).toHaveBeenCalledTimes(2);
+  expect(present).toHaveBeenLastCalledWith(expect.objectContaining({
+    body: translate("ko", "permissionsTab.homePrivacyFixHelperUnavailable"),
+  }));
 });
