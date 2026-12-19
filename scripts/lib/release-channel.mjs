@@ -2,6 +2,7 @@
 // Keep feeds and referenced files under the same prefix.
 
 import { DEV_PREFIX, devBuild } from "./dev-release.mjs";
+import { parse, stringify } from "yaml";
 
 export const MAC_FEED_FILE = "latest-mac.yml";
 export const FEED_FILES = Object.freeze(["latest.yml", MAC_FEED_FILE, "latest-linux.yml"]);
@@ -92,13 +93,18 @@ function macFeedWithSystemFloor(text, version) {
   const major = typeof version === "string" ? /^(1[1-5])\.0$/u.exec(version)?.[1] : undefined;
   if (major === undefined) fail("package.json build.mac.minimumSystemVersion has no Darwin release mapping");
 
-  const fields = text.match(/^minimumSystemVersion:.*$/gmu);
-  const field = `minimumSystemVersion: ${Number(major) + 9}.0.0`;
-  if (fields === null) return `${text}${text.endsWith("\n") ? "" : "\n"}${field}\n`;
-  if (fields.length !== 1 || fields[0].trimEnd() !== field) {
-    fail(`${MAC_FEED_FILE} must contain one ${field} field`);
+  const floor = `${Number(major) + 9}.0.0`;
+  const feed = parse(text, { uniqueKeys: true });
+  if (!feed || typeof feed !== "object" || Array.isArray(feed)) fail(`${MAC_FEED_FILE} must be a YAML mapping`);
+  for (const key of Object.keys(feed)) {
+    if (key.replace(/[\s_-]/gu, "").toLowerCase() !== "minimumsystemversion") continue;
+    if (feed[key] !== floor) fail(`${MAC_FEED_FILE} must contain one minimumSystemVersion: ${floor} field`);
+    if (key !== "minimumSystemVersion") delete feed[key];
   }
-  return text;
+  feed.minimumSystemVersion = floor;
+  const transformed = stringify(feed, { lineWidth: 0 });
+  parse(transformed, { uniqueKeys: true });
+  return transformed;
 }
 
 /**

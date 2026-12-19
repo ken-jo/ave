@@ -1,6 +1,7 @@
 {
   "consumed": [
     ".github/CONTRIBUTING.md",
+    ".github/release-bodies/public-unsigned.md",
     "AGENTS.md",
     "CHANGELOG.md",
     "CLAUDE.md",
@@ -66,6 +67,9 @@
     "docs/research/sandbox-isolation.md"
   ],
   "readers": {
+    ".github/release-bodies/public-unsigned.md": [
+      "scripts/rehearse-release-cut.mjs"
+    ],
     "docs/architecture/architecture.md": [
       "src/marketplace/content/__tests__/mutation-admission-repair.test.ts",
       "src/permissions/__tests__/permission-vocabulary.contract.test.ts",

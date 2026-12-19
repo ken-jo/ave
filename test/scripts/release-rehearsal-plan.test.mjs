@@ -6,17 +6,19 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import { repositoryIdentity } from "../../scripts/lib/repository-identity.mjs";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 
 const CLI = fileURLToPath(new URL("../../scripts/rehearse-release-cut.mjs", import.meta.url));
 const ROOT = dirname(dirname(CLI));
 const PACKAGE = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+const WORKFLOW = parse(readFileSync(join(ROOT, ".github/workflows/build-installers.yml"), "utf8"));
 const VERSION = `${BigInt(PACKAGE.version.split(".")[0]) + 1n}.0.0`;
 const PROFILE = "public/unsigned";
 const TAG = `v${VERSION}`;
 const ARGS = ["--version", VERSION, "--profile", PROFILE];
-const INVENTORY = releaseInventory({ packageJson: PACKAGE, version: VERSION, profile: PROFILE });
+const INVENTORY = releaseInventory({ packageJson: PACKAGE, workflow: WORKFLOW, version: VERSION, profile: PROFILE });
 const SCHEMA = "schemas/plugin-host-protocol/5/protocol.schema.json";
 
 function hash(bytes, algorithm = "sha256", encoding = "hex") {
@@ -24,7 +26,8 @@ function hash(bytes, algorithm = "sha256", encoding = "hex") {
 }
 
 function run(args = ARGS, options = {}) {
-  return spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", ...options });
+  const { nodeArgs = [], ...spawnOptions } = options;
+  return spawnSync(process.execPath, [...nodeArgs, CLI, ...args], { encoding: "utf8", ...spawnOptions });
 }
 
 function success(result) {
@@ -106,10 +109,23 @@ test("uses the configured builder name and publisher prefixes", () => {
   const packageJson = structuredClone(PACKAGE);
   packageJson.build.dmg.artifactName = packageJson.build.dmg.artifactName.replace("mac-", "mac-test-");
   packageJson.build.publish[0].url = "https://downloads.example.invalid/versioned";
-  const changed = releaseInventory({ packageJson, version: VERSION, profile: PROFILE });
+  const changed = releaseInventory({ packageJson, workflow: WORKFLOW, version: VERSION, profile: PROFILE });
   const name = `${PACKAGE.build.productName}-${VERSION}-mac-test-arm64.dmg`;
   assert.ok(changed.byPlatform.mac.installers.includes(name));
   assert.ok(changed.r2.operations.some(({ key }) => key === `versioned/${name}`));
+});
+
+test("uses the configured target list for installers, blockmaps and upload operations", () => {
+  const packageJson = structuredClone(PACKAGE);
+  packageJson.build.mac.target = ["zip"];
+  const changed = releaseInventory({ packageJson, workflow: WORKFLOW, version: VERSION, profile: PROFILE });
+  const [dmg, zip] = INVENTORY.byPlatform.mac.installers;
+  assert.deepEqual(changed.byPlatform.mac.installers, [zip]);
+  assert.deepEqual(changed.byPlatform.mac.blockmaps, [`${zip}.blockmap`]);
+  assert.deepEqual(changed.feeds["latest-mac.yml"], { primary: zip, updates: [zip] });
+  assert.deepEqual(changed.files, INVENTORY.files.filter((name) => name !== dmg && name !== `${dmg}.blockmap`));
+  assert.equal(changed.r2.operations.length, INVENTORY.r2.operations.length - 3);
+  assert.ok(changed.r2.operations.every(({ key }) => !key.endsWith(".dmg") && !key.endsWith(".dmg.blockmap")));
 });
 
 test("rejects malformed, older and non-increasing versions and unsupported profiles or switches", () => {
@@ -124,10 +140,31 @@ test("rejects malformed, older and non-increasing versions and unsupported profi
   failure(run([...ARGS, "--version", VERSION]), /Invalid or duplicate option/u);
 });
 
+test("enforces the builder semver bound only for the rehearsal entry point", (t) => {
+  const version = "9007199254740992.0.0";
+  failure(run(["--version", version, "--profile", PROFILE]), /exceeds the builder's semver bounds/u);
+  const withinBound = "9007199254740991.0.0";
+  assert.equal(success(run(["--version", withinBound, "--profile", PROFILE])).tag, `v${withinBound}`);
+
+  const dir = directory(t);
+  const script = "scripts/release-profile.mjs";
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, script), readFileSync(join(ROOT, script)));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ ...PACKAGE, version }));
+  const result = spawnSync(process.execPath, [
+    join(dir, script), "--event-name", "push", "--ref-name", `v${version}`, "--source-sha", "1".repeat(40),
+  ], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "[release-profile] distribution=public signing=unsigned");
+});
+
 test("links the version patch to the receipt and rejects mismatches", (t) => {
   const { bump, draft } = success(run());
   assert.equal(bump.receipt.patchSha256, hash(bump.patch));
-  assert.equal(draft.patchSha256, bump.receipt.patchSha256);
+  const head = spawnSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8" });
+  assert.equal(head.status, 0, head.stderr);
+  assert.equal(bump.receipt.baseSha, head.stdout.trim());
+  assert.deepEqual(draft.target, { baseSha: bump.receipt.baseSha, patchSha256: bump.receipt.patchSha256 });
   const dir = directory(t);
   mkdirSync(dirname(join(dir, SCHEMA)), { recursive: true });
   for (const name of ["package.json", SCHEMA]) writeFileSync(join(dir, name), readFileSync(join(ROOT, name)));
@@ -141,7 +178,7 @@ test("links the version patch to the receipt and rejects mismatches", (t) => {
   const receipt = join(dir, "receipt.json");
   writeFileSync(receipt, JSON.stringify(bump.receipt));
   success(run([...ARGS, "--receipt", receipt]));
-  for (const override of [{ patchSha256: "0".repeat(64) }, { candidate: "2.3.4" }]) {
+  for (const override of [{ patchSha256: "0".repeat(64) }, { candidate: "2.3.4" }, { baseSha: "0".repeat(40) }, { baseSha: undefined }]) {
     writeFileSync(receipt, JSON.stringify({ ...bump.receipt, ...override }));
     failure(run([...ARGS, "--receipt", receipt]), /Version patch receipt mismatch/u);
   }
@@ -172,13 +209,36 @@ test("evaluates exact collision observations and refuses collisions and inconclu
 test("verifies staged checksums and macOS transformation without changing any input bytes", (t) => {
   const dir = stage(t);
   const before = snapshot(dir);
-  const result = success(run([...ARGS, "--dir", dir], { cwd: dir, env: { PATH: "" } }));
+  const result = success(run([...ARGS, "--dir", dir], {
+    cwd: dir, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+  }));
   assert.deepEqual(snapshot(dir), before);
   assert.deepEqual(result.inventory.r2.operations, INVENTORY.r2.operations);
   assert.match(result.inventory.macFeed, /\nminimumSystemVersion: 24\.0\.0\n$/u);
   assert.ok(!readFileSync(join(dir, "latest-mac.yml"), "utf8").includes("minimumSystemVersion"));
   assert.deepEqual(Object.fromEntries(result.draft.assets.map(({ name, sha256 }) => [name, sha256])),
     Object.fromEntries(INVENTORY.files.map((name) => [name, before[name]])));
+});
+
+test("sets one macOS floor through YAML and rejects conflicting floor keys", (t) => {
+  const dir = stage(t);
+  const path = join(dir, "latest-mac.yml");
+  const original = readFileSync(path, "utf8");
+  const args = [...ARGS, "--dir", dir];
+  writeFileSync(path, `${original}"minimumSystemVersion": "24.0.0"\n`);
+  checksums(dir);
+  const { inventory } = success(run(args));
+  assert.deepEqual(parse(inventory.macFeed, { uniqueKeys: true }), {
+    ...parse(original), minimumSystemVersion: "24.0.0",
+  });
+  for (const key of ['"minimumSystemVersion"', "'minimumSystemVersion'", '"minimumSystem\\u0056ersion"', "minimum-system-version"]) {
+    writeFileSync(path, `${original}${key}: 23.0.0\n`);
+    checksums(dir);
+    failure(run(args), /must contain one minimumSystemVersion/u);
+  }
+  writeFileSync(path, `${original}minimumSystemVersion: 24.0.0\n"minimumSystemVersion": 24.0.0\n`);
+  checksums(dir);
+  failure(run(args), /keys must be unique/u);
 });
 
 test("rejects missing, extra and non-file staged entries", (t) => {
@@ -243,4 +303,24 @@ test("offline tripwires fail before HTTP, SDK and command execution", () => {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
     failure(result, new RegExp(`offline tripwire blocked ${operation.replaceAll(".", "\\.")}`, "u"));
   }
+});
+
+test("the CLI installs the offline tripwires before loading its planner", () => {
+  const asModule = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const probe = asModule('await fetch("https://example.invalid");');
+  const loader = asModule(`
+    export function resolve(specifier, context, next) {
+      if (specifier === "./lib/release-inventory.mjs") {
+        return { url: ${JSON.stringify(probe)}, shortCircuit: true };
+      }
+      return next(specifier, context);
+    }
+  `);
+  const preload = asModule(`
+    import { register } from "node:module";
+    globalThis.fetch = () => { throw new Error("Inert effect sentinel reached"); };
+    register(${JSON.stringify(loader)});
+  `);
+  const result = run(ARGS, { nodeArgs: ["--import", preload] });
+  failure(result, /offline tripwire blocked fetch/u);
 });

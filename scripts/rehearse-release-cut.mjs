@@ -17,6 +17,15 @@ import { requireStableReleaseVersion } from "./release-profile.mjs";
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SCHEMA_PATH = "schemas/plugin-host-protocol/5/protocol.schema.json";
 const SKIPPED = "SKIPPED(dry-run)";
+// The planner can read local Git objects even after general process execution is blocked.
+const readLocalGit = childProcess.execFileSync.bind(childProcess);
+
+function readGit(...args) {
+  return readLocalGit("git", ["--no-replace-objects", "-C", ROOT, ...args], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_NO_LAZY_FETCH: "1" },
+  });
+}
 
 function blocked(effect) {
   throw new Error(`[rehearse-release-cut] offline tripwire blocked ${effect}`);
@@ -112,7 +121,7 @@ function versionPatch(path, original, replacements) {
   ].join("\n");
 }
 
-function planVersionBump(packageText, current, candidate, schemaText) {
+function planVersionBump(baseSha, packageText, current, candidate, schemaText) {
   const base = parseVersion(current);
   const difference = parseVersion(candidate).map((part, index) => part - base[index]).find((part) => part !== 0n);
   if (difference === undefined || difference < 0n) {
@@ -135,7 +144,7 @@ function planVersionBump(packageText, current, candidate, schemaText) {
     ]);
   return {
     patch,
-    receipt: { current, candidate, patchSha256: createHash("sha256").update(patch).digest("hex") },
+    receipt: { baseSha, current, candidate, patchSha256: createHash("sha256").update(patch).digest("hex") },
   };
 }
 
@@ -253,7 +262,7 @@ async function verifyStaging(dir, inventory, version, parseYaml) {
 function externalWrites(inventory) {
   const skip = (effect, guard) => ({ effect, status: SKIPPED, guard });
   return [
-    skip("Push version branch, open and merge version PR", "Patch printed to stdout; no ref or PR mutations; child processes and network blocked"),
+    skip("Push version branch, open and merge version PR", "Patch printed to stdout; Git access limited to local object reads"),
     skip(`Create and push annotated tag ${inventory.tag}`, "Virtual tag string only; child processes blocked"),
     skip("Upload matrix artifacts, write run status or summaries, save shared caches", "No workflow or build execution"),
     skip("Builder publication, signing and notarization", "No builder or signer invoked; planned build flags are --publish never --skip-code-sign"),
@@ -272,13 +281,17 @@ function externalWrites(inventory) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const [{ releaseInventory }, { parse }] = await Promise.all([import("./lib/release-inventory.mjs"), import("yaml")]);
-  const packageText = readFileSync(join(ROOT, "package.json"), "utf8");
+  const baseSha = readGit("rev-parse", "--verify", "HEAD^{commit}").trim();
+  if (!/^[0-9a-f]{40}$/u.test(baseSha)) fail("Invalid release base commit SHA");
+  const readBase = (path) => readGit("cat-file", "blob", `${baseSha}:${path}`);
+  const packageText = readBase("package.json");
   const packageJson = JSON.parse(packageText);
   const version = options["--version"];
   const profile = options["--profile"];
-  const input = { packageJson, version, profile };
+  const workflow = parse(readBase(".github/workflows/build-installers.yml"));
+  const input = { packageJson, workflow, version, profile };
   const inventory = releaseInventory(input);
-  const bump = planVersionBump(packageText, packageJson.version, version, readFileSync(join(ROOT, SCHEMA_PATH), "utf8"));
+  const bump = planVersionBump(baseSha, packageText, packageJson.version, version, readBase(SCHEMA_PATH));
   const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
   if (options["--receipt"]) verifyReceipt(bump.receipt, readJson(options["--receipt"]));
   const repository = repositoryIdentity(packageJson).slug;
@@ -289,8 +302,8 @@ async function main() {
     repository,
     tag: release.tag,
     draft: true,
-    patchSha256: bump.receipt.patchSha256,
-    body: readFileSync(join(ROOT, ".github/release-bodies/public-unsigned.md"), "utf8"),
+    target: { baseSha, patchSha256: bump.receipt.patchSha256 },
+    body: readBase(".github/release-bodies/public-unsigned.md"),
     assets: staged?.assets ?? release.files.map((name) => ({ name })),
   };
   console.log(JSON.stringify({

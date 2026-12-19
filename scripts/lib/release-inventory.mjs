@@ -4,31 +4,40 @@ import { requireStableReleaseVersion, resolvePublicReleaseProfile } from "../rel
 
 const require = createRequire(import.meta.url);
 const builderRequire = createRequire(require.resolve("app-builder-lib/package.json"));
-const { PlatformPackager } = require("app-builder-lib");
-const { Arch } = builderRequire("builder-util/out/arch.js");
+const { Platform, PlatformPackager } = require("app-builder-lib");
+const { archFromString } = builderRequire("builder-util/out/arch.js");
+const { computeArchToTargetNamesMap } = builderRequire("./out/targets/targetFactory.js");
+const { valid } = builderRequire("semver");
 
 export const CHECKSUM_FILE = "SHA256SUMS";
 
-// The tag matrix builds these targets. Only the designated updater targets
-// produce the feed's primary payload, and only some targets emit blockmaps.
-const PLATFORMS = {
+// Describe the artifacts produced by each supported target. The workflow and
+// builder configuration select the platforms, architectures and targets.
+const ARTIFACT_RULES = {
   mac: {
-    arch: Arch.arm64,
+    platform: Platform.MAC,
     feed: MAC_FEED_FILE,
-    targets: [
-      { ext: "dmg", blockmap: true, update: true },
-      { ext: "zip", blockmap: true, update: true, primary: true },
-    ],
+    targets: {
+      dmg: { ext: "dmg", blockmap: true, update: true },
+      zip: { ext: "zip", blockmap: true, update: true, primary: true },
+    },
   },
   win: {
-    arch: Arch.x64,
+    platform: Platform.WINDOWS,
     feed: "latest.yml",
-    targets: [{ ext: "exe", options: "nsis", blockmap: true, update: true, primary: true }, { ext: "zip" }],
+    targets: {
+      nsis: { ext: "exe", options: "nsis", blockmap: true, update: true, primary: true },
+      zip: { ext: "zip" },
+    },
   },
   linux: {
-    arch: Arch.x64,
+    platform: Platform.LINUX,
     feed: "latest-linux.yml",
-    targets: [{ ext: "AppImage", options: "appImage", update: true, primary: true }, { ext: "deb" }, { ext: "rpm" }],
+    targets: {
+      appimage: { ext: "AppImage", options: "appImage", update: true, primary: true },
+      deb: { ext: "deb" },
+      rpm: { ext: "rpm" },
+    },
   },
 };
 
@@ -51,8 +60,9 @@ function artifactName(build, version, os, arch, target) {
   return name;
 }
 
-export function releaseInventory({ packageJson, version, profile, readFeed }) {
+export function releaseInventory({ packageJson, workflow, version, profile, readFeed }) {
   requireStableReleaseVersion(version, "candidate version");
+  if (!valid(version)) throw new Error(`Candidate version ${version} exceeds the builder's semver bounds`);
   const { distributionChannel, signingMode } = resolvePublicReleaseProfile(packageJson);
   if (profile !== `${distributionChannel}/${signingMode}`) {
     throw new Error(`Unsupported release profile ${JSON.stringify(profile)}; expected public/unsigned`);
@@ -60,21 +70,36 @@ export function releaseInventory({ packageJson, version, profile, readFeed }) {
 
   const byPlatform = {};
   const feeds = {};
-  for (const [os, { arch, feed, targets }] of Object.entries(PLATFORMS)) {
+  const matrix = workflow.jobs.installers.strategy.matrix.include;
+  for (const { target: os, arch: archName } of matrix) {
+    if (!Object.hasOwn(ARTIFACT_RULES, os) || Object.hasOwn(byPlatform, os)) {
+      throw new Error(`Unknown or duplicate release platform ${os}`);
+    }
+    const { platform, feed, targets } = ARTIFACT_RULES[os];
+    const arch = archFromString(archName);
+    const configured = computeArchToTargetNamesMap(new Map([[arch, []]]), {
+      platformSpecificBuildOptions: packageJson.build[os],
+    }, platform);
+    if (configured.size !== 1) throw new Error(`Builder targets disagree with the release architecture for ${os}`);
     const installers = [];
     const blockmaps = [];
     const updates = [];
     let primary;
-    for (const target of targets) {
+    for (const type of configured.get(arch)) {
+      const key = type.toLowerCase().trim();
+      if (!Object.hasOwn(targets, key)) throw new Error(`Unsupported release target ${os}/${type}`);
+      const target = targets[key];
       const name = artifactName(packageJson.build, version, os, arch, target);
       installers.push(name);
       if (target.blockmap) blockmaps.push(`${name}.blockmap`);
       if (target.update) updates.push(name);
       if (target.primary) primary = name;
     }
+    if (!primary) throw new Error(`No primary updater target for ${os}`);
     byPlatform[os] = { installers, blockmaps, feed };
     feeds[feed] = { primary, updates };
   }
+  if (FEED_FILES.some((feed) => !Object.hasOwn(feeds, feed))) throw new Error("Release matrix is missing updater platforms");
 
   const files = [...Object.values(byPlatform).flatMap(({ installers, blockmaps }) => [...installers, ...blockmaps]), ...FEED_FILES];
   if (new Set([...files, CHECKSUM_FILE]).size !== files.length + 1) {
