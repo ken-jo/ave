@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPowerShellEnv } from "../../../scripts/lib/windows-powershell-env.mjs";
 import { stageFilteredUninstallDialogProbe } from "../../../scripts/lib/windows-uninstall-dialog-tools.mjs";
-import { assertDisposableSmokeGate } from "../../../scripts/smoke-windows-nsis-installer.mjs";
+import { assertDisposableSmokeGate } from "../../../scripts/lib/windows-disposable-smoke-gate.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const root = resolve(dirname(script), "..", "..", "..");

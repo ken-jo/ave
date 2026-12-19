@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPowerShellEnv } from "../../../scripts/lib/windows-powershell-env.mjs";
 import { stageFilteredUninstallDialogProbe } from "../../../scripts/lib/windows-uninstall-dialog-tools.mjs";
-import { assertDisposableSmokeGate, assertUninstallDialogReport, observeUninstallDialogs } from "../../../scripts/smoke-windows-nsis-installer.mjs";
+import { assertDisposableSmokeGate, assertUninstallDialogReport, observeUninstallDialogs } from "../../../scripts/lib/windows-disposable-smoke-gate.mjs";
 
 if (process.platform !== "win32") throw new Error("Uninstall dialog preflight requires Windows");
 assertDisposableSmokeGate();

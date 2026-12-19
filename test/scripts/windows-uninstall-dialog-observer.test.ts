@@ -423,15 +423,14 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
 
   it("keeps tool resolution lazy behind the disposable gate and holds a no-share-delete handle for pinned probes", () => {
     const smoke = readFileSync(join(ROOT, "scripts/smoke-windows-nsis-installer.mjs"), "utf8");
-    const observeBlock = smoke.slice(
-      smoke.indexOf("export async function observeUninstallDialogs("),
-      smoke.indexOf("function requireUninstallerExit("),
-    );
+    const gate = readFileSync(join(ROOT, "scripts/lib/windows-disposable-smoke-gate.mjs"), "utf8");
+    const observeBlock = gate.slice(gate.indexOf("export async function observeUninstallDialogs("));
     expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeGreaterThan(-1);
     expect(observeBlock.indexOf('resolveUninstallDialogTool("uninstallDialogObserver"')).toBeGreaterThan(
       observeBlock.indexOf("assertDisposableSmokeGate()"),
     );
-    expect(smoke.split("resolveUninstallDialogTool(")).toHaveLength(2);
+    expect(gate.split("resolveUninstallDialogTool(")).toHaveLength(2);
+    expect(smoke).not.toContain("resolveUninstallDialogTool(");
 
     for (const probeFile of [
       "test/scripts/probes/windows-owner-flow.mjs",

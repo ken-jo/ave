@@ -103,9 +103,13 @@ describe("uninstall dialog observations", () => {
     expect(dialogProbe).not.toContain("Add-Type");
     expect(tools).toContain("resolveUninstallDialogTool");
     expect(tools).toContain("stageFilteredUninstallDialogProbe");
-    const observeBlock = smoke.slice(smoke.indexOf("export async function observeUninstallDialogs("), smoke.indexOf("function requireUninstallerExit("));
+    const gate = readRepoFile("scripts/lib/windows-disposable-smoke-gate.mjs");
+    const observeBlock = gate.slice(gate.indexOf("export async function observeUninstallDialogs("));
+    expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeGreaterThanOrEqual(0);
     expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeLessThan(observeBlock.indexOf('resolveUninstallDialogTool("uninstallDialogObserver"'));
-    expect(smoke.split("resolveUninstallDialogTool(")).toHaveLength(2);
+    expect(gate.split("resolveUninstallDialogTool(")).toHaveLength(2);
+    expect(smoke).not.toContain("resolveUninstallDialogTool(");
+    expect(smoke).toContain("observeUninstallDialogsWith(");
     expect(ownerFlowProbe.indexOf('process.argv.includes("--owner")')).toBeLessThan(ownerFlowProbe.indexOf("stageFilteredUninstallDialogProbe("));
     expect(dialogProbe.indexOf('process.argv.includes("--owner")')).toBeLessThan(dialogProbe.indexOf("stageFilteredUninstallDialogProbe("));
   });
@@ -1905,7 +1909,9 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(workflow).toContain(`name: Smoke launch packaged app\n        if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')\n        run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"\n${receiptEnv}`);
 
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
-    expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
+    const gate = readRepoFile("scripts/lib/windows-disposable-smoke-gate.mjs");
+    expect(gate).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
+    expect(smoke).toContain("./lib/windows-disposable-smoke-gate.mjs");
     expect(smoke).toContain("assertDisposableSmokeGate()");
     const owner = readRepoFile("scripts/lib/run-windows-installer-owner.ps1");
     expect(owner).toContain("AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256");
