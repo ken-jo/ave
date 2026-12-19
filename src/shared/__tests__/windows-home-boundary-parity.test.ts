@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
-import { isWindowsHomeRootSafe, WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
+import { isWindowsHomeRootSafe } from "../windows-home-boundary.js";
 import { isOwnerOnlyDacl, windowsOwnerRules, type WindowsDaclFacts } from "../windows-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { win32SystemBinary } from "../windows-system-path.js";
 import { windowsPowerShellEnv } from "../windows-powershell-env.js";
 
-it.runIf(process.platform === "win32")("keeps transaction and native-fact ownership evaluations in agreement", () => {
+it.runIf(process.platform === "win32")("classifies protected directories from Windows ACL facts", () => {
   const sid = "S-1-5-21-1004336348-11-77-1417";
   const own = `(A;OICI;FA;;;${sid})`;
   const fixtures = [
@@ -48,10 +48,6 @@ it.runIf(process.platform === "win32")("keeps transaction and native-fact owners
     { name: "protected with a foreign entry", sddl: `O:${sid}D:P${own}(A;OICI;FA;;;BA)`, ownerOnly: false, rootSafe: false },
   ];
   const script = `$ErrorActionPreference='Stop';
-    Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-    $user=[System.Security.Principal.SecurityIdentifier]::new('${sid}');
     $fixtures=ConvertFrom-Json @'
 ${JSON.stringify(fixtures)}
 '@;
@@ -62,9 +58,7 @@ ${JSON.stringify(fixtures)}
       $aces=@(foreach ($ace in $raw.DiscretionaryAcl) {
         @{ type=[int]$ace.AceType; flags=[int]$ace.AceFlags; mask=[uint32]([int64]$ace.AccessMask -band 0xffffffffL); sid=$ace.SecurityIdentifier.Value }
       });
-      @{ owner=$raw.Owner.Value; protected=$security.AreAccessRulesProtected; aces=$aces;
-        ownerOnly=[HomeDirectoryDacl]::OwnerOnly($security,$user,$false);
-        rootSafe=[HomeDirectoryDacl]::RootSafe($security,$user,$false,${0x1200a9}) }
+      @{ owner=$raw.Owner.Value; protected=$security.AreAccessRulesProtected; aces=$aces }
     });
     ConvertTo-Json -InputObject @($results) -Depth 6 -Compress`;
   const rows = JSON.parse(execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
@@ -72,7 +66,6 @@ ${JSON.stringify(fixtures)}
   ], { input: script, encoding: "utf8", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
     env: windowsPowerShellEnv(process.env) })) as Array<{
       owner: string; protected: boolean; aces: NonNullable<WindowsDaclFacts["dacl"]>["aces"];
-      ownerOnly: boolean; rootSafe: boolean;
     }>;
   expect(rows).toHaveLength(fixtures.length);
   rows.forEach((row, index) => {
@@ -81,7 +74,6 @@ ${JSON.stringify(fixtures)}
       owner: row.owner, protected: row.protected, nullDacl: false, aces: row.aces };
     const ownerOnly = row.protected && isOwnerOnlyDacl({ ownerSid: row.owner, elevated: false, rules: windowsOwnerRules(dacl) }, sid);
     const rootSafe = isWindowsHomeRootSafe({ dacl, currentUserSid: sid, elevated: false } as WindowsDaclFacts);
-    expect({ ownerOnly, rootSafe }, fixture.name).toEqual({ ownerOnly: row.ownerOnly, rootSafe: row.rootSafe });
     expect({ ownerOnly, rootSafe }, fixture.name).toEqual({ ownerOnly: fixture.ownerOnly, rootSafe: fixture.rootSafe });
   });
 });
