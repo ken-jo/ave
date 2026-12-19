@@ -168,6 +168,10 @@ function assertBetterSqlite3Binary(context) {
 
 module.exports = async function afterPack(context) {
   if (context.electronPlatformName === "win32") {
+    if (context.targets.some(({ name }) => name === "nsis")) {
+      const { assertWindowsGitArchPackage } = await import("./lib/windows-git-arch-package.mjs");
+      assertWindowsGitArchPackage(ARCH_DIR_BY_ENUM[context.arch], context.packager.info.buildResourcesDir);
+    }
     const { assertPackagedWindowsJob } = await import("./lib/windows-job-package.mjs");
     const { assertPackagedWindowsPathKind } = await import("./lib/windows-path-kind-package.mjs");
     assertPackagedWindowsJob(context.appOutDir, ARCH_DIR_BY_ENUM[context.arch]);

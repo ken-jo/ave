@@ -64,6 +64,8 @@
         "scripts/smoke-packaged-cli.mjs",
         // Loaded by the installer packager through build.beforePack.
         "scripts/electron-before-pack.cjs",
+        // Loaded by the hosted disk-only installer fixture.
+        "config/vitest-installer.config.mjs",
         // Loaded by the installer packager through build.afterSign.
         "scripts/electron-after-sign.cjs",
         // Run by electron-before-pack.cjs through a path (Windows builds).

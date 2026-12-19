@@ -1,10 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import AdmZip from "adm-zip";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { verifyWindowsPathKindReceipt, windowsGitArchPath } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { findInstallerGit } from "../../src/shared/host-git-executable.js";
 
 const SCRIPT = path.resolve("build", "install-windows-git.ps1");
@@ -12,9 +14,6 @@ const NSH = path.resolve("build", "installer.nsh");
 const source = readFileSync(SCRIPT, "utf8");
 const ASSETS = [...source.matchAll(/(AMD64|ARM64) = @\{ Name = '([^']+)'; Size = (\d+); Sha256 = '([0-9a-f]{64})'; Prefix = '([a-z0-9]+)' \}/gu)]
   .map((m) => ({ arch: m[1]!, name: m[2]!, prefix: m[5]! }));
-const ARCHITECTURE_SOURCE = source.slice(source.indexOf("Add-Type -TypeDefinition @'"), source.indexOf("$asset = $Assets[$arch]"));
-const NATIVE_MACHINE_CALL = "[AveGitArchitecture]::NativeMachine()";
-
 function installerEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_TOKEN: "", GH_TOKEN: "" };
   delete env.PROCESSOR_ARCHITECTURE;
@@ -41,6 +40,13 @@ describe("install-windows-git.ps1 pins", () => {
     expect(customInstall).toContain("Call aveInstallMarketplaceGit");
   });
 
+  it("logs destination-open errors, skips Git and cleans up both extracted inputs", () => {
+    const nsh = readFileSync(NSH, "utf8");
+    const guardedExtracts = [...nsh.matchAll(/SetOverwrite try\s+ClearErrors\s+File \/oname=\$PLUGINSDIR\\(\S+) "[^"]+"\s+SetOverwrite lastused\s+IfErrors ave_git_extract_failed/gu)];
+    expect(guardedExtracts.map((match) => match[1])).toEqual([expect.stringMatching(/^\$\{AVE_GIT_INSTALL_SCRIPT\}$/u), "ave-git-arch.exe"]);
+    expect(nsh).toMatch(/ave_git_extract_failed:\s+StrCpy \$R7 "1"\s+ave_git_query_failed:\s+DetailPrint "[^"]+"\s+ave_git_done:\s+Delete "\$PLUGINSDIR\\ave-git-arch\.exe"\s+Delete "\$PLUGINSDIR\\\$\{AVE_GIT_INSTALL_SCRIPT\}"/u);
+  });
+
   it("uses explicit redirects for authenticated downloads and retains the anonymous request", () => {
     expect(source).toContain("$request.AllowAutoRedirect = $false");
     expect(source).toContain("if ($Uri.Scheme -ne 'https')");
@@ -54,46 +60,70 @@ describe("install-windows-git.ps1 pins", () => {
 describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows", () => {
   let dir: string;
   let native: (typeof ASSETS)[number];
+  let helperDigest: string;
   beforeAll(() => {
-    const arch = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `${ARCHITECTURE_SOURCE}\nWrite-Output $arch`], {
-      env: installerEnv(), encoding: "utf8",
-    }).trim();
+    const arch = process.arch === "arm64" ? "ARM64" : "AMD64";
     const asset = ASSETS.find((candidate) => candidate.arch === arch);
-    if (!asset) throw new Error(`No pinned archive for native architecture ${arch}`);
+    if (!asset) throw new Error("Missing native MinGit pin");
     native = asset;
+    helperDigest = verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true });
   });
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), "ave-install-git-"));
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => removeFixture(dir));
+
+  function removeFixture(fixturePath: string): void {
+    const entry = lstatSync(fixturePath, { throwIfNoEntry: false });
+    if (!entry) return;
+    // Inspect junctions and symlinks without following their targets.
+    if (!entry.isDirectory()) {
+      unlinkSync(fixturePath);
+      return;
+    }
+    for (const name of readdirSync(fixturePath)) {
+      removeFixture(path.join(fixturePath, name));
+    }
+    rmdirSync(fixturePath);
+  }
 
   /** A MinGit-shaped zip, and a copy of the script that fetches it from disk with pins of `pinBytes` (the zip itself by default). */
-  function stage(options: { pinBytes?: Buffer; files?: string[]; nativeMachine?: number; prefix?: string } = {}) {
-    const tree = path.join(dir, "tree");
+  function stage(options: { pinBytes?: Buffer; files?: string[]; reply?: string; prefix?: string; missingHelper?: boolean; badHelperHash?: boolean; require32BitShell?: boolean; archive?: "damaged" | "missing" } = {}) {
     const prefix = options.prefix ?? native.prefix;
+    const archive = new AdmZip();
     for (const file of options.files ?? ["cmd/git.exe", `${prefix}/bin/git-remote-https.exe`, `${prefix}/libexec/git-core/git-upload-pack.exe`, "usr/bin/ssh.exe"]) {
-      mkdirSync(path.dirname(path.join(tree, file)), { recursive: true });
-      writeFileSync(path.join(tree, file), "stub");
+      archive.addFile(file, Buffer.from("stub"));
     }
     const zip = path.join(dir, "asset.zip");
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('${tree}', '${zip}')`], { env: installerEnv() });
+    archive.writeZip(zip);
+    if (options.archive === "damaged") writeFileSync(zip, "not a zip");
     const pinned = options.pinBytes ?? readFileSync(zip);
     let script = source
       .replace(/\$url = "[^"]+"/u, `$url = '${pathToFileURL(zip).href}'`)
       .replace(/Size = \d+; Sha256 = '[0-9a-f]{64}'/gu, `Size = ${pinned.length}; Sha256 = '${createHash("sha256").update(pinned).digest("hex")}'`);
-    if (options.nativeMachine !== undefined) script = script.replace(NATIVE_MACHINE_CALL, String(options.nativeMachine));
+    if (script.includes('$url = "https:')) throw new Error("Fixture did not replace the network URL");
+    if (options.require32BitShell) {
+      script = script.replace("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\nif ([IntPtr]::Size -ne 4) { throw 'Expected a 32-bit shell' }");
+    }
+    if (options.reply) {
+      const fixture = script.replace("  $reply = @(& $helper)\n  $queryExit = $LASTEXITCODE", options.reply);
+      if (fixture === script) throw new Error("Fixture did not replace the helper invocation");
+      script = fixture;
+    }
+    if (options.archive === "missing") rmSync(zip);
+    if (!options.missingHelper) copyFileSync(windowsGitArchPath(process.arch), path.join(dir, "ave-git-arch.exe"));
+    const gitArchSha256 = options.badHelperHash ? "0".repeat(64) : helperDigest;
     const scriptPath = path.join(dir, "install-windows-git.ps1");
     writeFileSync(scriptPath, script);
     const install = path.join(dir, "install");
     mkdirSync(install);
-    return { scriptPath, install };
+    return { scriptPath, install, gitArchSha256 };
   }
 
   // customInstall downloads into $INSTDIR itself, which only an administrator can write.
-  function run({ scriptPath, install }: ReturnType<typeof stage>, shell = "powershell.exe") {
+  function run({ scriptPath, install, gitArchSha256 }: ReturnType<typeof stage>, shell = "powershell.exe") {
     return spawnSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
-      "-InstallDir", install, "-DownloadDir", install], {
+      "-InstallDir", install, "-DownloadDir", install, "-GitArchSha256", gitArchSha256], {
       env: installerEnv(), encoding: "utf8", timeout: 60_000,
     });
   }
@@ -150,11 +180,33 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
     expect(findInstallerGit(root)).toEqual({ path: path.join(root, "cmd", "git.exe"), root, prefix: native.prefix });
   });
 
+  it("blocks renaming the helper before hashing and immediately before launch", () => {
+    const staged = stage();
+    const checkRename = `
+  try {
+    [IO.File]::Move($helper, "$helper.moved")
+    throw 'Helper could be renamed while it should be held'
+  } catch {
+    if ($_.Exception.InnerException -isnot [IO.IOException]) { throw }
+  }
+`;
+    const fixture = readFileSync(staged.scriptPath, "utf8")
+      .replace("  if ($GitArchSha256 -cnotmatch", `${checkRename}  if ($GitArchSha256 -cnotmatch`)
+      .replace("  $reply = @(& $helper)", `${checkRename}  $reply = @(& $helper)`);
+    expect(fixture.split(checkRename)).toHaveLength(3);
+    expect(fixture).toContain("[IO.FileShare]::Read, $null,");
+    writeFileSync(staged.scriptPath, fixture);
+    const result = run(staged);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const helper = path.join(dir, "ave-git-arch.exe");
+    renameSync(helper, `${helper}.moved`);
+  });
+
   it.each([
-    { machine: 0x8664, arch: "AMD64", prefix: "ucrt64" },
-    { machine: 0xAA64, arch: "ARM64", prefix: "clangarm64" },
-  ])("maps native machine $arch to its pinned layout", ({ machine, prefix }) => {
-    const staged = stage({ nativeMachine: machine, prefix });
+    { arch: "AMD64", prefix: "ucrt64" },
+    { arch: "ARM64", prefix: "clangarm64" },
+  ])("maps query reply $arch to its pinned layout", ({ arch, prefix }) => {
+    const staged = stage({ reply: `  $reply = @('${arch}')\n  $queryExit = 0`, prefix });
     const result = run(staged);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(findInstallerGit(path.join(staged.install, "git"))?.prefix).toBe(prefix);
@@ -163,19 +215,93 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
 
   it("selects the native layout from a 32-bit shell without architecture variables", () => {
     const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const bits = execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "[IntPtr]::Size"], { env: installerEnv(), encoding: "utf8" });
-    expect(bits.trim()).toBe("4");
-    const staged = stage();
+    const staged = stage({ require32BitShell: true });
     const result = run(staged, shell);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(findInstallerGit(path.join(staged.install, "git"))?.prefix).toBe(native.prefix);
   });
 
+  it.each(["helper symlink", "parent junction"] as const)("rejects a %s before hashing", (kind) => {
+    const staged = stage();
+    const link = kind === "parent junction" ? path.join(dir, "junction") : path.join(dir, "ave-git-arch.exe");
+    const target = kind === "parent junction" ? dir : path.join(dir, "ordinary.exe");
+    if (kind === "helper symlink") {
+      copyFileSync(link, target);
+      rmSync(link);
+    }
+    let linkCreated = false;
+    try {
+      try {
+        symlinkSync(target, link, kind === "parent junction" ? "junction" : "file");
+        linkCreated = true;
+      } catch (error) {
+        if (!["EPERM", "EACCES", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        if (kind === "helper symlink") copyFileSync(target, link);
+        const mockPath = kind === "parent junction" ? "$PSScriptRoot" : "$helper";
+        const script = readFileSync(staged.scriptPath, "utf8").replace(
+          "[IO.File]::GetAttributes($path) -band",
+          `$(if ($path -eq ${mockPath}) { [IO.FileAttributes]::ReparsePoint } else { [IO.File]::GetAttributes($path) }) -band`,
+        );
+        writeFileSync(staged.scriptPath, script);
+      }
+      if (linkCreated && kind === "parent junction") staged.scriptPath = path.join(link, path.basename(staged.scriptPath));
+      const result = run(staged);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain("helper path contains a reparse point");
+      expect(readdirSync(staged.install)).toEqual([]);
+    } finally {
+      if (linkCreated) unlinkSync(link);
+    }
+  });
+
   it("keeps exit 5 for an unsupported native machine", () => {
-    const staged = stage({ nativeMachine: 0x014c });
+    const staged = stage({ reply: "  $reply = @('0x014C')\n  $queryExit = 5" });
     const result = run(staged);
     expect(result.status, result.stdout + result.stderr).toBe(5);
     expect(result.stdout).toContain("no pinned MinGit for 0x014C");
+    expect(readdirSync(staged.install)).toEqual([]);
+  });
+
+  it.each([
+    { label: "missing helper", missingHelper: true },
+    { label: "helper hash mismatch", badHelperHash: true },
+    { label: "missing reply", reply: "  $reply = @()\n  $queryExit = 0" },
+    { label: "malformed reply", reply: "  $reply = @('amd64')\n  $queryExit = 0" },
+    { label: "duplicate reply", reply: "  $reply = @('AMD64', 'AMD64')\n  $queryExit = 0" },
+    { label: "contradictory reply", reply: "  $reply = @('0x8664')\n  $queryExit = 5" },
+    { label: "API failure", reply: "  $reply = @()\n  $queryExit = 1" },
+  ])("preserves both Git directories on $label", (options) => {
+    const staged = stage(options);
+    for (const name of ["git", "git.partial"]) {
+      const directory = path.join(staged.install, name);
+      mkdirSync(directory);
+      writeFileSync(path.join(directory, "marker"), name);
+    }
+    const result = run(staged);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(readdirSync(staged.install)).toEqual(["git", "git.partial"]);
+    for (const name of ["git", "git.partial"]) {
+      expect(readFileSync(path.join(staged.install, name, "marker"), "utf8")).toBe(name);
+    }
+  });
+
+  it.each([{ archive: "damaged", exit: 4 }, { archive: "missing", exit: 2 }] as const)(
+    "cleans up a $archive archive", ({ archive, exit }) => {
+      const staged = stage({ archive });
+      const result = run(staged);
+      expect(result.status, result.stdout + result.stderr).toBe(exit);
+      expect(readdirSync(staged.install)).toEqual([]);
+    },
+  );
+
+  it("rejects an archive with the pinned size and different bytes", () => {
+    const staged = stage();
+    const zip = path.join(dir, "asset.zip");
+    const bytes = readFileSync(zip);
+    bytes.writeUInt8(bytes.readUInt8(0) ^ 1, 0);
+    writeFileSync(zip, bytes);
+    const result = run(staged);
+    expect(result.status, result.stdout + result.stderr).toBe(3);
     expect(readdirSync(staged.install)).toEqual([]);
   });
 

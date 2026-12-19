@@ -30,6 +30,7 @@ const POLICY_READER_FIXTURE = join(dirname(LAUNCHER), "ave-job-policy-reader-tes
 const PATH_KIND = join("resources", "windows-path-kind", "x64", "ave-path-kind.exe");
 const HOLD_FIXTURE = join("resources", "windows-path-kind", "x64", "ave-path-kind-hold-fixture.exe");
 const OWNER_CLAIM = join(dirname(HOLD_FIXTURE), "ave-owner-claim.exe");
+const GIT_ARCH = join(dirname(HOLD_FIXTURE), "ave-git-arch.exe");
 const OWNER_CLAIM_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-owner-claim-fixture.exe");
 const RECEIPT = windowsPathKindReceiptPath("x64");
 const PIN = 'channel = "1.92.0"\n';
@@ -87,7 +88,10 @@ function stagePathKind(root: string, machine = 0x8664): void {
   writeFileSync(join(root, PATH_KIND), binary);
   const claimInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", "ave-owner-claim");
   const ownerClaim = windowsPathKindReceipt(root, "x64", { identity, invocation: claimInvocation, targetDir }, pathKindPe(), "ave-owner-claim");
-  writeFileSync(join(root, RECEIPT), JSON.stringify({ ...receipt, ownerClaim, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")) }));
+  const queryInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", "ave-git-arch");
+  const gitArch = windowsPathKindReceipt(root, "x64", { identity, invocation: queryInvocation, targetDir }, pathKindPe(), "ave-git-arch");
+  writeFileSync(join(root, GIT_ARCH), pathKindPe());
+  writeFileSync(join(root, RECEIPT), JSON.stringify({ ...receipt, ownerClaim, gitArch, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")) }));
   writeFileSync(join(root, HOLD_FIXTURE), "hold fixture");
   writeFileSync(join(root, OWNER_CLAIM), pathKindPe());
   writeFileSync(join(root, OWNER_CLAIM_FIXTURE), "claim fixture");
@@ -425,7 +429,7 @@ describe("Windows path helper packaging", () => {
     "writeFileSync(join(archiveBundle, 'chunks/chunk-ABC.js'), chunk);",
     "process.noAsar = true;",
     "await createPackage(archiveInput, join(appOutDir, 'resources', 'app.asar'));",
-    "const context = { electronPlatformName: 'win32', arch: 1, appOutDir, packager: { appInfo: { productFilename: 'Ave' } } };",
+    "const context = { electronPlatformName: 'win32', arch: 1, appOutDir, targets: [], packager: { appInfo: { productFilename: 'Ave' } } };",
     "if (change === 'alter-claim') {",
     "  const different = Buffer.from(claim); different[0x300] ^= 1;",
     "  writeFileSync(join(appOutDir, 'resources/windows-path-kind/x64/ave-owner-claim.exe'), different);",
@@ -591,7 +595,7 @@ describe("Windows path helper packaging", () => {
 
   it("wires the packaging hooks to the before-pack build and the producer receipt", () => {
     const beforePack = readFileSync(resolve("scripts/electron-before-pack.cjs"), "utf8");
-    expect(beforePack).toContain("const pathKind = buildWindowsPathKind({ root: context.packager.projectDir, arch });");
+    expect(beforePack).toContain("const pathKind = buildWindowsPathKind({ root: projectRoot, arch, gitArch });");
     expect(beforePack).toContain("receiptPath: process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT");
     const mainBuild = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
     expect(mainBuild).toContain("imageSha256: pathKindSha256, ownerClaimImageSha256: ownerClaimSha256");
@@ -612,11 +616,11 @@ describe("Windows CI path helper restore", () => {
     const helper = readFileSync(join(root, PATH_KIND));
     const receipt = readFileSync(join(root, RECEIPT));
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
-    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE]) {
+    for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH]) {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture
-        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE].includes(file) ? readFileSync(join(root, file)) : "fixture");
+        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH].includes(file) ? readFileSync(join(root, file)) : "fixture");
     }
     rmSync(join(root, PATH_KIND));
     rmSync(join(root, RECEIPT));
@@ -662,6 +666,15 @@ describe("Windows CI path helper restore", () => {
     const result = restore(produced);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/ave-path-kind-hold-fixture.*is not the output of the producing build/u);
+    expect(existsSync(join(root, PATH_KIND))).toBe(false);
+  });
+
+  it.skipIf(process.arch !== "x64")("rejects a substituted Git architecture helper before promotion", () => {
+    const { root, inputs, restore, produced } = restoreFixture();
+    writeFileSync(join(inputs, GIT_ARCH), "substituted helper");
+    const result = restore(produced);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Git architecture helper is not the output of the producing build");
     expect(existsSync(join(root, PATH_KIND))).toBe(false);
   });
 

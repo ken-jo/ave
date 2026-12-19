@@ -97,6 +97,58 @@ it("requires the hosted NSIS result exactly when selected", () => {
   }
 });
 
+it("checks hosted extraction leaf rights and retains ancestor checks", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-nsis-extraction-acl-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const leaf = join(root, "leaf");
+  mkdirSync(leaf);
+  const hosted = "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)";
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    $installingUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    function Get-Acl([string]$LiteralPath) {
+      $sddl = if ($LiteralPath -eq $env:AVE_ACL_FIXTURE_ROOT) {
+        $env:AVE_ACL_FIXTURE_LEAF
+      } elseif ($LiteralPath -eq (Split-Path -Parent $env:AVE_ACL_FIXTURE_ROOT)) {
+        $env:AVE_ACL_FIXTURE_PARENT
+      } else { 'O:SYG:SYD:P(A;;FA;;;SY)' }
+      $acl = [Security.AccessControl.DirectorySecurity]::new()
+      $acl.SetSecurityDescriptorSddlForm($sddl.Replace('INSTALLER_SID', $installingUserSid))
+      return $acl
+    }
+    & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+  `;
+  const protectedParent = "O:BAG:BAD:P(A;;FA;;;BA)";
+  const mutationDiagnostic = /mutation or replacement rights/u;
+  for (const [sddl, diagnostic, parent = protectedParent] of [
+    [hosted, null],
+    [`${hosted}(A;;0x40000;;;OW)`, null],
+    [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
+    [`${hosted}(A;;0x2;;;WD)`, mutationDiagnostic],
+    [`${hosted}(A;;0x40000;;;BU)`, mutationDiagnostic],
+    [`${hosted}(A;;0x2;;;INSTALLER_SID)`, mutationDiagnostic],
+    [hosted, null, `${protectedParent}(A;OICI;FA;;;INSTALLER_SID)`],
+    [hosted, mutationDiagnostic, `${protectedParent}(A;;FA;;;S-1-5-21-111-222-333-1001)`],
+    ...["WD", "BU", "AU"].flatMap(sid => ["0x40", "0x10000", "0x40000"].map(mask =>
+      [hosted, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
+    )),
+  ]) {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+      Buffer.from(command, "utf16le").toString("base64")], {
+      encoding: "utf8", windowsHide: true, env: {
+        ...process.env,
+        AVE_ACL_FIXTURE_ROOT: leaf,
+        AVE_ACL_FIXTURE_LEAF: sddl,
+        AVE_ACL_FIXTURE_PARENT: parent,
+        AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, diagnostic ? 1 : 0, `${sddl}\n${parent}\n${result.stdout}${result.stderr}`);
+    if (diagnostic) assert.match(result.stderr, diagnostic);
+  }
+});
+
 it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "ave-nsis-acl-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -795,26 +847,29 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.ok(arm64, "missing Windows arm64 path-kind job");
   assert.equal(arm64["runs-on"], "windows-11-arm");
   assert.equal(arm64["timeout-minutes"], 30);
-  assert.equal(arm64.needs, "build");
-  assert.equal(arm64.if, "needs.build.outputs.windows_arm64_path_kind == 'true'");
+  assert.deepEqual(arm64.needs, ["build", "windows-native-preparation"]);
+  assert.equal(arm64.if, "always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'");
 
-  const [, node, , isolate, install, rust, build, test, cleanup] = arm64.steps;
+  const [, node, , isolate, install, rust, build, artifact, test, cleanup] = arm64.steps;
   assert.equal(node.with.architecture, "arm64");
+  assert.equal(artifact.with.name, "windows-native-helpers");
+  assert.equal(artifact.with.path, "ave/resources");
   assert.equal(isolate.run, "node ave/.github/scripts/isolate-job-home.mjs");
-  assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts --production");
+  assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts");
   assert.equal(rust.run, "node .github/scripts/install-windows-path-kind-rust.mjs arm64");
   assert.equal(build.run, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64");
   assert.deepEqual(test.run.trimEnd().split("\n"), [
     "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs",
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   ]);
   assert.equal(cleanup.if, "always() && env.AVE_CI_JOB_ROOT != ''");
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
 });
 
 it("reads the contained-step manifest without development-only packages", () => {
-  // The arm64 path-kind job installs with --production before the launcher reads its contained-step manifest.
   const { dependencies = {}, devDependencies = {} } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   const devOnly = Object.keys(devDependencies).filter(name => !Object.hasOwn(dependencies, name));
   const guard = `
@@ -832,13 +887,17 @@ it("reads the contained-step manifest without development-only packages", () => 
   assert.equal(result.status, 0, result.stderr);
 });
 
-it("registers only the arm64 job's path-kind receipt in its manifest", async () => {
+it("registers both ARM64 disk test receipts in the manifest", async () => {
   const { containedStepManifest } = await import("../../.github/scripts/run-in-job.mjs");
   const manifest = await containedStepManifest(ARM64_JOB);
   assert.deepEqual(manifest, [{
     id: "verify-windows-folder-classification-1",
     receipt: "verify-windows-folder-classification-1.receipt",
     invocation: "node scripts/test-windows-path-kind.mjs",
+  }, {
+    id: "verify-windows-folder-classification-2",
+    receipt: "verify-windows-folder-classification-2.receipt",
+    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   }]);
   await assert.rejects(containedStepManifest("example"), /Unknown contained Windows job/u);
 });
@@ -894,10 +953,16 @@ for (const [name, change, expected] of [
   }, /path-kind selection/u],
   ["an emulated runtime", jobs => { jobs[ARM64_JOB].steps[1].with.architecture = "x64"; }, /expected arm64 setup/u],
   ["a test outside the launcher", jobs => {
-    const step = jobs[ARM64_JOB].steps[7];
+    const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
     step.run = step.run.replace(`${WRAPPER} `, "");
   }, /contained path-kind test/u],
-  ["cleanup without the job-root guard", jobs => { jobs[ARM64_JOB].steps[8].if = "always()"; }, /job-root cleanup/u],
+  ["cleanup without the job-root guard", jobs => {
+    jobs[ARM64_JOB].steps.find(step => step.name === "Remove isolated system-volume job directory").if = "always()";
+  }, /job-root cleanup/u],
+  ["an unbound emulation artifact", jobs => {
+    const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
+    delete step.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256;
+  }, /contained path-kind test/u],
   ["a missing aggregate dependency", jobs => {
     const aggregate = jobs["build-and-test"];
     aggregate.needs = aggregate.needs.filter(jobId => jobId !== ARM64_JOB);

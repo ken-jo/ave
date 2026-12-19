@@ -175,6 +175,7 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;
+  if (!result.stdout.trim()) throw new Error(`afterPack fixture exited with ${result.status}: ${result.stderr}`);
   const observation = JSON.parse(result.stdout);
   if (result.status !== 0) throw Object.assign(new Error(observation.message), { name: observation.name });
 }
@@ -259,6 +260,7 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
     modules,
     context: {
       appOutDir: root,
+      targets: [],
       electronPlatformName: platform,
       arch: arch === "arm64" ? 3 : 1,
       packager: { appInfo: { productFilename: "Client" } },
