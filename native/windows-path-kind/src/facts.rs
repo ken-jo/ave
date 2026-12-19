@@ -1,6 +1,7 @@
 use crate::pin::{Facts, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::{BufRead, Read};
 
@@ -122,7 +123,26 @@ fn label_json(label: Option<security::IntegrityLabel>) -> String {
     }
 }
 
-fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
+/// A resolved account name is reused for its SID within one request; a failed lookup is tried again each time.
+fn cached_account(
+    cache: &mut BTreeMap<String, String>,
+    sid: &str,
+    lookup: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if let Some(account) = cache.get(sid) {
+        return Some(account.clone());
+    }
+    let account = lookup()?;
+    cache.insert(sid.to_owned(), account.clone());
+    Some(account)
+}
+
+fn descriptor_json(
+    handle: Raw,
+    facts: &Facts,
+    access: bool,
+    account_cache: &mut BTreeMap<String, String>,
+) -> Option<String> {
     let (security, sacl) = if access {
         let (descriptor, label, dynamic_access_control) = Descriptor::read_file_access(handle)?;
         let label = label_json(label);
@@ -162,10 +182,11 @@ fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
         };
         let (sid, account) = if let Some(offset) = offset {
             let sid = ace.sid(offset)?;
-            (
-                json(&security::sid_text(sid).ok()?),
-                security::account_text(sid),
-            )
+            let sid_json = json(&security::sid_text(sid).ok()?);
+            let account_json = cached_account(account_cache, &sid_json, || {
+                security::account_text(sid).map(|text| json(&text))
+            });
+            (sid_json, account_json)
         } else {
             ("null".into(), None)
         };
@@ -180,7 +201,7 @@ fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
         )
         .unwrap();
         if let Some(account) = account {
-            write!(output, r#","account":{}"#, json(&account)).unwrap();
+            write!(output, r#","account":{account}"#).unwrap();
         }
         output.push('}');
     }
@@ -348,6 +369,8 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         String::new()
     };
     let mut output = String::from("[");
+    // Account names are looked up once per SID within this request only; the cache ends with it.
+    let mut account_cache = BTreeMap::new();
     for (index, path) in paths.iter().enumerate() {
         let first = index == 0;
         let pin_path = if access { pin_local } else { pin };
@@ -371,7 +394,8 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
                     return Err(4);
                 }
                 let file = pinned.handles.last().ok_or(4_u8)?.raw();
-                let descriptor = descriptor_json(file, facts, access).ok_or(4_u8)?;
+                let descriptor =
+                    descriptor_json(file, facts, access, &mut account_cache).ok_or(4_u8)?;
                 if content && facts.tag.attributes & REPARSE == 0 {
                     if facts.tag.attributes & DIRECTORY != 0 {
                         return Err(4);
@@ -392,6 +416,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
                             pinned.handles[last - 1].raw(),
                             &pinned.facts[last - 1],
                             access,
+                            &mut account_cache,
                         )
                         .ok_or(4_u8)?,
                     );
@@ -658,5 +683,39 @@ mod tests {
         );
         assert_eq!(json(&[0xd800]), "null");
         assert_eq!(json(&ascii("é\\\n")), "\"é\\\\\\u000a\"");
+    }
+
+    #[test]
+    fn account_names_are_cached_only_when_resolved_and_only_within_one_request() {
+        let mut lookups = 0;
+        let mut request = BTreeMap::new();
+        let mut resolve = |cache: &mut BTreeMap<String, String>, sid: &str, name: Option<&str>| {
+            cached_account(cache, sid, || {
+                lookups += 1;
+                name.map(str::to_owned)
+            })
+        };
+        // A resolved name is looked up once per SID; a failed lookup is tried again for every ACE.
+        assert_eq!(
+            resolve(&mut request, "S-1-5-18", Some("SYSTEM")).as_deref(),
+            Some("SYSTEM")
+        );
+        assert_eq!(
+            resolve(&mut request, "S-1-5-18", None).as_deref(),
+            Some("SYSTEM")
+        );
+        assert_eq!(resolve(&mut request, "S-1-5-32-544", None), None);
+        assert_eq!(
+            resolve(&mut request, "S-1-5-32-544", Some("Administrators")).as_deref(),
+            Some("Administrators")
+        );
+        // A new request starts empty.
+        let mut next = BTreeMap::new();
+        assert_eq!(
+            resolve(&mut next, "S-1-5-18", Some("SYSTEM")).as_deref(),
+            Some("SYSTEM")
+        );
+        drop(resolve);
+        assert_eq!(lookups, 4);
     }
 }

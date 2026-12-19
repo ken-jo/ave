@@ -335,8 +335,9 @@ UTF-8 operand before opening paths. It accepts up to 2,048 paths and a 1 MiB
 payload. NULs, unpaired surrogate encodings, extra operands and incomplete
 frames return 2. The 8 MiB JSON reply contains one ordered row per operand
 with its exact original spelling in `requestPath`. Exceeding the output
-budget returns 4 with no partial reply. The host checks the count and
-each echoed operand before using the facts.
+budget returns 4 with no partial reply. A resolved account name is reused for
+its SID within a request, a failed lookup is retried, and none carry over. The host checks the count and each
+echoed operand before using the facts.
 
 Build both facts modes with `bun run build:windows-path-kind`
 and run `scripts/test-windows-path-kind.mjs` and the shared facts Vitest suite.

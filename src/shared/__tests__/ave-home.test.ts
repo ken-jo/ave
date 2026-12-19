@@ -271,6 +271,32 @@ describe("ensureAveHomePrivate", () => {
     expect(check((entry) => ({ ...entry, rules: [OWNER_RULE, { ...OWNER_RULE, sid, account }] })).result)
       .toMatchObject({ category: "extra-principals", extraPrincipals: [{ sid, ...(account ? { account } : {}) }] });
   });
+  it("decides home privacy and foreign principals from SIDs and masks, whatever account names the helper reply carries", () => {
+    const dir = home();
+    const paths = [dir, ...AVE_HOME_PROTECTED_DIRECTORIES.map(name => join(dir, name))];
+    const foreign = "S-1-5-21-100-200-300-9999";
+    const decide = (sids: readonly string[], account: (sid: string, ace: number) => string | undefined) => {
+      // Wire rows as the helper sends them, through the real decoder and validator.
+      vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((requested) => {
+        const { dacl, ...row } = nativeDescriptor(requested[0]!);
+        const aces = sids.map((sid, ace) => ({ type: 0, flags: 3, mask: 0x1f01ff, sid, ...(account(sid, ace) === undefined ? {} : { account: account(sid, ace) }) }));
+        const { identity, owner, group, protected: protectedDacl, nullDacl } = dacl!;
+        return windowsPathFacts.decodeWindowsPathFacts(JSON.stringify([{ ...row, identity, owner, group, protected: protectedDacl, nullDacl, aces }]),
+          1, "--dacl") as windowsPathFacts.WindowsDaclFacts[];
+      });
+      const descriptors = readWindowsDirectoryDacls(paths);
+      const result = ensureAveHomePrivate(dir, { platform: "win32", readDacls: () => descriptors });
+      return { ...result, ...("extraPrincipals" in result ? { extraPrincipals: result.extraPrincipals?.map(({ sid }) => sid) } : {}) };
+    };
+    const names: ((sid: string, ace: number) => string | undefined)[] = [
+      () => undefined, sid => `example\\${sid.slice(-4)}`, (_sid, ace) => (ace % 2 ? undefined : `example\\bob${ace}`),
+    ];
+    for (const sids of [[OWNER_SID, "S-1-5-18"], [OWNER_SID, foreign, foreign]]) {
+      const [first, ...rest] = names.map(account => decide(sids, account));
+      expect(first).toMatchObject({ enforcement: sids.includes(foreign) ? "none" : "win32-dacl" });
+      for (const other of rest) expect(other).toEqual(first);
+    }
+  });
   it("refuses an extra principal on the subscription runtime root", () => {
     const sid = "S-1-5-32-545";
     const { result, dir } = check((entry, index) => index === 2

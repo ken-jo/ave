@@ -490,6 +490,57 @@ describe("verified native installations", () => {
     expect(proveWindowsInstallationIdentity("relative.exe", [WINDOWS_ROOT])).toBeNull();
   });
 
+  it("proves the same verdict whatever account names the helper reply carries", async () => {
+    const { decodeWindowsPathFacts } = await import("../windows-path-facts.js");
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    const hex = (value: number, digits: number) => `0x${value.toString(16).padStart(digits, "0")}`;
+    const verdict = (writableTools: boolean, account: (sid: string, ace: number) => string | undefined) => {
+      windowsFixture();
+      const normal = nativeFacts.read.getMockImplementation();
+      if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+      const ids = new Map<string, number>();
+      // Wire rows as the helper sends them, through the real decoder and validator.
+      nativeFacts.read.mockImplementation((paths: readonly string[]) => decodeWindowsPathFacts(JSON.stringify(normal(paths).map(
+        (row: { canonical: string; directory: boolean; currentUserSid: string; elevated: boolean; dacl: { owner: string; aces: { type: number; flags: number; mask: number; sid: string }[] } }) => {
+          const id = ids.get(row.canonical) ?? ids.size + 1;
+          ids.set(row.canonical, id);
+          const identity = { volumeSerial: hex(1, 16), fileId: hex(id, 32) };
+          const aces = [...row.dacl.aces, ...(writableTools && row.canonical === "C:\\Tools" ? [{ type: 0, flags: 0, mask: 0x40, sid: USER }] : [])]
+            .map((ace, index) => ({ ...ace, ...(account(ace.sid, index) === undefined ? {} : { account: account(ace.sid, index) }) }));
+          return { exists: true, canonical: row.canonical, ...identity, volumeSerialNumber: hex(1, 16), fileIndex: hex(id, 16), changeTime: hex(1, 16),
+            attributes: 0, reparseTag: 0, reparseTarget: null, directory: row.directory, ancestors: [], currentUserSid: row.currentUserSid,
+            elevated: row.elevated, identity, owner: row.dacl.owner, protected: true, nullDacl: false, aces };
+        })), paths.length, "--dacl"));
+      return proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT]);
+    };
+    const names: ((sid: string, ace: number) => string | undefined)[] = [
+      () => undefined, sid => `example\\${sid.slice(-4)}`, (_sid, ace) => (ace % 2 ? undefined : `example\\alice${ace}`),
+    ];
+    for (const writableTools of [false, true]) {
+      const [first, ...rest] = names.map(account => verdict(writableTools, account));
+      expect(first === null).toBe(writableTools);
+      for (const other of rest) expect(other).toBe(first);
+    }
+  });
+
+  it("walks in one plain request per 16-path group and reads nothing after a request that throws", async () => {
+    windowsFixture();
+    declareEntries({ files: Array.from({ length: 70 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+    expect(nativeFacts.read.mock.calls.map(([paths, options]) => [paths.length, options])).toEqual([
+      [2, undefined], [1, undefined], [16, undefined], [16, undefined], [16, undefined], [16, undefined], [7, undefined],
+    ]);
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    nativeFacts.read.mockClear().mockImplementation((paths: readonly string[]) => {
+      if (nativeFacts.read.mock.calls.length === 5) throw Object.assign(new Error("helper timed out"), { code: "ETIMEDOUT" });
+      return normal(paths);
+    });
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+    expect(nativeFacts.read).toHaveBeenCalledTimes(5);
+  });
+
   it.each(["write", "reparse", "owner"])("refuses unsafe additional native root evidence: %s", async failure => {
     windowsFixture();
     const normal = nativeFacts.read.getMockImplementation()!;
