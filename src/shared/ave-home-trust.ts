@@ -17,7 +17,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-authority.js";
-import { isWindowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
@@ -722,7 +722,9 @@ function currentHash(input: Omit<CoveredInput, "name">, home: string): { hash: s
 const WINDOWS_TRUSTED_OWNERS = new Set(["S-1-5-18", "S-1-5-32-544"]);
 
 /** The Windows owner/ACL overlay: owner or ACE evidence of another principal withdraws an item's trust for this run (R1). */
-function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean } {
+function windowsEvidence(home: string, inputs: readonly CoveredInput[]): {
+  withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean; readFailure?: Error;
+} {
   if (process.platform !== "win32" || inputs.length === 0) return { withdrawn: new Map(), clean: true };
   const paths: string[] = [];
   const keys: string[] = [];
@@ -742,7 +744,10 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withd
   }
   let facts: readonly WindowsDaclFacts[];
   try { facts = readWindowsDacls(paths); }
-  catch { return { withdrawn: new Map(), clean: false }; }
+  catch {
+    return { withdrawn: new Map(), clean: false,
+      readFailure: windowsPathKindHelperUnavailable(RESTART, "helper-unavailable") };
+  }
   return classifyWindowsHomeEvidence(facts, keys);
 }
 
@@ -1214,7 +1219,8 @@ export async function repairAveHomeTrustItemAccess(snapshotId: string, key: stri
   }
   const input = listAveHomeCoveredInputs(trust.home).find((candidate) => candidate.name === row.key);
   const after = input === undefined ? undefined : windowsEvidence(trust.home, [input]);
-  if (result.left > 0 || result.unfinished || after === undefined || after.withdrawn.size > 0) throw incomplete();
+  if (after?.readFailure) throw after.readFailure;
+  if (result.left > 0 || result.unfinished || !after?.clean) throw incomplete();
   trust.accessRepaired.add(foldKey(row.key));
   reviewSnapshot = undefined;
 }

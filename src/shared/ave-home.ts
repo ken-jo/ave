@@ -120,8 +120,15 @@ export function assertAveHomeAcceptsInstalls(action = "install or update extensi
 export function assertAveHomeRootWritable(home: string, path = home, action?: string): void {
   if (process.platform !== "win32" || bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home)) return;
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
+    let root: WindowsDaclFacts | undefined;
     try {
-      const [root] = readWindowsDacls([resolve(home)], { access: true });
+      [root] = readWindowsDacls([resolve(home)], { access: true });
+    } catch {
+      const error = homeOperationUnavailable();
+      homePrivacyWriteFailure = { enforcement: "none", home, category: "helper-unavailable", reason: error.message };
+      throw error;
+    }
+    try {
       if (root && windowsObjectKey(root) === bootHomePrivacy.rootIdentity) {
         if (isStrictWindowsHomeRoot(root)) {
           homePrivacyWriteFailure = undefined;

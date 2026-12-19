@@ -114,21 +114,29 @@ describe("Windows owner and ACL overlay", () => {
     }
   });
 
-  it("reports a repair that left another account's access in place", async () => {
+  it.each([
+    ["foreign access", "repair-incomplete"],
+    ["missing evidence", "repair-incomplete"],
+    ["failed read", "helper-unavailable"],
+  ])("does not record a repair with %s", async (stage, code) => {
     const dir = home();
     put(dir, "AGENTS.md", "# instructions");
     boot(dir);
     const memory = put(dir, "memories/MEMORY.md", "user notes");
     dacls.override = (paths) => paths.map((path) => path === memory
       ? row(user, [{ sid: user, allow: true }, { sid: other, allow: true }]) : row(user, [{ sid: user, allow: true }]));
-    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockReturnValue({ rewritten: 1, left: 0, unfinished: false });
+    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+      if (stage === "missing evidence") dacls.override = () => [];
+      if (stage === "failed read") dacls.override = () => { throw new Error("Malformed DACL reply"); };
+      return { rewritten: 1, left: 0, unfinished: false };
+    });
     const platform = process.platform;
     try {
       setProcessPlatform("win32");
       const review = getAveHomeTrustReview();
       if (!review) throw new Error("The review is unavailable");
       expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-access" });
-      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).rejects.toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
+      await expect(repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).rejects.toThrowError(expect.objectContaining({ code }));
       expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
     } finally {
       setProcessPlatform(platform);
