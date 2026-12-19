@@ -1,5 +1,6 @@
 /** Use one credential-free guarded GET with a streaming cap and no redirects. Refresh writes only next-boot cache; failures preserve usable data and share the request interval. */
 import { createHash } from "node:crypto";
+import { FileLockContentionError } from "../../lib/with-file-lock.js";
 import { pruneModelsDevDocument, type CatalogDiagnostic } from "../../shared/model-catalog/normalize.js";
 import { catalogProviderIds } from "../../shared/model-catalog/provider-map.js";
 import type { ModelCatalogDocument } from "../../shared/model-catalog/types.js";
@@ -93,7 +94,7 @@ export async function refreshModelCatalogCache(options: ModelCatalogRefreshOptio
   try {
     return await withModelCatalogCacheLock(options.dir, () => refreshLockedModelCatalogCache(options));
   } catch (error) {
-    if (!options.force && error instanceof Error && "code" in error && error.code === "ELOCKED") {
+    if (!options.force && error instanceof FileLockContentionError) {
       const current = await readCurrentModelCatalog(options.dir);
       return {
         status: "skipped",

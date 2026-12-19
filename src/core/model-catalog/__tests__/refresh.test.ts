@@ -1,7 +1,6 @@
 /** Download failures must preserve the last verified cache or bundled snapshot; inspect both bytes and next-boot selection. */
-import lockfile from "proper-lockfile";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +25,30 @@ import { resolveRouteModelRetirement } from "../../../shared/context-budget.js";
 import { activeLlmRouteModel, LLM_VENDOR_DEFAULTS, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../shared/llm-vendor-defaults.js";
 import { catalogChatModelIds } from "../../../shared/model-catalog/vendor-models.js";
 import { withFileLock } from "../../../lib/with-file-lock.js";
+
+const lockFault = vi.hoisted(() => ({
+  directory: "",
+  beforeMkdir: () => {},
+  reclaim: undefined as ((done: (error: NodeJS.ErrnoException | null) => void) => void) | undefined,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    mkdir: (...args: unknown[]) => {
+      if (args[0] === lockFault.directory) lockFault.beforeMkdir();
+      return Reflect.apply(actual.mkdir, undefined, args);
+    },
+    rmdir: (...args: unknown[]) => {
+      if (args[0] === lockFault.directory && lockFault.reclaim && typeof args[1] === "function") {
+        lockFault.reclaim(args[1] as (error: NodeJS.ErrnoException | null) => void);
+        return;
+      }
+      return Reflect.apply(actual.rmdir, undefined, args);
+    },
+  };
+});
 
 vi.mock("../../../lib/admin-policy-file.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/admin-policy-file.js")>()),
@@ -110,31 +133,54 @@ describe("refreshModelCatalogCache", () => {
   it("returns the current cached hash when a background refresh is contended", async () => {
     const sha256 = await seedGoodCopy();
     const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
-    const lock = vi.spyOn(lockfile, "lock")
-      .mockRejectedValueOnce(Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }));
-    try {
-      expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, now: () => STALE })).toEqual({
-        status: "skipped",
-        reason: "refresh in progress elsewhere",
-        sha256,
-      });
-      expect(calls).toEqual([]);
-    } finally {
-      lock.mockRestore();
-    }
+    mkdirSync(join(dir, ".refresh-lock.lock"));
+    expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, now: () => STALE })).toEqual({
+      status: "skipped",
+      reason: "refresh in progress elsewhere",
+      sha256,
+    });
+    expect(calls).toEqual([]);
   });
 
-  it.each([
-    { code: "EIO", message: "Lock file is already being held", force: false },
-    { code: "ELOCKED", message: "Lock file is already being held", force: true },
-  ])("keeps $code a failure when force is $force", async ({ code, message, force }) => {
+  it("keeps verified contention a failure when forced", async () => {
+    mkdirSync(join(dir, ".refresh-lock.lock"));
     const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
-    const lock = vi.spyOn(lockfile, "lock").mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+    expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, force: true })).toEqual({
+      status: "failed", reason: "Lock file is already being held",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it.each(["EIO", "EACCES", "reappeared"])("fails on %s during reclaim after live contention", async (outcome) => {
+    const lockDirectory = join(dir, ".refresh-lock.lock");
+    mkdirSync(lockDirectory);
+    const { fetchImpl, calls } = respondWith(() => json(rawDocument()));
+    const reclaimError = Object.assign(new Error(`reclaim failed: ${outcome}`), { code: outcome });
+    let attempts = 0;
+    lockFault.directory = lockDirectory;
+    lockFault.beforeMkdir = () => {
+      if (++attempts === 6) utimesSync(lockDirectory, 0, 0);
+    };
+    lockFault.reclaim = (done) => {
+      if (outcome !== "reappeared") {
+        done(reclaimError);
+        return;
+      }
+      rmdirSync(lockDirectory);
+      mkdirSync(lockDirectory);
+      done(null);
+    };
     try {
-      expect(await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED, force })).toEqual({ status: "failed", reason: message });
+      const result = await refreshModelCatalogCache({ fetchImpl, dir, reference: BUNDLED });
+      expect(result).toEqual({
+        status: "failed",
+        reason: outcome === "reappeared" ? expect.stringContaining("EEXIST") : reclaimError.message,
+      });
+      expect(attempts).toBe(outcome === "reappeared" ? 7 : 6);
       expect(calls).toEqual([]);
     } finally {
-      lock.mockRestore();
+      lockFault.directory = "";
+      lockFault.reclaim = undefined;
     }
   });
 

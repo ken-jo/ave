@@ -96,6 +96,6 @@ export async function withModelCatalogCacheLock<T>(dir: string, work: () => Prom
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    return withFileLock(path, work);
+    return withFileLock(path, work, { classifyContention: true });
   });
 }

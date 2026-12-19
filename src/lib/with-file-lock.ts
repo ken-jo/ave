@@ -1,6 +1,6 @@
 /** Serialize local holders and acquire the sibling cross-process lock. */
 import lockfile from "proper-lockfile";
-import { mkdir as createLockDirectory, realpath, rmdir, rmdirSync, stat, utimes } from "node:fs";
+import { mkdir as createLockDirectory, realpath, rmdir, rmdirSync, stat, type Stats, utimes } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { errorMessage } from "../shared/error-message.js";
@@ -62,6 +62,7 @@ export interface FileLockOptions {
   stale?: number;
   retries?: number;
   createTarget?: boolean;
+  classifyContention?: boolean;
   beforeCoordination?: () => void;
 }
 
@@ -77,6 +78,65 @@ export class FileLockReleaseError<T> extends Error {
     this.name = "FileLockReleaseError";
     this.cause = releaseError;
   }
+}
+
+export class FileLockContentionError extends Error {}
+
+function classifiedLockFilesystem() {
+  let failure: NodeJS.ErrnoException | undefined;
+  let checkedHolder = false;
+  let existingLock: NodeJS.ErrnoException | undefined;
+  let recovering = false;
+
+  // Retries vote by error message, and recovery mkdir skips the holder age check.
+  const record = (error: NodeJS.ErrnoException | null) => { failure ??= error ?? undefined; };
+  return {
+    fs: {
+      rmdirSync,
+      mkdir(path: string, done: (error: NodeJS.ErrnoException | null) => void) {
+        const recovery = recovering;
+        createLockDirectory(path, (error) => {
+          existingLock = !recovery && error?.code === "EEXIST" ? error : undefined;
+          if (!existingLock) record(error);
+          done(error);
+        });
+      },
+      stat(path: string, done: (error: NodeJS.ErrnoException | null, stats: Stats) => void) {
+        stat(path, (error, stats) => {
+          record(error);
+          if (existingLock && !error) {
+            if (stats.isDirectory()) checkedHolder = true;
+            else record(existingLock);
+          }
+          recovering = error?.code === "ENOENT";
+          done(error, stats);
+          recovering = false;
+        });
+      },
+      rmdir(path: string, done: (error: NodeJS.ErrnoException | null) => void) {
+        rmdir(path, (error) => {
+          record(error);
+          recovering = true;
+          done(error);
+          recovering = false;
+        });
+      },
+      utimes(path: string, atime: Date, mtime: Date, done: (error: NodeJS.ErrnoException | null) => void) {
+        utimes(path, atime, mtime, (error) => {
+          record(error);
+          done(error);
+        });
+      },
+    },
+    failure: () => failure,
+    classify(error: unknown): unknown {
+      if (failure) return failure;
+      if (checkedHolder && error instanceof Error && "code" in error && error.code === "ELOCKED") {
+        return new FileLockContentionError(error.message, { cause: error });
+      }
+      return error;
+    },
+  };
 }
 
 function admittedLockFilesystem(admit: () => void) {
@@ -171,8 +231,10 @@ async function withCrossProcessFileLock<T>(
   let compromised: { readonly error: unknown } | undefined;
   opts.beforeCoordination?.();
   const authority = opts.beforeCoordination && admittedLockFilesystem(opts.beforeCoordination);
+  const contention = !authority && opts.classifyContention ? classifiedLockFilesystem() : undefined;
+  const filesystem = authority?.fs ?? contention?.fs;
   const release = await lockfile.lock(targetPath, {
-    ...(authority ? { fs: authority.fs } : {}),
+    ...(filesystem ? { fs: filesystem } : {}),
     stale,
     retries: {
       retries,
@@ -184,7 +246,7 @@ async function withCrossProcessFileLock<T>(
     onCompromised: (error) => {
       if (!releasing) compromised = { error };
     },
-  }).catch((error: unknown) => { throw authority?.refusedWith()?.error ?? error; });
+  }).catch((error: unknown) => { throw authority?.refusedWith()?.error ?? contention?.classify(error) ?? error; });
   authority?.acquired();
   const releaseLock = async (): Promise<void> => {
     releasing = true;
@@ -194,6 +256,8 @@ async function withCrossProcessFileLock<T>(
 
   let result: T;
   try {
+    const acquisitionFailure = contention?.failure();
+    if (acquisitionFailure) throw acquisitionFailure;
     // Opening an unlocked target in append mode can block replacement on Windows.
     if (opts.createTarget !== false) {
       opts.beforeCoordination?.();
