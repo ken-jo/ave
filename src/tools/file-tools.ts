@@ -1,3 +1,4 @@
+import { createWindowsDriveOperation } from "../shared/windows-boot-path-facts.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { noteOwnedWrite, terminalFileEvidence, writtenFileIdentity, type WrittenFileIdentity } from "../main/terminal/changed-file-evidence.js";
@@ -2074,14 +2075,15 @@ export async function collectFiles(
   root: string,
   limit: number,
   seal?: TargetSeal,
+  withDrive = createWindowsDriveOperation(),
 ): Promise<Result<{ files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
   try {
     seal?.verify();
     const rootStat = await stat(root);
     seal?.verify();
     const files: ListedEntry[] = [];
-    const state = newWalkState();
-    if (admissionDeniedFilePattern(root)) {
+    const state = newWalkState(withDrive);
+    if (withDrive(() => admissionDeniedFilePattern(root))) {
       return { ok: true, value: { files, truncated: false, skippedUnreadable: state.skipped } };
     }
     if (rootStat.isFile()) {
@@ -2113,13 +2115,14 @@ interface SkippedUnreadable {
 }
 
 interface WalkState {
+  withDrive: ReturnType<typeof createWindowsDriveOperation>;
   visited: number;
   truncated: boolean;
   skipped: SkippedUnreadable;
 }
 
-function newWalkState(): WalkState {
-  return { visited: 0, truncated: false, skipped: { count: 0, paths: [] } };
+function newWalkState(withDrive = createWindowsDriveOperation()): WalkState {
+  return { withDrive, visited: 0, truncated: false, skipped: { count: 0, paths: [] } };
 }
 
 /**
@@ -2161,10 +2164,10 @@ async function walk(
   dirents.sort((a, b) => a.name.localeCompare(b.name));
   const policy = createFilePathPolicy("read");
   // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
-  const judge = (paths: readonly string[]) => withLocalityDecision(() => {
+  const judge = (paths: readonly string[]) => state.withDrive(() => withLocalityDecision(() => {
     const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
     return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
-  });
+  }));
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
   while (start < dirents.length) {

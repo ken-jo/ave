@@ -30,13 +30,14 @@ export type WindowsBootPathFactsResult = { readonly kind: "facts"; readonly byte
 type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: number };
 
 // A reply or refusal wakes the synchronous caller through shared state.
-export const WindowsBootPathFactsState = { waiting: 0, replied: 1, closed: -1 } as const;
+export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
 
 export interface WindowsBootPathFactsWorkerData {
   readonly port: MessagePort;
   readonly handles: WindowsBootPathFactsHandles;
   readonly state: Int32Array;
   readonly runtime: boolean;
+  readonly drive?: true;
 }
 
 export const INVALID_WINDOWS_PATH_FACTS_RESPONSE = "Invalid Windows path facts response";
@@ -58,11 +59,13 @@ interface WindowsBootPathFactsConnection {
   readonly state: Int32Array;
   childExited: boolean;
   workerExited: boolean;
+  onRelease?: () => void;
 }
 
 class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
   private cleanupFailed = false;
+  private driveTeardown: Promise<void> | undefined;
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
   private shutdownSignal: AbortSignal | undefined;
   private nextId = 0;
@@ -74,7 +77,7 @@ class WindowsBootPathFactsSession {
   private workerFailed = false;
 
   constructor(private readonly entry: string, private readonly assertCurrent?: () => void,
-    private readonly runtime = false) {}
+    private readonly runtime = false, private readonly drive = false) {}
 
   private get ownsHelper(): boolean {
     return this.runtime || this.assertCurrent !== undefined;
@@ -93,11 +96,15 @@ class WindowsBootPathFactsSession {
   private start(executable: string, deadline: number, onSpawnTiming?: (step: string, durationMs: number) => void): WindowsBootPathFactsConnection | undefined {
     // requestNative holds the verified helper path across this synchronous creation.
     const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    if (this.drive) state[0] = WindowsBootPathFactsState.starting;
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsProcess | undefined;
     const spawnStarted = onSpawnTiming ? performance.now() : undefined;
     try {
-      child = startWindowsBootPathFactsProcess(executable, deadline, error => this.recordCleanupFailure(error), !this.runtime);
+      const onCleanupFailure = (error: Error) => this.recordCleanupFailure(error);
+      child = this.drive
+        ? startWindowsBootPathFactsProcess(executable, deadline, onCleanupFailure, true, "drive")
+        : startWindowsBootPathFactsProcess(executable, deadline, onCleanupFailure, !this.runtime);
     } catch (error) {
       port1.close();
       port2.close();
@@ -111,27 +118,29 @@ class WindowsBootPathFactsSession {
       port2.close();
       return undefined;
     }
-    const connection = { port: port1, child, state, childExited: false, workerExited: false };
+    if (this.drive) windowsDriveSessionStats.starts++;
+    const connection: WindowsBootPathFactsConnection = { port: port1, child, state, childExited: false, workerExited: false };
+    if (this.drive) this.driveTeardown = new Promise(resolve => { connection.onRelease = resolve; });
     let worker: Worker;
     try {
-      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state, runtime: this.runtime };
+      const workerData: WindowsBootPathFactsWorkerData = { port: port2, handles: child.handles, state, runtime: this.runtime, ...(this.drive ? { drive: true } : {}) };
       worker = new Worker(this.entry, { workerData, transferList: [port2] });
     } catch {
       port2.close();
       connection.workerExited = true;
       this.connection = connection;
-      if (this.stop(deadline, !this.runtime)) return undefined;
+      if (this.stop(deadline, !this.runtime && !this.drive)) return undefined;
       throw requestFailure({ kind: "startup" });
     }
     const stopped = () => {
       if (this.connection !== connection) return;
-      if (this.ownsHelper) this.workerFailed = true;
-      this.stop(0);
+      if (this.ownsHelper || this.drive) this.workerFailed = true;
+      this.stop(0, !this.drive);
     };
     this.retiringWorkers.set(worker, new Promise(resolve => {
       worker.once("exit", code => {
         connection.workerExited = true;
-        if (this.ownsHelper && code !== 0) this.workerFailed = true;
+        if ((this.ownsHelper || this.drive) && code !== 0) this.workerFailed = true;
         if (connection.childExited) this.release(connection);
         else stopped();
         this.retiringWorkers.delete(worker);
@@ -139,13 +148,60 @@ class WindowsBootPathFactsSession {
       });
     }));
     worker.on("error", () => {
-      if (this.ownsHelper && !connection.workerExited) this.workerFailed = true;
+      if ((this.ownsHelper || this.drive) && !connection.workerExited) this.workerFailed = true;
       stopped();
     });
     worker.unref();
     port1.unref();
     this.connection = connection;
     return connection;
+  }
+
+  private exchange(connection: WindowsBootPathFactsConnection, request: WindowsBootPathFactsRequest,
+    failTransport: (error: Error) => never): WindowsBootPathFactsReply {
+    const { id, deadline } = request;
+    const { port, state } = connection;
+    const { waiting, replied, closed } = WindowsBootPathFactsState;
+    if (Atomics.compareExchange(state, 0, replied, waiting) === closed) failTransport(requestFailure({ kind: "framing" }));
+    if (performance.now() >= deadline) return failTransport(requestFailure({ kind: "timeout" }));
+    try {
+      port.postMessage(request);
+    } catch (error) {
+      return failTransport(error as Error);
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return failTransport(requestFailure({ kind: "timeout" }));
+    const wait = Atomics.wait(state, 0, waiting, remaining);
+    if (wait === "timed-out" || performance.now() >= deadline) return failTransport(requestFailure({ kind: "timeout" }));
+    this.assertCurrent?.();
+    const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
+    if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
+    return reply;
+  }
+
+  readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
+    if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
+    const connection = this.connection;
+    if (!connection) {
+      return { kind: this.start(executable, performance.now() + waitMs) ? "not-ready" : "startup" };
+    }
+    const state = Atomics.load(connection.state, 0);
+    if (state === WindowsBootPathFactsState.starting) return { kind: "not-ready" };
+    if (state === WindowsBootPathFactsState.startupFailed) return { kind: "startup" };
+    const deadline = performance.now() + waitMs;
+    const id = ++this.nextId;
+    const frame = Buffer.alloc(6);
+    frame.writeUInt32LE(id);
+    frame.write(drive, 4, "ascii");
+    windowsDriveSessionStats.requests++;
+    const reply = this.exchange(connection, { id, frame, maxBytes: 64 * 1024, deadline }, error => { throw error; });
+    if ((reply.kind === "facts" || reply.kind === "native-refusal")
+      && Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return { kind: "framing" };
+    return reply;
+  }
+
+  get exhaustedDriveIds(): boolean {
+    return this.nextId === 0xffffffff;
   }
 
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
@@ -200,26 +256,9 @@ class WindowsBootPathFactsSession {
         if (this.runtime) return failTransport(requestFailure({ kind: "startup" }));
         return recover();
       }
-      const { port, state } = connection;
-      const { waiting, replied, closed } = WindowsBootPathFactsState;
-      if (Atomics.compareExchange(state, 0, replied, waiting) === closed) failTransport(requestFailure({ kind: "framing" }));
-      const request: WindowsBootPathFactsRequest = { id, frame, maxBytes, deadline };
-      if (performance.now() >= deadline) return failTransport(requestFailure({ kind: "timeout" }));
-      try {
-        port.postMessage(request);
-      } catch (error) {
-        transportFault = error;
-        throw error;
-      }
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) return failTransport(requestFailure({ kind: "timeout" }));
-      const wait = Atomics.wait(state, 0, waiting, remaining);
-      if (wait === "timed-out" || performance.now() >= deadline) {
-        return failTransport(requestFailure({ kind: "timeout" }));
-      }
-      this.assertCurrent?.();
-      const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
-      if (reply?.id !== id) return failTransport(requestFailure({ kind: "framing" }));
+      const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, failTransport);
+      const { state } = connection;
+      const { replied } = WindowsBootPathFactsState;
       if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
       if (reply.kind === "invalid-reply") {
         if (!this.runtime && decodeInvalidFrameAsOneShot) decode(reply.bytes);
@@ -298,6 +337,7 @@ class WindowsBootPathFactsSession {
   private release(connection: WindowsBootPathFactsConnection): void {
     connection.port.close();
     connection.child.close();
+    connection.onRelease?.();
   }
 
   async close(signal?: AbortSignal): Promise<void> {
@@ -305,9 +345,9 @@ class WindowsBootPathFactsSession {
     if (this.active) {
       this.active = false;
       const waitForChild = this.ownsHelper && signal === undefined;
-      this.stop(waitForChild ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0, signal === undefined);
+      this.stop(waitForChild ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : 0, signal === undefined && !this.drive);
     }
-    if (this.ownsHelper && !this.cleanupFailed && this.retiringWorkers.size > 0) {
+    if ((this.ownsHelper || this.drive) && !this.cleanupFailed && this.retiringWorkers.size > 0) {
       signal?.throwIfAborted();
       const workers = [...this.retiringWorkers];
       try {
@@ -320,10 +360,11 @@ class WindowsBootPathFactsSession {
         for (const [worker] of workers) worker.unref();
       }
     }
-    if (this.ownsHelper && this.cleanupFailed) {
+    if ((this.ownsHelper || this.drive) && this.cleanupFailed) {
       throw windowsPathKindHelperUnavailable("Windows path facts helper teardown could not be confirmed");
     }
-    if (this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
+    if (this.driveTeardown) await raceWithAbort(this.driveTeardown, signal);
+    if (!this.drive && this.workerFailed) throw windowsPathKindHelperUnavailable("Windows path facts helper session was refused");
   }
 }
 
@@ -357,7 +398,8 @@ export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindow
 
 export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
   runtimePathFactsClosed = true;
-  await runtimePathFacts?.close(signal);
+  const results = await Promise.allSettled([runtimePathFacts?.close(signal), stopWindowsDriveSession(signal)]);
+  for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
 class WindowsPinScope {
@@ -441,4 +483,88 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   if (!session?.active) return undefined;
   // Runtime reads use the same decoder as the one-shot request.
   return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify, onSpawnTiming);
+}
+
+const WINDOWS_DRIVE_FAULT_LIMIT = 3;
+
+let driveScope: { faults: number; replaced: boolean } | undefined;
+let driveSession: { transport: WindowsBootPathFactsSession; image: string; executable: string } | undefined;
+let driveRetirement: Promise<void> | undefined;
+let driveIdle: NodeJS.Timeout | undefined;
+let driveClosed = false;
+let driveFaults = 0;
+
+export const windowsDriveSessionStats = { requests: 0, discardedFaults: 0, starts: 0 };
+
+export function createWindowsDriveOperation() {
+  const operation = { faults: 0, replaced: false };
+  return <T>(check: () => T): T => {
+    if (process.platform !== "win32") return check();
+    const previous = driveScope;
+    driveScope = operation;
+    try {
+      return check();
+    } finally {
+      driveScope = previous;
+    }
+  };
+}
+
+export function windowsDriveSessionEntry(): string | undefined {
+  if (!driveScope || driveScope.faults >= 2 || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveClosed || driveRetirement
+    || (!driveSession && driveScope.replaced)) return undefined;
+  return getWindowsPathFactsWorkerEntry();
+}
+
+export function retireWindowsDriveSession(signal?: AbortSignal): void {
+  clearTimeout(driveIdle);
+  const session = driveSession;
+  if (!session) return;
+  driveSession = undefined;
+  driveRetirement = session.transport.close(signal);
+  // Shutdown can observe a failed retirement even after background cleanup has finished.
+  void driveRetirement.then(() => {
+    driveRetirement = undefined;
+  }, () => {
+    driveClosed = true;
+    console.warn("Windows drive classifier teardown could not be confirmed");
+  });
+}
+
+async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
+  driveClosed = true;
+  retireWindowsDriveSession(signal);
+  if (driveRetirement) await raceWithAbort(driveRetirement, signal);
+}
+
+export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
+  if (driveSession && (driveSession.image !== image || driveSession.executable !== executable)) {
+    return { kind: "identity-changed" } as const;
+  }
+  if (driveSession?.transport.exhaustedDriveIds) {
+    return { kind: "retired" } as const;
+  }
+  if (!driveSession) {
+    if (driveScope?.faults) driveScope.replaced = true;
+    driveSession = { image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
+  }
+  let result: ReturnType<WindowsBootPathFactsSession["readDrive"]>;
+  try {
+    result = driveSession.transport.readDrive(executable, drive, waitMs);
+  } catch (error) {
+    result = { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
+  }
+  if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
+    clearTimeout(driveIdle);
+    driveIdle = setTimeout(retireWindowsDriveSession, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref();
+    return result;
+  }
+  driveFaults++;
+  if (driveScope) driveScope.faults++;
+  return result;
+}
+
+export function recordDiscardedWindowsDriveFault(kind: WindowsBootPathFactsFailure["kind"]): void {
+  windowsDriveSessionStats.discardedFaults++;
+  console.warn("Windows drive classifier recovered via a fresh one-shot query", kind);
 }

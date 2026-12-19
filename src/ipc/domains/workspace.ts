@@ -1,5 +1,6 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
+import { createWindowsDriveOperation } from "../../shared/windows-boot-path-facts.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { ipcMain, shell } from "electron";
 import { t } from "../../i18n/index.js";
@@ -1172,9 +1173,10 @@ export function registerWorkspaceHandlers(
         return { ok: true, ...result };
       }
       // The scope, the roots and the folder's readability and membership are one judgment before the walk.
+      const withDrive = createWindowsDriveOperation();
       let judged: { scope: { cwd: string; extraAllowed: string[] }; nativeRoots: string[]; folder?: { path: string; root: string } } | "invalid-query" | "folder-not-allowed";
       try {
-        judged = withLocalityDecision(() => {
+        judged = withDrive(() => withLocalityDecision(() => {
           const roots = computeRoots();
           const nativeRoots = [...new Set(roots.map((root) => root.path))];
           const [cwd, ...extraAllowed] = nativeRoots;
@@ -1186,7 +1188,7 @@ export function registerWorkspaceHandlers(
           const root = verdict.ok ? containingRoot(verdict.resolved, roots) : null;
           if (!verdict.ok || root === null) return "folder-not-allowed";
           return { scope, nativeRoots, folder: { path: verdict.resolved, root: root.path } };
-        });
+        }));
       } catch (error) {
         if (error instanceof PermissionSettingsUnreadableError) {
           return { ok: false, error: "settings-unreadable" };
@@ -1201,7 +1203,7 @@ export function registerWorkspaceHandlers(
         cwd: scope.cwd,
         extraAllowed: scope.extraAllowed,
         ...(folder ? { folder } : {}),
-      });
+      }, withDrive);
       return { ok: true, ...result };
     },
   );

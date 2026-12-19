@@ -136,7 +136,7 @@ describe("workspace roots with native drive spelling", () => {
     expect(result).toEqual({ ok: true, truncated: false, matches: [{
       path: `${fixture.root}\\src\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1,
     }] });
-    expect(fixture.collectFiles).toHaveBeenCalledWith(`${fixture.root}\\src`, 20_000);
+    expect(fixture.collectFiles).toHaveBeenCalledWith(`${fixture.root}\\src`, 20_000, undefined, expect.any(Function));
   });
 
   it("walks native roots and returns them from an unscoped search", async () => {
@@ -190,7 +190,7 @@ describe("workspace roots with native drive spelling", () => {
 describe("workspace search path identities", () => {
   it("resolves a matching-form root before the native walk and response", async () => {
     const result = await searchWorkspaceFiles({ query: "notes", roots: [FOLDED_ROOT], cwd: fixture.cwd, extraAllowed: [fixture.root] });
-    expect(fixture.collectFiles).toHaveBeenCalledWith(fixture.root, 20_000);
+    expect(fixture.collectFiles).toHaveBeenCalledWith(fixture.root, 20_000, undefined, expect.any(Function));
     expect(result.matches).toEqual([{ path: `${fixture.root}\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1 }]);
   });
 
@@ -209,7 +209,7 @@ describe("workspace search path identities", () => {
     expect(resolvePathForPolicy(alias)).toBe(fixture.root);
     await searchWorkspaceFiles({ ...args, roots: [FOLDED_ROOT, alias] });
     expect(fixture.collectFiles).toHaveBeenCalledTimes(1);
-    expect(fixture.collectFiles).toHaveBeenCalledWith(fixture.root, 20_000);
+    expect(fixture.collectFiles).toHaveBeenCalledWith(fixture.root, 20_000, undefined, expect.any(Function));
   });
 
   it("walks equivalent Windows roots independently across searches", async () => {
