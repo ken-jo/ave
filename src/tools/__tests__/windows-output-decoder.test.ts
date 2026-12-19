@@ -134,6 +134,35 @@ describe("Windows shell output decoding", () => {
     }
   });
 
+  it("expires the completion wait at its original deadline while handoff replay is pending", async () => {
+    const sessionId = "native-handoff-deadline";
+    const child = new EventEmitter() as ChildProcess;
+    Object.assign(child, { stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+    const replay = deferred<undefined>();
+    const shellId = backgroundShellManager.register({
+      sessionId, child, command: "fixture", startedAt: "", captureOutput: false,
+      adoptedOutput: { replay: replay.promise, publication: Promise.resolve({}) },
+    });
+
+    vi.useFakeTimers();
+    try {
+      const onCompletion = vi.fn();
+      const completion = backgroundShellManager.waitForOutput(sessionId, shellId, 1000, undefined, "completion")
+        .then(onCompletion);
+      await vi.advanceTimersByTimeAsync(500);
+      child.emit("close", 0);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(onCompletion).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onCompletion).toHaveBeenCalledOnce();
+      await completion;
+    } finally {
+      replay.resolve(undefined);
+      backgroundShellManager._resetForTest();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [WHOAMI_HEADING, "\r\n\uadf8\ub8f9 \uc815\ubcf4\r\n"],
     [IPCONFIG_HEADING, "\r\nWindows IP \uad6c\uc131\r\n"],
