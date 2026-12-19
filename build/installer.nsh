@@ -40,7 +40,11 @@ Function aveInstallMarketplaceGit
   Push $R8
   Push $R9
   InitPluginsDir
+  SetOverwrite try
+  ClearErrors
   File /oname=$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT} "${BUILD_RESOURCES_DIR}\${AVE_GIT_INSTALL_SCRIPT}"
+  SetOverwrite lastused
+  IfErrors ave_git_extract_failed
   ; The installer is x86: pick native PowerShell through IsWow64Process2, as the notification cleanup does.
   StrCpy $R6 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   StrCpy $R7 "0"
@@ -57,13 +61,21 @@ Function aveInstallMarketplaceGit
     Goto ave_git_done
 
   ave_git_use_sysnative:
+  SetOverwrite try
+  ClearErrors
   File /oname=$PLUGINSDIR\ave-git-arch.exe "${AVE_GIT_ARCH_DIR}\ave-git-arch.exe"
+  SetOverwrite lastused
+  IfErrors ave_git_extract_failed
   StrCpy $R6 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   DetailPrint "Ave: downloading git for marketplaces (official MinGit release, sha256-pinned)…"
   nsExec::ExecToLog '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR" -GitArchSha256 "${AVE_GIT_ARCH_SHA256}"'
   Pop $R7
   ; Plain StrCmp: this file is included before LogicLib, so ${If} is unavailable inside a Function.
-  StrCmp $R7 "0" ave_git_done
+  StrCmp $R7 "0" ave_git_done ave_git_query_failed
+
+  ave_git_extract_failed:
+    StrCpy $R7 "1"
+  ave_git_query_failed:
     DetailPrint "Ave: git was not installed (exit $R7); marketplaces will use a system git if one is installed. Reinstall while online to retry."
 
   ave_git_done:
