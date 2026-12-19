@@ -66,6 +66,8 @@ Function aveInstallMarketplaceGit
     Goto ave_git_done
 
   ave_git_use_sysnative:
+  ; Extract the helper through the same File instruction as the script above.
+  ; IfErrors handles a returned error flag. A fatal write error inside File aborts setup before this guard.
   SetOverwrite try
   ClearErrors
   File /oname=$PLUGINSDIR\ave-git-arch.exe "${AVE_GIT_ARCH_DIR}\ave-git-arch.exe"
