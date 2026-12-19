@@ -2,83 +2,106 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MessageChannel, Worker, receiveMessageOnPort } from "node:worker_threads";
 import { buildSync } from "esbuild";
-import { expect, it } from "vitest";
-import { WindowsBootPathFactsCleanup, WindowsBootPathFactsState, type WindowsBootPathFactsCommand } from "../windows-boot-path-facts.js";
-import { startWindowsBootPathFactsProcess } from "../windows-boot-path-facts-job.js";
-import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
+import { expect, it, vi } from "vitest";
 
-it.skipIf(process.platform !== "win32")("closes native handles at lease expiry while the host thread is blocked", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "ave-facts-expiry-"));
-  const entry = join(directory, "worker.mjs");
-  const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe");
-  const { windowsAclRequestMs } = TOOL_TIMEOUT_POLICY;
-  const { index, unclaimed, host, worker } = WindowsBootPathFactsCleanup;
-  const state = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
-  const { port1, port2 } = new MessageChannel();
-  const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
-  const kernel = koffi.load("kernel32.dll");
-  const getHandleInformation = kernel.func("int __stdcall GetHandleInformation(intptr_t, _Out_ uint32_t *)");
-  const getProcessId = kernel.func("uint32_t __stdcall GetProcessId(intptr_t)");
-  const openProcess = kernel.func("intptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)");
-  const wait = kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)");
-  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  buildSync({
-    entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
-    outfile: entry,
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    packages: "external",
-    banner: { js: `import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(${JSON.stringify(resolve("package.json"))});` },
-  });
-  const child = startWindowsBootPathFactsProcess(helper, performance.now() + windowsAclRequestMs, error => { throw error; });
-  if (!child) throw new Error("Native path facts fixture could not start");
-  const processHandle = openProcess(0x100000, 0, getProcessId(child.handles.process));
-  const exchange = new Worker(entry, { workerData: { port: port2, state, handles: child.handles, runtime: false }, transferList: [port2], execArgv: [] });
-  const exited = new Promise<number>(resolveExit => exchange.once("exit", resolveExit));
-  let workerError: unknown;
-  exchange.on("error", error => { workerError = error; });
-  try {
-    expect(processHandle).toBeTruthy();
-    const args = Buffer.from(`--pin\0${directory}`, "utf16le");
-    const frame = Buffer.alloc(8 + args.length);
-    frame.writeUInt32LE(args.length);
-    frame.writeUInt32LE(1, 4);
-    args.copy(frame, 8);
-    const { waiting, replied } = WindowsBootPathFactsState;
-    port1.postMessage({ id: 1, frame, maxBytes: 1024 * 1024,
-      deadline: performance.now() + windowsAclRequestMs } satisfies WindowsBootPathFactsCommand);
-    Atomics.wait(state, 0, waiting, windowsAclRequestMs);
-    expect(Atomics.load(state, 0)).toBe(replied);
-    expect(receiveMessageOnPort(port1)?.message).toMatchObject({ kind: "facts" });
+it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as const)(
+  "retires the native desktop lease on %s",
+  async scenario => {
+    const directory = mkdtempSync(join(tmpdir(), "ave-facts-expiry-"));
+    const entry = join(directory, "worker.mjs");
+    const helper = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind.exe");
+    const koffi: typeof import("koffi") = createRequire(import.meta.url)("koffi");
+    const load = koffi.load;
+    const kernel = load("kernel32.dll");
+    const wait = kernel.func("uint32_t __stdcall WaitForSingleObject(intptr_t, uint32_t)");
+    const attempts: Array<{ handle: number | bigint; exitStatus: number }> = [];
+    let processHandle: number | bigint | undefined;
+    let inputHandle: number | bigint | undefined;
+    const terminate = vi.fn();
+    const loadSpy = vi.spyOn(koffi, "load").mockImplementation((...args) => {
+      const library = load(...args);
+      const bind = library.func.bind(library);
+      Object.defineProperty(library, "func", {
+        value: (signature: string) => {
+          const fn = bind(signature);
+          if (signature.includes("TerminateJobObject(")) return terminate.mockImplementation(fn);
+          if (!signature.includes("CloseHandle(")) return fn;
+          return (handle: number | bigint) => {
+            if (processHandle === undefined) return fn(handle);
+            attempts.push({ handle, exitStatus: wait(processHandle, 0) });
+            const closed = fn(handle);
+            // Report both failures after releasing the fixture handles.
+            if (scenario === "close failures" && (attempts.length === 1 || handle === inputHandle)) return 0;
+            return closed;
+          };
+        },
+      });
+      return library;
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    try {
+      buildSync({
+        entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
+        outfile: entry,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        packages: "external",
+        banner: { js: `import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(${JSON.stringify(resolve("package.json"))});` },
+      });
+      const jobs = await import("../windows-boot-path-facts-job.js");
+      const start = vi.spyOn(jobs, "startWindowsBootPathFactsProcess");
+      const facts = await import("../windows-boot-path-facts.js");
+      const args = ["--pin", directory];
+      const stop = () => facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      try {
+        await facts.withWindowsBootPathFacts(entry, async () => {
+          const reply = facts.readWindowsBootPathFacts(helper, args, 1024 * 1024, Buffer.from,
+            () => { throw new Error("Expected the session helper"); }, () => helper);
+          expect(reply).toBeInstanceOf(Buffer);
+        }, () => ({ home: directory, rootIdentity: "fixture-root" }));
+        const child = start.mock.results[0]?.value as import("../windows-boot-path-facts-job.js").WindowsBootPathFactsProcess | undefined;
+        if (!child) throw new Error("Native path facts fixture could not start");
+        processHandle = child.handles.process;
+        inputHandle = child.handles.input;
+        expect(wait(processHandle, 0)).toBe(258);
 
-    port1.postMessage({ expiry: performance.now() + 100, retirement: child.retirement } satisfies WindowsBootPathFactsCommand);
-    // Native wait blocks this thread until the lease worker terminates the child.
-    const status = wait(processHandle, windowsAclRequestMs);
-    if (status !== 0) {
-      await exchange.terminate();
-      if (workerError) throw workerError;
+        if (scenario === "expiry") {
+          facts.activateWindowsDesktopPathFacts();
+          const started = performance.now();
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_020);
+          expect(performance.now() - started).toBeGreaterThanOrEqual(10_000);
+          expect(wait(processHandle, 0)).toBe(258);
+          expect(attempts).toHaveLength(0);
+          const identify = vi.fn(() => helper);
+          expect(facts.withWindowsDesktopPathFacts(() =>
+            facts.readWindowsDesktopPathFacts(helper, args, 1024 * 1024, Buffer.from, identify))).toBeUndefined();
+          expect(identify).not.toHaveBeenCalled();
+          await stop();
+        } else {
+          await expect(stop()).rejects.toMatchObject({
+            name: "AggregateError",
+            errors: [
+              expect.objectContaining({ message: expect.stringContaining("job could not be closed") }),
+              expect.objectContaining({ message: expect.stringContaining("handle could not be closed") }),
+            ],
+          });
+        }
+        expect(terminate).not.toHaveBeenCalled();
+        expect(attempts[0]?.exitStatus).toBe(258);
+        expect(attempts.find(attempt => attempt.handle === inputHandle)?.exitStatus).toBe(0);
+        expect(attempts).toHaveLength(7);
+        expect(new Set(attempts.map(attempt => attempt.handle)).size).toBe(attempts.length);
+      } finally {
+        await stop().catch(() => {});
+        start.mockRestore();
+      }
+    } finally {
+      loadSpy.mockRestore();
+      warning.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
     }
-    expect(status).toBe(0);
-    expect(Atomics.load(state, 0)).toBe(WindowsBootPathFactsState.closed);
-    expect(Atomics.load(state, index)).toBe(worker);
-    expect(await exited).toBe(0);
-    expect(workerError).toBeUndefined();
-    const { job, parents, processes } = child.retirement;
-    for (const handle of [job, ...parents, ...processes]) {
-      expect(getHandleInformation(handle, [0])).toBe(0);
-    }
-  } finally {
-    if (Atomics.compareExchange(state, index, unclaimed, host) === unclaimed) {
-      child.signalStop();
-      child.terminate();
-      await exchange.terminate();
-      child.close();
-    }
-    close(processHandle);
-    port1.close();
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+  },
+);

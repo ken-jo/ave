@@ -8,7 +8,7 @@ import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } 
 import { raceWithAbort } from "./abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import {
-  startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles, type WindowsBootPathFactsProcess, type WindowsBootPathFactsRetirement,
+  startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles, type WindowsBootPathFactsProcess,
 } from "./windows-boot-path-facts-job.js";
 
 export interface WindowsBootPathFactsRequest {
@@ -18,8 +18,7 @@ export interface WindowsBootPathFactsRequest {
   readonly deadline: number;
 }
 
-export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire"
-  | { readonly expiry: number; readonly retirement: WindowsBootPathFactsRetirement };
+export type WindowsBootPathFactsCommand = WindowsBootPathFactsRequest | "retire";
 
 export type WindowsBootPathFactsFailure =
   | { readonly kind: "startup" | "framing" | "overflow" | "timeout" }
@@ -32,9 +31,6 @@ type WindowsBootPathFactsReply = WindowsBootPathFactsResult & { readonly id: num
 
 // A reply or refusal wakes the synchronous caller through shared state.
 export const WindowsBootPathFactsState = { waiting: 0, replied: 1, starting: 2, closed: -1, startupFailed: -2 } as const;
-
-// The second shared cell arbitrates native cleanup between host and worker.
-export const WindowsBootPathFactsCleanup = { index: 1, unclaimed: 0, host: 1, worker: 2 } as const;
 
 export interface WindowsBootPathFactsWorkerData {
   readonly port: MessagePort;
@@ -64,12 +60,13 @@ interface WindowsBootPathFactsConnection {
   childExited: boolean;
   workerExited: boolean;
   onRelease?: () => void;
-  desktopTransferred?: true;
 }
 
 class WindowsBootPathFactsSession {
   private connection: WindowsBootPathFactsConnection | undefined;
   private cleanupFailed = false;
+  private desktopDrain: WindowsBootPathFactsConnection | undefined;
+  private desktopDrainWait: Promise<void> | undefined;
   private driveTeardown: Promise<void> | undefined;
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
   private shutdownSignal: AbortSignal | undefined;
@@ -101,7 +98,7 @@ class WindowsBootPathFactsSession {
 
   private start(executable: string, deadline: number, onSpawnTiming?: (step: string, durationMs: number) => void): WindowsBootPathFactsConnection | undefined {
     // requestNative holds the verified helper path across this synchronous creation.
-    const state = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+    const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     if (this.drive) state[0] = WindowsBootPathFactsState.starting;
     const { port1, port2 } = new MessageChannel();
     let child: WindowsBootPathFactsProcess | undefined;
@@ -152,7 +149,7 @@ class WindowsBootPathFactsSession {
         connection.workerExited = true;
         if ((this.ownsHelper || this.drive) && code !== 0) this.workerFailed = true;
         if (this.connection === connection) stopped();
-        else if (connection.childExited || Atomics.load(connection.state, WindowsBootPathFactsCleanup.index) === WindowsBootPathFactsCleanup.worker) {
+        else if (connection.childExited) {
           this.release(connection);
         }
         this.retiringWorkers.delete(worker);
@@ -309,24 +306,76 @@ class WindowsBootPathFactsSession {
   }
 
   // End boot-scope admission while keeping this connection alive for the desktop.
-  transferToDesktop(expiry: number): Promise<void> | undefined {
+  transferToDesktop(): boolean {
     const connection = this.connection;
     if (!connection || this.desktopFaulted || this.nextId === 0 || this.identity === undefined || this.cleanupFailed
-      || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return undefined;
-    try { if (connection.child.exited(0)) return undefined; } catch { return undefined; }
-    try {
-      connection.port.postMessage({ expiry, retirement: connection.child.retirement } satisfies WindowsBootPathFactsCommand);
-    } catch {
-      return undefined;
-    }
+      || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return false;
+    try { if (connection.child.exited(0)) return false; } catch { return false; }
     this.active = false;
-    connection.desktopTransferred = true;
-    return new Promise(resolve => { connection.onRelease = resolve; });
+    return true;
   }
 
-  retireDesktop(): void {
-    for (const worker of this.retiringWorkers.keys()) worker.ref();
-    this.stop(0, false);
+  async retireDesktop(): Promise<void> {
+    const connection = this.connection;
+    if (!connection) return;
+    this.connection = undefined;
+    this.desktopDrain = connection;
+    Atomics.store(connection.state, 0, WindowsBootPathFactsState.closed);
+    Atomics.notify(connection.state, 0);
+
+    const errors: unknown[] = [];
+    try { connection.child.closeJob(); } catch (error) { errors.push(error); }
+    try { connection.child.signalStop(); } catch (error) { errors.push(error); }
+    if (!connection.workerExited) {
+      try { connection.port.postMessage("retire" satisfies WindowsBootPathFactsCommand); } catch (error) { errors.push(error); }
+    }
+    await this.drainDesktopHandles(errors);
+    if (errors.length) throw new AggregateError(errors, "Windows desktop path facts teardown failed");
+  }
+
+  private async drainDesktopHandles(errors: unknown[]): Promise<void> {
+    const connection = this.desktopDrain;
+    if (!connection) return;
+    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.shutdownCleanupMs;
+    const poll = async (confirmed: () => boolean, message: string): Promise<boolean> => {
+      try {
+        while (!confirmed()) {
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) throw new Error(message);
+          await new Promise<void>(resolve => setTimeout(resolve, Math.min(TOOL_TIMEOUT_POLICY.processGroupExitPollMs, remaining)));
+        }
+        return true;
+      } catch (error) {
+        errors.push(error);
+        return false;
+      }
+    };
+    const [childExited, workerExited] = await Promise.all([
+      poll(() => connection.child.exited(0), "Windows path facts helper exit was not confirmed"),
+      poll(() => connection.workerExited, "Windows path facts worker drain was not confirmed"),
+    ]);
+    if (!childExited || !workerExited) return;
+    this.desktopDrain = undefined;
+    try { connection.port.close(); } catch (error) { errors.push(error); }
+    try {
+      connection.child.closeAfterExit();
+    } catch (error) {
+      if (error instanceof AggregateError) errors.push(...error.errors);
+      else errors.push(error);
+    }
+  }
+
+  drainDesktop(retired: Promise<void>): Promise<void> {
+    this.desktopDrainWait ??= (async () => {
+      const errors: unknown[] = [];
+      try { await retired; } catch (error) {
+        if (error instanceof AggregateError) errors.push(...error.errors);
+        else errors.push(error);
+        await this.drainDesktopHandles(errors);
+      }
+      if (errors.length) throw new AggregateError(errors, "Windows desktop path facts teardown failed");
+    })();
+    return this.desktopDrainWait;
   }
 
   readDesktop(executable: string, args: readonly string[], maxBytes: number, expiry: number, identify?: () => string) {
@@ -366,11 +415,6 @@ class WindowsBootPathFactsSession {
   private stopConnection(connection: WindowsBootPathFactsConnection, deadline: number, confirmSynchronously: boolean): boolean {
     Atomics.store(connection.state, 0, WindowsBootPathFactsState.closed);
     Atomics.notify(connection.state, 0);
-    const { index, unclaimed, host, worker } = WindowsBootPathFactsCleanup;
-    if (Atomics.compareExchange(connection.state, index, unclaimed, host) === worker) {
-      if (connection.workerExited) this.release(connection);
-      return false;
-    }
     try {
       connection.child.signalStop();
     } catch (error) {
@@ -388,7 +432,7 @@ class WindowsBootPathFactsSession {
             if (this.shutdownSignal?.aborted) return;
             try { confirmExit(0); } catch (error) { this.recordCleanupFailure(error); }
           }, 10);
-          if (!connection.desktopTransferred) timer.unref();
+          timer.unref();
         }
         return false;
       }
@@ -406,7 +450,7 @@ class WindowsBootPathFactsSession {
 
   private release(connection: WindowsBootPathFactsConnection): void {
     connection.port.close();
-    if (Atomics.load(connection.state, WindowsBootPathFactsCleanup.index) !== WindowsBootPathFactsCleanup.worker) connection.child.close();
+    connection.child.close();
     connection.onRelease?.();
   }
 
@@ -465,10 +509,9 @@ let desktopLease: {
   readonly seal: DesktopHomeSeal;
   readonly expiry: number;
   readonly timer: NodeJS.Timeout;
-  readonly released: Promise<void>;
   active: boolean;
 } | undefined;
-let desktopRetirement: Promise<void> | undefined;
+let desktopRetirement: { session: WindowsBootPathFactsSession; released: Promise<void> } | undefined;
 let desktopBorrowing = false;
 
 function desktopImageIdentity(identify?: () => string): string | undefined {
@@ -484,8 +527,9 @@ export function retireWindowsDesktopPathFacts(): void {
   if (!lease) return;
   desktopLease = undefined;
   clearTimeout(lease.timer);
-  desktopRetirement = lease.released;
-  lease.session.retireDesktop();
+  const released = lease.session.retireDesktop();
+  desktopRetirement = { session: lease.session, released };
+  void released.catch(error => console.warn("Windows desktop path facts teardown failed", error));
 }
 
 export function withWindowsDesktopPathFacts<T>(read: () => T): T {
@@ -540,7 +584,7 @@ export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<
   runtimePathFactsClosed = true;
   retireWindowsDesktopPathFacts();
   const results = await Promise.allSettled([runtimePathFacts?.close(signal), stopWindowsDriveSession(signal),
-    desktopRetirement && raceWithAbort(desktopRetirement, signal)]);
+    desktopRetirement && raceWithAbort(desktopRetirement.session.drainDesktop(desktopRetirement.released), signal)]);
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
@@ -606,12 +650,11 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
     const seal = !runtimePathFactsClosed && !desktopLease && !desktopRetirement ? desktopSeal?.(result) : undefined;
     if (seal && process.platform === "win32") {
       const expiry = performance.now() + WINDOWS_DESKTOP_LEASE_MS;
-      const released = session.transferToDesktop(expiry);
-      if (released) {
+      if (session.transferToDesktop()) {
         const timer = setTimeout(() => {
           if (desktopLease?.session === session) retireWindowsDesktopPathFacts();
         }, WINDOWS_DESKTOP_LEASE_MS).unref();
-        desktopLease = { session, seal, expiry, timer, released, active: false };
+        desktopLease = { session, seal, expiry, timer, active: false };
         transferred = true;
       }
     }
