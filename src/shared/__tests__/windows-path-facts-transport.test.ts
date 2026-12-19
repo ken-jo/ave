@@ -5,7 +5,7 @@ import { resolve, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
-import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
+import { isWindowsDaclReplyOverflow, isWindowsPathFactsPathFailure, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
@@ -1232,6 +1232,57 @@ describe("Windows path facts transport", () => {
     expect(rows.every(row => row.exists === false && row.parent === null)).toBe(true);
     expect(() => readWindowsDacls(paths)).toThrow(/command line exceeds the process limit/);
     expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("delivers framed DACL batches without --parent when framed is requested, by their deadline", () => {
+    const prefix = `${resolve("framed dacl")}${sep}`;
+    const paths = Array.from({ length: 160 }, (_, index) => `${prefix}${index}-x`.padEnd(253, "y"));
+    execute.mockImplementation((file, args, options) => {
+      if (windowsCommandLineLength(file, args) > WINDOWS_COMMAND_LINE_LIMIT) throw new Error("CreateProcessW argument limit");
+      expect(args).toEqual(["--dacl", "--stdin"]);
+      expect(options.timeout).toBeGreaterThan(40_000);
+      expect(options.timeout).toBeLessThanOrEqual(45_000);
+      const input = options.input;
+      if (!input) throw new Error("Missing DACL stdin frame");
+      expect(input.readUInt32LE(4)).toBe(paths.length);
+      let offset = 8;
+      const requests = paths.map(() => {
+        const length = input.readUInt32LE(offset);
+        offset += 4 + length;
+        return input.toString("utf8", offset - length, offset);
+      });
+      expect(requests).toEqual(paths);
+      const reply = Buffer.from(JSON.stringify(requests.map(requestPath => ({
+        ...MISSING, parent: undefined, requestPath,
+      }))));
+      return stdoutWithEncoding(reply, options.encoding);
+    });
+
+    const rows = readWindowsDacls(paths, { framed: { deadline: performance.now() + 45_000 } });
+    expect(rows).toHaveLength(paths.length);
+    expect(rows.every(row => row.exists === false && row.parent === undefined)).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a framed DACL request whose deadline has passed without opening the helper", () => {
+    expect(() => readWindowsDacls([resolve("protected")], { framed: { deadline: performance.now() - 1 } }))
+      .toThrow(expect.objectContaining({ code: "ETIMEDOUT" }));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("names only exit 6 a framed DACL reply overflow", () => {
+    const target = resolve("protected");
+    for (const status of [4, 6]) {
+      execute.mockImplementationOnce(() => { throw Object.assign(new Error("helper failed"), { status }); });
+      let failure: unknown;
+      try {
+        readWindowsDacls([target], { framed: { deadline: performance.now() + 15_000 } });
+      } catch (error) {
+        failure = error;
+      }
+      expect(isWindowsDaclReplyOverflow(failure), `exit ${status}`).toBe(status === 6);
+      expect(isWindowsPathFactsPathFailure(failure), `exit ${status}`).toBe(status === 4);
+    }
   });
 
   it("rejects oversized or lossy frames before opening the helper", () => {

@@ -1,6 +1,7 @@
 use crate::pin::{Facts, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::{BufRead, Read};
 
@@ -8,6 +9,11 @@ const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PATHS: usize = 2048;
 pub(crate) const MAX_REPLY: usize = 8 * 1024 * 1024;
 const MAX_CONTENT: i64 = 1024 * 1024;
+// A framed --dacl --stdin request without --parent exits 6 when its reply would pass MAX_REPLY: the caller may split
+// the request. Every other failure, and an overflow in any other mode, keeps exit 4.
+fn reply_overflow_exit(framed: bool, parent: bool) -> u8 {
+    if framed && !parent { 6 } else { 4 }
+}
 const FILE_DACL_CONTROL_MASK: u16 = security::SE_DACL_PROTECTED | 0x0400 | 0x0100 | 0x0004;
 
 fn parse_frame(input: &mut impl Read) -> Option<Vec<Vec<u16>>> {
@@ -122,7 +128,12 @@ fn label_json(label: Option<security::IntegrityLabel>) -> String {
     }
 }
 
-fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
+fn descriptor_json(
+    handle: Raw,
+    facts: &Facts,
+    access: bool,
+    account_cache: &mut BTreeMap<String, Option<String>>,
+) -> Option<String> {
     let (security, sacl) = if access {
         let (descriptor, label, dynamic_access_control) = Descriptor::read_file_access(handle)?;
         let label = label_json(label);
@@ -162,10 +173,16 @@ fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
         };
         let (sid, account) = if let Some(offset) = offset {
             let sid = ace.sid(offset)?;
-            (
-                json(&security::sid_text(sid).ok()?),
-                security::account_text(sid),
-            )
+            let sid_json = json(&security::sid_text(sid).ok()?);
+            let account_json = account_cache
+                .entry(sid_json.clone())
+                .or_insert_with(|| {
+                    #[cfg(test)]
+                    tests::ACCOUNT_LOOKUPS.with(|count| count.set(count.get() + 1));
+                    security::account_text(sid).map(|text| json(&text))
+                })
+                .clone();
+            (sid_json, account_json)
         } else {
             ("null".into(), None)
         };
@@ -180,7 +197,7 @@ fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
         )
         .unwrap();
         if let Some(account) = account {
-            write!(output, r#","account":{}"#, json(&account)).unwrap();
+            write!(output, r#","account":{account}"#).unwrap();
         }
         output.push('}');
     }
@@ -331,7 +348,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
     }
     let parsed;
     let paths = if framed {
-        if !parent || content || !operands.is_empty() {
+        if content || !operands.is_empty() {
             return Err(2);
         }
         parsed = parse_frame(&mut std::io::stdin().lock()).ok_or(2_u8)?;
@@ -347,7 +364,10 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
     } else {
         String::new()
     };
+    let overflow = reply_overflow_exit(framed, parent);
     let mut output = String::from("[");
+    // Account names are looked up once per SID within this request only; the cache ends with it.
+    let mut account_cache = BTreeMap::new();
     for (index, path) in paths.iter().enumerate() {
         let first = index == 0;
         let pin_path = if access { pin_local } else { pin };
@@ -359,7 +379,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         let mut row = path_row(&pinned.facts, |len| {
             !framed || framed_row_fits(output.len(), len, first)
         })
-        .ok_or(4_u8)?;
+        .ok_or(overflow)?;
         if dacl {
             row.push_str(&context);
             let mut bytes = "null".into();
@@ -371,7 +391,8 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
                     return Err(4);
                 }
                 let file = pinned.handles.last().ok_or(4_u8)?.raw();
-                let descriptor = descriptor_json(file, facts, access).ok_or(4_u8)?;
+                let descriptor =
+                    descriptor_json(file, facts, access, &mut account_cache).ok_or(4_u8)?;
                 if content && facts.tag.attributes & REPARSE == 0 {
                     if facts.tag.attributes & DIRECTORY != 0 {
                         return Err(4);
@@ -392,6 +413,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
                             pinned.handles[last - 1].raw(),
                             &pinned.facts[last - 1],
                             access,
+                            &mut account_cache,
                         )
                         .ok_or(4_u8)?,
                     );
@@ -411,7 +433,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         }
         row.push('}');
         if framed && !framed_row_fits(output.len(), row.len(), first) {
-            return Err(4);
+            return Err(overflow);
         }
         if !first {
             output.push(',');
@@ -658,5 +680,47 @@ mod tests {
         );
         assert_eq!(json(&[0xd800]), "null");
         assert_eq!(json(&ascii("é\\\n")), "\"é\\\\\\u000a\"");
+    }
+
+    thread_local! {
+        pub(super) static ACCOUNT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn account_names_are_cached_within_one_request_only() {
+        let paths = [ascii(r"C:\Windows"), ascii(r"C:\Windows\System32")];
+        let lookups = || {
+            ACCOUNT_LOOKUPS.with(|count| count.set(0));
+            let output = batch(&paths, true).expect("DACL facts for the Windows directory");
+            (ACCOUNT_LOOKUPS.with(|count| count.get()), output)
+        };
+        let (first, first_output) = lookups();
+        let (second, second_output) = lookups();
+        let ace_sids = first_output.matches(r#""sid":"S-"#).count();
+        assert!(
+            first > 0 && first < ace_sids,
+            "{first} lookups for {ace_sids} ACE SIDs"
+        );
+        // A second request looks every SID up again: nothing carries over between requests.
+        assert_eq!(second, first);
+        assert_eq!(second_output, first_output);
+    }
+
+    #[test]
+    fn only_framed_requests_without_parent_report_reply_overflow_apart() {
+        assert_eq!(reply_overflow_exit(true, false), 6);
+        assert_eq!(reply_overflow_exit(true, true), 4);
+        assert_eq!(reply_overflow_exit(false, false), 4);
+        assert_eq!(reply_overflow_exit(false, true), 4);
+    }
+
+    #[test]
+    fn dacl_stdin_rejects_content_or_extra_operands() {
+        assert_eq!(batch(&[ascii("--stdin"), ascii("--content")], true), Err(2));
+        assert_eq!(
+            batch(&[ascii("--stdin"), ascii(r"C:\Windows")], true),
+            Err(2)
+        );
+        assert_eq!(batch(&[ascii("--stdin")], false), Err(2));
     }
 }

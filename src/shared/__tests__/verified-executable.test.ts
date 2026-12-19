@@ -423,11 +423,12 @@ describe("verified native installations", () => {
   it("proves every root with bounded native batches and caches its descriptor", async () => {
     windowsFixture();
     const candidates = [{ executable: WINDOWS_EXECUTABLE, installationRoots: [WINDOWS_ROOT, WINDOWS_DEPENDENCIES] }];
+    const { MAX_DACL_FRAME_PATHS } = await import("../windows-path-facts.js");
     const { resolveVerifiedExecutable } = await import("../verified-executable.js");
     const verified = resolveVerifiedExecutable(candidates, "win32");
     expect(verified).toEqual({ executable: WINDOWS_EXECUTABLE, assertStillValid: expect.any(Function) });
     expect(nativeFacts.read.mock.calls.flatMap(([paths]) => paths)).toContain(`${WINDOWS_DEPENDENCIES}\\startup.dll`);
-    expect(nativeFacts.read.mock.calls.every(([paths]) => paths.length <= 16)).toBe(true);
+    expect(nativeFacts.read.mock.calls.every(([paths, options]) => paths.length <= MAX_DACL_FRAME_PATHS && options?.framed !== undefined)).toBe(true);
     const inspections = nativeFacts.read.mock.calls.length;
     expect(resolveVerifiedExecutable(candidates, "win32")).toBe(verified);
     expect(nativeFacts.read.mock.calls).toHaveLength(inspections);
@@ -543,4 +544,94 @@ describe("verified native installations", () => {
     expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE, installationRoots: [WINDOWS_EXECUTABLE] }], "win32")).toBeNull();
     expect(filesystem.entries).not.toHaveBeenCalled();
   });
+
+  it("splits a framed DACL batch only on the helper's reply-overflow exit", async () => {
+    windowsFixture();
+    declareEntries({ files: [`${WINDOWS_ROOT}\\a.dll`, `${WINDOWS_ROOT}\\b.dll`, `${WINDOWS_ROOT}\\c.dll`] });
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    const failLargeBatches = (status: number) => nativeFacts.read.mockImplementation((paths: readonly string[]) => {
+      if (paths.length > 2) throw Object.assign(new Error(`Windows path facts helper failed (exit ${status})`), { status });
+      return normal(paths);
+    });
+
+    failLargeBatches(6);
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+
+    // Exit 4 is a pin or descriptor failure, never a reason to read again.
+    nativeFacts.read.mockClear();
+    failLargeBatches(4);
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+    const failedAt = nativeFacts.read.mock.calls.findIndex(([paths]) => paths.length > 2);
+    expect(nativeFacts.read.mock.calls).toHaveLength(failedAt + 1);
+
+    nativeFacts.read.mockImplementation((paths: readonly string[]) => {
+      if (paths.includes(`${WINDOWS_ROOT}\\b.dll`)) throw Object.assign(new Error("Windows path facts helper failed (exit 6)"), { status: 6 });
+      return normal(paths);
+    });
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBeNull();
+  });
+
+  it("gives each framed request at most one request timeout per 16 paths, and the walk no more than 16-path requests had", async () => {
+    entries.clear();
+    const files = Array.from({ length: 40 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`);
+    windowsFixture();
+    declareEntries({ files });
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    const allowed: { paths: number; ms: number }[] = [];
+    nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { deadline: number } }) => {
+      const deadline = options?.framed?.deadline;
+      if (deadline === undefined) throw new Error("expected a framed request");
+      allowed.push({ paths: paths.length, ms: deadline - performance.now() });
+      return normal(paths);
+    });
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+    const groupMs = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    // Parents C:\Tools and C:\ (one 16-path request), then the root, then its 41 files (three 16-path requests).
+    expect(allowed.map(({ paths }) => paths)).toEqual([2, 1, 41]);
+    for (const { paths, ms } of allowed) expect(ms).toBeLessThanOrEqual(Math.ceil(paths / 16) * groupMs);
+    expect(allowed[2]?.ms).toBeGreaterThan(2 * groupMs);
+  });
+
+  it("takes the time earlier requests spent out of the walk's remaining budget", async () => {
+    windowsFixture();
+    const nested = `${WINDOWS_ROOT}\\nested`;
+    declareEntries({
+      directories: [nested],
+      files: [
+        ...Array.from({ length: 15 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`),
+        ...Array.from({ length: 15 }, (_, index) => `${nested}\\g${index}.dll`),
+      ],
+    });
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    const groupMs = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const started = 1_000;
+    let now = started;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const requests: { paths: number; allowedMs: number; deadline: number }[] = [];
+    try {
+      nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { deadline: number } }) => {
+        const deadline = options?.framed?.deadline ?? Number.NaN;
+        requests.push({ paths: paths.length, allowedMs: deadline - now, deadline });
+        now += groupMs - 1; // Each request answers just inside one request timeout.
+        return normal(paths);
+      });
+      const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+      expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+    } finally {
+      clock.mockRestore();
+    }
+    // 16-path requests read this tree in four: the parents, the root, 16 of its 17 entries, then the last one together
+    // with whatever nested files fit. The 17-path level may not take its own two timeouts after two spent ones.
+    expect(requests.map(({ paths }) => paths)).toEqual([2, 1, 17, 15]);
+    expect(requests[2]?.allowedMs).toBeLessThan(2 * groupMs);
+    expect(Math.max(...requests.map(({ deadline }) => deadline)) - started).toBeLessThanOrEqual(4 * groupMs);
+  });
+
 });

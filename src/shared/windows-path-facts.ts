@@ -78,9 +78,9 @@ export interface WindowsDaclFacts extends WindowsPathFacts {
 const SID_PATTERN = /^S-1-[0-9-]+$/;
 const HEX_64_PATTERN = /^0x[0-9a-f]{16}$/;
 const HEX_128_PATTERN = /^0x[0-9a-f]{32}$/;
-// These bounds match the helper's --dacl --parent --stdin input and output buffers.
-const MAX_DACL_FRAME_BYTES = 1024 * 1024;
-const MAX_DACL_FRAME_PATHS = 2048;
+// These bounds match the helper's --dacl --stdin input and output buffers.
+export const MAX_DACL_FRAME_BYTES = 1024 * 1024;
+export const MAX_DACL_FRAME_PATHS = 2048;
 const MAX_DACL_PATH_UNITS = 32767;
 const MAX_PATH_FACTS_OUTPUT_BYTES = 8 * 1024 * 1024;
 
@@ -124,6 +124,7 @@ function isDescriptor(value: unknown): value is WindowsDacl {
 
 const CONTENT_TOO_LARGE_EXIT_CODE = 5;
 const PATH_READ_FAILURE_EXIT_CODE = 4;
+const DACL_REPLY_OVERFLOW_EXIT_CODE = 6;
 
 /** A refusal the requested paths caused: an open/read failure, an oversized reply, or an overlong command line. */
 export function isWindowsPathFactsPathFailure(error: unknown): boolean {
@@ -132,7 +133,13 @@ export function isWindowsPathFactsPathFailure(error: unknown): boolean {
   return (status === PATH_READ_FAILURE_EXIT_CODE && !("syscall" in error)) || code === "ENOBUFS" || code === "E2BIG";
 }
 
-function encodeParentDaclFrame(paths: readonly string[]): Buffer {
+/** Only a framed DACL request without --parent reports this: its reply would pass the helper's cap, and nothing was refused. */
+export function isWindowsDaclReplyOverflow(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || "syscall" in error) return false;
+  return (error as { status?: unknown }).status === DACL_REPLY_OVERFLOW_EXIT_CODE;
+}
+
+function encodeDaclFrame(paths: readonly string[]): Buffer {
   if (paths.length > MAX_DACL_FRAME_PATHS) throw new Error("Windows DACL request exceeds the size limit");
   const entries: { path: string; length: number }[] = [];
   let size = 4; // Operand count, followed by length-prefixed UTF-8 operands.
@@ -192,7 +199,8 @@ function windowsPinBatches(helper: string, paths: readonly string[]): string[][]
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void,
+  deadline?: number): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
@@ -211,7 +219,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     return decodeReply(reply);
   };
   const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
-  return boot ?? oneShot();
+  return boot ?? oneShot(deadline);
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {
@@ -235,15 +243,16 @@ function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: strin
 }
 
 function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: readonly string[] = [], batch = false,
-  onSpawnTiming?: (step: string, durationMs: number) => void): WindowsPathFacts[] {
+  onSpawnTiming?: (step: string, durationMs: number) => void, framedRequest = false, deadline?: number): WindowsPathFacts[] {
   if (paths.length === 0) return [];
-  const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
+  const framed = mode === "--dacl" && !flags.includes("--content") && (flags.includes("--parent") || framedRequest);
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
-  const input = framed ? encodeParentDaclFrame(paths) : undefined;
+  const input = framed ? encodeDaclFrame(paths) : undefined;
   return withPathFactsHelper(flags, (helper, identify) => {
     const batches = batch ? windowsPinBatches(helper, paths) : [paths];
     return batches.flatMap(operands => requestNative(helper, mode, flags, operands,
-      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming));
+      output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming,
+      framedRequest ? deadline : undefined));
   });
 }
 
@@ -597,11 +606,13 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
   parent?: boolean; content?: boolean; access?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  /** One framed request, answered by its performance.now() deadline (never later than the one-request timeout allows per 16 paths). */
+  framed?: { readonly deadline: number };
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
     ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
-  ], false, options.onSpawnTiming) as WindowsDaclFacts[];
+  ], false, options.onSpawnTiming, options.framed !== undefined, options.framed?.deadline) as WindowsDaclFacts[];
 }
 
 interface WindowsIntegrityLabel {
