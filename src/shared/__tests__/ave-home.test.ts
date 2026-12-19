@@ -8,9 +8,10 @@ import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
+import { prepareHostShellIntegration } from "../../main/terminal/host-shell-integration.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathKindLauncher from "../../main/windows-path-kind-launcher.js";
-import { windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
+import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import * as windowsNativeHost from "../windows-native-host.js";
 
@@ -540,7 +541,7 @@ describe("ensureAveHomePrivate", () => {
     const read = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementationOnce(targets => targets.map(path => nativeDescriptor(path)))
       .mockImplementation(() => { throw new Error("Invalid native result"); });
     expect(readWindowsDirectoryDacls(paths, true)).toEqual([
-      { path: dir, category: "read-back-failed", error: "Invalid native result" },
+      { path: dir, category: "helper-unavailable", error: expect.stringContaining(RESTART) },
       { path: paths[1], category: "directory-failed", error: `Directory "${paths[1]}": Write refused` },
       { path: paths[2], error: "An enclosing directory was refused" },
     ]);
@@ -879,6 +880,25 @@ describe.runIf(process.platform === "win32")("native home operation replies", ()
   it("preserves a completed native refusal as an operation failure", () => {
     helperOutput(`${frame("repair-item", ["reparse-point", "Item is a link or junction"])}\r\n`);
     expect(() => repairWindowsItemAccess(home(), ["entry"])).toThrow(expect.objectContaining({ cause: { code: "reparse-point" } }));
+  });
+
+  it.each(["initial DACL", "protection", "read-back"])("stops terminal preparation after a failed %s reply", stage => {
+    const dir = home();
+    vi.stubEnv("AVE_HOME", dir);
+    const read = vi.spyOn(windowsPathFacts, "readWindowsDacls")
+      .mockImplementation(() => { throw new Error("Malformed DACL reply"); });
+    if (stage !== "initial DACL") read.mockImplementationOnce(paths => paths.map(path => nativeDescriptor(path)));
+    if (stage === "protection") helperOutput("invalid protection reply");
+    if (stage === "read-back") mockDirectoryProtection([[0, "root", "absent", [0, 0, false, []]], [1, "boundary", null, []]]);
+    const spawnCalls = vi.mocked(spawnSync).mock.calls.length;
+    const failure = (() => {
+      try { prepareHostShellIntegration({ command: "powershell.exe", args: [] }, {}); }
+      catch (error) { return error; }
+    })();
+    expect(isWindowsPathKindHelperUnavailable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: expect.stringContaining(RESTART) });
+    expect(read).toHaveBeenCalledTimes(stage === "read-back" ? 2 : 1);
+    expect(vi.mocked(spawnSync).mock.calls.slice(spawnCalls)).toHaveLength(stage === "initial DACL" ? 0 : 1);
   });
 
   it.each([0, 2])("refuses a terminal batch with a repeated or displaced row index %s", index => {

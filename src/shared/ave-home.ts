@@ -639,7 +639,13 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
   if (protect && paths[0] && !bootRepair) {
-    const root = readWindowsDacls([resolve(paths[0])])[0]!;
+    let root: WindowsDaclFacts;
+    try {
+      [root] = readWindowsDacls([resolve(paths[0])]) as [WindowsDaclFacts];
+      if (!root) throw new Error("Directory DACL is missing");
+    } catch {
+      throw homeOperationUnavailable();
+    }
     if (!admitWindowsReparse(root, "evidence") || (root.exists && root.dacl?.owner !== root.currentUserSid
       && !(root.elevated && root.dacl?.owner === "S-1-5-32-544"))) {
       const category = !admitWindowsReparse(root, "evidence") ? "reparse-point" : "invalid-owner-grant";
@@ -683,7 +689,7 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
         });
       } catch (error) {
         // Native batches return no partial facts; every unread descriptor must fail closed.
-        protectedReadError = error;
+        protectedReadError = bootRepair || isWindowsPathKindHelperUnavailable(error) ? error : homeOperationUnavailable();
       }
     }
   }
@@ -703,7 +709,8 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
         ? { ...descriptor, ...timeHomeProtection(timing, "read-workspace", () => workspaceFacts(path, timing)) }
         : descriptor;
     } catch (error) {
-      return { path, category: readFailureCategory(error), error: (error as Error).message };
+      const failure = protect && !bootRepair && !isWindowsPathKindHelperUnavailable(error) ? homeOperationUnavailable() : error;
+      return { path, category: readFailureCategory(failure), error: (failure as Error).message };
     }
   });
 }
