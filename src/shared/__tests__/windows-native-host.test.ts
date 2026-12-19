@@ -99,13 +99,18 @@ describe("native host capture", () => {
       () => facts.pinWindowsPaths([home]),
       () => readDacls([home]),
       () => owner.verifyAveHomeConfiguration(home, true),
-      () => owner.readWindowsDirectoryDacls([home], true),
       () => handles.openWindowsConfigurationHandles([]),
     ]) {
       expect(entry).toThrow(MESSAGE);
       expect(execFileSync).not.toHaveBeenCalled();
       expect(openSync).not.toHaveBeenCalled();
     }
+    const { isWindowsPathKindHelperUnavailable, RESTART } = await import("../windows-path-kind-errors.js");
+    const failure = captureError(() => owner.readWindowsDirectoryDacls([home], true));
+    expect(isWindowsPathKindHelperUnavailable(failure)).toBe(true);
+    expect(failure).toMatchObject({ message: expect.stringContaining(RESTART) });
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(openSync).not.toHaveBeenCalled();
     const access = await import("../ave-home-configuration-access.js");
     access.setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
     try {
