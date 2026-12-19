@@ -1888,7 +1888,9 @@ describe("Windows NSIS installer smoke contracts", () => {
       + "\n        run: node test/scripts/probes/windows-uninstall-dialogs.mjs");
 
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
-    expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
+    const gate = readRepoFile("scripts/lib/windows-disposable-smoke-gate.mjs");
+    expect(gate).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
+    expect(smoke).toContain("./lib/windows-disposable-smoke-gate.mjs");
     expect(smoke).toContain("assertDisposableSmokeGate()");
   });
 });
