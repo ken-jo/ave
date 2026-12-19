@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 const CRATE = "native/windows-path-kind";
 const TARGETS = { x64: ["x86_64-pc-windows-msvc", 0x8664], arm64: ["aarch64-pc-windows-msvc", 0xaa64] };
 const SYSTEM_IMPORT_LIBRARIES = [
-  "advapi32.lib", "bcrypt.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib",
+  "advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib",
   "shell32.lib", "userenv.lib", "ws2_32.lib",
 ];
 const RUST_SYSROOT_CRATES = [
@@ -26,7 +26,7 @@ const IMPORT_DIRECTORIES = [
   { index: 13, descriptorSize: 32, nameOffset: 4 },
 ];
 const SYSTEM_DLLS = new Set([
-  "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "bcrypt.dll", "dbghelp.dll", "kernel32.dll",
+  "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "bcrypt.dll", "crypt32.dll", "dbghelp.dll", "kernel32.dll",
   "ntdll.dll", "ole32.dll", "shell32.dll", "userenv.dll", "ws2_32.dll",
 ]);
 export const WINDOWS_PATH_KIND_PROFILE = "release";

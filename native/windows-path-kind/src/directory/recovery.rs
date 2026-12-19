@@ -102,7 +102,7 @@ pub(super) fn check_name(
     probe_name(directory, name, id, Some(birth), allow_reparse)
 }
 
-fn hash_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut raw = null_mut();
     let sha256 = [83, 72, 65, 50, 53, 54, 0];
     if unsafe { BCryptOpenAlgorithmProvider(&mut raw, sha256.as_ptr(), std::ptr::null(), 0) } < 0 {
