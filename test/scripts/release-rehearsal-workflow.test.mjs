@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 import { recordDraftRequests, requireRehearsalSource, verifyRehearsalAssets } from "../../scripts/release-rehearsal-ci.mjs";
@@ -369,36 +370,41 @@ test("downloads the Windows producer receipt without rebuilding helpers", () => 
   assert.equal(download?.if, "matrix.target == 'win'");
   assert.equal(upload.with.path, "resources/windows-path-kind/x64/ave-path-kind.exe.build.json");
   assert.equal(download.with.path, "rehearsal-helper-receipt");
-  assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /--windows-helper-receipt "\$PWD\/rehearsal-helper-receipt\/ave-path-kind\.exe\.build\.json"/u);
+  assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /export AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT="\$PWD\/rehearsal-helper-receipt\/ave-path-kind\.exe\.build\.json"/u);
 });
 
-test("macOS uses a hosted packet filter independent of Chromium's sandbox", (t) => {
+test("macOS rehearsal launches both checks directly with the tag arguments", (t) => {
   if (process.platform === "win32") return t.skip("requires a POSIX shell");
-  const fixture = mkdtempSync(join(tmpdir(), "rehearsal-network-"));
+  const fixture = mkdtempSync(join(tmpdir(), "rehearsal-mac-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
-  const trace = join(fixture, "trace");
-  writeFileSync(join(fixture, "sudo"), `#!/bin/bash
-set -eu
-printf '%s\\n' "$*" >> "$TRACE"
-case "$*" in
-  '/sbin/pfctl -s rules') echo 'anchor "com.apple/*" all' ;;
-  '/sbin/pfctl -E') echo 'Token : 12345' >&2 ;;
-  *' -f -') cat >> "$TRACE" ;;
-esac
-`, { mode: 0o700 });
-  writeFileSync(join(fixture, "node"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$TRACE"\nexit 7\n', { mode: 0o700 });
-  writeFileSync(join(fixture, "sandbox-exec"), "#!/bin/bash\nexit 99\n", { mode: 0o700 });
-  const result = spawnSync("bash", [new URL("../../.github/scripts/release-rehearsal-smoke.sh", import.meta.url).pathname, "escape", "mac"], {
-    cwd: fixture,
-    encoding: "utf8",
-    env: { PATH: `${fixture}:${process.env.PATH}`, TRACE: trace, RUNNER_ENVIRONMENT: "github-hosted" },
-  });
-  assert.equal(result.status, 7, result.stderr);
-  const lines = readFileSync(trace, "utf8").trim().split("\n");
-  assert.match(lines.join("\n"), /block return out quick inet .* to ! 127\.0\.0\.1[\s\S]*block return out quick inet6 .* to ! ::1/u);
-  assert.match(lines.at(-3), /^scripts\/packaged-escape-gate\.mjs --target mac --release-dir /u);
-  assert.match(lines.at(-2), / -F rules$/u);
-  assert.equal(lines.at(-1), "/sbin/pfctl -X 12345");
+  const wrapperTrace = join(fixture, "wrappers");
+  for (const wrapper of ["sudo", "pfctl", "sandbox-exec"]) {
+    writeFileSync(join(fixture, wrapper), '#!/bin/bash\nprintf "%s\\n" "$0" >> "$WRAPPER_TRACE"\nexit 99\n', { mode: 0o700 });
+  }
+  writeFileSync(join(fixture, "node"), '#!/bin/bash\nprintf "%s\\n" "$@"\nexit 7\n', { mode: 0o700 });
+  const launcher = fileURLToPath(new URL("../../.github/scripts/release-rehearsal-smoke.sh", import.meta.url));
+  const tagSteps = jobs.installers.steps;
+  const env = { PATH: fixture + ":/usr/bin:/bin", BASH_ENV: "/dev/null", HOME: fixture, WRAPPER_TRACE: wrapperTrace };
+  for (const [phase, stepName] of [["smoke", "Smoke launch packaged app"], ["escape", "Packaged escape gate"]]) {
+    const tag = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", tagSteps.find(({ name }) => name === stepName).run], {
+      cwd: fixture,
+      encoding: "utf8",
+      env: { ...env, INSTALLER_TARGET: "mac" },
+    });
+    const rehearsal = spawnSync("/bin/bash", [launcher, phase, "mac"], {
+      cwd: fixture,
+      encoding: "utf8",
+      env: { ...env, RUNNER_ENVIRONMENT: "github-hosted" },
+    });
+    assert.equal(tag.status, 7, tag.stderr);
+    assert.equal(rehearsal.status, tag.status, rehearsal.stderr);
+    assert.deepEqual(rehearsal.stdout.trimEnd().split("\n"), [
+      ...tag.stdout.trimEnd().split("\n"),
+      "--release-dir", join(fixture, "rehearsal-layout"),
+    ]);
+  }
+  assert.equal(existsSync(wrapperTrace), false);
+  assert.doesNotMatch(read(".github/scripts/release-rehearsal-smoke.sh"), /\b(?:sandbox-exec|pfctl)\b/u);
 });
 
 test("rejects malformed source identity and binds artifacts and gate evidence to the patch", async (t) => {

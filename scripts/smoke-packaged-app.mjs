@@ -3,10 +3,11 @@ import { verifyMxcSupervisorRuntime } from "./lib/mxc-sdk-integrity.mjs";
 import { assertPackagedMxcSdk } from "./lib/mxc-sdk-packaging.mjs";
 // Launch the unpacked artifact to catch production dependency pruning failures before publication.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
@@ -52,7 +53,6 @@ function usage() {
     "Options:",
     "  --release-dir <path>   electron-builder output directory (default: release)",
     "  --appimage <path>     Linux AppImage to launch after checking its extracted layout",
-    "  --windows-helper-receipt <path>  Producing receipt for the unsigned Windows rehearsal ZIP",
     "  --timeout-ms <number>  launch window before treating a still-running app as healthy",
   ].join("\n");
 }
@@ -60,7 +60,6 @@ function usage() {
 function parseArgs(argv) {
   let target = null;
   let appImage;
-  let windowsHelperReceipt;
   let releaseDir = resolve(root, "release");
   let timeoutMs = DEFAULT_TIMEOUT_MS;
 
@@ -74,12 +73,6 @@ function parseArgs(argv) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) throw new Error("--appimage requires a path");
       appImage = resolve(value);
-      continue;
-    }
-    if (arg === "--windows-helper-receipt") {
-      const value = argv[++i];
-      if (!value || value.startsWith("--")) throw new Error("--windows-helper-receipt requires a path");
-      windowsHelperReceipt = resolve(value);
       continue;
     }
     if (arg === "--target") {
@@ -128,10 +121,7 @@ function parseArgs(argv) {
   }
 
   if (appImage && target !== "linux") throw new Error("--appimage requires the Linux target");
-  if (windowsHelperReceipt && (target !== "win" || process.env.AVE_RELEASE_REHEARSAL !== "1")) {
-    throw new Error("--windows-helper-receipt requires the Windows rehearsal");
-  }
-  return { target, releaseDir, timeoutMs, appImage, windowsHelperReceipt };
+  return { target, releaseDir, timeoutMs, appImage };
 }
 
 function resourcesDirForExecutable(target, executable) {
@@ -141,9 +131,9 @@ function resourcesDirForExecutable(target, executable) {
   return join(dirname(executable), "resources");
 }
 
-function assertPackagedFootprint(target, executable, windowsHelperReceipt) {
+function assertPackagedFootprint(target, executable) {
   if (target === "win") {
-    assertWindowsPathKindForSmoke(dirname(executable), process.arch, root, windowsHelperReceipt);
+    assertWindowsPathKindForSmoke(dirname(executable), process.arch, root);
     assertPackagedMxcSdk(resourcesDirForExecutable(target, executable), process.arch);
     verifyMxcSupervisorRuntime(executable, resourcesDirForExecutable(target, executable), process.arch);
   }
@@ -286,6 +276,38 @@ function assertUpgradeProbe(probe) {
   }
 }
 
+const TERMINATION_WINDOW_MS = 2_000;
+
+function signalProcessGroup(pgid, signal) {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function waitForProcessGroupExit(pgid) {
+  const deadline = performance.now() + TERMINATION_WINDOW_MS;
+  while (signalProcessGroup(pgid, 0)) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    await delay(Math.min(25, remaining));
+  }
+  return true;
+}
+
+async function stopAppImageGroup(pgid, label) {
+  signalProcessGroup(pgid, "SIGTERM");
+  if (await waitForProcessGroupExit(pgid)) return;
+  signalProcessGroup(pgid, "SIGKILL");
+  if (!await waitForProcessGroupExit(pgid)) {
+    throw new Error(`AppImage process group still present after SIGKILL (${label})`);
+  }
+  throw new Error(`AppImage process group required SIGKILL (${label})`);
+}
+
 export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false) {
   const args = smokeArgs(process.platform, env, macSignatureInfo);
   const logSnapshot = snapshotProductionLogs(env.AVE_HOME);
@@ -302,29 +324,19 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    function terminate(signal) {
-      if (!ownsProcessGroup) {
-        child.kill(signal);
-        return;
-      }
-      try {
-        process.kill(-child.pid, signal);
-      } catch (error) {
-        if (error.code !== "ESRCH") reject(error);
-      }
-    }
-
     const timer = setTimeout(() => {
       timedOut = true;
-      terminate("SIGTERM");
-      killTimer = setTimeout(() => {
-        terminate("SIGKILL");
-        if (ownsProcessGroup) {
-          reject(new Error(`AppImage process group did not close after SIGTERM (${label})`));
+      if (ownsProcessGroup) {
+        void stopAppImageGroup(child.pid, label).then(() => {
+          finish(child.exitCode, child.signalCode);
+        }).catch(reject).finally(() => {
           child.stdout.destroy();
           child.stderr.destroy();
-        }
-      }, 2_000);
+        });
+        return;
+      }
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), TERMINATION_WINDOW_MS);
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk) => {
@@ -340,9 +352,22 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
       if (killTimer) clearTimeout(killTimer);
       reject(err);
     });
-    // The extract-and-run parent can exit before its app. Wait for the
-    // descendants' inherited pipes before reusing the single-instance profile.
-    child.on(ownsProcessGroup ? "close" : "exit", (code, signal) => {
+    if (ownsProcessGroup) {
+      child.on("close", (code, signal) => {
+        // The wrapper can close its pipes while descendants still own the profile.
+        if (timedOut) return;
+        try {
+          if (!signalProcessGroup(child.pid, 0)) finish(code, signal);
+        } catch (error) {
+          clearTimeout(timer);
+          reject(error);
+        }
+      });
+    } else {
+      child.on("exit", finish);
+    }
+
+    function finish(code, signal) {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
 
@@ -367,7 +392,7 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
       }
       process.stdout.write(`[packaged-smoke] app exited cleanly (${label})\n`);
       resolvePromise();
-    });
+    }
   });
 }
 
@@ -460,7 +485,7 @@ async function runWindowsInstallerSmoke(releaseDir, timeoutMs) {
 }
 
 async function main() {
-  const { target, releaseDir, timeoutMs, appImage, windowsHelperReceipt } = parseArgs(process.argv.slice(2));
+  const { target, releaseDir, timeoutMs, appImage } = parseArgs(process.argv.slice(2));
   const expectedPlatform = TARGET_PLATFORM[target];
   if (process.platform !== expectedPlatform) {
     throw new Error(`target ${target} must be smoke-tested on ${expectedPlatform}; current platform is ${process.platform}`);
@@ -471,7 +496,7 @@ async function main() {
     throw new Error(`could not find packaged executable for target=${target} under ${releaseDir}`);
   }
 
-  assertPackagedFootprint(target, executable, windowsHelperReceipt);
+  assertPackagedFootprint(target, executable);
   const installerSmokeEnabled = process.env.GITHUB_ACTIONS !== "true"
     || process.env.AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE === "1";
   if (target === "win" && installerSmokeEnabled) {
@@ -481,7 +506,7 @@ async function main() {
   await launchSmoke(appImage ?? executable, timeoutMs, ownsProcessGroup);
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main().catch((err) => {
     process.stderr.write(`[packaged-smoke] FAILED: ${err.message}\n`);
     process.exit(1);

@@ -44,34 +44,6 @@ linux_check() {
   return "$result"
 }
 
-mac_check() (
-  test "${RUNNER_ENVIRONMENT:-}" = github-hosted
-  local anchor="com.apple/ave-rehearsal-$$" token="" enabled
-  cleanup() {
-    local result=$?
-    sudo /sbin/pfctl -a "$anchor" -F rules || result=1
-    if [ -n "$token" ]; then sudo /sbin/pfctl -X "$token" || result=1; fi
-    exit "$result"
-  }
-  # Keep Chromium free to install its own sandbox. Block new non-loopback
-  # outbound traffic on the disposable runner during the launch checks.
-  sudo /sbin/pfctl -s rules | grep -E '^anchor "com\.apple/\*"([[:space:]]|$)' >/dev/null
-  trap cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  sudo /sbin/pfctl -a "$anchor" -f - <<'RULES'
-block return out quick inet from any to ! 127.0.0.1
-block return out quick inet6 from any to ! ::1
-RULES
-  if ! enabled="$(sudo /sbin/pfctl -E 2>&1)"; then
-    printf '%s\n' "$enabled" >&2
-    return 1
-  fi
-  token="$(printf '%s\n' "$enabled" | sed -nE 's/^Token[[:space:]]*:[[:space:]]*([0-9]+)$/\1/p')"
-  test -n "$token"
-  "$@"
-)
-
 if [ "$phase" = prepare ]; then
   mkdir "$layout"
   case "$target" in
@@ -135,7 +107,7 @@ esac
 
 args=(node "scripts/$check.mjs" --target "$target" --release-dir "$layout")
 case "$target" in
-  mac) mac_check "${args[@]}" ;;
+  mac) "${args[@]}" ;;
   linux)
     linux_check node "scripts/$check.mjs" --target linux --release-dir "$layout/deb"
     if [ "$phase" = smoke ]; then
@@ -147,7 +119,7 @@ case "$target" in
     ;;
   win)
     if [ "$phase" = smoke ]; then
-      args+=(--windows-helper-receipt "$PWD/rehearsal-helper-receipt/ave-path-kind.exe.build.json")
+      export AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT="$PWD/rehearsal-helper-receipt/ave-path-kind.exe.build.json"
     fi
     "${args[@]}"
     ;;

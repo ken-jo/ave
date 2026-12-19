@@ -2709,7 +2709,7 @@ describe("installer smoke and packaging discipline", () => {
     // installer build at afterPack — it broke the v0.4.5/v0.4.6 tag builds.
     expect(afterPack).toContain('if (platform === "darwin") {');
     expect(afterPack).toContain("spawn-helper");
-    expect(smokePackagedApp).toContain("assertPackagedFootprint(target, executable, windowsHelperReceipt)");
+    expect(smokePackagedApp).toContain("assertPackagedFootprint(target, executable);");
     expect(smokePackagedApp).toContain("check-package-footprint.mjs");
     expect(smokePackagedApp).toContain("app.asar footprint passed");
     expect(packageFootprint).toContain("mermaid\\.[0-9a-f]{8}\\.js");

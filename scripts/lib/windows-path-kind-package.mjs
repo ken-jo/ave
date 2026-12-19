@@ -126,7 +126,10 @@ function assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimI
 }
 
 /** Prelaunch: bind the packaged images and archived pins to the producing helper receipt. */
-export function assertWindowsPathKindForSmoke(appOutDir, arch, buildRoot, unsignedReceiptPath) {
+export function assertWindowsPathKindForSmoke(appOutDir, arch, buildRoot) {
+  const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
+  const unsignedReceiptPath = rehearsal ? process.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT : undefined;
+  if (rehearsal && !unsignedReceiptPath) throw new Error("Windows rehearsal requires the producing helper receipt");
   const receipt = JSON.parse(readFileSync(unsignedReceiptPath ?? join(buildRoot, windowsPathKindReceiptPath(arch)), "utf8"));
   // The rehearsal ZIP is unsigned, so both exact packaged files must match the build byte for byte.
   const binary = readFileSync(unsignedReceiptPath ? packagedHelper(appOutDir, arch) : join(buildRoot, windowsPathKindPath(arch)));

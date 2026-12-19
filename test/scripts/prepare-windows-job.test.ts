@@ -443,7 +443,12 @@ describe("Windows path helper packaging", () => {
     "  writeFileSync(helperReceipt, JSON.stringify({",
     "    binarySha256: build.binarySha256, ownerClaim: { binarySha256: build.ownerClaimBinarySha256 }",
     "  }));",
-    "  packaging.assertWindowsPathKindForSmoke(appOutDir, 'x64', root, step === 'rehearsal-smoke' ? helperReceipt : undefined);",
+    "  if (step === 'rehearsal-smoke') {",
+    "    process.env.AVE_RELEASE_REHEARSAL = '1';",
+    "    if (change === 'missing-receipt') delete process.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT;",
+    "    else process.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT = helperReceipt;",
+    "  }",
+    "  packaging.assertWindowsPathKindForSmoke(appOutDir, 'x64', root);",
     "}",
     "else await createRequire(hooks)('./electron-' + step + '.cjs')(context);",
   ].join("\n");
@@ -523,6 +528,9 @@ describe("Windows path helper packaging", () => {
   it("binds both downloaded unsigned Windows helpers and their bundle pins to the producer receipt", () => {
     const accepted = packaging("rehearsal-smoke", { packaged: pathKindPe() });
     expect(accepted.status, accepted.stderr).toBe(0);
+    const missing = packaging("rehearsal-smoke", { packaged: pathKindPe(), change: "missing-receipt" });
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toContain("Windows rehearsal requires the producing helper receipt");
     for (const options of [
       { packaged: signed(pathKindPe()) },
       { packaged: substituted() },

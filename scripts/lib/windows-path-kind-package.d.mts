@@ -12,4 +12,4 @@ export declare function recordWindowsPathKindPackageBuild(options: {
 }): void;
 export declare function assertPackagedWindowsPathKind(appOutDir: string, arch: string): void;
 export declare function assertSignedWindowsPathKind(appOutDir: string, arch: string): void;
-export declare function assertWindowsPathKindForSmoke(appOutDir: string, arch: string, buildRoot: string, unsignedReceiptPath?: string): void;
+export declare function assertWindowsPathKindForSmoke(appOutDir: string, arch: string, buildRoot: string): void;
