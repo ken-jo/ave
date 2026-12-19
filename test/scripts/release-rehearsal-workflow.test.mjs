@@ -358,10 +358,10 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.match(summary.run, /jq .*\.collisions\.draftVisibility.*publication\.json >> "\$GITHUB_STEP_SUMMARY"/u);
 });
 
-test("requires successful NSIS validation before running the Windows escape gate", () => {
+test("requires successful NSIS validation before running the Windows escapeGate gate", () => {
   const steps = jobs["rehearsal-smoke"].steps;
   const nsis = steps.find((step) => step.uses === "./.github/actions/windows-nsis-smoke");
-  const escape = steps.find((step) => step.run?.includes('escape "$INSTALLER_TARGET"'));
+  const escapeGate = steps.find((step) => step.run?.includes('escape "$INSTALLER_TARGET"'));
   const context = {
     matrix: { target: "win" },
     steps: { payload: { outcome: "success" }, [nsis.id]: { outcome: "failure" } },
@@ -371,14 +371,14 @@ test("requires successful NSIS validation before running the Windows escape gate
   context.steps.payload.outcome = "failure";
   assert.equal(evaluate(nsis.if, context), false);
   context.steps.payload.outcome = "success";
-  assert.equal(evaluate(escape.if, context, false), false);
+  assert.equal(evaluate(escapeGate.if, context, false), false);
   context.steps[nsis.id].outcome = "success";
-  assert.equal(evaluate(escape.if, context, false), true);
+  assert.equal(evaluate(escapeGate.if, context, false), true);
   for (const target of ["mac", "linux"]) {
     context.matrix.target = target;
     context.steps[nsis.id].outcome = "skipped";
     assert.equal(evaluate(nsis.if, context), false);
-    assert.equal(evaluate(escape.if, context, false), true);
+    assert.equal(evaluate(escapeGate.if, context, false), true);
   }
 });
 
