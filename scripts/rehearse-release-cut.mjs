@@ -8,12 +8,14 @@ import http2 from "node:http2";
 import https from "node:https";
 import Module, { register, syncBuiltinESMExports } from "node:module";
 import net from "node:net";
-import { devNull } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import { repositoryIdentity } from "./lib/repository-identity.mjs";
 import { requireStableReleaseVersion } from "./release-profile.mjs";
+
+// Git for Windows maps "/dev/null" to NUL itself and rejects os.devNull as a config path.
+const GIT_NULL_CONFIG = "/dev/null";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SCHEMA_PATH = "schemas/plugin-host-protocol/5/protocol.schema.json";
@@ -48,7 +50,7 @@ function openReleaseBase() {
     GIT_TRACE2_PERF: "0",
     GIT_TRACE: "0",
     GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: GIT_NULL_CONFIG,
     GIT_NO_LAZY_FETCH: "1",
     GIT_TERMINAL_PROMPT: "0",
   };

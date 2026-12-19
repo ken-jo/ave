@@ -272,7 +272,6 @@ test("runs only version and fixed object reads through the isolated Git process"
   const preload = asModule(`
     import assert from "node:assert/strict";
     import childProcess from "node:child_process";
-    import { devNull } from "node:os";
     import { isAbsolute, sep } from "node:path";
     const execFileSync = childProcess.execFileSync;
     const expected = [
@@ -292,7 +291,7 @@ test("runs only version and fixed object reads through the isolated Git process"
       assert.deepEqual(options.env, {
         PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
         GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0", GIT_TRACE: "0",
-        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
       });
       const next = expected.shift();
