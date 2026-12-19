@@ -427,7 +427,12 @@ describe("host-renderer-only IPC channels", () => {
       expect(guardRowsFor(channel)).toEqual([]);
       if (channel === CHANNELS.workspace.searchFiles) {
         expect(searchWorkspaceFiles).toHaveBeenCalledTimes(1);
-        expect(searchWorkspaceFiles).toHaveBeenCalledWith(expect.objectContaining({ query: "src" }));
+        const query = expect.objectContaining({ query: "src" });
+        if (process.platform === "win32") {
+          expect(searchWorkspaceFiles).toHaveBeenCalledWith(query, expect.any(Function));
+        } else {
+          expect(searchWorkspaceFiles).toHaveBeenCalledWith(query);
+        }
       }
     });
   }
