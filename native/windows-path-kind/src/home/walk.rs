@@ -9,8 +9,8 @@ use std::{
 
 const REPAIR_ACCESS: u32 = 0x00160080;
 const SCAN_ACCESS: u32 = 0x00120080;
-const REPAIR_BUDGET: Duration = Duration::from_secs(8);
-const SCAN_BUDGET: Duration = Duration::from_secs(2);
+const REPAIR_BUDGET_MS: i32 = 8_000;
+const SCAN_BUDGET_MS: i32 = 2_000;
 
 pub(super) fn workspace(home: &Handle, creation: &Creation, user: &[u8]) -> Result<&'static str> {
     let options = HomeOpen {
@@ -174,7 +174,7 @@ impl Frame {
     ) -> Result<Self> {
         let mut names = entries(&listing)?;
         match mode {
-            Mode::Repair => {
+            Mode::Repair { .. } => {
                 let workspace = ascii("workspace");
                 directory_order(&mut names, |left, right| {
                     ordinal(left, &workspace)
@@ -201,26 +201,39 @@ impl Frame {
 }
 
 enum Mode {
-    Repair,
+    Repair { strip_foreign: bool, boot: bool },
     Scan,
 }
 
 #[derive(Default)]
-struct Counts {
-    rewritten: u64,
-    left: u64,
-    unfinished: bool,
-    stale: u64,
-    stop: u32,
-    writes: bool,
-    paths: Vec<Vec<u16>>,
+pub(super) struct Counts {
+    pub rewritten: u64,
+    pub left: u64,
+    pub unfinished: bool,
+    pub stale: u64,
+    pub stop: u32,
+    pub writes: bool,
+    pub paths: Vec<Vec<u16>>,
+    pub denied: Vec<Vec<u16>>,
+    pub failed: Vec<Vec<u16>>,
+    pub stopped_at: Option<Vec<u16>>,
 }
 
 impl Counts {
-    fn error(&mut self, mode: &Mode, error: Error, initial: bool) {
+    fn error(&mut self, mode: &Mode, error: Error, initial: bool, path: Vec<u16>) {
         if initial || !error.vanished() {
             match mode {
-                Mode::Repair => self.left += 1,
+                Mode::Repair { .. } => {
+                    self.left += 1;
+                    let paths = if error.status == Some(0xc0000022_u32 as i32) {
+                        &mut self.denied
+                    } else {
+                        &mut self.failed
+                    };
+                    if paths.len() < 12 {
+                        paths.push(if path.is_empty() { ascii(".") } else { path });
+                    }
+                }
                 Mode::Scan => self.stop = 2,
             }
         }
@@ -246,24 +259,10 @@ fn visit(
     counts: &mut Counts,
 ) -> Result<Option<Frame>> {
     let access = match mode {
-        Mode::Repair => REPAIR_ACCESS,
+        Mode::Repair { .. } => REPAIR_ACCESS,
         Mode::Scan => SCAN_ACCESS,
     };
-    let options = HomeOpen {
-        access,
-        share: SHARE_ALL,
-        disposition: OPEN,
-        directory: false,
-        no_reparse: false,
-    };
-    let Some(child) = creation.relative(
-        &options,
-        &frame.listing,
-        name,
-        false,
-        "Directory permission handle could not be opened",
-    )?
-    else {
+    let Some(child) = open_entry(&frame.listing, name, creation, access)? else {
         return Ok(None);
     };
     let attributes = attributes(&child)?;
@@ -271,17 +270,12 @@ fn visit(
         return Ok(None);
     }
     let directory = attributes & DIRECTORY != 0;
-    let (_, raw) = read_descriptor(&child)?;
-    let protected = raw.control & DACL_PROTECTED != 0;
-    let owner = raw.owner.as_deref();
-    let mut path = frame.prefix.clone();
-    if !path.is_empty() {
-        path.push(47);
-    }
-    path.extend_from_slice(name);
-
+    let path = relative_path(&frame.prefix, name);
     let acl = match mode {
         Mode::Scan => {
+            let (_, raw) = read_descriptor(&child)?;
+            let protected = raw.control & DACL_PROTECTED != 0;
+            let owner = raw.owner.as_deref();
             let Dacl::Present(acl) = raw.dacl else {
                 counts.finding(&path, 2);
                 return Ok(None);
@@ -295,31 +289,26 @@ fn visit(
             );
             acl
         }
-        Mode::Repair => {
-            let (next, current) = match raw.dacl {
-                Dacl::Present(_) if protected => return Ok(None),
-                Dacl::Present(acl) => (
-                    reinherited(&acl, &frame.acl, directory, owner, user),
-                    Some(acl),
-                ),
-                _ => (Some(inherited_acl(&frame.acl, directory, owner)), None),
-            };
-            if let Some(next) = next {
-                let flags = if current.is_none() {
-                    DACL_AUTO_INHERITED
-                } else {
-                    raw.control & DACL_AUTO_INHERITED
-                };
-                write_acl(&child, &next, flags, "Inheritance repair failed")?;
-                let (_, after) = read_descriptor(&child)?;
-                if !matches!(after.dacl, Dacl::Present(acl) if acl.aces == next.aces) {
-                    return Err("Inheritance repair is unverified".into());
-                }
-                counts.rewritten += 1;
-                next
-            } else {
-                current.expect("unchanged entries have a DACL")
+        Mode::Repair {
+            strip_foreign,
+            boot,
+        } => {
+            let (acl, protected, rewritten) = repair_entry(
+                &child,
+                Some(&frame.acl),
+                directory,
+                user,
+                *strip_foreign,
+                *boot,
+            )?;
+            counts.rewritten += u64::from(rewritten);
+            if protected && !strip_foreign {
+                return Ok(None);
             }
+            let Some(acl) = acl else {
+                return Ok(None);
+            };
+            acl
         }
     };
 
@@ -330,64 +319,251 @@ fn visit(
     Ok(Some(Frame::new(listing, Some(child), acl, path, mode, 0)?))
 }
 
-fn walk(
+fn relative_path(prefix: &[u16], name: &[u16]) -> Vec<u16> {
+    let mut path = prefix.to_vec();
+    if !path.is_empty() {
+        path.push(47);
+    }
+    path.extend_from_slice(name);
+    path
+}
+
+fn open_entry(
+    parent: &Handle,
+    name: &[u16],
+    creation: &Creation,
+    access: u32,
+) -> Result<Option<Handle>> {
+    let options = HomeOpen {
+        access,
+        share: SHARE_ALL,
+        disposition: OPEN,
+        directory: false,
+        no_reparse: false,
+    };
+    creation.relative(
+        &options,
+        parent,
+        name,
+        false,
+        "Directory permission handle could not be opened",
+    )
+}
+
+fn repair_entry(
+    handle: &Handle,
+    parent: Option<&RawAcl>,
+    directory: bool,
+    user: &[u8],
+    strip_foreign: bool,
+    boot: bool,
+) -> Result<(Option<RawAcl>, bool, bool)> {
+    let (_, raw) = read_descriptor(handle)?;
+    let protected = raw.control & DACL_PROTECTED != 0;
+    let owner = raw.owner.as_deref();
+    let (next, current, flags) = match raw.dacl {
+        Dacl::Present(acl) if protected && boot => return Ok((Some(acl), true, false)),
+        Dacl::Present(acl) => (
+            repair_acl(
+                &acl,
+                parent.filter(|_| !protected),
+                directory,
+                owner,
+                user,
+                strip_foreign,
+            ),
+            Some(acl),
+            raw.control & (DACL_PROTECTED | DACL_AUTO_INHERITED),
+        ),
+        _ => (
+            parent.map(|acl| inherited_acl(acl, directory, owner)),
+            None,
+            DACL_AUTO_INHERITED,
+        ),
+    };
+    let Some(next) = next else {
+        return Ok((current, protected, false));
+    };
+    write_acl(handle, &next, flags, "Inheritance repair failed")?;
+    let (_, after) = read_descriptor(handle)?;
+    if !matches!(after.dacl, Dacl::Present(acl) if acl.aces == next.aces) {
+        return Err(Error::classified(
+            Category::ReadBack,
+            "Inheritance repair is unverified",
+        ));
+    }
+    Ok((Some(next), flags & DACL_PROTECTED != 0, true))
+}
+
+struct Walk<'a> {
+    creation: &'a Creation,
+    user: &'a [u8],
+    mode: Mode,
+    budget_ms: i32,
+}
+
+impl Walk<'_> {
+    fn below(
+        &self,
+        listing: Handle,
+        acl: RawAcl,
+        start: u32,
+        now: impl Fn() -> SystemTime,
+        counts: &mut Counts,
+    ) {
+        let began = now();
+        let duration = Duration::from_millis(u64::from(self.budget_ms.unsigned_abs()));
+        let deadline = if self.budget_ms < 0 {
+            began - duration
+        } else {
+            began + duration
+        };
+        let root = match Frame::new(listing, None, acl, vec![], &self.mode, start) {
+            Ok(frame) => frame,
+            Err(error) => {
+                counts.error(&self.mode, error, false, vec![]);
+                return;
+            }
+        };
+        let mut stack = vec![root];
+        while let Some(frame) = stack.last_mut() {
+            let Some(name) = frame.names.next() else {
+                stack.pop();
+                continue;
+            };
+            if now() > deadline {
+                match self.mode {
+                    Mode::Repair { .. } => {
+                        counts.unfinished = true;
+                        if counts.stopped_at.is_none() {
+                            counts.stopped_at = Some(relative_path(&frame.prefix, &name));
+                        }
+                    }
+                    Mode::Scan => counts.stop = counts.stop.max(1),
+                }
+                stack.pop();
+                continue;
+            }
+            match visit(frame, &name, self.creation, self.user, &self.mode, counts) {
+                Ok(Some(child)) => stack.push(child),
+                Ok(None) => {}
+                Err(error) => counts.error(
+                    &self.mode,
+                    error,
+                    false,
+                    relative_path(&frame.prefix, &name),
+                ),
+            }
+        }
+    }
+
+    fn home(&self, home: &Handle, start: u32, now: impl Fn() -> SystemTime) -> Counts {
+        let mut counts = Counts::default();
+        let initial = || -> Result<_> {
+            let listing = reopen(home)?;
+            let (_, raw) = read_descriptor(&listing)?;
+            let Dacl::Present(acl) = raw.dacl else {
+                return Err("Home listing has no DACL".into());
+            };
+            Ok((listing, acl))
+        };
+        match initial() {
+            Ok((listing, acl)) => self.below(listing, acl, start, now, &mut counts),
+            Err(error) => counts.error(&self.mode, error, true, vec![]),
+        }
+        counts
+    }
+}
+
+pub(super) fn repair_item(
     home: &Handle,
     creation: &Creation,
     user: &[u8],
-    mode: Mode,
-    start: u32,
-    now: impl Fn() -> SystemTime,
-) -> Counts {
-    let mut counts = Counts::default();
-    let initial = || -> Result<_> {
-        let listing = reopen(home)?;
-        let (_, raw) = read_descriptor(&listing)?;
-        let Dacl::Present(acl) = raw.dacl else {
-            return Err("Home listing has no DACL".into());
-        };
-        Ok((listing, acl))
-    };
-    let (listing, acl) = match initial() {
-        Ok(value) => value,
-        Err(error) => {
-            counts.error(&mode, error, true);
-            return counts;
-        }
-    };
-    let deadline = now()
-        + match mode {
-            Mode::Repair => REPAIR_BUDGET,
-            Mode::Scan => SCAN_BUDGET,
-        };
-    let root = match Frame::new(listing, None, acl, vec![], &mode, start) {
-        Ok(frame) => frame,
-        Err(error) => {
-            counts.error(&mode, error, false);
-            return counts;
-        }
-    };
-    let mut stack = vec![root];
-    while let Some(frame) = stack.last_mut() {
-        let Some(name) = frame.names.next() else {
-            stack.pop();
-            continue;
-        };
-        if now() > deadline {
-            match mode {
-                Mode::Repair => counts.unfinished = true,
-                Mode::Scan => counts.stop = counts.stop.max(1),
-            }
-            // The parent also checks the deadline before its next sibling.
-            stack.pop();
-            continue;
-        }
-        match visit(frame, &name, creation, user, &mode, &mut counts) {
-            Ok(Some(child)) => stack.push(child),
-            Ok(None) => {}
-            Err(error) => counts.error(&mode, error, false),
-        }
+    segments: &[Vec<u16>],
+    budget_ms: i32,
+) -> Result<Counts> {
+    if segments.is_empty() {
+        return Err("Item path is invalid".into());
     }
-    counts
+    let (_, raw) = read_descriptor(home)?;
+    let mut acl = match raw.dacl {
+        Dacl::Present(acl) => Some(acl),
+        _ => None,
+    };
+    let mut held = Vec::new();
+    let mut counts = Counts::default();
+    for (index, segment) in segments.iter().enumerate() {
+        let parent = held.last().unwrap_or(home);
+        let child =
+            open_entry(parent, segment, creation, REPAIR_ACCESS)?.ok_or("Item does not exist")?;
+        let attributes = attributes(&child)?;
+        if attributes & REPARSE != 0 {
+            return Err(Error::classified(
+                Category::Reparse,
+                "Item is a link or junction",
+            ));
+        }
+        let directory = attributes & DIRECTORY != 0;
+        let last = index + 1 == segments.len();
+        if !last && !directory {
+            return Err("Item path is invalid".into());
+        }
+        let (next, _, rewritten) =
+            repair_entry(&child, acl.as_ref(), directory, user, true, false)?;
+        counts.rewritten += u64::from(rewritten);
+        acl = next;
+        if last && directory {
+            let listing = reopen(&child)?;
+            if let Some(acl) = acl.take() {
+                Walk {
+                    creation,
+                    user,
+                    mode: Mode::Repair {
+                        strip_foreign: true,
+                        boot: false,
+                    },
+                    budget_ms,
+                }
+                .below(listing, acl, 0, SystemTime::now, &mut counts);
+            }
+        }
+        held.push(child);
+    }
+    Ok(counts)
+}
+
+pub(super) fn repair_home(
+    home: &Handle,
+    creation: &Creation,
+    user: &[u8],
+    budget_ms: i32,
+) -> Counts {
+    Walk {
+        creation,
+        user,
+        mode: Mode::Repair {
+            strip_foreign: false,
+            boot: false,
+        },
+        budget_ms,
+    }
+    .home(home, 0, SystemTime::now)
+}
+
+pub(super) fn scan_home(
+    home: &Handle,
+    creation: &Creation,
+    user: &[u8],
+    budget_ms: i32,
+    start: u32,
+) -> Counts {
+    Walk {
+        creation,
+        user,
+        mode: Mode::Scan,
+        budget_ms,
+    }
+    .home(home, start, SystemTime::now)
 }
 
 fn clock(fixture_step: Option<Duration>) -> impl Fn() -> SystemTime {
@@ -404,7 +580,16 @@ fn clock(fixture_step: Option<Duration>) -> impl Fn() -> SystemTime {
 
 pub(super) fn repair(home: &Handle, creation: &Creation, user: &[u8], fault: Fault) -> String {
     let step = (fault == Fault::RepairBudget).then_some(Duration::from_secs(1));
-    let counts = walk(home, creation, user, Mode::Repair, 0, clock(step));
+    let counts = Walk {
+        creation,
+        user,
+        mode: Mode::Repair {
+            strip_foreign: false,
+            boot: true,
+        },
+        budget_ms: REPAIR_BUDGET_MS,
+    }
+    .home(home, 0, clock(step));
     format!(
         "{} {} {}",
         counts.rewritten,
@@ -421,7 +606,13 @@ pub(super) fn stale(
     fault: Fault,
 ) -> Vec<u16> {
     let step = (fault == Fault::StaleBudget).then_some(Duration::from_millis(500));
-    let counts = walk(home, creation, user, Mode::Scan, start, clock(step));
+    let counts = Walk {
+        creation,
+        user,
+        mode: Mode::Scan,
+        budget_ms: SCAN_BUDGET_MS,
+    }
+    .home(home, start, clock(step));
     let mut text = ascii(&format!(
         "{} {} {}",
         counts.stale,

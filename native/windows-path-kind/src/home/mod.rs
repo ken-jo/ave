@@ -7,7 +7,7 @@ mod handles;
 mod identity;
 mod inheritance;
 mod managed;
-
+pub(crate) mod offpath;
 pub(crate) mod protocol;
 mod recovery;
 mod root;

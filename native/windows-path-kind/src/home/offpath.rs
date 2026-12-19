@@ -1,12 +1,18 @@
 use super::{
     admission::full_path,
+    descriptor::{DACL_PROTECTED, Dacl},
     handles::*,
     identity::Identity,
+    managed::configuration_acl,
+    protocol::quote,
     recovery::{self, Fault},
+    root::ADMINISTRATORS,
+    walk::{self, Counts},
 };
 use crate::{pin, windows::*};
 
 const WIRE: &str = r#"[1,"#;
+const OPEN_IF: u32 = 3;
 const BACKUP_SEMANTICS: u32 = 0x02000000;
 
 struct Request<'a> {
@@ -85,6 +91,12 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
         "remove-item" if request.budget == 0 && request.start == 0 && request.claim.is_none() => {
             remove(&request.path, &request.paths).map(|()| r#"["removed"]"#.to_owned())
         }
+        "repair-item" if request.start == 0 && request.claim.is_none() => inherit(&request),
+        "repair-inheritance" | "scan-inheritance"
+            if request.paths.is_empty() && request.start == 0 && request.claim.is_none() =>
+        {
+            inherit(&request)
+        }
         _ => return 2,
     };
     let row = result.unwrap_or_else(|error| format!(r#"["{}"]"#, error.category.text()));
@@ -98,12 +110,119 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
     0
 }
 
+fn open_legacy_home(
+    path: &[u16],
+    creation: &Creation,
+    create: bool,
+    read_only: bool,
+) -> Result<Option<Handle>> {
+    let parts = pin::components(path).ok_or("Directory path is invalid")?;
+    let [.., parent, home] = parts.as_slice() else {
+        return Err("Directory path is invalid".into());
+    };
+    let parent_handle = open_absolute(parent, 0x00100001, SHARE_ALL, BACKUP_SEMANTICS)
+        .map_err(Error::system("Directory parent handle could not be opened"))?;
+    let options = HomeOpen {
+        access: if read_only { READ_ONLY } else { MUTABLE },
+        share: if read_only { SHARE_ALL } else { PINNED_SHARE },
+        disposition: if create { OPEN_IF } else { OPEN },
+        directory: true,
+        no_reparse: true,
+    };
+    creation.relative(
+        &options,
+        &parent_handle,
+        pin::child_name(parent, home),
+        true,
+        "Directory permission handle could not be opened",
+    )
+}
+
+fn root_safe(home: &Handle, user: &Identity) -> Result<bool> {
+    let (_, raw) = read_descriptor(home)?;
+    let owned = raw.owner.as_deref() == Some(&user.sid)
+        || (user.administrator && raw.owner.as_deref() == Some(ADMINISTRATORS));
+    let Dacl::Present(acl) = raw.dacl else {
+        return Ok(false);
+    };
+    Ok(owned
+        && raw.control & DACL_PROTECTED != 0
+        && configuration_acl(&acl, &user.sid, true).ok_or("Directory security is invalid")?)
+}
+
+fn inherit(request: &Request) -> Result<String> {
+    let user = Identity::current().map_err(Error::system("Windows identity is unavailable"))?;
+    let creation = Creation::new(&user.sid)?;
+    let scan = request.operation == "scan-inheritance";
+    let home = open_legacy_home(&full_path(&request.path)?, &creation, false, scan)?
+        .ok_or("Ave folder could not be opened")?;
+    if scan {
+        // The finish scan has a process deadline and no practical walk deadline.
+        let result = walk::scan_home(&home, &creation, &user.sid, i32::MAX, 0);
+        return Ok(format!(r#"["scanned",{}]"#, scan_row(&result)));
+    }
+    if !root_safe(&home, &user)? {
+        return Err(Error::classified(
+            Category::ReadBack,
+            "Repair home protection is unverified",
+        ));
+    }
+    if request.operation == "repair-item" {
+        let result =
+            walk::repair_item(&home, &creation, &user.sid, &request.paths, request.budget)?;
+        return Ok(format!(r#"["repaired-item",{}]"#, repair_row(&result)));
+    }
+    let result = walk::repair_home(&home, &creation, &user.sid, request.budget);
+    let after = walk::scan_home(&home, &creation, &user.sid, request.budget, 0);
+    let mut stopped = "null".to_owned();
+    if let Some(path) = &result.stopped_at {
+        stopped.clear();
+        quote(&mut stopped, path.iter().copied());
+    }
+    Ok(format!(
+        r#"["repaired-home",{},{},{},{},{}]"#,
+        repair_row(&result),
+        scan_row(&after),
+        paths_row(&result.denied),
+        paths_row(&result.failed),
+        stopped,
+    ))
+}
+
+fn repair_row(counts: &Counts) -> String {
+    format!(
+        "[{},{},{}]",
+        counts.rewritten, counts.left, counts.unfinished
+    )
+}
+
+fn scan_row(counts: &Counts) -> String {
+    format!(
+        "[{},{},{},{}]",
+        counts.stale,
+        counts.stop,
+        counts.writes,
+        paths_row(&counts.paths)
+    )
+}
+
+fn paths_row(paths: &[Vec<u16>]) -> String {
+    let mut json = String::from("[");
+    for (index, path) in paths.iter().enumerate() {
+        if index > 0 {
+            json.push(',');
+        }
+        quote(&mut json, path.iter().copied());
+    }
+    json.push(']');
+    json
+}
+
 fn remove(anchor: &[u16], segments: &[Vec<u16>]) -> Result<()> {
     let Some((item, directories)) = segments.split_last() else {
         return Err("Item path is invalid".into());
     };
-    let path = full_path(anchor)?;
-    let parts = pin::components(&path).ok_or("Directory path is invalid")?;
+    let parts = pin::components(anchor).ok_or("Directory path is invalid")?;
     let [root, ancestors @ .., home] = parts.as_slice() else {
         return Err("Directory path is invalid".into());
     };
