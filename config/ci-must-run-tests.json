@@ -91,6 +91,7 @@
       "src/plugins/__tests__/registry-atomicity.test.ts",
       "src/plugins/isolation/__tests__/host-protocol-schema-parity.test.ts",
       "src/plugins/isolation/__tests__/validation-session.test.ts",
+      "src/shared/__tests__/windows-boot-path-facts-expiry.test.ts",
       "src/tools/__tests__/archive-entry-reader-bundle.test.ts",
       "src/tools/__tests__/bash-sandbox-home.native.test.ts",
       "src/tools/__tests__/browser-tools.test.ts",
