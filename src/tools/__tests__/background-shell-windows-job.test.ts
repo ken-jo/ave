@@ -122,7 +122,7 @@ describe.skipIf(process.platform !== "win32")("BashTool Windows background job o
     }, { timeout: 5000 });
   }, 15000);
 
-  it("starts an ordinary background job after its executable evidence changes following claim", async () => {
+  it("refuses an ordinary background job when its executable evidence changes after claim", async () => {
     const claim = preparedShell.claimPreparedShellInvocation;
     const assertAvailable = preparedShell.assertPreparedShellAvailable;
     let claimed: ReturnType<typeof preparedShell.prepareShellInvocation> | undefined;
@@ -136,8 +136,10 @@ describe.skipIf(process.platform !== "win32")("BashTool Windows background job o
       assertAvailable(handle);
     });
     try {
-      await start("wait");
+      await expect(start("wait")).rejects.toThrow("The selected Bash interpreter changed before launch");
       expect(claimed).toBeDefined();
+      expect(existsSync(join(dir, "root.pid"))).toBe(false);
+      expect(existsSync(join(dir, "leaf.pid"))).toBe(false);
     } finally {
       evidence.mockRestore();
       claimSpy.mockRestore();

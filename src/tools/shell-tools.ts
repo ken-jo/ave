@@ -2809,7 +2809,12 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       assertManagedChildProcessAdmissionOpen("tool:bash:background");
       observation = startShellObservation(command, cwd);
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      assertNativeRelease?.();
+      try { assertPreparedShellAvailable(prepared); }
+      catch (error) {
+        observation?.finish({ kind: "not-run", reason: "denied" });
+        observation = undefined;
+        throw error;
+      }
       const releaseImages = holdPreparedWindowsNativeImages(prepared);
       const child = spawnWithImageHold(releaseImages, (): ChildProcess => process.platform === "win32"
         ? spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ts } from "ts-morph";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitFixtureEnv } from "../../__tests__/support/git-fixture-env.mjs";
 import { shellQuote } from "../../lib/shell-resolver.js";
@@ -246,6 +247,159 @@ describe("host git starts only where the hold is asked", () => {
     : /\.tsx?$/u.test(entry.name) && !/\.d\.ts$/u.test(entry.name) ? [join(dir, entry.name)] : []);
   const tree = (): Map<string, string> => new Map(productSources(src).map(file => [relative(src, file).split(sep).join("/"), readFileSync(file, "utf8")]));
 
+  const SHELL_TOOLS = "tools/shell-tools.ts";
+  const FOREGROUND = "foreground Bash";
+  const POSIX_BACKGROUND = "direct POSIX background Bash";
+  const WINDOWS_BACKGROUND = "Windows native background job";
+  const WINDOWS_CONTAINED = "Windows contained PowerShell";
+  const POSIX_LAUNCH_BRIDGE = "tools/mxc-posix-shell-launch.ts";
+  const printer = ts.createPrinter({ removeComments: true });
+
+  function findNode<T extends ts.Node>(root: ts.Node | undefined, matches: (node: ts.Node) => node is T): T | undefined {
+    if (root === undefined || matches(root)) return root;
+    return ts.forEachChild(root, child => findNode(child, matches));
+  }
+
+  function arrowBody(node: ts.Node | undefined): ts.Block | undefined {
+    return node && ts.isArrowFunction(node) && ts.isBlock(node.body) ? node.body : undefined;
+  }
+  const uncheckedLaunch = (route: string) => `${SHELL_TOOLS}: ${route} lacks a synchronous availability check at launch`;
+
+  const missingImageHold = (route: string) => `${SHELL_TOOLS}: ${route} lacks a synchronous image hold at launch`;
+
+  function bashLaunchProblems(sources: ReadonlyMap<string, string>): string[] {
+    const parse = (path: string) => ts.createSourceFile(path, sources.get(path) ?? "", ts.ScriptTarget.Latest, true);
+    const shellSource = parse(SHELL_TOOLS);
+    const print = (node: ts.Node | undefined) => node === undefined ? "" : printer.printNode(ts.EmitHint.Unspecified, node, shellSource);
+    const shellFunction = (name: string) => shellSource.statements.find((node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && node.name?.text === name);
+    const launch = (name: string) => findNode(shellFunction(name), (node): node is ts.VariableDeclaration =>
+      ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "launch")?.initializer;
+    const shell = printer.printFile(shellSource);
+    const bash = shell.slice(shell.indexOf("export class BashTool"), shell.indexOf("function reportedHostCwd("));
+    const backgroundLaunch = launch("spawnBackground");
+    const background = backgroundLaunch && ts.isArrowFunction(backgroundLaunch)
+      && !backgroundLaunch.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)
+      ? arrowBody(backgroundLaunch) : undefined;
+    const childIndex = background?.statements.findIndex(statement => ts.isVariableStatement(statement)
+      && statement.declarationList.declarations.some(declaration => declaration.name.getText() === "child")) ?? -1;
+    const backgroundSpawn = /^const child = spawnWithImageHold\(releaseImages, \(\): ChildProcess => process\.platform === "win32"\s*\?\s*spawnWindowsJobProcess\(shell\.cmd, \[\.\.\.argv\], \{ cwd, env \}, hold\)\s*:\s*spawn\(shell\.cmd, \[\.\.\.argv\], \{/u.test(print(background?.statements[childIndex]));
+    const imageHold = "const releaseImages = holdPreparedWindowsNativeImages(prepared);";
+    const backgroundHold = print(background?.statements[childIndex - 1]) === imageHold;
+    const beforeChild = background?.statements[childIndex - (backgroundHold ? 2 : 1)];
+    const preceding = print(beforeChild);
+    const shared = preceding === "assertPreparedShellAvailable(prepared);"
+      || (beforeChild !== undefined && ts.isTryStatement(beforeChild)
+        && beforeChild.finallyBlock === undefined
+        && /^\{\s*assertPreparedShellAvailable\(prepared\);\s*\}$/u.test(print(beforeChild.tryBlock))
+        && beforeChild.catchClause?.variableDeclaration?.name.getText() === "error"
+        && print(beforeChild.catchClause.block.statements.at(-1)) === "throw error;");
+    const branchOperator = /^if \(process\.platform (===|!==) "win32"\) \{\s*assertPreparedShellAvailable\(prepared\);\s*\}$/u.exec(preceding)?.[1];
+    const checksBackground = (branch: "windows" | "posix") =>
+      (shared || branchOperator === (branch === "windows" ? "===" : "!=="));
+
+    const foreground = launch("spawnWithTimeout");
+    const promise = foreground && ts.isArrowFunction(foreground) && !foreground.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword) && ts.isNewExpression(foreground.body)
+      ? foreground.body : undefined;
+    const foregroundTry = arrowBody(promise?.arguments?.[0])?.statements.find(ts.isTryStatement);
+    const foregroundLaunch = print(foregroundTry?.tryBlock);
+    const foregroundCheck = /^\{\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\)\s*throw new ConversationShellRouteChangedError\(\);\s*assertPreparedShellAvailable\(prepared\);/u.exec(foregroundLaunch)?.[0];
+    const foregroundHold = /^\s*const releaseImages = holdPreparedWindowsNativeImages\(prepared\);\s*child = spawnWithImageHold\(releaseImages, \(\) => spawn\(target\.executable, target\.args,/u.test(foregroundLaunch.slice(foregroundCheck?.length));
+
+    const powerShellSpawn = findNode(shellFunction("spawnPowerShellInMxc"), (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) && node.expression.getText() === "spawnWithImageHold");
+    const powerShellLaunch = print(powerShellSpawn && ts.findAncestor(powerShellSpawn, ts.isTryStatement)?.tryBlock);
+    const powerShellCheck = /if \(authorizeShellStart\(plan\) === "route-changed"\)\s*throw new ConversationShellRouteChangedError\(\);\s*if \(windowsNativeInvocation !== undefined\) \{[\s\S]*?\}\s*assertNativeImages\(\);/u.exec(powerShellLaunch);
+    const powerShellHold = powerShellCheck !== null && /^\s*let releaseNativeImages: \(\(\) => void\) \| undefined;\s*try \{\s*releaseNativeImages = holdWindowsNativeInvocation\(windowsNativeInvocation, command, requestedCwd, "powershell", interpreterImage\);\s*\}\s*catch \(error\) \{\s*nativeImagesChanged = true;\s*throw error;\s*\}\s*child = spawnWithImageHold\(releaseNativeImages, \(\) => spawn\(target\.executable, target\.args,/u.test(
+      powerShellLaunch.slice(powerShellCheck.index + powerShellCheck[0].length),
+    );
+    const contained = shellFunction("runPosixContainerShell");
+    const start = findNode(contained, (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) && node.expression.getText() === "launch.start");
+    const linuxCallback = print(arrowBody(start?.arguments[2]));
+    const macosCallback = print(arrowBody(start?.arguments[1]));
+    const wrapper = findNode(contained, (node): node is ts.VariableDeclaration =>
+      ts.isVariableDeclaration(node) && node.name.getText() === "assertLaunchAvailable");
+    const input = findNode(shellFunction("spawnWithSandbox"), (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) && node.expression.getText() === "runPosixContainerShell")?.arguments[0];
+    const callback = input && ts.isObjectLiteralExpression(input)
+      ? input.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText() === "assertLaunchAvailable")
+      : undefined;
+    const containedCheck = /^\{\s*try \{\s*input\.assertLaunchAvailable\?\.\(\);\s*\}/u.test(print(arrowBody(wrapper?.initializer)))
+      && /^assertLaunchAvailable: \(\) => assertPreparedShellAvailable\(prepared\)$/u.test(print(callback));
+    const bridgeSource = parse(POSIX_LAUNCH_BRIDGE);
+    const bridge = printer.printFile(bridgeSource);
+    const linuxStart = findNode(bridgeSource, (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) && node.expression.getText() === "startMxcLinuxShell");
+    const authorizeEnvironment = linuxStart?.arguments[6];
+    const linuxLaunchTry = linuxStart && ts.findAncestor(linuxStart, ts.isTryStatement);
+    const bridgeCallback = linuxLaunchTry && ts.isBlock(linuxLaunchTry.parent) && authorizeEnvironment && ts.isIdentifier(authorizeEnvironment)
+      ? linuxLaunchTry.parent.statements.filter(ts.isVariableStatement)
+        .flatMap(statement => [...statement.declarationList.declarations])
+        .find(declaration => declaration.end < linuxLaunchTry.pos && declaration.name.getText() === authorizeEnvironment.text)
+      : undefined;
+    const bridgeStatement = arrowBody(bridgeCallback?.initializer)?.statements[0];
+    const bridgeTry = bridgeStatement && ts.isTryStatement(bridgeStatement) ? bridgeStatement : undefined;
+    const bridgeReturn = bridgeTry?.tryBlock.statements.at(-1);
+    const bridgeCatch = bridgeTry?.catchClause;
+    const bridgeFailsClosed = bridgeTry?.finallyBlock === undefined && bridgeCatch !== undefined
+      && /^catch \(error\) \{\s*environmentReleaseFailure = \{ error \};\s*return false;\s*\}$/u.test(
+        printer.printNode(ts.EmitHint.Unspecified, bridgeCatch, bridgeSource),
+      );
+    const linux = printer.printFile(parse("sandbox/linux-container-shell.ts"));
+    const macos = printer.printFile(parse("permissions/mxc-shell-supervisor-client.ts"));
+    const windows = printer.printFile(parse("main/windows-job-launcher.ts"));
+
+    // Contained supervisors start first and wait for the environment or grant before running the command.
+    const routes: ReadonlyArray<readonly [string, boolean]> = [
+      [FOREGROUND, foregroundCheck !== undefined],
+      [WINDOWS_CONTAINED, powerShellCheck !== null],
+      [POSIX_BACKGROUND, checksBackground("posix")],
+      [WINDOWS_BACKGROUND, checksBackground("windows") && /return spawn\(resolveWindowsJobLauncher\(\),/u.test(windows)],
+      ["Linux contained Bash", containedCheck
+        && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}$/u.test(linuxCallback)
+        && bridgeReturn !== undefined && printer.printNode(ts.EmitHint.Unspecified, bridgeReturn, bridgeSource) === "return authorizeEnvironmentRelease();"
+        && bridgeFailsClosed
+        && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],
+      ["macOS contained Bash", containedCheck
+        && /^\{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(macosCallback)
+        && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(\);/u.test(bridge)
+        && /const grant = \(\): boolean => \{[^}]*channel\.send\(\{ type: "spawn-authorized" \}\)[\s\S]*?void authorize\(grant\)/u.test(macos)],
+    ];
+    const found = routes.filter(([, checked]) => !checked).map(([route]) => uncheckedLaunch(route));
+
+    const holds: ReadonlyArray<readonly [string, boolean, boolean]> = [
+      [FOREGROUND, foregroundCheck !== undefined, foregroundHold],
+      [POSIX_BACKGROUND, checksBackground("posix"), backgroundHold && backgroundSpawn],
+      [WINDOWS_BACKGROUND, checksBackground("windows"), backgroundHold && backgroundSpawn],
+      [WINDOWS_CONTAINED, powerShellCheck !== null, powerShellHold],
+    ];
+    for (const [route, checked, held] of holds) {
+      if (checked && !held) found.push(missingImageHold(route));
+    }
+
+    // Inventory launch calls so a new site cannot inherit a passing check.
+    const launchSites: ReadonlyArray<readonly [string, RegExp, readonly string[]]> = [
+      [bash, /\b(?:spawn\w*|execFile\w*|fork|runPosixContainerShell|startMxc\w*)\s*\(/gu,
+        ["spawnWithSandbox", "spawnBackground", "spawnWithTimeout", "spawnBackground", "spawnWithImageHold", "spawnWindowsJobProcess",
+          "spawn", "runPosixContainerShell", "spawnWithSandbox", "runPosixContainerShell", "spawnWithTimeout", "spawnWithImageHold", "spawn"]],
+      [bridge, /\b(?:startMxc\w*|spawn\w*)\s*\(/gu, ["startMxcLinuxShell", "startMxcShellSupervisor"]],
+      [windows, DIRECT_PROCESS_START, ["spawn"]],
+      [linux, DIRECT_PROCESS_START, ["spawn"]],
+      [macos, DIRECT_PROCESS_START, ["spawn"]],
+    ];
+    for (const [source, pattern, expected] of launchSites) {
+      const unchecked = Array.from(source.matchAll(pattern), ([call]) => call.slice(0, -1).trim());
+      for (const name of expected) {
+        const index = unchecked.indexOf(name);
+        if (index >= 0) unchecked.splice(index, 1);
+        else found.push(`${SHELL_TOOLS}: missing inventoried Bash launch site ${name}`);
+      }
+      for (const name of new Set(unchecked)) found.push(`${SHELL_TOOLS}: unscanned Bash launch site ${name}`);
+    }
+    return found;
+  }
+
   function problems(sources: ReadonlyMap<string, string>): string[] {
     const found: string[] = [];
     for (const [file, text] of sources) {
@@ -271,12 +425,7 @@ describe("host git starts only where the hold is asked", () => {
       }
     }
     if ((sources.get("shared/host-git.ts") ?? "").match(/\bspawn\(/gu)?.length !== 1) found.push("shared/host-git.ts: starts git other than in the one start");
-    const shellTools = sources.get("tools/shell-tools.ts") ?? "";
-    const hostBash = shellTools.slice(shellTools.indexOf("async function spawnWithTimeout("), shellTools.indexOf("function reportedHostCwd("));
-    // Require the route and availability checks and the image hold in one synchronous launch sequence.
-    if (!/const launch = \(\)[\s\S]*?const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\) throw new ConversationShellRouteChangedError\(\);\s*assertPreparedShellAvailable\(prepared\);\s*const releaseImages = holdPreparedWindowsNativeImages\(prepared\);\s*child = spawnWithImageHold\(releaseImages, \(\) => spawn\(target\.executable, target\.args,/u.test(hostBash)) {
-      found.push("tools/shell-tools.ts: starts verified Bash without checking the hold at launch");
-    }
+    found.push(...bashLaunchProblems(sources));
     return found;
   }
 
@@ -305,11 +454,81 @@ describe("host git starts only where the hold is asked", () => {
     expect(problems(sources)).toContain(`${file}: uses a process launch wrapper ${wrapper}`);
   });
 
-  it("refuses a verified Bash launch with the availability check removed", () => {
+  it.each([
+    ["missing check", "", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
+    ["conditional rethrow", "try { assertPreparedShellAvailable(prepared); } catch (error) { if (signal?.aborted) throw error; }", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
+    ["Windows-only check", 'if (process.platform === "win32") { assertPreparedShellAvailable(prepared); }', [POSIX_BACKGROUND]],
+    ["POSIX-only check", 'if (process.platform !== "win32") { assertPreparedShellAvailable(prepared); }', [WINDOWS_BACKGROUND]],
+    ["await after check", "assertPreparedShellAvailable(prepared); await Promise.resolve();", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
+  ] as const)("refuses a background Bash launch with %s", (_plant, replacement, routes) => {
     const sources = tree();
-    const file = "tools/shell-tools.ts";
-    sources.set(file, (sources.get(file) ?? "").replace(/^\s*assertPreparedShellAvailable\(prepared\);$/mu, ""));
-    expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
+    sources.set(SHELL_TOOLS, (sources.get(SHELL_TOOLS) ?? "").replace(
+      /try \{ assertPreparedShellAvailable\(prepared\); \}\s*catch \(error\) \{[\s\S]*?throw error;\s*\}/u,
+      replacement,
+    ));
+    expect(bashLaunchProblems(sources)).toEqual(routes.map(uncheckedLaunch));
+  });
+
+  it("refuses Linux contained Bash when the release check moves outside the launch callback", () => {
+    const sources = tree();
+    sources.set(POSIX_LAUNCH_BRIDGE, (sources.get(POSIX_LAUNCH_BRIDGE) ?? "")
+      .replace("return authorizeEnvironmentRelease();", "return true;")
+      .replace("const authorizeEnvironment =", "if (input.backgroundable) { return authorizeEnvironmentRelease(); }\nconst authorizeEnvironment ="));
+    expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch("Linux contained Bash")]);
+  });
+
+  it("refuses Linux contained Bash when the launch callback authorizes after recording an error", () => {
+    const sources = tree();
+    sources.set(POSIX_LAUNCH_BRIDGE, (sources.get(POSIX_LAUNCH_BRIDGE) ?? "").replace(
+      /(environmentReleaseFailure = \{ error \};\s*)return false;/u,
+      "$1return true;",
+    ));
+    expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch("Linux contained Bash")]);
+  });
+
+  it("refuses contained Bash when the availability callback is commented out", () => {
+    const sources = tree();
+    sources.set(SHELL_TOOLS, (sources.get(SHELL_TOOLS) ?? "").replace(
+      "assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),",
+      "// assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),",
+    ));
+    expect(bashLaunchProblems(sources)).toEqual(["Linux contained Bash", "macOS contained Bash"].map(uncheckedLaunch));
+  });
+
+  it("refuses an availability assertion outside the foreground launch closure", () => {
+    const sources = tree();
+    const source = sources.get(SHELL_TOOLS) ?? "";
+    const foreground = source.indexOf("async function spawnWithTimeout(");
+    sources.set(SHELL_TOOLS, source.slice(0, foreground) + source.slice(foreground)
+      .replace("const launch = (): Promise<SpawnResult>", "const launch = () => start();\n  const start = (): Promise<SpawnResult>"));
+    expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch(FOREGROUND)]);
+  });
+
+  it("flags an unscanned Bash launch helper", () => {
+    const sources = tree();
+    sources.set(SHELL_TOOLS, (sources.get(SHELL_TOOLS) ?? "").replace(
+      "const result = await spawnBackground(",
+      "await spawnAnotherBackground(command); const result = await spawnBackground(",
+    ));
+    expect(bashLaunchProblems(sources)).toContain(`${SHELL_TOOLS}: unscanned Bash launch site spawnAnotherBackground`);
+  });
+
+  it("refuses verified Bash without the foreground availability assertion", () => {
+    const sources = tree();
+    sources.set(SHELL_TOOLS, (sources.get(SHELL_TOOLS) ?? "").replace(/^\s*assertPreparedShellAvailable\(prepared\);$/mu, ""));
+    expect(problems(sources)).toContain(uncheckedLaunch(FOREGROUND));
+  });
+
+  it.each([
+    ["foreground Bash", "async function spawnWithTimeout(", "const releaseImages = holdPreparedWindowsNativeImages(prepared);", [FOREGROUND]],
+    ["background Bash", "async function spawnBackground(", "const releaseImages = holdPreparedWindowsNativeImages(prepared);", [POSIX_BACKGROUND, WINDOWS_BACKGROUND]],
+    ["contained PowerShell", "async function spawnPowerShellInMxc(", 'releaseNativeImages = holdWindowsNativeInvocation(windowsNativeInvocation, command, requestedCwd, "powershell", interpreterImage);', [WINDOWS_CONTAINED]],
+  ] as const)("refuses %s with its image hold removed", (_route, start, hold, routes) => {
+    const sources = tree();
+    const source = sources.get(SHELL_TOOLS) ?? "";
+    const offset = source.indexOf(start);
+    sources.set(SHELL_TOOLS, source.slice(0, offset) + source.slice(offset).replace(hold, ""));
+    expect(bashLaunchProblems(sources)).toEqual(routes.map(missingImageHold));
   });
 
   it("refuses a Bash launch with the route check removed", () => {
@@ -321,7 +540,7 @@ describe("host git starts only where the hold is asked", () => {
       'if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();',
       "",
     ));
-    expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
+    expect(problems(sources)).toContain(`${file}: foreground Bash lacks a synchronous availability check at launch`);
   });
 
   it("refuses a planted start of the resolved git and a planted hold check", () => {
