@@ -1075,8 +1075,8 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     h.provenPowerShell.mockImplementation(async () => { await released; return { identity: "system-volume:powershell" }; });
     const older = new AbortController();
     const newer = new AbortController();
-    const olderWarmup = warmContainedPowerShellParser({ signal: older.signal, route: Promise.resolve(true) });
-    const newerWarmup = warmContainedPowerShellParser({ signal: newer.signal, route: Promise.resolve(true) });
+    const olderWarmup = warmContainedPowerShellParser({ signal: older.signal, route: Promise.resolve(true), isCurrent: () => true });
+    const newerWarmup = warmContainedPowerShellParser({ signal: newer.signal, route: Promise.resolve(true), isCurrent: () => true });
     await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledTimes(2));
     const [olderScope, newerScope] = h.provenPowerShell.mock.calls.map(call => call[1]);
     expect(olderScope).toBeDefined();
@@ -1087,6 +1087,29 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     await Promise.all([olderWarmup, newerWarmup]);
     expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
     expect(h.provenPowerShell.mock.calls.slice(2).every(call => call[1] === newerScope)).toBe(true);
+  });
+
+  it("adopts nothing when another boot replaces the route while the settled proof is revalidated", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    let settle!: (value: typeof MXC_OK) => void;
+    h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
+    h.proofState.mockReturnValue({ state: "pending" });
+    let revalidations = 0;
+    h.provenPowerShell.mockImplementation(async () => {
+      if (getHostShellExecutionPlan()?.substrate === "mxc") {
+        revalidations += 1;
+        __resetWindowsSandboxSubstrateForTest();
+      }
+      return { identity: "system-volume:powershell" };
+    });
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledOnce());
+    settle(MXC_OK);
+    await vi.waitFor(() => expect(h.logger.debug).toHaveBeenCalledWith(
+      { elapsedMs: expect.any(Number), proven: false }, "boot: PowerShell parser warm-up finished",
+    ));
+    expect(revalidations).toBe(1);
+    expect(h.adoptProof).not.toHaveBeenCalled();
   });
 
   it("keeps timers running while the installation proof is pending", async () => {

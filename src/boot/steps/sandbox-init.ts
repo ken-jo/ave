@@ -54,6 +54,8 @@ const PARSER_WARMUP_POLL_MS = 250;
 interface ParserWarmupScope {
   readonly signal: AbortSignal;
   readonly route: Promise<boolean>;
+  /** Whether the boot still holds the route it settled; read again immediately before adoption. */
+  readonly isCurrent: () => boolean;
 }
 
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
@@ -73,7 +75,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
  * hands a revalidated verdict to the synchronous cache. It starts no container, parses and grants nothing; a refusal,
  * worker failure or timeout adopts nothing and the first parse proves synchronously. With a scope, the proof may start
  * before the boot settles its route, but only that boot adopts it: after its route settles in containers, revalidated
- * again, and never once the scope is aborted. Its proofs belong to this warm-up alone and end with it: an abort cancels
+ * again, while the boot still holds that route, and never once the scope is aborted. Its proofs belong to this warm-up alone and end with it: an abort cancels
  * them at once, and no other boot sees or cancels them. Nothing is written to disk.
  */
 export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): Promise<void> {
@@ -96,6 +98,8 @@ export async function warmContainedPowerShellParser(scope?: ParserWarmupScope): 
           if (!await scope.route) break;
           continue;
         }
+        // The revalidation above was asynchronous: another boot may have replaced the route meanwhile.
+        if (scope !== undefined && !scope.isCurrent()) break;
         adopted = adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
         break;
       }
@@ -282,7 +286,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         startupSignal?.addEventListener("abort", end, { once: true });
         controller.signal.addEventListener("abort", () => { settle(false); startupSignal?.removeEventListener("abort", end); }, { once: true });
         registerShutdownHook("powershell-parser-warmup", end);
-        void warmContainedPowerShellParser({ signal: controller.signal, route });
+        const isCurrent = (): boolean => !controller.signal.aborted && lastPublished?.shells === "mxc"
+          && getWindowsSandboxSubstrate() === lastPublished && windowsRelayFailure === undefined && isWindowsRelayCurrent?.() === true;
+        void warmContainedPowerShellParser({ signal: controller.signal, route, isCurrent });
       };
       const endParserWarmup = (): void => parserWarmup?.settle(false);
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
