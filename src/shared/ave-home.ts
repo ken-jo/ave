@@ -11,6 +11,7 @@ import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { windowsPowerShellEnv } from "./windows-powershell-env.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { RESTART } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { win32SystemBinary, windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
@@ -1025,6 +1026,11 @@ export function setAveHomePrivacyRefusalReporter(reporter: (message: string) => 
 export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
   bootHomePrivacy = Object.freeze(structuredClone(privacy));
   homePrivacyWriteFailure = undefined;
+}
+
+export function sealAveHomeHelperUnavailable(home: string): void {
+  setAveHomePrivacyAtBoot({ enforcement: "none", home, category: "helper-unavailable", reason: RESTART });
+  setAveHomeConfigurationRefusedAtBoot(home);
 }
 
 /** The failed path is safe to show; command diagnostics stay in the host log. */

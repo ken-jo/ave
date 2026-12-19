@@ -47,7 +47,7 @@ describe("main.ts — headless exec branch", () => {
 
   it("captures the launch directory before the workspace anchor moves the process", () => {
     const capture = mainSource.indexOf("const launchCwd = execModeRequested(process.argv) ? process.cwd() : null;");
-    const anchor = mainSource.indexOf("runEarlyBootEnv();");
+    const anchor = mainSource.indexOf("runEarlyBootEnv(launchCwd === null);");
     expect(capture).toBeGreaterThanOrEqual(0);
     expect(anchor).toBeGreaterThan(capture);
   });
@@ -165,6 +165,16 @@ describe("main.ts — headless exec branch", () => {
     expect(mainSource).toContain(
       "bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal)",
     );
+  });
+
+  it("shows the restart notice in the startup window before loading any desktop services for a refused fresh home", () => {
+    const splash = mainSource.indexOf("await showStartupSplash(win)");
+    const blocked = mainSource.indexOf("if (preLockHomeUnavailable)", splash);
+    const services = mainSource.indexOf("return loadMainStartupDependencies(", blocked);
+    expect(splash).toBeGreaterThanOrEqual(0);
+    expect(blocked).toBeGreaterThan(splash);
+    expect(services).toBeGreaterThan(blocked);
+    expect(mainSource.slice(blocked, services)).toContain('updateSplashStatus("shellExecution.homePrivacyHelperUnavailable");\n      return null;');
   });
 
   it("reports a held single-instance lock instead of exiting silently", () => {

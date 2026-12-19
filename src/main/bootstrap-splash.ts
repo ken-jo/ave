@@ -15,7 +15,8 @@ const BOOTSTRAP_IDLE_STATUS_KEYS = [
   "be_main.bootstrapStatusSyncingMarketplace",
   "be_main.bootstrapStatusOpeningWorkspace",
 ] as const;
-type SplashStatusKey = "be_main.splashCheckingCerts" | "be_main.splashLoadingSettings" | typeof SPLASH_HANDOFF_STATUS_KEY;
+type SplashStatusKey = "be_main.splashCheckingCerts" | "be_main.splashLoadingSettings" | typeof SPLASH_HANDOFF_STATUS_KEY
+  | "shellExecution.homePrivacyHelperUnavailable";
 
 const BOOTSTRAP_MESSAGE_MIN_VISIBLE_MS = 500;
 const BOOTSTRAP_SPLASH_MIN_VISIBLE_MS = 500;

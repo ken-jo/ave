@@ -124,10 +124,15 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
 
   });
 
-  it("propagates helper unavailability before opening a workspace", async () => {
+  it("seals the unavailable home for desktop startup before opening a workspace", async () => {
     const { ensureWorkspaceCwd } = await import("../ensure-workspace-cwd.js");
+    const { getAveHomePrivacyFailure, isAveHomeConfigurationRefused } = await import("../../shared/ave-home.js");
     transportFailure = windowsPathKindHelperUnavailable("No reply");
-    expect(() => ensureWorkspaceCwd()).toThrow(transportFailure);
+    const tempCount = madeTemp.length;
+    expect(ensureWorkspaceCwd(true)).toBeUndefined();
+    expect(getAveHomePrivacyFailure()).toMatchObject({ home, category: "helper-unavailable", reason: "Restart Ave; if it persists, reinstall Ave." });
+    expect(isAveHomeConfigurationRefused(home)).toBe(true);
+    expect(madeTemp).toHaveLength(tempCount);
     expect(process.cwd()).toBe(prevCwd);
     expect(existsSync(home)).toBe(false);
   });

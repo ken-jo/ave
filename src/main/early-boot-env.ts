@@ -59,10 +59,10 @@ export function applyRuntimeAppIcon() {
   }
 }
 
-export function runEarlyBootEnv(): void {
+export function runEarlyBootEnv(allowNoticeWindow = true): void {
   configureE2eWindowPolicy();
-  const workspaceCwd = ensureWorkspaceCwd();
-  log.info({ workspaceCwd }, "main: cwd anchored to ~/.ave/workspace");
+  const workspaceCwd = allowNoticeWindow ? ensureWorkspaceCwd(true) : ensureWorkspaceCwd();
+  if (workspaceCwd !== undefined) log.info({ workspaceCwd }, "main: cwd anchored to ~/.ave/workspace");
 
   // Electron takes the privileged schemes in a single call before `app.ready`. The MCP-app sandbox-proxy document needs `standard: true` for a real
   // origin; installed fonts load from `ave-content:`.
