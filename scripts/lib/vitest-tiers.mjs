@@ -18,6 +18,7 @@ export const NATIVE_TIER_TESTS = [
   "src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts",
   "src/shared/__tests__/ave-home-boundaries.windows.test.ts",
   "src/shared/__tests__/ave-home-configuration-read.windows.test.ts",
+  "src/tools/__tests__/bash-background-home.native.test.ts",
 ];
 
 const VITEST_TIERS = ["default", "native"];
