@@ -321,27 +321,33 @@ describe("Windows NSIS installer smoke contracts", () => {
   it("verifies the protected notification cleanup extraction on every observed hosted uninstall launch", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const wrapper = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("async function runObservedCopiedUninstaller("));
-    expect(wrapper).toMatch(/observeExtraction && isHostedRunner\(\)\s*\? observeHostedHelperExtraction\(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs\)[\s\S]*finally \{\s*extraction\?\.close\(\);\s*}\s*await extraction\?\.verify\(\);/);
+    expect(wrapper).toMatch(/observeExtraction && isHostedRunner\(\)\s*\? observeHostedHelperExtraction\(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs, \{ filtered: Boolean\(options\.filtered\) \}\)[\s\S]*finally \{\s*extraction\?\.close\(\);\s*}\s*await extraction\?\.verify\(\);/);
     expect(smoke).toContain('script: "uninstall-windows-notification-artifacts.ps1", exe: "ave-notification-cleanup.exe"');
     expect(smoke).toContain("observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs)");
     const observer = smoke.slice(smoke.indexOf("function observeHostedHelperExtraction("), smoke.indexOf("function assertHostedGitPlacement("));
     expect(observer).toContain('"-ExtractionDirectory", directory');
     expect(observer).toContain('"-ExpectedInstallingUserSid", expectedInstallingUserSid');
-    expect(observer).toMatch(/EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
+    expect(observer).toMatch(/EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
     const acl = readRepoFile("scripts/lib/assert-windows-nsis-install-acl.ps1");
+    const routeMismatch = smoke.match(/const EXTRACTION_ROUTE_MISMATCH = (\/.*\/u);/)?.[1];
     const identityMismatch = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
     const refusal = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+    expect(routeMismatch).toBeDefined();
     expect(identityMismatch).toBeDefined();
     expect(refusal).toBeDefined();
+    const routePattern = new RegExp((routeMismatch ?? "").slice(1, -2), "u");
     const identityPattern = new RegExp((identityMismatch ?? "").slice(1, -2), "u");
     const refusalPattern = new RegExp((refusal ?? "").slice(1, -2), "u");
     for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/g)) {
-      const isIdentity = identityPattern.test(text);
-      const isRefusal = refusalPattern.test(text);
-      expect(isIdentity !== isRefusal, text).toBe(true);
+      const matches = [routePattern.test(text), identityPattern.test(text), refusalPattern.test(text)].filter(Boolean).length;
+      expect(matches, text).toBe(1);
     }
+    expect(routePattern.test("NSIS extraction route token mismatch: expected filtered, got elevated")).toBe(true);
+    expect(identityPattern.test("NSIS extraction route token mismatch: expected filtered, got elevated")).toBe(false);
+    expect(refusalPattern.test("NSIS extraction route token mismatch: expected filtered, got elevated")).toBe(false);
     expect(identityPattern.test("NSIS extraction probing user SID mismatch: expected S-1-5-21-1, got S-1-5-21-2")).toBe(true);
     expect(refusalPattern.test("NSIS extraction probing user SID mismatch: expected S-1-5-21-1, got S-1-5-21-2")).toBe(false);
+    expect(routePattern.test("Cannot find path because it does not exist.")).toBe(false);
     expect(identityPattern.test("Cannot find path because it does not exist.")).toBe(false);
     expect(refusalPattern.test("Cannot find path because it does not exist.")).toBe(false);
   });

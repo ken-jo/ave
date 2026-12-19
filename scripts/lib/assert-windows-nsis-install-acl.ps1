@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory, ParameterSetName = 'Installed')][ValidateSet('x64', 'arm64')][string]$Architecture,
   [Parameter(Mandatory, ParameterSetName = 'Extraction')][string]$ExtractionDirectory,
   [Parameter(Mandatory, ParameterSetName = 'Extraction')][AllowEmptyString()][string]$ExpectedInstallingUserSid,
+  [Parameter(ParameterSetName = 'Extraction')][ValidateSet('elevated', 'filtered')][string]$ExpectedRoute,
   [Parameter(Mandatory, ParameterSetName = 'FunctionsOnly')][switch]$FunctionsOnly
 )
 
@@ -56,12 +57,43 @@ function Assert-MutationProtectedPath([System.IO.FileSystemInfo]$item) {
 $extractionLeafMask = 0x500C0116
 $extractionReplaceMask = 0x100D0040
 
+function Get-CurrentTokenState {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  $type = [Security.Principal.WindowsIdentity]
+  $enum = $type.Assembly.GetType('System.Security.Principal.TokenInformationClass')
+  $getTokenInfo = $type.GetMethod('GetTokenInformation', [Reflection.BindingFlags]'NonPublic,Static')
+  if ($null -eq $enum -or $null -eq $getTokenInfo) {
+    throw 'NSIS extraction route token mismatch: token elevation check unavailable'
+  }
+  $elevBuf = $getTokenInfo.Invoke($null, @($identity.AccessToken, [Enum]::ToObject($enum, 20)))
+  $typeBuf = $getTokenInfo.Invoke($null, @($identity.AccessToken, [Enum]::ToObject($enum, 18)))
+  try {
+    $tokenIsElevated = [Runtime.InteropServices.Marshal]::ReadInt32($elevBuf.DangerousGetHandle()) -ne 0
+    $elevationType = [Runtime.InteropServices.Marshal]::ReadInt32($typeBuf.DangerousGetHandle())
+  } finally {
+    if ($null -ne $elevBuf) { $elevBuf.Dispose() }
+    if ($null -ne $typeBuf) { $typeBuf.Dispose() }
+  }
+  # Fail closed to elevated if TokenIsElevated is set, TokenElevationType is Full (2),
+  # or the token has active Administrators / SYSTEM membership.
+  $isElevated = $tokenIsElevated -or ($elevationType -eq 2) -or $isAdmin -or $identity.IsSystem
+  return [pscustomobject]@{
+    UserSid = $identity.User.Value
+    IsElevated = [bool]$isElevated
+    ElevationType = $elevationType
+  }
+}
+
 function Assert-ExtractionEntryDescriptor(
   [string]$Path,
   [System.Security.AccessControl.RawSecurityDescriptor]$Descriptor,
   [bool]$IsLeaf,
   [string]$InstallingUserSid,
-  [string]$ExpectedInstallingUserSid
+  [string]$ExpectedInstallingUserSid,
+  [bool]$TokenIsElevated = $true,
+  [string]$ExpectedRoute = ''
 ) {
   if (-not $InstallingUserSid) {
     throw "NSIS extraction probing user SID mismatch: missing probing TokenUser SID"
@@ -69,9 +101,16 @@ function Assert-ExtractionEntryDescriptor(
   if (-not $ExpectedInstallingUserSid -or $InstallingUserSid -ne $ExpectedInstallingUserSid) {
     throw "NSIS extraction probing user SID mismatch: expected $ExpectedInstallingUserSid, got $InstallingUserSid"
   }
+  # Decide the filtered route ONLY from the probe process's own token:
+  # non-elevated token whose TokenUser equals ExpectedInstallingUserSid.
+  $tokenRoute = if ($TokenIsElevated) { 'elevated' } else { 'filtered' }
+  if ($ExpectedRoute -and $ExpectedRoute -ne $tokenRoute) {
+    throw "NSIS extraction route token mismatch: expected $ExpectedRoute, got $tokenRoute"
+  }
   if ($null -eq $Descriptor.DiscretionaryAcl) {
     throw "NSIS extraction path has an unrestricted DACL: $Path"
   }
+  $isFilteredLeaf = $IsLeaf -and (-not $TokenIsElevated)
   $allowedOwners = @($trustedSids)
   # OWNER RIGHTS applies to the owner, whose SID is checked below.
   $exemptSids = $trustedSids + 'S-1-3-4'
@@ -81,16 +120,29 @@ function Assert-ExtractionEntryDescriptor(
     # Tolerate the installing user's TokenUser SID only on ancestors (both owner
     # and ACEs) for the "installing user's %TEMP% ancestor rename" accepted limit:
     # an owner can rewrite its own DACL, so it holds no more than the full access
-    # it already has. The leaf stays SY, BA or TrustedInstaller only.
+    # it already has. The elevated leaf stays SY, BA or TrustedInstaller only.
     $allowedOwners += $InstallingUserSid
     $exemptSids += $InstallingUserSid
+  } elseif ($isFilteredLeaf) {
+    # Same-user extraction directory on the non-elevated route, closed by pin
+    # plus held handle: the non-elevated uninstaller already runs as this user,
+    # so tolerating only SY, BA or this exact TokenUser SID crosses no privilege
+    # boundary. Every leaf ACE trustee must be SY, BA or this exact SID.
+    $allowedOwners += $InstallingUserSid
   }
   if ($null -eq $Descriptor.Owner -or $Descriptor.Owner.Value -notin $allowedOwners) {
     throw "NSIS extraction path has an untrusted owner: $Path"
   }
+  $filteredLeafTrustees = @('S-1-5-18', 'S-1-5-32-544', $InstallingUserSid)
   foreach ($ace in $Descriptor.DiscretionaryAcl) {
     if ($ace -isnot [System.Security.AccessControl.CommonAce] -or $ace.IsCallback) {
       throw "Unsupported NSIS extraction DACL entry: $Path"
+    }
+    if ($isFilteredLeaf) {
+      if ($ace.SecurityIdentifier.Value -notin $filteredLeafTrustees) {
+        throw "NSIS extraction path grants leaf ACE to untrusted trustee $($ace.SecurityIdentifier.Value): $Path"
+      }
+      continue
     }
     if ($ace.AceQualifier -eq 'AccessAllowed' -and
         -not ([int]$ace.AceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -and
@@ -113,7 +165,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
         ConvertTo-Json -Compress | Write-Host
     }
   )
-  $installingUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $tokenState = Get-CurrentTokenState
   foreach ($entry in $chain) {
     $path = $entry.Item.FullName
     if ($entry.Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
@@ -121,7 +173,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Extraction') {
     }
     $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($entry.Acl.GetSecurityDescriptorBinaryForm(), 0)
     Assert-ExtractionEntryDescriptor -Path $path -Descriptor $descriptor -IsLeaf ($path -eq $directory.FullName) `
-      -InstallingUserSid $installingUserSid -ExpectedInstallingUserSid $ExpectedInstallingUserSid
+      -InstallingUserSid $tokenState.UserSid -ExpectedInstallingUserSid $ExpectedInstallingUserSid `
+      -TokenIsElevated $tokenState.IsElevated -ExpectedRoute $ExpectedRoute
   }
   Write-Output '[windows-installer-smoke] protected NSIS extraction ACLs verified'
   exit 0

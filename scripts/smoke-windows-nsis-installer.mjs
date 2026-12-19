@@ -22,6 +22,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   watch,
@@ -2191,17 +2192,71 @@ function resolveExpectedInstallingUserSid() {
 // Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
 // probe runs while the pair exists, and both files must be gone after exit.
 // Refusal texts thrown by assert-windows-nsis-install-acl.ps1 -ExtractionDirectory.
+const EXTRACTION_ROUTE_MISMATCH = /NSIS extraction route token mismatch/u;
 const EXTRACTION_IDENTITY_MISMATCH = /NSIS extraction probing user SID mismatch/u;
 const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
 
-function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
+function quoteWindowsArg(arg) {
+  return /[\s"]/u.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg;
+}
+
+async function runFilteredExtractionProbe(scriptPath, directory, expectedInstallingUserSid, timeoutMs) {
+  const ownerDirectory = process.env.AVE_WINDOWS_SMOKE_OWNER_DIRECTORY;
+  if (!ownerDirectory) {
+    throw new Error("The filtered owner launcher is not available for extraction ACL probing");
+  }
+  const deadlineUnixMs = Date.now() + hostedOperationTimeout(timeoutMs);
+  const requestPath = join(ownerDirectory, `${randomUUID()}.probe.json`);
+  const responsePath = `${requestPath}.response`;
+  const args = [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
+    "-ExtractionDirectory", directory,
+    "-ExpectedInstallingUserSid", expectedInstallingUserSid,
+    "-ExpectedRoute", "filtered",
+  ];
+  process.stdout.write(`[windows-installer-smoke] filtered probe: ${powershellExecutable()} ${args.join(" ")}\n`);
+  writeFileSync(`${requestPath}.tmp`, JSON.stringify({
+    filePath: powershellExecutable(),
+    arguments: args.map(quoteWindowsArg).join(" "),
+    workingDirectory: tmpdir(),
+    deadlineUnixMs,
+    userSid: expectedInstallingUserSid,
+  }), "utf8");
+  renameSync(`${requestPath}.tmp`, requestPath);
+  try {
+    while (!existsSync(responsePath)) {
+      if (Date.now() >= deadlineUnixMs) {
+        throw new Error("filtered extraction ACL probe exceeded its timeout");
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+    }
+    const report = JSON.parse(readFileSync(responsePath, "utf8").replace(/^\uFEFF/u, ""));
+    if (report.stdout) process.stdout.write(report.stdout);
+    if (report.error || report.exitCode !== 0) {
+      const detail = [report.stdout, report.stderr, report.error].filter(Boolean).join("\n");
+      throw new Error(`process exited with code=${report.exitCode ?? "null"} signal=none\n${detail}`);
+    }
+  } finally {
+    for (const file of [`${requestPath}.tmp`, requestPath, responsePath]) {
+      rmSync(file, { force: true });
+    }
+  }
+}
+
+function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filtered = false } = {}) {
   const expectedInstallingUserSid = resolveExpectedInstallingUserSid();
+  const route = filtered ? "filtered" : "elevated";
+  const aclSource = fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url));
+  const stagedRoot = process.env.AVE_WINDOWS_SMOKE_OWNER_DIRECTORY || tmpdir();
+  const stagedAclDir = filtered ? mkdtempSync(join(stagedRoot, "ave-acl-probe-")) : null;
+  const aclScript = stagedAclDir ? join(stagedAclDir, "assert-windows-nsis-install-acl.ps1") : aclSource;
+  if (stagedAclDir) copyFileSync(aclSource, aclScript);
   const observedHelpers = new Set();
   const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
   const probes = new Map();
   const watchers = [];
   const errors = [];
-  process.stdout.write(`[windows-installer-smoke] watching ${label} extraction under ${JSON.stringify([...roots])}\n`);
+  process.stdout.write(`[windows-installer-smoke] watching ${label} extraction (${route}) under ${JSON.stringify([...roots])}\n`);
   for (const root of roots) {
     if (!existsSync(root)) continue;
     const watcher = watch(root, { recursive: true }, (_event, name) => {
@@ -2212,12 +2267,15 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
       if (dirname(directory).toLowerCase() !== root.toLowerCase()) return;
       if (file === exe && existsSync(join(directory, exe))) observedHelpers.add(directory);
       if (file !== script || probes.has(directory) || !existsSync(join(directory, script))) return;
-      const probe = runProcess(powershellExecutable(), [
-        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-        fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
-        "-ExtractionDirectory", directory,
-        "-ExpectedInstallingUserSid", expectedInstallingUserSid,
-      ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
+      const probe = filtered
+        ? runFilteredExtractionProbe(aclScript, directory, expectedInstallingUserSid, timeoutMs)
+        : runProcess(powershellExecutable(), [
+          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+          aclScript,
+          "-ExtractionDirectory", directory,
+          "-ExpectedInstallingUserSid", expectedInstallingUserSid,
+          "-ExpectedRoute", "elevated",
+        ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
       probes.set(directory, probe.then(() => null, error => error));
     });
     watcher.on("error", error => errors.push(error));
@@ -2226,27 +2284,37 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
   return {
     close() {
       for (const watcher of watchers) watcher.close();
+      if (stagedAclDir) {
+        void Promise.allSettled(probes.values()).finally(() => rmSync(stagedAclDir, { recursive: true, force: true }));
+      }
     },
     async verify() {
-      if (errors.length) throw new AggregateError(errors, `Could not observe NSIS ${label} extraction`);
-      if (probes.size !== 1) throw new Error(`Expected one observed NSIS ${label} extraction directory, found ${probes.size}`);
-      for (const [directory, probe] of probes) {
-        const error = await probe;
-        if (error && EXTRACTION_IDENTITY_MISMATCH.test(String(error.message))) {
-          throw new Error(`NSIS ${label} extraction installing-user identity mismatch: ${directory}: ${error.message}`, { cause: error });
+      try {
+        if (errors.length) throw new AggregateError(errors, `Could not observe NSIS ${label} extraction`);
+        if (probes.size !== 1) throw new Error(`Expected one observed NSIS ${label} extraction directory, found ${probes.size}`);
+        for (const [directory, probe] of probes) {
+          const error = await probe;
+          if (error && EXTRACTION_ROUTE_MISMATCH.test(String(error.message))) {
+            throw new Error(`NSIS ${label} extraction route token mismatch: ${directory}: ${error.message}`, { cause: error });
+          }
+          if (error && EXTRACTION_IDENTITY_MISMATCH.test(String(error.message))) {
+            throw new Error(`NSIS ${label} extraction installing-user identity mismatch: ${directory}: ${error.message}`, { cause: error });
+          }
+          if (error && EXTRACTION_ACL_REFUSAL.test(String(error.message))) {
+            throw new Error(`NSIS ${label} extraction ACL refused: ${directory}: ${error.message}`, { cause: error });
+          }
+          if (error) {
+            throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete: ${error.message}`, { cause: error });
+          }
+          if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
+          for (const file of [script, exe]) {
+            if (existsSync(join(directory, file))) throw new Error(`NSIS ${label} extraction left ${file} in ${directory}`);
+          }
         }
-        if (error && EXTRACTION_ACL_REFUSAL.test(String(error.message))) {
-          throw new Error(`NSIS ${label} extraction ACL refused: ${directory}: ${error.message}`, { cause: error });
-        }
-        if (error) {
-          throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete: ${error.message}`, { cause: error });
-        }
-        if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
-        for (const file of [script, exe]) {
-          if (existsSync(join(directory, file))) throw new Error(`NSIS ${label} extraction left ${file} in ${directory}`);
-        }
+        process.stdout.write(`[windows-installer-smoke] verified extracted ${label} helper cleanup after exit\n`);
+      } finally {
+        if (stagedAclDir) rmSync(stagedAclDir, { recursive: true, force: true });
       }
-      process.stdout.write(`[windows-installer-smoke] verified extracted ${label} helper cleanup after exit\n`);
     },
   };
 }
@@ -2389,7 +2457,7 @@ function requireUninstallerExit(result, expectedExit, label) {
 
 async function runCopiedUninstaller(machineInstall, args, timeoutMs, { observeExtraction = true, ...options } = {}) {
   const extraction = observeExtraction && isHostedRunner()
-    ? observeHostedHelperExtraction(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs)
+    ? observeHostedHelperExtraction(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs, { filtered: Boolean(options.filtered) })
     : null;
   try {
     await runObservedCopiedUninstaller(machineInstall, args, timeoutMs, options);
