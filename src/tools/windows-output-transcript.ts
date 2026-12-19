@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES, type ToolOutputCapture } from "../shared/tool-output-artifact.js";
 import { WindowsOutputDecoder } from "./windows-output-decoder.js";
 
@@ -67,13 +68,13 @@ export class WindowsOutputTranscript {
       while (next < end && isStderr(next) === stderr) next++;
       const decoder = decoders[stderr ? "stderr" : "stdout"];
       const bytes = this.bytes.subarray(start, next);
-      text += decoder instanceof TextDecoder ? decoder.decode(bytes, { stream: true }) : decoder.write(bytes);
+      text += decoder instanceof StringDecoder ? decoder.write(bytes) : decoder.decode(bytes, { stream: true });
       start = next;
     }
     if (this.ended && end === this.observed) {
       for (const stream of STREAMS) {
         const decoder = decoders[stream];
-        text += decoder instanceof TextDecoder ? decoder.decode() : decoder.end();
+        text += decoder instanceof StringDecoder ? decoder.end() : decoder.decode();
       }
     }
     return text;

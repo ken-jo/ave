@@ -39,6 +39,19 @@ describe("Windows shell output decoding", () => {
     expect(output.text(bytes.length)).toBe(expected);
   });
 
+  it.each([
+    [437, 0x9b, "\u00a2"],
+    [850, 0x9b, "\u00f8"],
+    [852, 0x9b, "\u0165"],
+    [866, 0x9b, "\u042b"],
+  ])("decodes a representative high byte in OEM page %i", (page, byte, expected) => {
+    const label = resolveOemLabel(() => page);
+    expect(label).toBeDefined();
+    const output = new WindowsOutputTranscript(label!, 2);
+    expect(output.write("stdout", Buffer.of(byte, 0x21))).toBe(expected + "!");
+    expect(output.text(2)).toBe(expected + "!");
+  });
+
   it("preserves split UTF-8 sequences independently on the two pipes", () => {
     const utf8 = Buffer.from("\u{1f680}");
     const output = new WindowsOutputTranscript(OEM, 32);
