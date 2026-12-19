@@ -1366,7 +1366,7 @@ describe("Windows drive session", () => {
   }
 
   it.each(["magic", "id", "bounds", "malformed", "status", "newline", "truncated", "DONE", "surplus", "queued surplus", "death", "timeout"] as const)(
-    "recovers from %s within the original deadline and counts the discarded fault",
+    "recovers from %s through the one-shot query and counts the discarded fault",
     async fault => {
       const facts = await setup();
       const check = facts.createWindowsDriveOperation();
@@ -1391,9 +1391,7 @@ describe("Windows drive session", () => {
       try {
         const result = check(() => facts.queryDriveIdentity("C:"));
         expect(result).toEqual(facts.queryDriveIdentity("C:"));
-        expect(spawnDrive).toHaveBeenNthCalledWith(1, helper, ["C:"], expect.objectContaining({ timeout: expect.any(Number) }));
-        expect(spawnDrive.mock.calls[0]?.[2]?.timeout).toBeGreaterThan(0);
-        expect(spawnDrive.mock.calls[0]?.[2]?.timeout).toBeLessThanOrEqual(5000);
+        expect(spawnDrive).toHaveBeenNthCalledWith(1, helper, ["C:"], expect.objectContaining({ timeout: 5000 }));
         expect(facts.windowsDriveSessionStats.discardedFaults).toBe(1);
         expect(verifyHelper).toHaveBeenCalledTimes(3);
         expect(warn).toHaveBeenCalledOnce();
@@ -1466,23 +1464,29 @@ describe("Windows drive session", () => {
     }
   });
 
-  it("discards a one-shot observation that arrives after the shared deadline", async () => {
+  it("gives each one-shot query its full spawn timeout after slow verification", async () => {
     const facts = await setup();
     const check = facts.createWindowsDriveOperation();
     let now = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-    driveChild((_reply, _child) => { now = 2501; });
-    spawnDrive.mockImplementationOnce(() => {
-      now = 5001;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const child = driveChild();
+    child.chunks = [Buffer.from("AVBF1\r\n")];
+    verifyHelper.mockImplementation(() => { now += 5001; });
+    spawnDrive.mockImplementation(() => {
+      now += 4999;
       return { stdout: mapping, status: 0 };
     });
     try {
-      expect(check(() => facts.queryDriveIdentity("C:"))).toMatchObject({
-        local: false, unavailable: expect.objectContaining({ code: "ETIMEDOUT" }),
-      });
-      expect(spawnDrive.mock.calls[0]?.[2]?.timeout).toBe(2499);
-      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(0);
+      expect(check(() => facts.queryDriveIdentity("C:"))).toEqual({ local: true });
+      expect(check(() => facts.queryDriveIdentity("D:"))).toEqual({ local: true });
+      expect(child.closed).toBe(true);
+      expect(facts.windowsDriveSessionStats.discardedFaults).toBe(1);
+      expect(spawnDrive).toHaveBeenCalledTimes(2);
+      expect(spawnDrive).toHaveBeenNthCalledWith(1, helper, ["C:"], expect.objectContaining({ timeout: 5000 }));
+      expect(spawnDrive).toHaveBeenNthCalledWith(2, helper, ["D:"], expect.objectContaining({ timeout: 5000 }));
     } finally {
+      warn.mockRestore();
       clock.mockRestore();
       vi.unstubAllGlobals();
     }

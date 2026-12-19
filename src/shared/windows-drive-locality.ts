@@ -19,10 +19,6 @@ type DriveQuery = (drive: string, resourcePath?: string) => string | null;
 function queryWithHelper(drive: string, resourcePath?: string): string | null {
   const budget = TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs;
   const entry = /^[A-Z]:$/u.test(drive) ? windowsDriveSessionEntry() : undefined;
-  const deadline = entry === undefined ? Infinity : performance.now() + budget;
-  const timeoutError = () => windowsPathKindHelperUnavailable(
-    `the Windows folder classifier for ${drive} gave no answer (ETIMEDOUT)`, "ETIMEDOUT",
-  );
   let identityFailure: unknown;
   let fault: WindowsBootPathFactsFailure["kind"] | undefined;
   if (entry !== undefined) {
@@ -39,8 +35,8 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
             retireWindowsDriveSession();
             return undefined;
           }
-          // Reserve half the original budget for a fresh one-shot observation.
-          return readWindowsDriveSession(entry, helper, image, drive, deadline - budget / 2);
+          const warmDeadline = performance.now() + budget / 2;
+          return readWindowsDriveSession(entry, helper, image, drive, warmDeadline);
         }, resourcePath);
       } catch (error) {
         retireWindowsDriveSession();
@@ -52,13 +48,10 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
     if (warm && warm.kind !== "identity-changed" && warm.kind !== "retired") fault = warm.kind;
   }
   try {
-    const result = runWindowsNative(() => withWindowsPathKindHelper(helper => {
-      const remaining = entry === undefined ? budget : Math.floor(deadline - performance.now());
-      if (remaining <= 0) throw timeoutError();
-      return spawnSync(helper, [drive], {
-        windowsHide: true, shell: false, timeout: remaining, encoding: "buffer",
-      });
-    }, resourcePath));
+    // Image verification finishes before the one-shot spawn timeout starts.
+    const result = runWindowsNative(() => withWindowsPathKindHelper(helper => spawnSync(helper, [drive], {
+      windowsHide: true, shell: false, timeout: budget, encoding: "buffer",
+    }), resourcePath));
     if (result.error) {
       // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
       const { code } = result.error as NodeJS.ErrnoException;
@@ -68,7 +61,6 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
       throw result.error;
     }
     const mapping = result.status === EXIT_NO_MAPPING ? null : decodeMapping(result.stdout, drive, result.status);
-    if (entry !== undefined && performance.now() >= deadline) throw timeoutError();
     if (fault !== undefined) recordDiscardedWindowsDriveFault(fault);
     return mapping;
   } catch (error) {
