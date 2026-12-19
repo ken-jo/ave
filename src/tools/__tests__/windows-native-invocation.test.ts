@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFi
 import { tmpdir } from "node:os";
 import { join, parse, resolve, win32 } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { stageVerifiedWindowsFixture } from "../../../scripts/lib/windows-native-test-fixture.mjs";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -248,11 +249,7 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
     const fixtureSystem = join(root, "fixture-system");
     mkdirSync(fixtureSystem);
     const probe = join(fixtureSystem, "whoami.exe");
-    const program = 'public static class Argv { public static void Main(string[] args) { System.Console.WriteLine(args[0]); } }';
-    const compiler = `Add-Type -TypeDefinition '${program}' -OutputType ConsoleApplication -OutputAssembly '${probe.replaceAll("'", "''")}'`;
-    execFileSync(join(system, "WindowsPowerShell/v1.0/powershell.exe"),
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(compiler, "utf16le").toString("base64")],
-      { cwd, stdio: "pipe" });
+    stageVerifiedWindowsFixture("argvEchoFixture", probe);
     const query = vi.spyOn(pathHelper, "queryWindowsSystemDirectorySync").mockReturnValue(fixtureSystem);
     const target = probe.replaceAll("\\", "/");
     const observed = (command: string, owned: boolean) => {
