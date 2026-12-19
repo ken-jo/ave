@@ -17,7 +17,7 @@ const NATIVE_DIRECTORIES = ["native/windows-path-kind", "native/macos-dir-ops"] 
 // Test-only programs that model competing filesystem actors, and prose.
 const NATIVE_FIXTURES = new Set(["native/windows-path-kind/src/fixture.rs", "native/windows-path-kind/src/faults.rs", "native/windows-path-kind/README.md", "native/macos-dir-ops/README.md"]);
 const PRIMITIVES: Readonly<Record<string, readonly string[]>> = {
-  "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked("],
+  "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked(", "unsafe fn set_entry_information("],
   "native/macos-dir-ops/src/entry.rs": ["fn mutate_inner<"],
   "native/macos-dir-ops/src/darwin.rs": ["pub fn rename_exclusive(", "pub fn unlink(", "pub fn swap_fixture("],
 };

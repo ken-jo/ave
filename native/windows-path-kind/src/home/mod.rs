@@ -1,5 +1,9 @@
 #[cfg(feature = "fixture")]
 mod admission;
+#[cfg(feature = "fixture")]
+mod handles;
+#[cfg(feature = "fixture")]
+mod recovery;
 #[cfg(any(test, feature = "fixture"))]
 mod inheritance;
 mod descriptor;
