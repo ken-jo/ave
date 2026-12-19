@@ -1398,6 +1398,27 @@ describe("Windows desktop facts lease", () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects a read at expiry before any retirement timer runs", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { facts, child, read } = await setup();
+    try {
+      facts.activateWindowsDesktopPathFacts();
+      expect(read()[0]?.exists).toBe(true);
+      const warmWrites = child.write.mock.calls.length;
+      imageIdentity.mockClear();
+      now = 10_000;
+      expect(child.closed).toBe(false);
+      expect(read()[0]?.exists).toBe(false);
+      expect(child.write).toHaveBeenCalledTimes(warmWrites);
+      expect(imageIdentity).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      facts.retireWindowsDesktopPathFacts();
+    }
+  });
+
   it("closes an ordinary boot with no handoff", async () => {
     const { facts, child, read } = await setup(false);
     facts.activateWindowsDesktopPathFacts();
