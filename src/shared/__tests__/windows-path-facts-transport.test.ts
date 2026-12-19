@@ -1359,6 +1359,9 @@ describe("Windows desktop facts lease", () => {
   async function setup(handoff = true) {
     vi.doUnmock("../windows-boot-path-facts.js");
     vi.resetModules();
+    const leaseNativeHost = await import("../windows-native-host.js");
+    vi.spyOn(leaseNativeHost, "runWindowsNative").mockImplementation(operation => operation());
+    vi.spyOn(leaseNativeHost, "assertWindowsNativeHost").mockImplementation(() => {});
     const facts = await import("../windows-boot-path-facts.js");
     const { pinWindowsPaths, readWindowsDacls } = await import("../windows-path-facts.js");
     const home = await import("../ave-home.js");
