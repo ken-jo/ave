@@ -630,6 +630,26 @@ describe("verified native installations", () => {
     expect(requests.reduce((sum, { timeoutMs }) => sum + timeoutMs, 0)).toBe(4 * groupMs);
   });
 
+  it("gives each half of a reply-overflow split its own timeout", async () => {
+    entries.clear();
+    windowsFixture();
+    declareEntries({ files: Array.from({ length: 31 }, (_, index) => `${WINDOWS_ROOT}\\f${index}.dll`) });
+    const normal = nativeFacts.read.getMockImplementation();
+    if (normal === undefined) throw new Error("windowsFixture installs the native facts");
+    const requests: { paths: number; timeoutMs: number | undefined }[] = [];
+    nativeFacts.read.mockImplementation((paths: readonly string[], options?: { framed?: { timeoutMs: number } }) => {
+      requests.push({ paths: paths.length, timeoutMs: options?.framed?.timeoutMs });
+      if (paths.length === 32) throw Object.assign(new Error("Windows path facts helper failed (exit 6)"), { status: 6 });
+      return normal(paths);
+    });
+    const { proveWindowsInstallationIdentity } = await import("../verified-executable.js");
+    expect(proveWindowsInstallationIdentity(WINDOWS_EXECUTABLE, [WINDOWS_ROOT])).toBe(`system-volume:${WINDOWS_EXECUTABLE}`);
+    expect(requests).toEqual([
+      { paths: 2, timeoutMs: 15_000 }, { paths: 1, timeoutMs: 15_000 }, { paths: 32, timeoutMs: 30_000 },
+      { paths: 16, timeoutMs: 15_000 }, { paths: 16, timeoutMs: 15_000 },
+    ]);
+  });
+
   it("refuses a 64-path frame that hangs, at its 60 s timeout, and reads nothing after it", async () => {
     entries.clear();
     windowsFixture();
