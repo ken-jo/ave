@@ -392,27 +392,7 @@ export function verifyAveHomeConfiguration(home: string, recoverInvalidMarker: b
       // Only invalid marker contents require the mutating recovery helper.
       // Missing and valid markers already have a native read-only verdict.
       // Configuration loaders and mutations pin their boundaries again before use.
-      const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';
-        $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
-        Add-Type -TypeDefinition @'
-${WINDOWS_HOME_BOUNDARY_SOURCE}
-'@;
-        $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
-        $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
-        try {
-          $committed=[HomeDirectoryDacl]::RecoverConfigurationCommit($request.path,$identity.User,$elevated);
-          @{ committed=$committed } | ConvertTo-Json -Compress
-        } catch {
-          @{ reason=$_.Exception.InnerException.Message } | ConvertTo-Json -Compress
-        }`;
-      const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), [
-        "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64"),
-      ], { input: script, encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...process.env,
-        AVE_DACL_REQUEST: JSON.stringify({ path: home }) }) }));
-      const result = JSON.parse(output) as { committed?: unknown; reason?: unknown };
-      if (typeof result.reason === "string") throw new Error(result.reason);
-      if (typeof result.committed !== "boolean") throw new Error("Invalid boundary verification result");
-      return result.committed;
+      return runWindowsHomeBoot(home, { operation: "recover-configuration-marker" }, ["committed", "uncommitted"]) === "committed";
     }
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     const root = openSync(home, flags);
@@ -454,6 +434,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
       } finally { closeSync(directory); }
     } finally { closeSync(root); }
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     throw new AveHomeConfigurationUntrustedError(config, error instanceof Error ? error.message : "Verification failed");
   }
 }
