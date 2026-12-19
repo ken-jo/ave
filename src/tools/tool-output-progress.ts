@@ -188,6 +188,7 @@ export const LIVE_OUTPUT_LIMIT_NOTICE =
 
 export interface LiveOutputStream {
   write(stream: "stdout" | "stderr", chunk: Buffer): void;
+  writeText(text: string): void;
   close(): void;
 }
 
@@ -235,6 +236,7 @@ export function createLiveOutputStream(sink: ToolOutputProgressSink): LiveOutput
       if (closed || exhausted || chunk.length === 0) return;
       enqueue(decoders[stream].write(chunk));
     },
+    writeText: enqueue,
     close() {
       if (closed) return;
       enqueue(decoders.stdout.end());

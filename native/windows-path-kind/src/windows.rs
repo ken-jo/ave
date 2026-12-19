@@ -106,6 +106,7 @@ struct IoStatus(usize, usize);
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    pub fn GetOEMCP() -> u32;
     pub fn GetLastError() -> u32;
     pub fn GetStdHandle(index: u32) -> Raw;
     pub(crate) fn QueryDosDeviceW(name: *const u16, text: *mut u16, len: u32) -> u32;

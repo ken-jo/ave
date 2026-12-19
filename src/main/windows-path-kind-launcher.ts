@@ -47,6 +47,12 @@ export function resolveWindowsPathKindHelper(resourcePath = getHostResources().r
   return binary;
 }
 
+export function queryWindowsOemCodePage(): number {
+  return runWindowsNative(() => withWindowsPathKindHelper((helper) => Number(execFileSync(helper, ["--oem-code-page"], {
+    encoding: "utf8", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, maxBuffer: 1024,
+  }).trim())));
+}
+
 /** Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns. */
 export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?: () => string) => T, resourcePath = getHostResources().resourcePath): T {
   if (!pinned()) {

@@ -28,7 +28,7 @@ export interface ToolOutputCapture {
   /** False asks the caller to pause both streams until waitForDrain settles. */
   append(chunk: Uint8Array): boolean;
   waitForDrain(): Promise<void>;
-  finish(interrupted?: boolean): Promise<ToolOutputArtifactInfo>;
+  finish(interrupted?: boolean, sourceTruncated?: boolean): Promise<ToolOutputArtifactInfo>;
 }
 
 export type ToolOutputCaptureFactory = (toolUseId: string) => ToolOutputCapture;

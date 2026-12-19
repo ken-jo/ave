@@ -768,8 +768,8 @@ export async function executeAuthorizedToolInvocation(
           },
           append: (chunk: Uint8Array) => capture.append(chunk),
           waitForDrain: () => capture.waitForDrain(),
-          finish: async (interrupted?: boolean) => {
-            const info = await capture.finish(interrupted);
+          finish: async (interrupted?: boolean, sourceTruncated?: boolean) => {
+            const info = await (sourceTruncated ? capture.finish(interrupted, true) : capture.finish(interrupted));
             if (!shellTaskOwnsCapture) outputArtifact = info;
             return info;
           },
