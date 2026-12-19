@@ -72,7 +72,12 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     }
     assert.equal(receiptReads, 1);
     assert.equal(readFileSync(receiptPath, "utf8"), "{}");
-    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), JSON.parse(receipt).gitArch.binarySha256);
+    const recorded = JSON.parse(receipt);
+    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), recorded.gitArch.binarySha256);
+    assert.equal(readFileSync(join(staged, "ave-notification-cleanup.sha256"), "utf8"), recorded.notificationCleanup.binarySha256);
+    assert.deepEqual(JSON.parse(readFileSync(join(staged, "binding.json"), "utf8")).digests, {
+      gitArch: recorded.gitArch.binarySha256, notificationCleanup: recorded.notificationCleanup.binarySha256,
+    });
   });
 
   it("pins discovery and records every build tool before using it", { timeout: 60_000 }, (t) => {
@@ -409,20 +414,33 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(reserveWindowsGitArchPackage(resources, "arm64"), stale);
   });
 
-  it("checks the staged helper through the installer compiler launch", async (t) => {
+  it("checks the staged helpers through both installer compiler launches", async (t) => {
     const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
     t.after(() => rmSync(resources, { recursive: true, force: true }));
     const directory = join(resources, ".ave-git-arch-x64");
     mkdirSync(directory);
     const image = pathKindPe();
-    const exe = join(directory, "ave-git-arch.exe");
-    const pin = join(directory, "ave-git-arch.sha256");
+    const helpers = {
+      gitArch: { exe: join(directory, "ave-git-arch.exe"), pin: join(directory, "ave-git-arch.sha256") },
+      notificationCleanup: {
+        exe: join(directory, "ave-notification-cleanup.exe"), pin: join(directory, "ave-notification-cleanup.sha256"),
+      },
+    };
+    const { exe, pin } = helpers.notificationCleanup;
     const binding = join(directory, "binding.json");
     const digest = createHash("sha256").update(image).digest("hex");
-    writeFileSync(exe, image);
-    writeFileSync(pin, digest);
-    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    const receiptSha256 = "1".repeat(64);
+    const bind = (arch, digests = { gitArch: digest, notificationCleanup: digest }) =>
+      writeFileSync(binding, JSON.stringify({ arch, receiptSha256, digests, builderPid: process.pid }));
+    for (const helper of Object.values(helpers)) {
+      writeFileSync(helper.exe, image);
+      writeFileSync(helper.pin, digest);
+    }
+    bind("x64");
     assert.doesNotThrow(() => assertWindowsGitArchPackage("x64", resources));
+    bind("x64", { gitArch: digest });
+    assert.throws(() => assertWindowsGitArchPackage("x64", resources), /invocation is invalid/u);
+    bind("x64");
 
     const require = createRequire(import.meta.url);
     const builderRequire = createRequire(require.resolve("electron-builder"));
@@ -447,17 +465,23 @@ describe("Windows installer Git helper staging", () => {
       });
     const project = fileURLToPath(new URL("../../", import.meta.url));
     const script = readFileSync(join(project, "build", "installer.nsh"), "utf8");
-    const compile = () => NsisTarget.prototype.executeMakensis.call(
+    assert.ok(script.indexOf("!system 'node") < script.indexOf("!ifndef BUILD_UNINSTALLER"),
+      "the helper set check runs in the uninstaller pass too");
+    const compileWith = (extra) => NsisTarget.prototype.executeMakensis.call(
       { options: {}, packager: { config: {}, debugLogger: { isEnabled: false } } },
-      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z") },
+      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z"), ...extra },
       { OutFile: `"${join(resources, "stub.exe")}"` }, script, { skipSizeVerification: true },
     );
+    const compile = async () => {
+      await compileWith({ BUILD_UNINSTALLER: null });
+      await compileWith({});
+    };
 
     await compile();
-    assert.equal(spawnCompiler.mock.callCount(), 1);
-    writeFileSync(binding, JSON.stringify({ arch: "arm64", digest, builderPid: process.pid }));
+    assert.equal(spawnCompiler.mock.callCount(), 2);
+    bind("arm64");
     await assert.rejects(compile, /invocation is invalid/u);
-    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    bind("x64");
     const armImage = Buffer.from(image);
     armImage.writeUInt16LE(0xaa64, 68);
     writeFileSync(exe, armImage);

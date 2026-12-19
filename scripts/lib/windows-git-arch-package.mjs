@@ -7,11 +7,19 @@ import {
   assertWindowsPathKindMachine,
   verifyWindowsPathKindReceipt,
   windowsGitArchPath,
+  windowsNotificationCleanupPath,
 } from "./windows-path-kind-build.mjs";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "./windows-powershell-env.mjs";
 
-const executable = "ave-git-arch.exe";
-const pin = "ave-git-arch.sha256";
+// The installer helper set staged from one producing build. Each executable
+// has a sibling pin that the NSIS compiler reads.
+const HELPERS = [
+  { name: "gitArch", executable: "ave-git-arch.exe", pin: "ave-git-arch.sha256", path: windowsGitArchPath },
+  {
+    name: "notificationCleanup", executable: "ave-notification-cleanup.exe", pin: "ave-notification-cleanup.sha256",
+    path: windowsNotificationCleanupPath,
+  },
+];
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -59,40 +67,53 @@ export function reserveWindowsGitArchPackage(buildResourcesDir, arch) {
 }
 
 export function invalidateWindowsGitArchPackage(root, arch) {
-  const helper = join(root, windowsGitArchPath(arch));
-  rmSync(join(dirname(helper), pin), { force: true });
-  rmSync(helper, { force: true });
-}
-
-export function stageWindowsGitArchPackage(root, arch, receiptSha256, directory) {
-  const helper = join(root, windowsGitArchPath(arch));
-  try {
-    if (!/^[0-9a-f]{64}$/u.test(receiptSha256 ?? "")) {
-      throw new Error("Windows Git architecture helper receipt digest is invalid");
-    }
-    const digest = verifyWindowsPathKindReceipt(root, arch, { gitArch: true, expectedReceiptSha256: receiptSha256 }).gitArchSha256;
-    const bytes = readFileSync(helper);
-    if (sha256(bytes) !== digest) throw new Error("Windows Git architecture helper changed during staging");
-    writeFileSync(join(directory, executable), bytes, { flag: "wx" });
-    writeFileSync(join(directory, pin), digest, { flag: "wx" });
-    writeFileSync(join(directory, "binding.json"), JSON.stringify({ arch, digest, builderPid: process.pid }), { flag: "wx" });
-  } finally {
+  for (const { path, pin } of HELPERS) {
+    const helper = join(root, path(arch));
+    rmSync(join(dirname(helper), pin), { force: true });
     rmSync(helper, { force: true });
   }
 }
 
+export function stageWindowsGitArchPackage(root, arch, receiptSha256, directory) {
+  try {
+    if (!/^[0-9a-f]{64}$/u.test(receiptSha256 ?? "")) {
+      throw new Error("Windows installer helper receipt digest is invalid");
+    }
+    const verified = verifyWindowsPathKindReceipt(root, arch, { gitArch: true, expectedReceiptSha256: receiptSha256 });
+    const digests = {};
+    for (const { name, executable, pin, path } of HELPERS) {
+      const bytes = readFileSync(join(root, path(arch)));
+      const digest = verified[`${name}Sha256`];
+      if (sha256(bytes) !== digest) throw new Error(`Windows installer helper ${executable} changed during staging`);
+      writeFileSync(join(directory, executable), bytes, { flag: "wx" });
+      writeFileSync(join(directory, pin), digest, { flag: "wx" });
+      digests[name] = digest;
+    }
+    writeFileSync(join(directory, "binding.json"),
+      JSON.stringify({ arch, receiptSha256, digests, builderPid: process.pid }), { flag: "wx" });
+  } finally {
+    for (const { path } of HELPERS) rmSync(join(root, path(arch)), { force: true });
+  }
+}
+
+// Verifies the complete helper set from one producing build in both NSIS passes and after packing.
 export function assertWindowsGitArchPackage(arch, buildResourcesDir) {
   const directory = join(buildResourcesDir, `.ave-git-arch-${arch}`);
-  const { arch: stagedArch, digest: expected, builderPid } = JSON.parse(readFileSync(join(directory, "binding.json"), "utf8"));
-  if (stagedArch !== arch || !/^[0-9a-f]{64}$/u.test(expected ?? "")
+  const { arch: stagedArch, receiptSha256, digests, builderPid } = JSON.parse(readFileSync(join(directory, "binding.json"), "utf8"));
+  const digest = /^[0-9a-f]{64}$/u;
+  if (stagedArch !== arch || !digest.test(receiptSha256 ?? "") || typeof digests !== "object" || digests === null
+      || Object.keys(digests).sort().join() !== HELPERS.map(({ name }) => name).sort().join()
+      || !HELPERS.every(({ name }) => digest.test(digests[name] ?? ""))
       || !Number.isSafeInteger(builderPid) || builderPid <= 0) {
-    throw new Error("Windows Git architecture helper packaging invocation is invalid");
+    throw new Error("Windows installer helper packaging invocation is invalid");
   }
   process.kill(builderPid, 0);
-  const bytes = readFileSync(join(directory, executable));
-  assertWindowsPathKindMachine(bytes, arch);
-  if (readFileSync(join(directory, pin), "utf8") !== expected || sha256(bytes) !== expected) {
-    throw new Error("Windows Git architecture helper package pin mismatch");
+  for (const { name, executable, pin } of HELPERS) {
+    const bytes = readFileSync(join(directory, executable));
+    assertWindowsPathKindMachine(bytes, arch);
+    if (readFileSync(join(directory, pin), "utf8") !== digests[name] || sha256(bytes) !== digests[name]) {
+      throw new Error(`Windows installer helper package pin mismatch: ${executable}`);
+    }
   }
 }
 

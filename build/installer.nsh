@@ -17,19 +17,23 @@
   !endif
 !macroend
 
-!ifndef BUILD_UNINSTALLER
+; Both compiler passes verify the complete installer helper set staged from one
+; producing build: the installer embeds the Git architecture query and the
+; uninstaller embeds the notification cleanup helper.
 !ifdef APP_64
   !ifdef APP_ARM64
-    !error "The Git architecture helper requires a single package architecture"
+    !error "The installer helpers require a single package architecture"
   !endif
   !define AVE_GIT_ARCH_MACHINE "x64"
 !else ifdef APP_ARM64
   !define AVE_GIT_ARCH_MACHINE "arm64"
 !else
-  !error "The Git architecture helper requires an x64 or arm64 package"
+  !error "The installer helpers require an x64 or arm64 package"
 !endif
 !define AVE_GIT_ARCH_DIR "${BUILD_RESOURCES_DIR}\.ave-git-arch-${AVE_GIT_ARCH_MACHINE}"
 !system 'node "${PROJECT_DIR}\scripts\lib\windows-git-arch-package.mjs" "${AVE_GIT_ARCH_MACHINE}" "${BUILD_RESOURCES_DIR}"' = 0
+
+!ifndef BUILD_UNINSTALLER
 !define /file AVE_GIT_ARCH_SHA256 "${AVE_GIT_ARCH_DIR}\ave-git-arch.sha256"
 
 ; Marketplace sources are git repositories. Like Hermes Agent's installer, fetch the pinned official MinGit release
@@ -105,6 +109,7 @@ FunctionEnd
 !define AVE_KEY_WOW64_32KEY 0x00000200
 !define AVE_NSIS_PER_MACHINE_MARKER ".ave-nsis-per-machine-v1"
 !define AVE_NOTIFICATION_CLEANUP_SCRIPT "uninstall-windows-notification-artifacts.ps1"
+!define AVE_NOTIFICATION_CLEANUP_HELPER "ave-notification-cleanup.exe"
 
 ; The stock app-running box says "Click OK to close it" under OK/Cancel
 ; buttons; ask a question instead so the buttons match. customCheckAppRunning
