@@ -204,7 +204,8 @@ export function createWindow(
     presentMarketplaceOnFocus();
   });
   win.webContents.on("did-stop-loading", () => {
-    if (win.isFocused()) presentMarketplaceOnFocus();
+    // A queued load event can arrive after native quit destroys the window.
+    if (!win.isDestroyed() && win.isFocused()) presentMarketplaceOnFocus();
   });
 
   // Register native state listeners on every new window instance; IPC’s live window lookup does not restore lost instance bindings.
@@ -271,6 +272,7 @@ export function createWindow(
 
   // Track only guests admitted by a partition guard, then bind by webContents ID; URLs cannot identify duplicate tabs.
   win.webContents.on("did-attach-webview", (_event, contents) => {
+    if (win.isDestroyed() || contents.isDestroyed()) return;
     if (!isSideBrowserContents(contents)) return;
     attachSideBrowserWebview(contents, win);
     trackBrowserGuest(contents, win.id);

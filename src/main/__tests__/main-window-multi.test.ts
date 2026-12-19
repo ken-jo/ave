@@ -1,5 +1,6 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { release, tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -68,7 +69,10 @@ const electronMock = vi.hoisted(() => {
     minimized = false;
     isMinimized() { return this.minimized; }
     isVisible() { return this.visible; }
-    readonly isFocused = vi.fn(() => false);
+    readonly isFocused = vi.fn(() => {
+      if (this.destroyed) throw new TypeError("Object has been destroyed");
+      return false;
+    });
     isAlwaysOnTop() { return false; }
     lastClosePrevented = false;
     // What Electron does when nothing prevented `close`.
@@ -89,6 +93,7 @@ const electronMock = vi.hoisted(() => {
     removeListener: vi.fn((_event: string, listener: () => void) => { themeListeners.delete(listener); }),
   };
   return {
+    browserSession: {},
     themeListeners, ipcListeners: new Map<string, Listener>(), savedAppearance: undefined as unknown, FakeBrowserWindow, nativeTheme,
     app: { name: "Ave", isPackaged: false, getPath: vi.fn(() => "/tmp/ave-test"), getPreferredSystemLanguages: vi.fn(() => ["en-US"]), quit: vi.fn() },
   };
@@ -99,6 +104,7 @@ vi.mock("electron", () => ({
   ipcMain: { on: (channel: string, listener: Listener) => electronMock.ipcListeners.set(channel, listener) },
   BrowserWindow: electronMock.FakeBrowserWindow,
   nativeTheme: electronMock.nativeTheme,
+  session: { fromPartition: () => electronMock.browserSession },
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   shell: { openExternal: vi.fn(async () => undefined) },
   Menu: { buildFromTemplate: vi.fn(() => ({})), setApplicationMenu: vi.fn() },
@@ -138,7 +144,22 @@ const { createWindow, getAppWindows, loadMainInterface, rendererIndexUrl, showMa
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
 const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
+const browserWorkspace = await import("../browser/browser-workspace-desktop.js");
+const browserGuestTracking = await import("../browser/browser-guest-tracking.js");
 type FakeWindow = InstanceType<typeof electronMock.FakeBrowserWindow>;
+
+class WebviewGuest extends EventEmitter {
+  readonly id = 1;
+  readonly setWindowOpenHandler = vi.fn();
+  readonly readSession = vi.fn(() => {
+    if (this.isDestroyed()) throw new TypeError("Object has been destroyed");
+    return electronMock.browserSession;
+  });
+
+  constructor(private readonly destroyed = false) { super(); }
+  isDestroyed() { return this.destroyed; }
+  get session() { return this.readSession(); }
+}
 
 function open(launchHidden = false): FakeWindow {
   const options = { headless: false, launchHidden };
@@ -292,6 +313,60 @@ describe("main windows", () => {
       expect(window.close()).toBe(true);
       expect(window.lastClosePrevented).toBe(false);
     } finally { appState.setAppQuitRequested(false); }
+  });
+
+  it("ignores a queued load event after quit closes the startup window", () => {
+    const window = open();
+    const stopLoading = window.contentsListeners.get("did-stop-loading")?.[0];
+    assert(stopLoading);
+    appState.setAppQuitRequested(true);
+    appState.setAppShutdownStarted(true);
+    appState.setAppShutdownCompleted(true);
+    try {
+      expect(window.close()).toBe(true);
+      expect(stopLoading).not.toThrow();
+      expect(window.isFocused).not.toHaveBeenCalled();
+    } finally {
+      appState.setAppQuitRequested(false);
+      appState.setAppShutdownStarted(false);
+      appState.setAppShutdownCompleted(false);
+    }
+  });
+
+  it.each(["owner", "guest"])("ignores a queued webview attachment after the %s is destroyed", (destroyed) => {
+    const window = open();
+    const attach = window.contentsListeners.get("did-attach-webview")?.[0];
+    assert(attach);
+    const guest = new WebviewGuest(destroyed === "guest");
+    if (destroyed === "owner") {
+      appState.setAppQuitRequested(true);
+      try { expect(window.close()).toBe(true); }
+      finally { appState.setAppQuitRequested(false); }
+    }
+
+    try {
+      expect(() => attach({}, guest)).not.toThrow();
+      expect(guest.readSession).not.toHaveBeenCalled();
+    } finally { guest.emit("destroyed"); }
+  });
+
+  it("registers a live webview guest with its owner window", () => {
+    const window = open();
+    const attach = window.contentsListeners.get("did-attach-webview")?.[0];
+    assert(attach);
+    const guest = new WebviewGuest();
+    const observeGuest = vi.spyOn(browserWorkspace, "observeBrowserWorkspaceGuest").mockImplementation(() => {});
+    const trackGuest = vi.spyOn(browserGuestTracking, "trackBrowserGuest").mockImplementation(() => {});
+    try {
+      attach({}, guest);
+
+      expect(observeGuest).toHaveBeenCalledExactlyOnceWith(guest, window);
+      expect(trackGuest).toHaveBeenCalledExactlyOnceWith(guest, window.id);
+    } finally {
+      guest.emit("destroyed");
+      observeGuest.mockRestore();
+      trackGuest.mockRestore();
+    }
   });
 
   it("still asks the document to unload when the user closes a window during bootstrap", () => {
