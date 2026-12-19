@@ -223,6 +223,39 @@ it("checks extraction descriptors through Assert-ExtractionEntryDescriptor witho
   }
 });
 
+it("classifies NSIS extraction identity mismatch distinctly from ACL refusal and incomplete capture", () => {
+  const smoke = readFileSync(new URL("../../scripts/smoke-windows-nsis-installer.mjs", import.meta.url), "utf8");
+  const acl = readFileSync(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url), "utf8");
+  const observer = smoke.slice(
+    smoke.indexOf("function observeHostedHelperExtraction("),
+    smoke.indexOf("function assertHostedGitPlacement("),
+  );
+  assert.ok(observer.includes('"-ExpectedInstallingUserSid", expectedInstallingUserSid'));
+  assert.match(
+    observer,
+    /EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused: \$\{directory\}: \$\{error\.message\}`[\s\S]*capture incomplete[\s\S]*was not observed/u,
+  );
+  const identityLiteral = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
+  const refusalLiteral = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+  assert.ok(identityLiteral);
+  assert.ok(refusalLiteral);
+  const identityPattern = new RegExp(identityLiteral.slice(1, -2), "u");
+  const refusalPattern = new RegExp(refusalLiteral.slice(1, -2), "u");
+  let identityThrows = 0;
+  let refusalThrows = 0;
+  for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/gu)) {
+    const isIdentity = identityPattern.test(text);
+    const isRefusal = refusalPattern.test(text);
+    assert.notEqual(isIdentity, isRefusal, `throw must belong to exactly one outcome: ${text}`);
+    if (isIdentity) identityThrows += 1;
+    else refusalThrows += 1;
+  }
+  assert.ok(identityThrows >= 2, "expected SID mismatch throws");
+  assert.ok(refusalThrows >= 8, "expected ACL refusal throws");
+  assert.equal(identityPattern.test("Cannot find path because it does not exist."), false);
+  assert.equal(refusalPattern.test("Cannot find path because it does not exist."), false);
+});
+
 it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "ave-nsis-acl-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

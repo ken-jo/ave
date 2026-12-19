@@ -326,13 +326,24 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).toContain("observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs)");
     const observer = smoke.slice(smoke.indexOf("function observeHostedHelperExtraction("), smoke.indexOf("function assertHostedGitPlacement("));
     expect(observer).toContain('"-ExtractionDirectory", directory');
-    expect(observer).toMatch(/EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
+    expect(observer).toContain('"-ExpectedInstallingUserSid", expectedInstallingUserSid');
+    expect(observer).toMatch(/EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
     const acl = readRepoFile("scripts/lib/assert-windows-nsis-install-acl.ps1");
+    const identityMismatch = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
     const refusal = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+    expect(identityMismatch).toBeDefined();
     expect(refusal).toBeDefined();
-    const pattern = new RegExp((refusal ?? "").slice(1, -2), "u");
-    for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/g)) expect(pattern.test(text), text).toBe(true);
-    expect(pattern.test("Cannot find path because it does not exist.")).toBe(false);
+    const identityPattern = new RegExp((identityMismatch ?? "").slice(1, -2), "u");
+    const refusalPattern = new RegExp((refusal ?? "").slice(1, -2), "u");
+    for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/g)) {
+      const isIdentity = identityPattern.test(text);
+      const isRefusal = refusalPattern.test(text);
+      expect(isIdentity !== isRefusal, text).toBe(true);
+    }
+    expect(identityPattern.test("NSIS extraction probing user SID mismatch: expected S-1-5-21-1, got S-1-5-21-2")).toBe(true);
+    expect(refusalPattern.test("NSIS extraction probing user SID mismatch: expected S-1-5-21-1, got S-1-5-21-2")).toBe(false);
+    expect(identityPattern.test("Cannot find path because it does not exist.")).toBe(false);
+    expect(refusalPattern.test("Cannot find path because it does not exist.")).toBe(false);
   });
 
   it("compares the exact toast default before changing it and verifies restoration", () => {

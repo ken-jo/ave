@@ -2187,7 +2187,8 @@ function resolveExpectedInstallingUserSid() {
 // Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
 // probe runs while the pair exists, and both files must be gone after exit.
 // Refusal texts thrown by assert-windows-nsis-install-acl.ps1 -ExtractionDirectory.
-const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL|probing user SID mismatch)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
+const EXTRACTION_IDENTITY_MISMATCH = /NSIS extraction probing user SID mismatch/u;
+const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
 
 function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
   const expectedInstallingUserSid = resolveExpectedInstallingUserSid();
@@ -2227,6 +2228,9 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs) {
       if (probes.size !== 1) throw new Error(`Expected one observed NSIS ${label} extraction directory, found ${probes.size}`);
       for (const [directory, probe] of probes) {
         const error = await probe;
+        if (error && EXTRACTION_IDENTITY_MISMATCH.test(String(error.message))) {
+          throw new Error(`NSIS ${label} extraction installing-user identity mismatch: ${directory}: ${error.message}`, { cause: error });
+        }
         if (error && EXTRACTION_ACL_REFUSAL.test(String(error.message))) {
           throw new Error(`NSIS ${label} extraction ACL refused: ${directory}: ${error.message}`, { cause: error });
         }
