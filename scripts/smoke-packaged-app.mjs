@@ -2,12 +2,13 @@
 import { verifyMxcSupervisorRuntime } from "./lib/mxc-sdk-integrity.mjs";
 import { assertPackagedMxcSdk } from "./lib/mxc-sdk-packaging.mjs";
 // Launch the unpacked artifact to catch production dependency pruning failures before publication.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
@@ -278,6 +279,7 @@ function assertUpgradeProbe(probe) {
 }
 
 const TERMINATION_WINDOW_MS = 2_000;
+const execFileAsync = promisify(execFile);
 
 function signalProcess(pid, signal) {
   try {
@@ -285,7 +287,9 @@ function signalProcess(pid, signal) {
     return true;
   } catch (error) {
     if (error.code === "ESRCH") return false;
-    if (signal === 0 && error.code === "EPERM") return true;
+    // A denied probe still means the process exists. A denied signal leaves it
+    // for the drain checks.
+    if (error.code === "EPERM") return signal === 0;
     throw error;
   }
 }
@@ -300,7 +304,11 @@ async function waitForExit(hasExited, deadline) {
 }
 
 function processGroupMembers(pgid) {
-  const table = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8" });
+  const table = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,pgid=,stat=,comm="], {
+    encoding: "utf8",
+    timeout: TERMINATION_WINDOW_MS,
+    killSignal: "SIGKILL",
+  });
   if (table.status !== 0) {
     process.stderr.write(`[packaged-smoke] could not inspect AppImage process group ${pgid}: ${table.error?.message ?? table.stderr.trim()}\n`);
     return null;
@@ -312,32 +320,44 @@ function processGroupMembers(pgid) {
   });
 }
 
+async function belongsToProcessGroup(pid, pgid) {
+  try {
+    const { stdout } = await execFileAsync("ps", ["-p", String(pid), "-o", "pgid="], {
+      timeout: TERMINATION_WINDOW_MS,
+      killSignal: "SIGKILL",
+    });
+    return Number(stdout.trim()) === pgid;
+  } catch {
+    return false;
+  }
+}
+
 async function stopAppImageGroup(child, appPid, label) {
   const pgid = child.pid;
   const deadline = performance.now() + TERMINATION_WINDOW_MS;
   const groupExited = () => !signalProcess(-pgid, 0);
   const launcherExited = () => child.exitCode !== null || child.signalCode !== null;
   const groupDrained = () => groupExited() && launcherExited();
-  const appInGroup = appPid !== null && processGroupMembers(pgid)?.some(({ pid }) => pid === appPid);
+  const appSignaled = appPid !== null && await belongsToProcessGroup(appPid, pgid) && signalProcess(appPid, "SIGTERM");
   // Give the launcher time to collect the app's exit status before signaling
   // helpers. If that window expires, escalate directly to SIGKILL.
-  if (appInGroup) {
-    signalProcess(appPid, "SIGTERM");
+  if (appSignaled) {
     await waitForExit(launcherExited, deadline);
   }
-  const launcherExitedBeforeGroupSignal = launcherExited();
-  if (!appInGroup || launcherExitedBeforeGroupSignal) {
+  if (!appSignaled || launcherExited()) {
     signalProcess(-pgid, "SIGTERM");
   }
   if (!await waitForExit(groupDrained, deadline)) {
+    signalProcess(-pgid, "SIGKILL");
+    const drained = await waitForExit(groupDrained, performance.now() + TERMINATION_WINDOW_MS);
+    const groupSurvived = !drained && !groupExited();
     const survivors = processGroupMembers(pgid);
     process.stderr.write(`[packaged-smoke] AppImage SIGKILL escalation (${label}): ${JSON.stringify({ pgid, appPid, survivors })}\n`);
-    signalProcess(-pgid, "SIGKILL");
-    if (!await waitForExit(groupDrained, performance.now() + TERMINATION_WINDOW_MS) && !groupExited()) {
+    if (groupSurvived) {
       throw new Error(`AppImage process group still present after SIGKILL (${label})`);
     }
   }
-  if (!launcherExited() || (!appInGroup && !launcherExitedBeforeGroupSignal)) {
+  if (!launcherExited() || !appSignaled) {
     throw new Error(`AppImage app exit status unavailable (${label}); appPid=${appPid ?? "unknown"}`);
   }
   const exit = { code: child.exitCode, signal: child.signalCode };
@@ -348,13 +368,13 @@ async function stopAppImageGroup(child, appPid, label) {
 export async function runPackagedAppOnce(executable, timeoutMs, env, label, macSignatureInfo, ownsProcessGroup = false) {
   const args = smokeArgs(process.platform, env, macSignatureInfo);
   const logSnapshot = snapshotProductionLogs(env.AVE_HOME);
-  const launchedAt = Date.now();
   process.stdout.write(`[packaged-smoke] launching ${label}: ${executable} ${args.join(" ")}\n`);
 
   return await new Promise((resolvePromise, reject) => {
     let output = "";
     let timedOut = false;
     let killTimer = null;
+    const launchedAt = Date.now();
     const child = spawn(executable, args, {
       env,
       ...(ownsProcessGroup ? { detached: true } : {}),
@@ -364,7 +384,7 @@ export async function runPackagedAppOnce(executable, timeoutMs, env, label, macS
     const timer = setTimeout(() => {
       timedOut = true;
       if (ownsProcessGroup) {
-        const appPid = bootReadinessPid(readProductionLogsSince(env.AVE_HOME, logSnapshot));
+        const appPid = bootReadinessPid(readProductionLogsSince(env.AVE_HOME, logSnapshot), launchedAt, child.pid);
         void stopAppImageGroup(child, appPid, label).then(({ code, signal }) => {
           finish(code, signal);
         }).catch(reject).finally(() => {

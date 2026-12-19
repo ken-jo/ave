@@ -49,13 +49,13 @@ const shutdown = hasPreviousLock ? "graceful" : ${JSON.stringify(shutdown)};
 process.on("SIGTERM", () => {
   if (shutdown !== "app") process.exit(shutdown === "nonzero" ? 7 : 0);
 });
-if (shutdown === "helper") {
+if (shutdown === "helper" || shutdown === "denied-kill") {
   const helper = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(1), 12_000)"], { stdio: "ignore" });
   writeFileSync(join(process.env.AVE_HOME, "helper.pid"), String(helper.pid));
 }
 const logs = join(process.env.AVE_HOME, "logs");
 mkdirSync(logs, { recursive: true });
-appendFileSync(join(logs, "ave-2026-12-19.log"), JSON.stringify({ pid: process.pid, time: Date.now(), msg: "boot: ready (1 tools, 0 plugins, 0 mcp)" }) + "\\n");
+appendFileSync(join(logs, "ave-2026-12-19.log"), JSON.stringify({ pid: shutdown === "wrapper" ? Number(process.argv[2]) : process.pid, time: shutdown === "stale" ? 1 : Date.now(), msg: "boot: ready (1 tools, 0 plugins, 0 mcp)" }) + "\\n");
 process.stdin.resume();
 // Bound the fixture lifetime even if its supervisor fails to signal it.
 setTimeout(() => process.exit(1), 12_000);
@@ -71,12 +71,22 @@ setTimeout(() => process.exit(1), 12_000);
     const kill = process.kill;
     let checkAfterKill = false;
     let deniedProbe = false;
-    if (shutdown === "helper") {
+    let deniedTerm = false;
+    let deniedKill = false;
+    if (shutdown === "helper" || shutdown === "denied-kill") {
       process.kill = (pid, signal) => {
         if (pid < 0 && signal === 0 && checkAfterKill) {
           checkAfterKill = false;
           deniedProbe = true;
           throw Object.assign(new Error("Process group probe denied"), { code: "EPERM" });
+        }
+        if (pid < 0 && signal === "SIGTERM") {
+          deniedTerm = true;
+          throw Object.assign(new Error("Process group SIGTERM denied"), { code: "EPERM" });
+        }
+        if (pid < 0 && signal === "SIGKILL" && shutdown === "denied-kill") {
+          deniedKill = true;
+          throw Object.assign(new Error("Process group SIGKILL denied"), { code: "EPERM" });
         }
         const result = kill(pid, signal);
         if (pid < 0 && signal === "SIGKILL") checkAfterKill = true;
@@ -84,23 +94,35 @@ setTimeout(() => process.exit(1), 12_000);
       };
     }
     const firstLaunch = runPackagedAppOnce(executable, 2_000, env, "first launch", "", true);
-    if (shutdown === "nonzero") {
-      await assert.rejects(firstLaunch, /did not boot successfully.*code=7/);
+    if (shutdown === "denied-kill") {
+      try {
+        await assert.rejects(firstLaunch, /process group still present after SIGKILL/);
+        assert.ok(deniedTerm && deniedKill);
+      } finally {
+        const pgid = Number(readFileSync(join(dir, "profile.lock"), "utf8"));
+        kill(-pgid, "SIGKILL");
+      }
     } else {
-      await firstLaunch;
+      if (shutdown === "stale" || shutdown === "wrapper") {
+        await assert.rejects(firstLaunch, /app exit status unavailable/);
+      } else if (shutdown === "nonzero") {
+        await assert.rejects(firstLaunch, /did not boot successfully.*code=7/);
+      } else {
+        await firstLaunch;
+      }
+      const pgid = Number(readFileSync(join(dir, "profile.lock"), "utf8"));
+      process.kill = kill;
+      assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
+      if (shutdown === "helper") {
+        assert.ok(deniedTerm && deniedProbe);
+        const pid = Number(readFileSync(join(dir, "helper.pid"), "utf8"));
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      }
+      await runPackagedAppOnce(executable, 2_000, env, "upgrade probe", "", true);
     }
-    const pgid = Number(readFileSync(join(dir, "profile.lock"), "utf8"));
-    process.kill = kill;
-    assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
-    if (shutdown === "helper") {
-      assert.ok(deniedProbe);
-      const pid = Number(readFileSync(join(dir, "helper.pid"), "utf8"));
-      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    }
-    await runPackagedAppOnce(executable, 2_000, env, "upgrade probe", "", true);
   `, launcher, dir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  if (shutdown !== "nonzero") {
+  if (["graceful", "helper", "app"].includes(shutdown)) {
     assert.match(result.stdout, /boot readiness confirmed \(first launch\)/u);
     assert.match(result.stdout, /AppImage group drained \(first launch\)[\s\S]+launching upgrade probe/u);
   }
@@ -108,9 +130,13 @@ setTimeout(() => process.exit(1), 12_000);
     assert.match(result.stdout, /AppImage group drained \(first launch\): .*"code":null,"signal":"SIGKILL"/u);
   }
   if (shutdown === "app" || shutdown === "helper") {
-    assert.match(result.stderr, /AppImage SIGKILL escalation .*"pid":\d+,"ppid":\d+,"comm":"[^"]+"/u);
+    assert.match(result.stderr, /AppImage SIGKILL escalation .*"survivors":\[\]/u);
   }
-  assert.match(result.stdout, /boot readiness confirmed \(upgrade probe\)/u);
+  if (shutdown === "denied-kill") {
+    assert.match(result.stderr, /AppImage SIGKILL escalation .*"survivors":\[\{"pid":\d+,"ppid":\d+,"comm":"[^"]+"/u);
+  } else {
+    assert.match(result.stdout, /boot readiness confirmed \(upgrade probe\)/u);
+  }
 }
 
 test("AppImage smoke stops the wrapped process before reusing the profile", (t) => {
@@ -127,4 +153,16 @@ test("AppImage smoke accepts a deadline SIGKILL after the process group drains",
 
 test("AppImage smoke rejects the app's nonzero shutdown status", (t) => {
   exerciseAppImageRelaunch(t, "nonzero");
+});
+
+test("AppImage smoke rejects readiness recorded before this launch", (t) => {
+  exerciseAppImageRelaunch(t, "stale");
+});
+
+test("AppImage smoke rejects readiness attributed to the wrapper", (t) => {
+  exerciseAppImageRelaunch(t, "wrapper");
+});
+
+test("AppImage smoke fails when group signals are denied and the group survives", (t) => {
+  exerciseAppImageRelaunch(t, "denied-kill");
 });

@@ -851,20 +851,16 @@ async function runPowerShellJson(script, env, processState) {
   return parseJsonProcessResult(result, "PowerShell");
 }
 
-async function reportRehearsalNetwork(phase, args, env) {
-  const script = fileURLToPath(new URL("../.github/scripts/release-rehearsal-windows-network.ps1", import.meta.url));
-  const status = await runPowerShellJson(`& $env:AVE_REHEARSAL_NETWORK_SCRIPT ${args}`, {
-    AVE_REHEARSAL_NETWORK_SCRIPT: script,
-    ...env,
-  });
-  process.stdout.write(`[windows-installer-smoke] ${phase}: ${JSON.stringify(status)}\n`);
-}
-
 async function reportRehearsalUninstall(phase) {
+  const time = new Date().toISOString();
   try {
-    await reportRehearsalNetwork(phase, "-Status");
+    const status = await runPowerShellJson(buildPowerShellScript([
+      "$runner = @(Get-Process -Name Runner.Listener, Runner.Worker -ErrorAction SilentlyContinue | Select-Object ProcessName, Id)",
+      "@{ runner = $runner } | ConvertTo-Json -Compress",
+    ]));
+    process.stdout.write(`[windows-installer-smoke] ${time} ${phase}: ${JSON.stringify(status)}\n`);
   } catch (error) {
-    process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} ${phase}: network snapshot failed: ${error.message}\n`);
+    process.stderr.write(`[windows-installer-smoke] ${time} ${phase}: runner snapshot failed: ${error.message}\n`);
   }
 }
 
@@ -1949,9 +1945,6 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   seedRehearsalSettings(userDataDir);
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
-    await reportRehearsalNetwork("installed app firewall", "-AppDirectory $env:AVE_REHEARSAL_APP_DIRECTORY", {
-      AVE_REHEARSAL_APP_DIRECTORY: dirname(executable),
-    });
   }
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({

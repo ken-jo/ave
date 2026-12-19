@@ -306,7 +306,7 @@ test("keeps reachable rehearsal actions and artifacts scoped to read-only and th
     for (const matrix of job.strategy?.matrix.include ?? [{ target: "linux" }]) {
       inspect(job.steps, { matrix, github: { event_name: "workflow_dispatch" },
         runner: { os: matrix.target === "win" ? "Windows" : "Linux" },
-        steps: { payload: { outcome: "success" }, "windows-network": { outcome: "success" }, host: { outputs: { arch: "aarch64" } } },
+        steps: { payload: { outcome: "success" }, host: { outputs: { arch: "aarch64" } } },
         cancelled: false,
       });
     }
@@ -353,26 +353,36 @@ test("keeps exact-payload smoke required and preserves its failure evidence", ()
   assert.match(summary.run, /jq .*\.collisions\.draftVisibility.*publication\.json >> "\$GITHUB_STEP_SUMMARY"/u);
 });
 
-test("scopes Windows smoke egress to candidate programs and records uninstall diagnostics", () => {
+test("uses the hosted NSIS composite without changing Windows networking", () => {
   const steps = jobs["rehearsal-smoke"].steps;
-  const block = steps.find((step) => step.id === "windows-network");
-  const restore = steps.find((step) => step.run?.includes(" -Restore"));
-  const diagnostics = steps.find((step) => step.with?.name?.endsWith("-diagnostics"));
-  assert.match(block.run, /-AppDirectory rehearsal-layout\/win-unpacked/u);
-  assert.equal(restore.if, "always() && matrix.target == 'win'");
-  assert.match(restore.run, /-Restore .*network\.log/u);
-  assert.match(diagnostics.with.path, /rehearsal-logs\/\*\.log/u);
-  const network = read(".github/scripts/release-rehearsal-windows-network.ps1");
-  assert.match(network, /Get-ChildItem -LiteralPath \$directory -Filter '\*\.exe' -File -Recurse/u);
-  assert.match(network, /\$program = \$exe\.FullName/u);
-  assert.match(network, /New-NetFirewallRule .* -Program \$program /u);
-  assert.match(network, /Get-NetFirewallApplicationFilter/u);
-  assert.match(network, /Get-Process -Name Runner\.Listener, Runner\.Worker/u);
+  const ci = parse(read(".github/workflows/ci.yml"));
+  const action = "./.github/actions/windows-nsis-smoke";
+  const nsis = steps.find((step) => step.uses === action);
+  const hosted = ci.jobs["windows-nsis-smoke"].steps.find((step) => step.uses === action);
+  assert.ok(nsis && hosted);
+  assert.deepEqual(nsis.with, hosted.with);
+  assert.match(nsis.env.AVE_REHEARSAL_INSTALLER, /^rehearsal-assets\/files\//u);
+  assert.equal(nsis.env.AVE_TELEMETRY, "off");
+  assert.equal(nsis.env.AVE_MARKETPLACE_UPDATE_CHECK, "false");
+  for (const source of [
+    ...REHEARSAL.map((id) => JSON.stringify(jobs[id].steps)),
+    read(".github/actions/windows-nsis-smoke/action.yml"),
+    read(".github/scripts/release-rehearsal-smoke.sh"),
+    read("scripts/smoke-windows-nsis-installer.mjs"),
+  ]) {
+    assert.doesNotMatch(source, /\b(?:New-NetFirewallRule|netsh|windows-network)\b/iu);
+  }
+  assert.equal(existsSync(new URL("../../.github/scripts/release-rehearsal-windows-network.ps1", import.meta.url)), false);
+});
+
+test("preserves rehearsal NSIS uninstall diagnostics", () => {
   const installer = read("scripts/smoke-windows-nsis-installer.mjs");
-  assert.match(installer, /-AppDirectory \$env:AVE_REHEARSAL_APP_DIRECTORY/u);
+  assert.match(installer, /pass failed before cleanup: \$\{error\.message\}/u);
   assert.match(installer, /reportRehearsalUninstall\("uninstall-before"\)/u);
   assert.match(installer, /reportRehearsalUninstall\("uninstall-after"\)/u);
-  assert.match(installer, /reportRehearsalNetwork\(phase, "-Status"\)/u);
+  assert.match(installer, /Get-Process -Name Runner\.Listener, Runner\.Worker/u);
+  assert.match(installer, /const time = new Date\(\)\.toISOString\(\)/u);
+  assert.match(installer, /\$\{time\} \$\{phase\}:/u);
 });
 
 test("selects the matrix architecture for the audited DMG bundle", () => {
