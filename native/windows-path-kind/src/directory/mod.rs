@@ -3,7 +3,7 @@ pub(crate) use recovery::hash_bytes;
 
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
-pub(crate) use recovery::{discard_home_entry, move_home_entry};
+pub(crate) use recovery::{discard_home_entry, hash_config_source, move_home_entry, rename_home_entry};
 
 use crate::pin::{CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects, verify_capture};
 use crate::windows::*;

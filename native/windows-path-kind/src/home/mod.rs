@@ -1,6 +1,7 @@
 mod admission;
 mod handles;
 mod boundary;
+pub(crate) mod configuration;
 pub(crate) mod protocol;
 mod recovery;
 mod walk;

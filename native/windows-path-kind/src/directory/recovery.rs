@@ -22,6 +22,11 @@ unsafe extern "system" {
         hash: *mut u8,
         hash_len: u32,
     ) -> i32;
+    fn BCryptCreateHash(algorithm: Raw, hash: *mut Raw, object: Raw, object_size: u32,
+        secret: Raw, secret_size: u32, flags: u32) -> i32;
+    fn BCryptHashData(hash: Raw, data: *const u8, len: u32, flags: u32) -> i32;
+    fn BCryptFinishHash(hash: Raw, output: *mut u8, len: u32, flags: u32) -> i32;
+    fn BCryptDestroyHash(hash: Raw) -> i32;
 }
 
 struct Algorithm(Raw);
@@ -103,12 +108,7 @@ pub(super) fn check_name(
 }
 
 pub(crate) fn hash_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
-    let mut raw = null_mut();
-    let sha256 = [83, 72, 65, 50, 53, 54, 0];
-    if unsafe { BCryptOpenAlgorithmProvider(&mut raw, sha256.as_ptr(), std::ptr::null(), 0) } < 0 {
-        return None;
-    }
-    let algorithm = Algorithm(raw);
+    let algorithm = sha256_algorithm()?;
     let mut hash = [0; 32];
     let status = unsafe {
         BCryptHash(
@@ -122,6 +122,47 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
         )
     };
     (status >= 0).then_some(hash)
+}
+
+fn sha256_algorithm() -> Option<Algorithm> {
+    let mut raw = null_mut();
+    let sha256 = [83, 72, 65, 50, 53, 54, 0];
+    if unsafe { BCryptOpenAlgorithmProvider(&mut raw, sha256.as_ptr(), std::ptr::null(), 0) } < 0 {
+        return None;
+    }
+    Some(Algorithm(raw))
+}
+
+pub(crate) fn hash_config_source(input: &mut impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    struct Hash(Raw);
+    impl Drop for Hash {
+        fn drop(&mut self) {
+            unsafe { BCryptDestroyHash(self.0) };
+        }
+    }
+    let error = || std::io::Error::other("Configuration source digest failed");
+    let algorithm = sha256_algorithm().ok_or_else(error)?;
+    let mut raw = null_mut();
+    // The provider owns the hash-object storage when no buffer is supplied.
+    if unsafe { BCryptCreateHash(algorithm.0, &mut raw, null_mut(), 0, null_mut(), 0, 0) } < 0 {
+        return Err(error());
+    }
+    let hash = Hash(raw);
+    let mut bytes = [0; 8192];
+    loop {
+        let count = input.read(&mut bytes)?;
+        if count == 0 {
+            break;
+        }
+        if unsafe { BCryptHashData(hash.0, bytes.as_ptr(), count as u32, 0) } < 0 {
+            return Err(error());
+        }
+    }
+    let mut output = [0; 32];
+    if unsafe { BCryptFinishHash(hash.0, output.as_mut_ptr(), output.len() as u32, 0) } < 0 {
+        return Err(error());
+    }
+    Ok(output)
 }
 
 fn hash_span(file: Raw, offset: i64, byte_count: usize) -> Option<[u8; 32]> {
@@ -851,7 +892,10 @@ pub(super) fn record(args: &[Arg], mode: RecordMode) -> Outcome<u8> {
 }
 
 pub(crate) fn move_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> Result<(), i32> {
-    // Only exclusive moves under the held parent are used by home recovery.
+    rename_home_entry(entry, parent, name, false)
+}
+
+pub(crate) fn rename_home_entry(entry: &Handle, parent: &Handle, name: &[u16], replace: bool) -> Result<(), i32> {
     let text_bytes = name.len().checked_mul(2).filter(|bytes| *bytes <= u16::MAX as usize)
         .ok_or(0xc0000033_u32 as i32)?;
     let root_offset = size_of::<usize>();
@@ -861,6 +905,7 @@ pub(crate) fn move_home_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> 
     let mut storage = vec![0usize; total.div_ceil(size_of::<usize>())];
     // Aligned, initialized storage has enough bytes for the fixed fields and the name.
     let bytes = unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), total) };
+    bytes[0] = u8::from(replace);
     bytes[root_offset..length_offset].copy_from_slice(&(parent.raw() as usize).to_le_bytes());
     bytes[length_offset..text_offset].copy_from_slice(&(text_bytes as u32).to_le_bytes());
     for (slot, unit) in bytes[text_offset..].chunks_exact_mut(2).zip(name) {
