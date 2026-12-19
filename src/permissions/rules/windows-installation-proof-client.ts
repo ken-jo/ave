@@ -37,30 +37,13 @@ type ProofEntry =
   | { readonly fingerprint: string; readonly state: "ready"; readonly id: number; readonly identity: string; readonly elapsedMs: number }
   | { readonly fingerprint: string; readonly state: "refused"; readonly elapsedMs: number };
 
-/**
- * The proofs one caller asked for. No other scope sees or cancels them; cancelling the scope forgets them, ends its
- * pending requests and stops its worker. Each such scope walks in a worker of its own, so a permission proof in the
- * shared scope never waits behind it.
- */
-export interface WindowsInstallationProofScope {
-  readonly cancelled: boolean;
-}
-
-class ProofScope implements WindowsInstallationProofScope {
-  readonly proofs = new Map<string, ProofEntry>();
-  worker: Worker | undefined;
-  cancelled = false;
-}
-
 interface PendingProof {
-  readonly scope: ProofScope;
   readonly worker: Worker;
   readonly timer: NodeJS.Timeout;
   readonly settle: (reply: { identity: string | null; elapsedMs: number } | null) => void;
 }
 
-const sharedScope = new ProofScope();
-const scopes = new Set<ProofScope>([sharedScope]);
+const proofs = new Map<string, ProofEntry>();
 const pending = new Map<number, PendingProof>();
 let resident: Worker | undefined;
 let nextRequestId = 0;
@@ -112,7 +95,6 @@ function refuse(id: number, reason: WindowsInstallationProofRefusal): void {
 
 function retire(worker: Worker, reason: WindowsInstallationProofRefusal): void {
   if (resident === worker) resident = undefined;
-  for (const scope of scopes) if (scope.worker === worker) scope.worker = undefined;
   for (const [id, request] of [...pending]) if (request.worker === worker) refuse(id, reason);
   void worker.terminate();
 }
@@ -121,10 +103,8 @@ function workerEntry(): string {
   return join(mainDir, WINDOWS_INSTALLATION_PROOF_WORKER_FILE);
 }
 
-/** The shared scope's resident worker, or a caller scope's own. */
-function workerFor(scope: ProofScope): Worker {
-  const current = scope === sharedScope ? resident : scope.worker;
-  if (current !== undefined) return current;
+function residentWorker(): Worker {
+  if (resident !== undefined) return resident;
   const entry = workerEntry();
   const worker = new Worker(entry, { workerData: { hostResources: getHostResources() } });
   worker.unref();
@@ -150,12 +130,11 @@ function workerFor(scope: ProofScope): Worker {
     } else retire(worker, "worker-failed");
   });
   worker.on("exit", () => retire(worker, "worker-failed"));
-  if (scope === sharedScope) resident = worker;
-  else scope.worker = worker;
+  resident = worker;
   return worker;
 }
 
-function requestProof(scope: ProofScope, installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
+function requestProof(installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
   const id = nextRequestId++;
   const candidateId = permissionLogDigestId(JSON.stringify([installation.executable, installation.roots]));
   logPermissionEvent("windows_installation_proof", { phase: "start", proofRequestId: id, candidateId, validationOf });
@@ -166,7 +145,7 @@ function requestProof(scope: ProofScope, installation: WindowsInstallation, vali
   }
   let worker: Worker;
   try {
-    worker = workerFor(scope);
+    worker = residentWorker();
   } catch {
     lastRefusal = "worker-unavailable";
     logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: lastRefusal }, "warn");
@@ -178,7 +157,7 @@ function requestProof(scope: ProofScope, installation: WindowsInstallation, vali
       retire(worker, "timeout");
     }, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS);
     timer.unref();
-    pending.set(id, { scope, worker, timer, settle });
+    pending.set(id, { worker, timer, settle });
     worker.ref();
     try {
       worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots], validationOf });
@@ -195,13 +174,10 @@ function logProofVerdict(id: number, elapsedMs: number, reasonCode?: string): vo
   }, reasonCode === undefined ? "info" : "warn");
 }
 
-function startProof(scope: ProofScope, key: string, installation: WindowsInstallation, fingerprint: string): void {
-  if (scope.cancelled) return;
-  const { proofs } = scope;
-  const { id, reply } = requestProof(scope, installation);
+function startProof(key: string, installation: WindowsInstallation, fingerprint: string): void {
+  const { id, reply } = requestProof(installation);
   proofs.set(key, { fingerprint, state: "pending", id });
   void reply.then(async (result) => {
-    if (scope.cancelled) return;
     const entry = proofs.get(key);
     if (entry?.state !== "pending" || entry.id !== id) {
       if (result !== null) logProofVerdict(id, result.elapsedMs, "superseded");
@@ -213,7 +189,6 @@ function startProof(scope: ProofScope, key: string, installation: WindowsInstall
       if (result !== null) logProofVerdict(id, result.elapsedMs, "fingerprint-changed");
       return;
     }
-    if (scope.cancelled) return;
     if (proofs.get(key) !== entry) {
       logProofVerdict(id, result.elapsedMs, "superseded");
       return;
@@ -230,28 +205,22 @@ function startProof(scope: ProofScope, key: string, installation: WindowsInstall
  * worker; until it reports, and after any refusal, no candidate is proven and the caller keeps its card. The worker
  * checks the NTFS identity and change time of every object the walk trusted before reusing the verdict.
  */
-export async function provenWindowsInstallation(candidates: readonly WindowsInstallation[],
-  proofScope?: WindowsInstallationProofScope): Promise<ProvenWindowsInstallation | null> {
-  const scope = scopeOf(proofScope);
-  const { proofs } = scope;
+export async function provenWindowsInstallation(candidates: readonly WindowsInstallation[]): Promise<ProvenWindowsInstallation | null> {
   for (const candidate of candidates) {
-    if (scope.cancelled) return null;
     const fingerprint = await installationFingerprint(candidate);
-    if (scope.cancelled) return null;
     if (fingerprint === undefined) continue;
     const key = JSON.stringify([candidate.executable, candidate.roots]);
     const entry = proofs.get(key);
     if (entry?.fingerprint !== fingerprint) {
-      startProof(scope, key, candidate, fingerprint);
+      startProof(key, candidate, fingerprint);
       continue;
     }
     if (entry.state === "ready") {
-      const stillCurrent = () => !scope.cancelled && proofs.get(key) === entry && installationFingerprintSync(candidate) === fingerprint;
+      const stillCurrent = () => proofs.get(key) === entry && installationFingerprintSync(candidate) === fingerprint;
       const revalidate = async () => {
         if (!stillCurrent()) return false;
-        const { id, reply } = requestProof(scope, candidate, entry.id);
+        const { id, reply } = requestProof(candidate, entry.id);
         const result = await reply;
-        if (scope.cancelled) return false;
         if (result?.identity === entry.identity && stillCurrent()) {
           logProofVerdict(id, result.elapsedMs);
           return true;
@@ -261,7 +230,7 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
         return false;
       };
       if (!await revalidate()) {
-        if (!scope.cancelled && !proofs.has(key)) startProof(scope, key, candidate, fingerprint);
+        if (!proofs.has(key)) startProof(key, candidate, fingerprint);
         continue;
       }
       return Object.freeze({
@@ -274,9 +243,8 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
 }
 
 /** The settled state of one candidate's proof, for diagnostics and tests. */
-export function windowsInstallationProofState(candidate: WindowsInstallation,
-  proofScope?: WindowsInstallationProofScope): { state: ProofEntry["state"]; elapsedMs?: number } | undefined {
-  const entry = scopeOf(proofScope).proofs.get(JSON.stringify([candidate.executable, candidate.roots]));
+export function windowsInstallationProofState(candidate: WindowsInstallation): { state: ProofEntry["state"]; elapsedMs?: number } | undefined {
+  const entry = proofs.get(JSON.stringify([candidate.executable, candidate.roots]));
   return entry === undefined ? undefined : { state: entry.state, ...(entry.state === "pending" ? {} : { elapsedMs: entry.elapsedMs }) };
 }
 
@@ -284,46 +252,8 @@ export function lastWindowsInstallationProofRefusal(): WindowsInstallationProofR
   return lastRefusal;
 }
 
-function scopeOf(scope: WindowsInstallationProofScope | undefined): ProofScope {
-  if (scope === undefined) return sharedScope;
-  if (!(scope instanceof ProofScope)) throw new TypeError("Unknown Windows installation proof scope");
-  return scope;
-}
-
-/** A scope whose proofs only its own requests see, until {@link cancelWindowsInstallationProofs} ends it. */
-export function createWindowsInstallationProofScope(): WindowsInstallationProofScope {
-  const scope = new ProofScope();
-  scopes.add(scope);
-  return scope;
-}
-
-/**
- * Its caller no longer wants any proof of this scope: each, pending or settled, is forgotten and none starts again for
- * it. Each pending request of the scope settles as no verdict and records no refusal, and the scope's worker is
- * stopped, even mid-walk, with every snapshot it kept.
- */
-export function cancelWindowsInstallationProofs(proofScope: WindowsInstallationProofScope): void {
-  const scope = scopeOf(proofScope);
-  if (scope === sharedScope) throw new TypeError("The shared Windows installation proof scope cannot be cancelled");
-  scope.cancelled = true;
-  scopes.delete(scope);
-  scope.proofs.clear();
-  for (const [id, request] of [...pending]) {
-    if (request.scope !== scope) continue;
-    release(id, request);
-    logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: "cancelled" });
-    request.settle(null);
-  }
-  const { worker } = scope;
-  scope.worker = undefined;
-  if (worker !== undefined) retire(worker, "worker-failed");
-}
-
 /** Stops the worker and forgets every proof; the next request proves again. */
 export function disposeWindowsInstallationProofs(): void {
-  for (const scope of scopes) {
-    scope.proofs.clear();
-    if (scope.worker !== undefined) retire(scope.worker, "worker-failed");
-  }
+  proofs.clear();
   if (resident !== undefined) retire(resident, "worker-failed");
 }
