@@ -16,6 +16,12 @@ vi.mock("../ave-home.js", async original => ({
   aveHomeConfigurationDirectory: (home: string) => join(home, "config"),
 }));
 
+function captureError(operation: () => unknown): unknown {
+  try { operation(); }
+  catch (error) { return error; }
+  throw new Error("Expected the native entry to fail");
+}
+
 const HOST = process.platform;
 const nativeOs = getBuiltinModule("node:os");
 const MESSAGE = "Native Windows access requires a Windows host";
@@ -82,7 +88,8 @@ describe("native host capture", () => {
     const access = await import("../ave-home-configuration-access.js");
     access.setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
     try {
-      expect(configuration.migrateAveHomeConfiguration(home)).toEqual([expect.stringContaining(MESSAGE)]);
+      const { isWindowsPathKindHelperUnavailable } = await import("../windows-path-kind-errors.js");
+      expect(isWindowsPathKindHelperUnavailable(captureError(() => configuration.migrateAveHomeConfiguration(home)))).toBe(true);
     } finally { access.setAveHomeConfigurationOwner(undefined); }
     expect(execFileSync).not.toHaveBeenCalled();
     expect(openSync).not.toHaveBeenCalled();

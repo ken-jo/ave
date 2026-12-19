@@ -4,13 +4,13 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { chmodSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { AVE_HOME_PROTECTED_DIRECTORIES, aveHomeRefusalReason, ensureAveHomePrivate, isAveHomeConfigurationRefused, win32SystemBinary, _resetAveHomePrivacyForTest } from "../ave-home.js";
-import { _cleanupRootConfigurationForTest, migrateAveHomeConfiguration } from "../ave-home-configuration.js";
+import { AVE_HOME_PROTECTED_DIRECTORIES, aveHomeRefusalReason, ensureAveHomePrivate, getAveHomePrivacyFailure, isAveHomeConfigurationRefused, isAveHomePrivacyApprovable, win32SystemBinary, _resetAveHomePrivacyForTest } from "../ave-home.js";
+import { _cleanupRootConfigurationForTest, migrateAveHomeConfiguration, migrateAveHomeConfigurationAtBoot } from "../ave-home-configuration.js";
 import { permissionSettingsPath, writePermissionSettings } from "../../permissions/permission-settings-store.js";
 import { loadPolicy, savePolicy, userPolicyPath } from "../../permissions/policy-store.js";
 import { isPathAllowed } from "../../permissions/allowed-directories.js";
@@ -23,12 +23,18 @@ import * as policyHome from "../policy-home.js";
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 
 const home = useTempPaths("ave-config-", ".ave");
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, fstatSync: vi.fn(actual.fstatSync), openSync: vi.fn(actual.openSync), unlinkSync: vi.fn(actual.unlinkSync) };
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.mocked(spawnSync).mockImplementation((await vi.importActual<typeof import("node:child_process")>("node:child_process")).spawnSync);
   vi.mocked(unlinkSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).unlinkSync);
   vi.mocked(openSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).openSync);
   vi.mocked(fstatSync).mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).fstatSync);
@@ -42,6 +48,30 @@ function fixture(): string {
   expect(ensureAveHomePrivate(dir).enforcement).not.toBe("none");
   return dir;
 }
+
+describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Windows configuration %s at boot", phase => {
+  it.each(["ENOENT", "corrupt reply", "ETIMEDOUT"])("denies use of the home after %s", async failure => {
+    const dir = fixture();
+    const privacy = ensureAveHomePrivate(dir);
+    if (phase === "cleanup") migrateAveHomeConfiguration(dir, privacy);
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    let launches = 0;
+    vi.mocked(spawnSync).mockImplementation(((file, args, options) => {
+      if (args?.[0] !== "--commit-home-config-v1") return actual.spawnSync(file, args, options);
+      launches++;
+      const request = JSON.parse(String(options.input));
+      expect(Object.hasOwn(request, "documents")).toBe(phase === "commit");
+      if (failure === "corrupt reply") return { status: 0, signal: null, stdout: Buffer.from([0xff]) };
+      return { status: null, signal: null, error: Object.assign(new Error(failure), { code: failure }) };
+    }) as typeof spawnSync);
+
+    expect(migrateAveHomeConfigurationAtBoot(privacy)).toEqual([]);
+    expect(launches).toBe(1);
+    expect(getAveHomePrivacyFailure()).toMatchObject({ home: dir, category: "helper-unavailable" });
+    expect(isAveHomePrivacyApprovable(getAveHomePrivacyFailure()!.category)).toBe(false);
+    expect(isAveHomeConfigurationRefused(dir)).toBe(true);
+  });
+});
 
 async function candidateMetadata(path: string, mode = 0o600, uid = process.getuid?.() ?? 0): Promise<void> {
   const identity = statSync(path);

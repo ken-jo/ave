@@ -81,7 +81,7 @@ describe("configuration boot refusal", () => {
     const source = readFileSync(join(import.meta.dirname, "..", "..", "boot.ts"), "utf8");
     expect(source).not.toContain("setAveHomeConfigurationOwner(");
     expect(source).toContain("const configurationDiagnostics = isAveHomeConfigurationOwner()");
-    expect(source).toContain("? migrateAveHomeConfiguration(homePrivacy.home, homePrivacy) : []");
+    expect(source).toContain("? migrateAveHomeConfigurationAtBoot(homePrivacy) : []");
     const lock = readFileSync(join(import.meta.dirname, "..", "host-instance-lock.ts"), "utf8");
     expect(lock).toContain('database.exec("BEGIN EXCLUSIVE")');
     // The owner check is the lock's own predicate: an open connection still inside its exclusive transaction.

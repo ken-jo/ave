@@ -3,15 +3,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { replaceStagedFile } from "../lib/atomic-file.js";
 import { parseConfigurationObject, parsePolicyDocument } from "./configuration-document.js";
-import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, isAveHomeConfigurationRefused, setAveHomeConfigurationRefusedAtBoot, verifyAveHomeConfiguration, type AveHomePrivacy } from "./ave-home.js";
+import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, isAveHomeConfigurationRefused, setAveHomeConfigurationRefusedAtBoot, setAveHomePrivacyAtBoot, verifyAveHomeConfiguration, type AveHomePrivacy } from "./ave-home.js";
 import { withAveHomeConfigurationMigration } from "./ave-home-configuration-access.js";
 import { AVE_HOME_CONFIGURATION_RECOVERY, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRules } from "./windows-path-facts.js";
 import { initialAveHomeTrustManifest } from "./ave-home-trust.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
+import { RESTART } from "./windows-path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 
 const CONFIGURATION_FILES = ["settings.json", "policy.json", "ave-secrets.json"] as const;
@@ -56,6 +57,19 @@ export function migrateAveHomeConfiguration(home: string, privacy?: AveHomePriva
     aveHomeConfigurationDirectory(home);
     return diagnostics;
   });
+}
+
+export function migrateAveHomeConfigurationAtBoot(privacy: AveHomePrivacy): string[] {
+  try {
+    return migrateAveHomeConfiguration(privacy.home, privacy);
+  } catch (error) {
+    if (!isWindowsPathKindHelperUnavailable(error)) throw error;
+    setAveHomePrivacyAtBoot({
+      enforcement: "none", home: privacy.home, category: "helper-unavailable", reason: RESTART,
+    });
+    setAveHomeConfigurationRefusedAtBoot(privacy.home);
+    return [];
+  }
 }
 
 const DEFAULT_DOCUMENTS = {
@@ -229,6 +243,7 @@ function cleanupRootConfiguration(home: string): string[] {
       }
     } finally { closeSync(root); }
   } catch (error) {
+    if (isWindowsPathKindHelperUnavailable(error)) throw error;
     diagnostics.push(`Legacy configuration cleanup failed at ${home}: ${(error as Error).message}`);
   }
   return diagnostics;
@@ -353,10 +368,10 @@ function windowsConfigurationPath(home: string, leaf: string): string {
 }
 
 function windowsConfigurationRequest(home: string, commit?: { documents: string[]; manifest: string }): { diagnostics: string[]; recovery: boolean } {
-  assertWindowsNativeHost();
-  windowsSystemRoot();
   let rows: ConfigurationRow[];
   try {
+    assertWindowsNativeHost();
+    windowsSystemRoot();
     const hex = (text: string) => Buffer.from(text, "utf8").toString("hex");
     const input = JSON.stringify({
       version: 1, operation: "commit-home-config", home: Buffer.from(home, "utf16le").toString("hex"),
