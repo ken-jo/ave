@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import {
   assertWindowsPathKindInputDigests, assertWindowsPathKindInvocation, assertWindowsPathKindLinkInputs,
   assertWindowsPathKindMachine, windowsPathKindCompiler,
-  windowsOwnerClaimFixturePath, windowsOwnerClaimPath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
+  windowsGitArchPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
 } from "./lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./lib/windows-path-kind-image-digest.mjs";
@@ -30,7 +30,7 @@ function assertNoCargoConfig(directory) {
  * Builds the helper and returns its digests. With `outDir` the helper and pin fixture go to that private directory.
  * Otherwise the helper and receipt replace the checkout copies. Fixture builds also publish the hold fixture there.
  */
-export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture = false, outDir } = {}) {
+export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture = false, outDir, gitArch = fixture && !outDir } = {}) {
   if (process.platform !== "win32") throw new Error("The Windows path helper requires a Windows build");
   const identity = windowsPathKindCompiler(root, arch);
   const source = windowsPathKindSourceDigest(root);
@@ -88,6 +88,13 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     receipt.ownerClaim = {
       invocation: claimReceipt.invocation, sourceSha256: claimReceipt.sourceSha256, binarySha256: claimReceipt.binarySha256,
     };
+    let gitArchBinary;
+    if (gitArch) {
+      const queryBuild = cargo("ave-git-arch");
+      gitArchBinary = readFileSync(output("ave-git-arch"));
+      const { invocation, sourceSha256, binarySha256 } = windowsPathKindReceipt(root, arch, queryBuild, gitArchBinary, "ave-git-arch");
+      receipt.gitArch = { invocation, sourceSha256, binarySha256 };
+    }
     let fixtureBytes;
     let holdFixtureBytes;
     let claimFixtureBytes;
@@ -119,6 +126,7 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
       const helper = join(outDir, "ave-path-kind.exe");
       writeFileSync(helper, binary, { flag: "wx" });
       writeFileSync(join(outDir, "ave-owner-claim.exe"), claimBinary, { flag: "wx" });
+      if (gitArchBinary) writeFileSync(join(outDir, "ave-git-arch.exe"), gitArchBinary, { flag: "wx" });
       if (!fixtureBytes) return { ...evidence, helper };
       const pinFixture = join(outDir, "ave-path-pin-test.exe");
       const fixtureSha256 = createHash("sha256").update(fixtureBytes).digest("hex");
@@ -130,6 +138,7 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
     const holdFixture = join(root, windowsPathKindHoldFixturePath(arch));
     mkdirSync(dirname(exe), { recursive: true });
     const outputs = [[exe, binary], [join(root, windowsOwnerClaimPath(arch)), claimBinary], [manifest, receiptText]];
+    if (gitArchBinary) outputs.push([join(root, windowsGitArchPath(arch)), gitArchBinary]);
     if (holdFixtureBytes) outputs.push([holdFixture, holdFixtureBytes]);
     if (claimFixtureBytes) outputs.push([join(root, windowsOwnerClaimFixturePath(arch)), claimFixtureBytes]);
     const staged = outputs.map(([file, bytes]) => ({ file, bytes, temp: `${file}.${process.pid}.tmp` }));
@@ -148,8 +157,8 @@ export function buildWindowsPathKind({ root = ROOT, arch = process.arch, fixture
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { arch: { type: "string" }, fixture: { type: "boolean" } } });
-  const { binarySha256, receiptSha256, holdFixtureSha256 } = buildWindowsPathKind(values);
+  const { values } = parseArgs({ options: { arch: { type: "string" }, fixture: { type: "boolean" }, "git-arch": { type: "boolean" } } });
+  const { binarySha256, receiptSha256, holdFixtureSha256 } = buildWindowsPathKind({ ...values, gitArch: values["git-arch"] });
   // CI passes these through job outputs to the jobs that restore the uploaded helper.
   if (process.env.GITHUB_OUTPUT) {
     const fixtureOutput = holdFixtureSha256 ? `hold_fixture_sha256=${holdFixtureSha256}\n` : "";

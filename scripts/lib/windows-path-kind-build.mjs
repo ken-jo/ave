@@ -228,6 +228,7 @@ function matchesCompiler(compiler, toolchain, host) {
 
 const PATH_KIND_TARGETS = new Map([
   ["ave-path-kind", "main.rs"],
+  ["ave-git-arch", "git-arch.rs"],
   ["ave-owner-claim", "owner_claim.rs"],
   ["ave-owner-claim-fixture", "owner-claim-fixture.rs"],
   ["ave-path-pin-test", "fixture.rs"],
@@ -304,6 +305,10 @@ export function windowsPathKindPath(arch) {
 
 export function windowsPathKindHoldFixturePath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-path-kind-hold-fixture.exe");
+}
+
+export function windowsGitArchPath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-git-arch.exe");
 }
 
 export function windowsOwnerClaimPath(arch) {
@@ -431,7 +436,7 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
 }
 
 // Checks the receipt against its files. Callers establish build provenance.
-export function verifyWindowsPathKindReceipt(root, arch) {
+export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false } = {}) {
   const binary = readFileSync(join(root, windowsPathKindPath(arch)));
   const receipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
   const pinned = windowsPathKindToolchain(root);
@@ -460,4 +465,12 @@ export function verifyWindowsPathKindReceipt(root, arch) {
   if (claim.sourceSha256 !== claimBuild.sourceSha256 || claim.binarySha256 !== claimBuild.binarySha256) {
     throw new Error("Windows owner claim helper build inputs or binary changed");
   }
+  if (!gitArch) return;
+  const query = receipt.gitArch;
+  const queryBuild = windowsPathKindReceipt(root, arch, { identity, invocation: query?.invocation, targetDir },
+    readFileSync(join(root, windowsGitArchPath(arch))), "ave-git-arch");
+  if (query.sourceSha256 !== queryBuild.sourceSha256 || query.binarySha256 !== queryBuild.binarySha256) {
+    throw new Error("Windows Git architecture helper build inputs or binary changed");
+  }
+  return queryBuild.binarySha256;
 }
