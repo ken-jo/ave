@@ -851,6 +851,19 @@ async function runPowerShellJson(script, env, processState) {
   return parseJsonProcessResult(result, "PowerShell");
 }
 
+async function reportRehearsalUninstall(phase) {
+  const time = new Date().toISOString();
+  try {
+    const status = await runPowerShellJson(buildPowerShellScript([
+      "$runner = @(Get-Process -Name Runner.Listener, Runner.Worker -ErrorAction SilentlyContinue | Select-Object ProcessName, Id)",
+      "@{ runner = $runner } | ConvertTo-Json -Compress",
+    ]));
+    process.stdout.write(`[windows-installer-smoke] ${time} ${phase}: ${JSON.stringify(status)}\n`);
+  } catch (error) {
+    process.stderr.write(`[windows-installer-smoke] ${time} ${phase}: runner snapshot failed: ${error.message}\n`);
+  }
+}
+
 async function shortcutInfo(shortcutPath) {
   if (!existsSync(shortcutPath)) return null;
   return runPowerShellJson(
@@ -2251,10 +2264,20 @@ async function runCopiedUninstaller(
     copyFileSync(machineInstall.uninstaller, worker);
     const workerArgs = [...args, `_?=${machineInstall.installDir}`];
     if (!filtered) {
-      const result = await runProcess(worker, workerArgs, {
-        cwd: reportRoot, argv0: `"${worker}"`, timeoutMs, allowNonZero: true,
-        windowsVerbatimArguments: true, processState,
-      });
+      const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
+      if (rehearsal) await reportRehearsalUninstall("uninstall-before");
+      let result;
+      try {
+        result = await runProcess(worker, workerArgs, {
+          cwd: reportRoot, argv0: `"${worker}"`, timeoutMs, allowNonZero: true,
+          windowsVerbatimArguments: true, processState,
+        });
+      } finally {
+        if (rehearsal) {
+          process.stdout.write(`[windows-installer-smoke] ${new Date().toISOString()} uninstall worker result: ${JSON.stringify({ code: result?.code, signal: result?.signal, ...processState })}\n`);
+          await reportRehearsalUninstall("uninstall-after");
+        }
+      }
       workerExited = processState.exitedNormally;
       requireUninstallerExit(result, expectedExit, "elevated owner uninstall");
       return;
@@ -2413,6 +2436,7 @@ async function runInstallerPass(
   options,
   { keepAppData, launchInstalledApp, gui, deleteAppData, toastRefusalRoute, hostedProfile },
 ) {
+  const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
   const state = {
     keepAppData,
     machineInstall: null,
@@ -2439,6 +2463,7 @@ async function runInstallerPass(
         );
       } catch (error) {
         launchError = error;
+        if (rehearsal) process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} installed app launch failed before uninstall: ${error.message}\n`);
       }
       if (state.runningApp) {
         await state.runningApp.stop();
@@ -2498,6 +2523,7 @@ async function runInstallerPass(
     hostedOperationTimeout(Infinity);
     if (hostedProfile) process.stdout.write("[windows-installer-smoke] default and isolated user-data sentinels preserved\n");
   } catch (error) {
+    if (rehearsal) process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} pass failed before cleanup: ${error.message}\n`);
     // The smoke budget has expired. Cleanup uses its own operation limits.
     hostedDeadline = undefined;
     if (state.discardRunner) throw error;

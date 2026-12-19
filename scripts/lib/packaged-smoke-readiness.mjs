@@ -35,12 +35,22 @@ export function launchSucceeded({ ready, timedOut, code, signal }) {
   return code === 0 || (timedOut && (signal === "SIGTERM" || signal === "SIGKILL"));
 }
 
-export function bootReadinessTimestamp(logText) {
+function bootReadinessRecord(logText, accepts = () => true) {
   for (const line of logText.split("\n")) {
     try {
       const row = JSON.parse(line);
-      if (typeof row.msg === "string" && BOOT_READY.test(row.msg) && Number.isFinite(row.time)) return row.time;
+      if (typeof row?.msg === "string" && BOOT_READY.test(row.msg) && Number.isFinite(row.time) && accepts(row)) return row;
     } catch { /* Other output is not a structured production log entry. */ }
   }
   return null;
+}
+
+export function bootReadinessTimestamp(logText) {
+  return bootReadinessRecord(logText)?.time ?? null;
+}
+
+export function bootReadinessPid(logText, launchedAt, wrapperPid) {
+  return bootReadinessRecord(logText, ({ pid, time }) =>
+    time >= launchedAt && Number.isSafeInteger(pid) && pid > 0 && pid !== wrapperPid,
+  )?.pid ?? null;
 }

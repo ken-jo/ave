@@ -112,10 +112,10 @@ response template, the size and SHA-256 of each upload body, the transformed mac
 and ordered object operations. The aggregate requires both publishers, the
 dev jobs, and the regular installer matrix to report `skipped`. Rehearsal
 jobs use read-only repository access, restore-only caching, and run-scoped
-artifacts. Linux launch checks run in a loopback-only network namespace and
-Windows configures outbound firewall rules for smoke. macOS runs both launch
-checks directly, as the tag build does. Smoke profiles disable automatic
-update checks.
+artifacts. Linux launch checks run in a loopback-only network namespace.
+Windows runs the shared hosted silent NSIS check. Windows and macOS run their
+packaged launch checks directly. Smoke profiles disable telemetry and automatic
+marketplace updates.
 
 Review the [hosted acceptance checklist](../references/production-release-checklist.md#release-rehearsal)
 before relying on this path. A real release starts with review and merge of

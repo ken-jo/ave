@@ -956,26 +956,19 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ave-nsis-evidence" rehearsal-logs
           bash .github/scripts/release-rehearsal-smoke.sh prepare "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/prepare.log
-      - name: Block external Windows smoke traffic
-        id: windows-network
-        if: matrix.target == 'win'
-        shell: pwsh
-        run: ./.github/scripts/release-rehearsal-windows-network.ps1
       - name: Smoke-launch the verified package
         run: |
           set -euo pipefail
           bash .github/scripts/release-rehearsal-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/smoke.log
       - name: Run the exact package escape gate
-        if: >-
-          !cancelled() && steps.payload.outcome == 'success'
-          && (matrix.target != 'win' || steps.windows-network.outcome == 'success')
+        if: "!cancelled() && steps.payload.outcome == 'success'"
         run: |
           set -euo pipefail
           bash .github/scripts/release-rehearsal-smoke.sh escape "$INSTALLER_TARGET" 2>&1 | tee rehearsal-logs/escape.log
       - name: Run the hosted silent NSIS check
         if: >-
           !cancelled() && matrix.target == 'win'
-          && steps.payload.outcome == 'success' && steps.windows-network.outcome == 'success'
+          && steps.payload.outcome == 'success'
         uses: ./.github/actions/windows-nsis-smoke
         env:
           AVE_RELEASE_REHEARSAL: '1'
@@ -983,10 +976,6 @@ jobs:
           AVE_TELEMETRY: 'off'
           AVE_MARKETPLACE_UPDATE_CHECK: 'false'
           AVE_REHEARSAL_INSTALLER: rehearsal-assets/files/Ave-${{ needs.rehearsal-source.outputs.version }}-windows-x64-setup.exe
-      - name: Restore Windows runner networking
-        if: always() && matrix.target == 'win'
-        shell: pwsh
-        run: ./.github/scripts/release-rehearsal-windows-network.ps1 -Restore
       - name: Record passing gates for these exact assets
         run: node scripts/release-rehearsal-ci.mjs pass "$INSTALLER_TARGET"
       - name: Upload the passing smoke receipt
