@@ -1,7 +1,7 @@
 import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { randomInt } from "node:crypto";
-import { removeWindowsHomeItem } from "./windows-home-offpath.js";
+import { removeWindowsHomeItem, repairWindowsHomeItem } from "./windows-home-offpath.js";
 import { runWindowsHomeBoot } from "./windows-home-boot.js";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
@@ -861,7 +861,7 @@ export function removeWindowsItemNoFollow(anchor: string, segments: readonly str
  * and allows the parent no longer passes down leave each directory on the way, the item and its tree. Links are never followed.
  */
 export function repairWindowsItemAccess(anchor: string, segments: readonly string[]): { rewritten: number; left: number; unfinished: boolean } {
-  return repairCounts(runWindowsAccessRepair("[HomeDirectoryDacl]::RepairAccess($request.anchor,[string[]]$request.segments,$identity.User,$elevated,$request.budgetMs)", { anchor, segments }));
+  return repairWindowsHomeItem(anchor, segments, WINDOWS_HOME_INHERITANCE_BUDGET_MS);
 }
 
 /**
@@ -979,20 +979,6 @@ function boundaryArguments(): string[] {
 
 function boundaryEnv(request: { anchor: string; segments?: readonly string[] }, budgetMs = WINDOWS_HOME_INHERITANCE_BUDGET_MS): NodeJS.ProcessEnv {
   return windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs }) });
-}
-
-function runWindowsAccessRepair(call: string, request: { anchor: string; segments?: readonly string[] }): string {
-  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
-    input: boundaryScript(call), encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: boundaryEnv(request),
-  }));
-  return String(output);
-}
-
-function repairCounts(output: string): { rewritten: number; left: number; unfinished: boolean } {
-  const [rewritten = Number.NaN, left = Number.NaN, unfinished = Number.NaN] = output.trim().split(" ").map(Number);
-  if (![rewritten, left, unfinished].every((value) => Number.isInteger(value))) throw new Error("Permission repair returned an invalid result");
-  return { rewritten, left, unfinished: unfinished === 1 };
 }
 
 export function acknowledgeHomeBoundaryRepair(home: string, path: string): void {
