@@ -272,6 +272,7 @@ export function createWindow(
 
   // Track only guests admitted by a partition guard, then bind by webContents ID; URLs cannot identify duplicate tabs.
   win.webContents.on("did-attach-webview", (_event, contents) => {
+    if (win.isDestroyed() || contents.isDestroyed()) return;
     if (!isSideBrowserContents(contents)) return;
     attachSideBrowserWebview(contents, win);
     trackBrowserGuest(contents, win.id);
