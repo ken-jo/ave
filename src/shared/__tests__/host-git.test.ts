@@ -319,8 +319,14 @@ describe("host git starts only where the hold is asked", () => {
         .flatMap(statement => [...statement.declarationList.declarations])
         .find(declaration => declaration.end < linuxLaunchTry.pos && declaration.name.getText() === authorizeEnvironment.text)
       : undefined;
-    const bridgeCallbackTry = arrowBody(bridgeCallback?.initializer)?.statements[0];
-    const bridgeReturn = bridgeCallbackTry && ts.isTryStatement(bridgeCallbackTry) ? bridgeCallbackTry.tryBlock.statements.at(-1) : undefined;
+    const bridgeStatement = arrowBody(bridgeCallback?.initializer)?.statements[0];
+    const bridgeTry = bridgeStatement && ts.isTryStatement(bridgeStatement) ? bridgeStatement : undefined;
+    const bridgeReturn = bridgeTry?.tryBlock.statements.at(-1);
+    const bridgeCatch = bridgeTry?.catchClause;
+    const bridgeFailsClosed = bridgeTry?.finallyBlock === undefined && bridgeCatch !== undefined
+      && /^catch \(error\) \{\s*environmentReleaseFailure = \{ error \};\s*return false;\s*\}$/u.test(
+        printer.printNode(ts.EmitHint.Unspecified, bridgeCatch, bridgeSource),
+      );
     const linux = printer.printFile(parse("sandbox/linux-container-shell.ts"));
     const macos = printer.printFile(parse("permissions/mxc-shell-supervisor-client.ts"));
     const windows = printer.printFile(parse("main/windows-job-launcher.ts"));
@@ -333,6 +339,7 @@ describe("host git starts only where the hold is asked", () => {
       ["Linux contained Bash", containedCheck
         && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}$/u.test(linuxCallback)
         && bridgeReturn !== undefined && printer.printNode(ts.EmitHint.Unspecified, bridgeReturn, bridgeSource) === "return authorizeEnvironmentRelease();"
+        && bridgeFailsClosed
         && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],
       ["macOS contained Bash", containedCheck
         && /^\{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(macosCallback)
@@ -437,6 +444,15 @@ describe("host git starts only where the hold is asked", () => {
     sources.set(POSIX_LAUNCH_BRIDGE, (sources.get(POSIX_LAUNCH_BRIDGE) ?? "")
       .replace("return authorizeEnvironmentRelease();", "return true;")
       .replace("const authorizeEnvironment =", "if (input.backgroundable) { return authorizeEnvironmentRelease(); }\nconst authorizeEnvironment ="));
+    expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch("Linux contained Bash")]);
+  });
+
+  it("refuses Linux contained Bash when the launch callback authorizes after recording an error", () => {
+    const sources = tree();
+    sources.set(POSIX_LAUNCH_BRIDGE, (sources.get(POSIX_LAUNCH_BRIDGE) ?? "").replace(
+      /(environmentReleaseFailure = \{ error \};\s*)return false;/u,
+      "$1return true;",
+    ));
     expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch("Linux contained Bash")]);
   });
 
