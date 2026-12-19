@@ -211,6 +211,7 @@ function startChild(child: BootChild): void {
       terminate: child.terminate,
       signalStop: child.signalStop,
       exited: child.exited,
+      closeJob() {},
       close: child.close.mockImplementation(() => {
         child.closed = true;
         children.delete(id);
