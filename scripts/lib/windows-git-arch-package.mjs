@@ -72,6 +72,7 @@ export function invalidateWindowsGitArchPackage(root, arch) {
     rmSync(join(dirname(helper), pin), { force: true });
     rmSync(helper, { force: true });
   }
+  rmSync(join(root, windowsNotificationRecoveryPath(arch)), { recursive: true, force: true });
 }
 
 export function stageWindowsGitArchPackage(root, arch, receiptSha256, directory) {
@@ -102,12 +103,29 @@ export function windowsNotificationRecoveryPath(arch) {
   return join("build-evidence", "notification-recovery", arch);
 }
 
-function retainNotificationRecoveryCopy(root, arch, receiptSha256, digest, directory) {
+export function retainNotificationRecoveryCopy(root, arch, receiptSha256, digest, directory) {
+  if (!/^[0-9a-f]{64}$/u.test(digest ?? "")) {
+    throw new Error("Windows notification cleanup recovery digest is invalid");
+  }
   const recovery = join(root, windowsNotificationRecoveryPath(arch));
-  rmSync(recovery, { recursive: true, force: true });
   mkdirSync(recovery, { recursive: true });
-  writeFileSync(join(recovery, "ave-notification-cleanup.exe"), readFileSync(join(directory, "ave-notification-cleanup.exe")));
-  writeFileSync(join(recovery, "binding.json"), JSON.stringify({ receiptSha256, sha256: digest }));
+  const copy = join(recovery, "ave-notification-cleanup.exe");
+  const binding = join(recovery, "binding.json");
+  let createdCopy = false;
+  let createdBinding = false;
+  try {
+    writeFileSync(copy, readFileSync(join(directory, "ave-notification-cleanup.exe")), { flag: "wx" });
+    createdCopy = true;
+    if (sha256(readFileSync(copy)) !== digest) {
+      throw new Error("Windows notification cleanup recovery copy does not match the producing build");
+    }
+    writeFileSync(binding, JSON.stringify({ receiptSha256, sha256: digest }), { flag: "wx" });
+    createdBinding = true;
+  } catch (error) {
+    if (createdBinding) rmSync(binding, { force: true });
+    if (createdCopy) rmSync(copy, { force: true });
+    throw error;
+  }
 }
 
 // Verifies the complete helper set from one producing build in both NSIS passes and after packing.

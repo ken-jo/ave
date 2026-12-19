@@ -8,7 +8,8 @@ import { dirname, join, resolve, win32 } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage, stageWindowsGitArchPackage,
+  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage,
+  retainNotificationRecoveryCopy, stageWindowsGitArchPackage, windowsNotificationRecoveryPath,
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
 import { windowsGitArchPath, windowsNotificationCleanupPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
@@ -348,6 +349,108 @@ describe("Windows installer Git helper staging", () => {
     writeFileSync(join(root, windowsPathKindReceiptPath("x64")), "{}");
     assert.throws(() => stageWindowsGitArchPackage(root, "x64", "0".repeat(64)), /receipt changed/u);
     assert.equal(existsSync(exe), false);
+  });
+
+  it("retains the notification recovery copy exclusively and rejects copy or kept-copy hash mismatches", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-notification-recovery-retain-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const bytes = Buffer.from("producing notification cleanup image");
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(staged, "ave-notification-cleanup.exe"), bytes);
+
+    const receiptPath = join(root, windowsPathKindReceiptPath("x64"));
+    mkdirSync(dirname(receiptPath), { recursive: true });
+    const receipt = Buffer.from(JSON.stringify({
+      identity: { target: "x86_64-pc-windows-msvc" },
+      notificationCleanup: { binarySha256: digest },
+    }));
+    writeFileSync(receiptPath, receipt);
+    const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+
+    const recovery = join(root, windowsNotificationRecoveryPath("x64"));
+    const keptExe = join(recovery, "ave-notification-cleanup.exe");
+    const bindingPath = join(recovery, "binding.json");
+
+    // 1. Exclusive create refuses an existing file without overwriting or deleting it.
+    mkdirSync(recovery, { recursive: true });
+    writeFileSync(keptExe, "pre-existing file");
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged),
+      { code: "EEXIST" },
+    );
+    assert.equal(readFileSync(keptExe, "utf8"), "pre-existing file");
+    assert.equal(existsSync(bindingPath), false);
+
+    // Pre-existing binding.json is also refused exclusively and cleans up the newly created copy.
+    rmSync(keptExe);
+    writeFileSync(bindingPath, "pre-existing binding");
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged),
+      { code: "EEXIST" },
+    );
+    assert.equal(existsSync(keptExe), false);
+    assert.equal(readFileSync(bindingPath, "utf8"), "pre-existing binding");
+    invalidateWindowsGitArchPackage(root, "x64");
+    assert.equal(existsSync(recovery), false);
+
+    // 2. Copy re-hash mismatch fails closed and removes the bad copy.
+    const wrongDigest = "0".repeat(64);
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, wrongDigest, staged),
+      /does not match the producing build/u,
+    );
+    assert.equal(existsSync(keptExe), false);
+    assert.equal(existsSync(bindingPath), false);
+
+    // Valid retention creates the bound copy and passes re-hash.
+    retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged);
+    assert.equal(readFileSync(keptExe).equals(bytes), true);
+    assert.deepEqual(JSON.parse(readFileSync(bindingPath, "utf8")), { receiptSha256, sha256: digest });
+
+    // Post-copy re-hash mismatch in prepareNotificationRecoveryPair rejects and removes the bad pair dir.
+    const originalCopy = fs.copyFileSync;
+    let copiedTarget;
+    const mockCopy = t.mock.method(fs, "copyFileSync", (source, destination, mode) => {
+      originalCopy(source, destination, mode);
+      if (source === keptExe) {
+        copiedTarget = destination;
+        writeFileSync(destination, "corrupted copy");
+      }
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => prepareNotificationRecoveryPair({ root, arch: "x64", env: {} }),
+        /not the producing build's output/u,
+      );
+    } finally {
+      mockCopy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(copiedTarget);
+    assert.equal(existsSync(copiedTarget), false);
+    assert.equal(existsSync(dirname(copiedTarget)), false);
+
+    // 3. Reusing an existing kept copy re-hashes it before trusting or copying it.
+    writeFileSync(keptExe, "tampered kept copy");
+    let copyCalled = false;
+    const spyCopy = t.mock.method(fs, "copyFileSync", (...args) => {
+      copyCalled = true;
+      return originalCopy(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => prepareNotificationRecoveryPair({ root, arch: "x64", env: {} }),
+        /not the producing build's output/u,
+      );
+    } finally {
+      spyCopy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(copyCalled, false);
   });
 
   it("frees the reservation for the next build when exit cleanup is interrupted", { skip: process.platform !== "win32" }, (t) => {
