@@ -9,15 +9,6 @@ const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PATHS: usize = 2048;
 pub(crate) const MAX_REPLY: usize = 8 * 1024 * 1024;
 const MAX_CONTENT: i64 = 1024 * 1024;
-// A framed --dacl --stdin request without --parent exits 6 when its reply would pass MAX_REPLY: the caller may split
-// the request. Every other failure, and an overflow in any other mode, keeps exit 4.
-fn reply_overflow_exit(framed: bool, parent: bool) -> u8 {
-    if framed && !parent { 6 } else { 4 }
-}
-// With --group-times, each run of GROUP_PATHS operands is answered as its own request would be: account names are
-// looked up afresh, and each run is written as soon as it is read, as one line led by its elapsed microseconds, so
-// the caller can hold every run to its own deadline.
-const GROUP_PATHS: usize = 16;
 const FILE_DACL_CONTROL_MASK: u16 = security::SE_DACL_PROTECTED | 0x0400 | 0x0100 | 0x0004;
 
 fn parse_frame(input: &mut impl Read) -> Option<Vec<Vec<u16>>> {
@@ -241,12 +232,8 @@ fn content_json(file: Raw) -> Result<String, u8> {
 }
 
 fn framed_row_fits(output_size: usize, row_size: usize, first: bool) -> bool {
-    row_fits_within(MAX_REPLY, output_size, row_size, first)
-}
-
-fn row_fits_within(reply_limit: usize, output_size: usize, row_size: usize, first: bool) -> bool {
     let punctuation = usize::from(!first) + 1;
-    output_size + row_size + punctuation + STDOUT_LINE_ENDING.len() <= reply_limit
+    output_size + row_size + punctuation + STDOUT_LINE_ENDING.len() <= MAX_REPLY
 }
 
 fn file_access_row(path: &[u16]) -> Option<String> {
@@ -335,34 +322,7 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
 }
 
 fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
-    batch_with(
-        args,
-        dacl,
-        || parse_frame(&mut std::io::stdin().lock()),
-        MAX_REPLY,
-    )
-}
-
-fn batch_with(
-    args: &[Vec<u16>],
-    dacl: bool,
-    read_frame: impl FnOnce() -> Option<Vec<Vec<u16>>>,
-    reply_limit: usize,
-) -> Result<String, u8> {
-    // Only a one-shot request writes its runs as it goes; the boot session refuses --group-times.
-    batch_streamed(args, dacl, read_frame, reply_limit, &mut |_| Err(2))
-}
-
-/// With --group-times every run is handed to `emit_group` as it completes and the returned reply is empty.
-fn batch_streamed(
-    args: &[Vec<u16>],
-    dacl: bool,
-    read_frame: impl FnOnce() -> Option<Vec<Vec<u16>>>,
-    reply_limit: usize,
-    emit_group: &mut dyn FnMut(&str) -> Result<(), u8>,
-) -> Result<String, u8> {
-    let (mut parent, mut content, mut framed, mut access, mut group_times) =
-        (false, false, false, false, false);
+    let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
         if !flag.starts_with(&[45, 45]) {
@@ -376,22 +336,17 @@ fn batch_streamed(
             access = true;
         } else if dacl && !framed && eq(flag, "--stdin") {
             framed = true;
-        } else if dacl && !group_times && eq(flag, "--group-times") {
-            group_times = true;
         } else {
             return Err(2);
         }
         operands = rest;
     }
-    if group_times && (!framed || parent || content) {
-        return Err(2);
-    }
     let parsed;
     let paths = if framed {
-        if content || !operands.is_empty() {
+        if !parent || content || !operands.is_empty() {
             return Err(2);
         }
-        parsed = read_frame().ok_or(2_u8)?;
+        parsed = parse_frame(&mut std::io::stdin().lock()).ok_or(2_u8)?;
         &parsed[..]
     } else {
         if operands.is_empty() {
@@ -404,26 +359,11 @@ fn batch_streamed(
     } else {
         String::new()
     };
-    let overflow = reply_overflow_exit(framed, parent);
-    let groups = paths.len().div_ceil(GROUP_PATHS);
-    // Room for each run's leading time: up to 20 digits and a space.
-    let reply_limit = if group_times {
-        reply_limit.saturating_sub(21 * groups)
-    } else {
-        reply_limit
-    };
-    // Bytes of the runs already written; the reply limit covers every line of the request.
-    let mut streamed = 0;
-    let mut group_started = std::time::Instant::now();
     let mut output = String::from("[");
     // Account names are looked up once per SID within this request only; the cache ends with it.
     let mut account_cache = BTreeMap::new();
     for (index, path) in paths.iter().enumerate() {
-        let first = index == 0 || group_times && index % GROUP_PATHS == 0;
-        if group_times && index % GROUP_PATHS == 0 {
-            account_cache.clear();
-            group_started = std::time::Instant::now();
-        }
+        let first = index == 0;
         let pin_path = if access { pin_local } else { pin };
         let pinned = pin_path(path, content).ok_or_else(|| {
             diagnose("could not read path facts");
@@ -431,9 +371,9 @@ fn batch_streamed(
         })?;
         let facts = pinned.facts.last().ok_or(4_u8)?;
         let mut row = path_row(&pinned.facts, |len| {
-            !framed || row_fits_within(reply_limit, streamed + output.len(), len, first)
+            !framed || framed_row_fits(output.len(), len, first)
         })
-        .ok_or(overflow)?;
+        .ok_or(4_u8)?;
         if dacl {
             row.push_str(&context);
             let mut bytes = "null".into();
@@ -486,22 +426,13 @@ fn batch_streamed(
             write!(row, ",\"requestPath\":{}", json(path)).unwrap();
         }
         row.push('}');
-        if framed && !row_fits_within(reply_limit, streamed + output.len(), row.len(), first) {
-            return Err(overflow);
+        if framed && !framed_row_fits(output.len(), row.len(), first) {
+            return Err(4);
         }
         if !first {
             output.push(',');
         }
         output.push_str(&row);
-        if group_times && (index % GROUP_PATHS == GROUP_PATHS - 1 || index + 1 == paths.len()) {
-            let line = format!("{} {output}]", group_started.elapsed().as_micros());
-            emit_group(&line)?;
-            streamed += line.len() + STDOUT_LINE_ENDING.len();
-            output = String::from("[");
-        }
-    }
-    if group_times {
-        return Ok(String::new());
     }
     output.push(']');
     Ok(output)
@@ -510,16 +441,9 @@ fn batch_streamed(
 pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
     let result = match args.split_first() {
         Some((flag, paths)) if dacl && eq(flag, "--file-access") => file_access(paths),
-        _ => batch_streamed(
-            args,
-            dacl,
-            || parse_frame(&mut std::io::stdin().lock()),
-            MAX_REPLY,
-            &mut |line| emit(line).map_err(|_| 3),
-        ),
+        _ => batch(args, dacl),
     };
     match result {
-        Ok(output) if output.is_empty() => 0,
         Ok(output) => {
             if emit(&output).is_ok() {
                 0
@@ -774,154 +698,5 @@ mod tests {
         // A second request looks every SID up again: nothing carries over between requests.
         assert_eq!(second, first);
         assert_eq!(second_output, first_output);
-    }
-
-    #[test]
-    fn only_framed_requests_without_parent_report_reply_overflow_apart() {
-        assert_eq!(reply_overflow_exit(true, false), 6);
-        assert_eq!(reply_overflow_exit(true, true), 4);
-        assert_eq!(reply_overflow_exit(false, false), 4);
-        assert_eq!(reply_overflow_exit(false, true), 4);
-    }
-
-    #[test]
-    fn exit_6_is_only_the_reply_overflow_of_a_framed_dacl_request_without_parent() {
-        let windows = ascii(r"C:\Windows");
-        let request = |flags: &[&str], paths: Vec<Vec<u16>>, reply_limit: usize| {
-            let args: Vec<_> = flags.iter().map(|flag| ascii(flag)).collect();
-            batch_with(&args, true, || Some(paths), reply_limit)
-        };
-        let fits = request(&["--stdin"], vec![windows.clone()], MAX_REPLY)
-            .expect("DACL facts for the Windows directory");
-        let first_row_limit = fits.len() + STDOUT_LINE_ENDING.len();
-        assert!(request(&["--stdin"], vec![windows.clone()], first_row_limit).is_ok());
-        // One byte short of the reply: the request may be split.
-        assert_eq!(
-            request(&["--stdin"], vec![windows.clone()], first_row_limit - 1),
-            Err(6)
-        );
-        assert_eq!(
-            request(
-                &["--stdin"],
-                vec![windows.clone(), windows.clone()],
-                first_row_limit
-            ),
-            Err(6)
-        );
-        assert_eq!(
-            request(&["--parent", "--stdin"], vec![windows.clone()], 1),
-            Err(4)
-        );
-        assert_ne!(
-            batch_with(std::slice::from_ref(&windows), true, || None, 1),
-            Err(6)
-        );
-        // A path the helper cannot pin fails the whole request with 4, as before, even when its reply would not fit.
-        for limit in [MAX_REPLY, 1] {
-            assert_eq!(
-                request(&["--stdin"], vec![ascii("relative\\path")], limit),
-                Err(4)
-            );
-        }
-    }
-
-    #[test]
-    fn group_times_write_each_16_path_group_as_its_own_request_as_soon_as_it_is_read() {
-        let windows = ascii(r"C:\Windows");
-        let streamed = |flags: &[&str], paths: Vec<Vec<u16>>, limit: usize| {
-            let args: Vec<_> = flags.iter().map(|flag| ascii(flag)).collect();
-            let mut lines = Vec::new();
-            let reply = batch_streamed(&args, true, || Some(paths), limit, &mut |line| {
-                lines.push(line.to_owned());
-                Ok(())
-            });
-            (reply, lines)
-        };
-        let plain = batch_with(
-            &[ascii("--stdin")],
-            true,
-            || Some(vec![windows.clone(); 17]),
-            MAX_REPLY,
-        )
-        .expect("DACL facts");
-        ACCOUNT_LOOKUPS.with(|count| count.set(0));
-        streamed(&["--stdin"], vec![windows.clone(); 16], MAX_REPLY)
-            .0
-            .expect("DACL facts");
-        let one_group = ACCOUNT_LOOKUPS.with(|count| count.get());
-        ACCOUNT_LOOKUPS.with(|count| count.set(0));
-        let (reply, lines) = streamed(
-            &["--group-times", "--stdin"],
-            vec![windows.clone(); 17],
-            MAX_REPLY,
-        );
-        // Each run is written on its own line, and the second looks its account names up again.
-        assert_eq!(reply, Ok(String::new()));
-        assert!(one_group > 0);
-        assert_eq!(ACCOUNT_LOOKUPS.with(|count| count.get()), 2 * one_group);
-        assert_eq!(lines.len(), 2);
-        let rows: Vec<&str> = lines
-            .iter()
-            .map(|line| {
-                let (micros, rows) = line.split_once(' ').expect("leading time");
-                micros.parse::<u64>().expect("microseconds");
-                rows.strip_prefix('[')
-                    .and_then(|rows| rows.strip_suffix(']'))
-                    .expect("one array per run")
-            })
-            .collect();
-        assert_eq!(format!("[{}]", rows.join(",")), plain);
-
-        // A run past the reply limit exits 6 after the runs before it were written; a failed write ends the request.
-        let first_line = lines[0].len() + STDOUT_LINE_ENDING.len();
-        let (overflow, written) = streamed(
-            &["--group-times", "--stdin"],
-            vec![windows.clone(); 17],
-            21 * 2 + first_line + 30,
-        );
-        assert_eq!((overflow, written.len()), (Err(6), 1));
-        let args = [ascii("--group-times"), ascii("--stdin")];
-        let mut writes = 0;
-        let failed = batch_streamed(
-            &args,
-            true,
-            || Some(vec![windows.clone(); 17]),
-            MAX_REPLY,
-            &mut |_| {
-                writes += 1;
-                Err(3)
-            },
-        );
-        assert_eq!((failed, writes), (Err(3), 1));
-
-        // The boot session cannot stream, and the flag needs a framed request without --parent or --content.
-        assert_eq!(
-            batch_with(&args, true, || Some(vec![windows.clone()]), MAX_REPLY),
-            Err(2)
-        );
-        for flags in [
-            &["--group-times"][..],
-            &["--group-times", "--parent", "--stdin"],
-            &["--group-times", "--stdin", "--group-times"],
-        ] {
-            assert_eq!(streamed(flags, vec![windows.clone()], MAX_REPLY).0, Err(2));
-        }
-        assert_eq!(
-            batch(
-                &[ascii("--group-times"), ascii("--stdin"), ascii("--content")],
-                true
-            ),
-            Err(2)
-        );
-    }
-
-    #[test]
-    fn dacl_stdin_rejects_content_or_extra_operands() {
-        assert_eq!(batch(&[ascii("--stdin"), ascii("--content")], true), Err(2));
-        assert_eq!(
-            batch(&[ascii("--stdin"), ascii(r"C:\Windows")], true),
-            Err(2)
-        );
-        assert_eq!(batch(&[ascii("--stdin")], false), Err(2));
     }
 }
