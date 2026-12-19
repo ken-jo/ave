@@ -1508,6 +1508,37 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
+  it("discards a reply received before expiry when decoding crosses the deadline", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { facts, child, read } = await setup();
+    const parse = JSON.parse;
+    const leasedPayload = JSON.stringify([DIRECTORY]);
+    const decodeLeasedPayload = vi.fn((text: string) => {
+      expect(now).toBe(9_999);
+      const result = parse(text);
+      now = 10_000;
+      return result;
+    });
+    const parseReply = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) =>
+      text.trimEnd() === leasedPayload ? decodeLeasedPayload(text) : parse(text, reviver));
+    try {
+      facts.activateWindowsDesktopPathFacts();
+      now = 9_999;
+      const result = read();
+      expect(decodeLeasedPayload).toHaveBeenCalledOnce();
+      expect(result[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[2].timeout).toBe(300);
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(child.closeJob).toHaveBeenCalledOnce();
+    } finally {
+      parseReply.mockRestore();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
   it("retains handles after bounded exit polling and closes them once during shutdown", async () => {
     const { facts, child } = await setup();
     const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");

@@ -578,7 +578,12 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
     return undefined;
   }
   if (reply.kind === "native-refusal") throw requestFailure(reply);
-  return decode(reply.bytes);
+  const result = decode(reply.bytes);
+  if (performance.now() >= lease.expiry) {
+    retireWindowsDesktopPathFacts();
+    return undefined;
+  }
+  return result;
 }
 
 /** Keep the worker and job across synchronous holder observations. The check still owns every read. */
