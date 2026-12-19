@@ -896,10 +896,16 @@ for (const [name, change, expected] of [
   }, /path-kind selection/u],
   ["an emulated runtime", jobs => { jobs[ARM64_JOB].steps[1].with.architecture = "x64"; }, /expected arm64 setup/u],
   ["a test outside the launcher", jobs => {
-    const step = jobs[ARM64_JOB].steps[7];
+    const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
     step.run = step.run.replace(`${WRAPPER} `, "");
   }, /contained path-kind test/u],
-  ["cleanup without the job-root guard", jobs => { jobs[ARM64_JOB].steps[8].if = "always()"; }, /job-root cleanup/u],
+  ["cleanup without the job-root guard", jobs => {
+    jobs[ARM64_JOB].steps.find(step => step.name === "Remove isolated system-volume job directory").if = "always()";
+  }, /job-root cleanup/u],
+  ["an unbound emulation artifact", jobs => {
+    const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
+    delete step.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256;
+  }, /contained path-kind test/u],
   ["a missing aggregate dependency", jobs => {
     const aggregate = jobs["build-and-test"];
     aggregate.needs = aggregate.needs.filter(jobId => jobId !== ARM64_JOB);
