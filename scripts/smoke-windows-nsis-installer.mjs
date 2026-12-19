@@ -2148,6 +2148,8 @@ async function installAndDiscover(installer, timeoutMs, hosted) {
 
 function observeHostedGitExtraction(timeoutMs) {
   const script = "install-windows-git.ps1";
+  const exe = "ave-git-arch.exe";
+  const observedHelpers = new Set();
   const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
   const probes = new Map();
   const watchers = [];
@@ -2155,10 +2157,13 @@ function observeHostedGitExtraction(timeoutMs) {
   for (const root of roots) {
     if (!existsSync(root)) continue;
     const watcher = watch(root, { recursive: true }, (_event, name) => {
-      if (!name || basename(name).toLowerCase() !== script) return;
+      if (!name) return;
+      const file = basename(name).toLowerCase();
+      if (file !== script && file !== exe) return;
       const directory = dirname(join(root, name));
-      if (dirname(directory).toLowerCase() !== root.toLowerCase() || probes.has(directory)
-        || !existsSync(join(directory, script))) return;
+      if (dirname(directory).toLowerCase() !== root.toLowerCase()) return;
+      if (file === exe && existsSync(join(directory, exe))) observedHelpers.add(directory);
+      if (file !== script || probes.has(directory) || !existsSync(join(directory, script))) return;
       const probe = runProcess(powershellExecutable(), [
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
         fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
@@ -2176,10 +2181,15 @@ function observeHostedGitExtraction(timeoutMs) {
     async verify() {
       if (errors.length) throw new AggregateError(errors, "Could not observe NSIS extraction");
       if (probes.size !== 1) throw new Error(`Expected one observed NSIS Git extraction directory, found ${probes.size}`);
-      for (const probe of probes.values()) {
+      for (const [directory, probe] of probes) {
         const error = await probe;
         if (error) throw error;
+        if (!observedHelpers.has(directory)) throw new Error("NSIS Git architecture helper extraction was not observed");
+        for (const file of [script, exe]) {
+          if (existsSync(join(directory, file))) throw new Error(`NSIS Git extraction left ${file} in ${directory}`);
+        }
       }
+      process.stdout.write("[windows-installer-smoke] verified extracted Git helper cleanup after setup completed\n");
     },
   };
 }
