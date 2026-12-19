@@ -15,7 +15,6 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import {
-  DISPOSABLE_SMOKE_ENV,
   assertDisposableSmokeGate,
   assertUninstallDialogReport,
   observeUninstallDialogs as observeUninstallDialogsWith,
@@ -59,9 +58,6 @@ const packageJson = JSON.parse(
 );
 export const MAX_OUTPUT_CHARS = 16_000;
 export { assertDisposableSmokeGate, assertUninstallDialogReport };
-if (DISPOSABLE_SMOKE_ENV !== "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE") {
-  throw new Error("unexpected disposable smoke gate env");
-}
 const REGISTRY_VIEWS = ["64", "32"];
 const UNINSTALL_REGISTRY_PATH =
   "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";

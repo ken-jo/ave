@@ -137,6 +137,11 @@ describe("pre-install workflow probes and scripts", () => {
   });
 
   it("exposes disposable gate and dialog report validation from the dependency-free module", () => {
+    const gateSource = readFileSync(join(ROOT, "scripts/lib/windows-disposable-smoke-gate.mjs"), "utf8");
+    const smokeSource = readFileSync(join(ROOT, "scripts/smoke-windows-nsis-installer.mjs"), "utf8");
+    assert.ok(gateSource.includes('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"'));
+    assert.ok(smokeSource.includes("./lib/windows-disposable-smoke-gate.mjs"));
+    assert.ok(smokeSource.includes("assertDisposableSmokeGate()"));
     const validEnv = { [DISPOSABLE_SMOKE_ENV]: "1", GITHUB_ACTIONS: "true", RUNNER_OS: "Windows" };
     assert.doesNotThrow(() => assertDisposableSmokeGate(validEnv));
     assert.throws(() => assertDisposableSmokeGate({ ...validEnv, [DISPOSABLE_SMOKE_ENV]: undefined }), /=1 is required/u);
