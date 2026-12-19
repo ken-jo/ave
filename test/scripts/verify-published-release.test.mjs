@@ -7,7 +7,7 @@ import test from "node:test";
 import { parse, stringify } from "yaml";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 import {
-  classifyFeeds, publisherState, readBytes, releaseReader, requestIdentity, requireUnchangedFeeds,
+  classifyFeeds, publisherState, readBytes, releaseReader, requestIdentity, requireReplayableSource, requireUnchangedFeeds,
   resolveTag, selectPrior, validateFeed, verifySurfaces, waitForReadiness,
 } from "../../scripts/verify-published-release.mjs";
 
@@ -244,4 +244,60 @@ test("fails for the absence of a prior client and never accepts a roll-forward o
   assert.doesNotThrow(() => requireUnchangedFeeds({ mac: { version: TARGET.version, sha256: "original" } }, manifest));
   assert.throws(() => requireUnchangedFeeds({ mac: { version: TARGET.version, sha256: "changed" } }, manifest), /fingerprint changed/u);
   assert.throws(() => requireUnchangedFeeds({ mac: { version: "0.17.0", sha256: "changed" } }, manifest), /Superseded/u);
+});
+
+// Published asset names, read from the public v0.16.0 and v0.15.0 releases.
+const PUBLISHED_V0160 = [
+  "Ave-0.16.0-linux-amd64.deb", "Ave-0.16.0-linux-x86_64.AppImage", "Ave-0.16.0-linux-x86_64.rpm",
+  "Ave-0.16.0-mac-arm64.dmg", "Ave-0.16.0-mac-arm64.dmg.blockmap", "Ave-0.16.0-mac-arm64.zip",
+  "Ave-0.16.0-mac-arm64.zip.blockmap", "Ave-0.16.0-win-x64.zip", "Ave-0.16.0-windows-x64-setup.exe",
+  "Ave-0.16.0-windows-x64-setup.exe.blockmap", "latest-linux.yml", "latest-mac.yml", "latest.yml",
+];
+const PUBLISHED_V0150 = PUBLISHED_V0160.map((name) => name.replace("0.16.0", "0.15.0"));
+const BUILD_SCRIPT = await readFile(new URL("../../scripts/build-installers.mjs", import.meta.url), "utf8");
+// The v0.16.0 source: no matrix arch, and build-installers.mjs passing its own
+// target list to electron-builder instead of package.json build targets.
+const V0160_WORKFLOW = structuredClone(WORKFLOW);
+for (const entry of V0160_WORKFLOW.jobs.installers.strategy.matrix.include) delete entry.arch;
+const V0160_BUILD_SCRIPT = [
+  "const INSTALLER_TARGETS = {",
+  "  win: { platform: \"win32\", flag: \"--win\", installerTargets: [\"nsis\", \"zip\"] },",
+  "};",
+  "args.push(...config.installerTargets);",
+].join("\n");
+const CONTRACT = /^Error: v0\.16\.0 predates the verifiable release contract \(installer matrix has no arch; targets injected by build-installers\.mjs\); replay supports tags built from bdb8ff6299 or later$/u;
+
+test("rejects a tag source that predates the verifiable release contract before any asset read", async () => {
+  const verifier = await readFile(new URL("../../scripts/verify-published-release.mjs", import.meta.url), "utf8");
+  assert.match(verifier, /requireReplayableSource\(target\.tag, \{ workflow, buildScript: git\("show", "HEAD:scripts\/build-installers\.mjs"\) \}\);\n {2}return \(version, readFeed\) => releaseInventory\(/u);
+  assert.throws(() => requireReplayableSource("v0.16.0", { workflow: V0160_WORKFLOW, buildScript: V0160_BUILD_SCRIPT }), CONTRACT);
+  assert.throws(
+    () => requireReplayableSource("v0.16.0", { workflow: V0160_WORKFLOW, buildScript: BUILD_SCRIPT }),
+    /^Error: v0\.16\.0 predates the verifiable release contract \(installer matrix has no arch\);/u,
+  );
+  const oneMissing = structuredClone(WORKFLOW);
+  delete oneMissing.jobs.installers.strategy.matrix.include[1].arch;
+  assert.throws(() => requireReplayableSource("v0.16.0", { workflow: oneMissing, buildScript: BUILD_SCRIPT }), /installer matrix has no arch\)/u);
+  assert.throws(
+    () => requireReplayableSource("v0.16.0", { workflow: WORKFLOW, buildScript: V0160_BUILD_SCRIPT }),
+    /^Error: v0\.16\.0 predates the verifiable release contract \(targets injected by build-installers\.mjs\);/u,
+  );
+});
+
+test("derives a contract-carrying tag's inventory from its own matrix arch and package targets", () => {
+  assert.doesNotThrow(() => requireReplayableSource("v0.16.0", { workflow: WORKFLOW, buildScript: BUILD_SCRIPT }));
+  // The current contract applied to 0.16.0 reproduces the published asset set exactly.
+  assert.deepEqual([...inventoryFor("0.16.0").files].sort(), PUBLISHED_V0160);
+  assert.deepEqual(inventoryFor("0.16.0").byPlatform.win.installers, ["Ave-0.16.0-windows-x64-setup.exe", "Ave-0.16.0-win-x64.zip"]);
+});
+
+test("selects the published v0.15.0 client by its NSIS, DMG and AppImage names", () => {
+  const assets = PUBLISHED_V0150.map((name) => ({
+    name, size: 1, browser_download_url: `https://github.com/${REPOSITORY}/releases/download/v0.15.0/${name}`,
+  }));
+  const release = { id: 7, tag_name: "v0.15.0", draft: false, prerelease: false, published_at: "2026-01-01T00:00:00Z", assets };
+  const prior = selectPrior([release], TARGET, inventoryFor);
+  assert.deepEqual(prior.names, {
+    mac: "Ave-0.15.0-mac-arm64.dmg", win: "Ave-0.15.0-windows-x64-setup.exe", linux: "Ave-0.15.0-linux-x86_64.AppImage",
+  });
 });

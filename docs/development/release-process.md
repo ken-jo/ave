@@ -149,13 +149,22 @@ fingerprints before and after the run cover the bytes the client could read.
 A prerelease or draft publication event skips the workflow.
 
 For a missed or failed event, open **Verify Published Release** in Actions,
-choose **Run workflow** on `main`, and enter the exact published tag, for
-example `v0.16.0`. Check the inventory, the three platform jobs, and the
+choose **Run workflow** on `main`, and enter the exact published tag.
+Check the inventory, the three platform jobs, and the
 final fingerprint job in the run summary. Download the evidence artifacts
 for digest, boot, and updater details. If the stable channel has advanced,
 the replay reports that the requested tag is superseded. For a first
 release without a supported prior client, record the release owner's
 disposition in the run summary alongside the red result.
+
+Replay supports only tags whose source carries the verifiable release
+contract. The tag's own source supplies both inputs. Every installer matrix
+entry declares its `arch`, and `package.json` `build.<os>.target` is the only
+installer target list. `scripts/build-installers.mjs` must not inject targets
+on the command line. Commit `bdb8ff6299` introduced both. Before reading any
+asset, the verifier fails red for an older tag, such as `v0.15.0` or
+`v0.16.0`, and names the missing parts. The first release cut after this
+check landed is the first fully verified release.
 
 The verifier uses read-only API access and anonymous downloads. A red
 Actions result and its summary are the alert. The operator still owns

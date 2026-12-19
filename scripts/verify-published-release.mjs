@@ -456,6 +456,25 @@ function output(values) {
   return writeFile(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(""), { flag: "a" });
 }
 
+// The commit that introduced both halves of the verifiable release contract:
+// an architecture on every installer matrix entry, and package.json build
+// targets that build-installers.mjs no longer overrides on the command line.
+const RELEASE_CONTRACT_COMMIT = "bdb8ff6299";
+
+// Decide from the tag's own source, before any asset read, whether its
+// inventory can be derived. The tag stays the only source of architecture
+// and targets; a tag without the contract is out of scope, never defaulted.
+export function requireReplayableSource(tag, { workflow, buildScript }) {
+  const gaps = [];
+  if (workflow.jobs.installers.strategy.matrix.include.some((entry) => !Object.hasOwn(entry, "arch"))) {
+    gaps.push("installer matrix has no arch");
+  }
+  if (/\binstallerTargets\b/u.test(buildScript)) gaps.push("targets injected by build-installers.mjs");
+  if (gaps.length > 0) {
+    throw new Error(`${tag} predates the verifiable release contract (${gaps.join("; ")}); replay supports tags built from ${RELEASE_CONTRACT_COMMIT} or later`);
+  }
+}
+
 async function inventoryFromTag(target) {
   assert.match(target.sha, SHA);
   const git = (...args) => execFileSync("git", ["-C", resolve("published-source"), ...args], { encoding: "utf8" });
@@ -464,6 +483,7 @@ async function inventoryFromTag(target) {
   assert.equal(repositoryIdentity(packageJson).slug, REPOSITORY);
   const profile = resolveReleaseProfile({ eventName: "push", refName: target.tag, sourceSha: target.sha, packageJson });
   const workflow = parse(git("show", `HEAD:${BUILD_WORKFLOW}`));
+  requireReplayableSource(target.tag, { workflow, buildScript: git("show", "HEAD:scripts/build-installers.mjs") });
   return (version, readFeed) => releaseInventory({
     packageJson, workflow, version, readFeed,
     profile: `${profile.distributionChannel}/${profile.signingMode}`,
