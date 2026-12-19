@@ -62,7 +62,14 @@ function Invoke-OwnerRequests {
       $deadline = [Math]::Min([long]$request.deadlineUnixMs, $DeadlineUnixMs) - 10000
       $remaining = [int]($deadline - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
       if ($remaining -le 0) { throw 'The filtered owner request expired before launch' }
-      if ($request.PSObject.Properties['expectedSha256'] -and $request.expectedSha256) {
+      # Unpinned requests (such as the copied NSIS uninstaller worker) omit expectedSha256;
+      # every ave-*-probe-fixture.exe launch must supply a 64-hex SHA-256 pin so the
+      # no-share-delete SafeCreateFile hold can never be silently dropped.
+      $hasExpectedSha256 = $request.PSObject.Properties['expectedSha256'] -and $request.expectedSha256
+      if (-not $hasExpectedSha256 -and ([IO.Path]::GetFileName([string]$request.filePath) -ilike 'ave-*-probe-fixture.exe')) {
+        throw 'Probe launches require a 64-hex expectedSha256 pin'
+      }
+      if ($hasExpectedSha256) {
         $expectedSha256 = [string]$request.expectedSha256
         if ($expectedSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
           throw 'The filtered owner executable pin is invalid'

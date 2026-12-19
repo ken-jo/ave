@@ -4,6 +4,7 @@ import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -449,6 +450,12 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
     expect(ownerScript).toContain("SafeCreateFile");
     expect(ownerScript).toContain("[IO.FileShare]::Read");
     expect(ownerScript).toContain("0x00200000");
+    expect(ownerScript).toContain("-ilike 'ave-*-probe-fixture.exe'");
+    expect(ownerScript).toContain("\\A[0-9a-f]{64}\\z");
+
+    const limitedLauncher = readFileSync(join(ROOT, "scripts/lib/run-limited-windows-process.ps1"), "utf8");
+    expect(limitedLauncher).toContain("[string]$ExpectedSha256");
+    expect(limitedLauncher).toContain("\\A[0-9a-f]{64}\\z");
 
     // Verify PowerShell 5.1 syntax of both updated harness scripts without executing them.
     const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -466,5 +473,39 @@ describe.runIf(process.platform === "win32")("Windows uninstall-dialog observer 
       );
       expect(parse.status, parse.stderr).toBe(0);
     }
+  });
+
+  it("requires every probe request site launching an ave-*-probe-fixture to supply a 64-hex pin", () => {
+    const probesDir = join(ROOT, "test/scripts/probes");
+    const probeFiles = readdirSync(probesDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(probesDir, entry.name))
+      .sort();
+    expect(probeFiles.length).toBeGreaterThanOrEqual(2);
+
+    const requestSites: string[] = [];
+    for (const file of probeFiles) {
+      const source = readFileSync(file, "utf8");
+      const launchesProbeFixture =
+        source.includes("stageFilteredUninstallDialogProbe(") ||
+        /ave-[a-z0-9-]+-probe-fixture/iu.test(source);
+      if (!launchesProbeFixture && !source.includes("run-limited-windows-process.ps1")) continue;
+      requestSites.push(basename(file));
+      expect(source, `${file} must stage via verified 64-hex binarySha256`).toContain(
+        "stageFilteredUninstallDialogProbe(",
+      );
+      const launchCalls = [
+        ...source.matchAll(/"-FilePath"\s*,\s*([^,\n]+),\s*(?:"-ExpectedSha256"\s*,\s*([^,\n]+))?/gu),
+      ];
+      expect(launchCalls.length, `${file} must contain at least one -FilePath request site`).toBeGreaterThan(0);
+      for (const [, filePathArg, pinArg] of launchCalls) {
+        expect(filePathArg?.trim(), `${file} -FilePath`).toBe("probe.path");
+        expect(pinArg?.trim(), `${file} must pass a 64-hex pin on every probe request site`).toBe("probe.binarySha256");
+      }
+    }
+    expect(requestSites).toEqual(["windows-owner-flow.mjs", "windows-uninstall-dialogs.mjs"]);
+
+    const toolsSource = readFileSync(join(ROOT, "scripts/lib/windows-uninstall-dialog-tools.mjs"), "utf8");
+    expect(toolsSource).toContain("const SHA256_RE = /^[0-9a-f]{64}$/u;");
   });
 });
