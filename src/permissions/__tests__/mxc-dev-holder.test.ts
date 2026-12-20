@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { contentHash } from "../../__tests__/support/content-hash.js";
 import type { WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import {
-  _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, assertMxcDevPackageAcl, createMxcDevHolderFiles, MxcDevHolderRefusedError, parseMxcDevHolderPins,
-  prepareMxcDevHolder, stageMxcDevHolder, type MxcDevHolderDependencies, type MxcDevHolderFiles, type MxcDevHolderPins, type MxcDevHolderWrites,
+  _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, assertMxcDevPackageAcl, parseMxcDevHolderPins,
+  prepareMxcDevHolder, stageMxcDevHolder, type MxcDevHolderDependencies, type MxcDevHolderPins, type MxcDevHolderWrites,
 } from "../mxc-dev-holder.js";
+import { createMxcDevHolderFiles, MxcDevHolderRefusedError, type MxcDevHolderFiles } from "../mxc-dev-holder-files.js";
 import { mxcSupervisorEnvironment } from "../mxc-extension-process.js";
 import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, MXC_DEV_HOLDER_HOME_ENV, mxcHolderAppEntry, mxcHolderWorkloadCommand,
   setMxcDevHolderHost } from "../mxc-holder-host.js";
