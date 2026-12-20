@@ -1983,6 +1983,27 @@ describe("browser tools", () => {
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
   });
 
+  // A script failure that ends only the step (here the call limit) is not the user's Stop: the step keeps its row.
+  it("does not record a script failure during a pending site card as the user's Stop", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const h = harness({ leaveCardUnanswered: true });
+    const agent = await h.agentTab("https://a.example/");
+    const before = capture.events.length;
+    const code = `const nav = browser.navigate(${JSON.stringify({ tabId: agent.handle, url: "https://b.example/next" })}); nav.catch(() => {});
+      for (let i = 0; i < ${BROWSER_CODE_LIMITS.maxBrowserCalls}; i++) { try { await browser.snapshot({ tabId: ${JSON.stringify(agent.handle)} }); } catch {} }
+      return await nav;`;
+    const result = await h.run(BROWSER_TOOL.execute, { code });
+    const events = capture.events.slice(before);
+    const rows = () => events.filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining(`Exceeded ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls`) });
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(events.filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
+  });
+
   it("defaults to an owned background tab when none is shown", async () => {
     const { run, page, agentTab, tabs } = harness();
     const agent = await agentTab("https://a.example/");

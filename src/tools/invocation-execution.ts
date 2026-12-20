@@ -218,6 +218,7 @@ export interface ExecutionStageContext {
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
   onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
+  browserCallerAbortSignal?: ExecuteOptions["browserCallerAbortSignal"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
@@ -791,11 +792,13 @@ export async function executeAuthorizedToolInvocation(
       refusal("approval rejected by host", HOST_PROVENANCE),
     );
   };
-  // Set when the invocation's own abort lands while a site or destination card is open (from its request until its
-  // answer is admitted): the call ends at that card, so its row is the abort's cancellation, not the admission's allow.
+  // Set when the user's Stop lands while a site or destination card is open (from its request until its answer is
+  // admitted): the call ends at that card, so its row is the Stop's cancellation, not the admission's allow. For a
+  // browser_execute step the Stop is its dispatcher's signal; a script failure that ends only the step keeps the allow.
   let browserCardAborted = false;
   const openBrowserCards = new Set<ApprovalRequestInput>();
-  const markBrowserCardAbort = (): void => { browserCardAborted = true; };
+  const userStopSignal = context.browserCallerAbortSignal ?? abortSignal;
+  const markBrowserCardAbort = (): void => { if (userStopSignal?.aborted) browserCardAborted = true; };
   const openBrowserCard = (opened: ApprovalRequestInput[], request: ApprovalRequestInput): void => {
     if (openBrowserCards.size === 0) abortSignal?.addEventListener("abort", markBrowserCardAbort, { once: true });
     openBrowserCards.add(request);
@@ -939,6 +942,7 @@ export async function executeAuthorizedToolInvocation(
               abortSignal: stepSignal,
               browserAction,
               ...(onActing ? { onBrowserActionActing: onActing } : {}),
+              ...(abortSignal ? { browserCallerAbortSignal: abortSignal } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               toolResultTokenCap: resultTokenCap,
