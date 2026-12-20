@@ -112,7 +112,12 @@ export async function proveWindowCaptureHelper(helper: string, testWindow: strin
       const window = await target.announced;
       await covering?.announced;
       const path = join(outDir, `${label}.png`);
-      const result = JSON.parse((await run(helper, [String(window.hwnd), String(window.pid), "400", "300", path])).stdout) as WindowCaptureProofCase["result"];
+      const captured = await run(helper, [String(window.hwnd), String(window.pid), "400", "300", path]).catch((error: unknown) => {
+        // The helper names the refused stage on stdout, which the rejection's message leaves out.
+        const detail = error instanceof Error && "stdout" in error ? String(error.stdout).trim() : "";
+        throw new Error(`WGC unavailable: ${label} capture failed${detail ? `: ${detail}` : ""}`, { cause: error });
+      });
+      const result = JSON.parse(captured.stdout) as WindowCaptureProofCase["result"];
       const image = decodePng(readFileSync(path));
       // An unaware window paints at 100% and DWM stretches it by the monitor scale; exact pixels are expected only when that stretch is 1.
       const scale = args.includes("--unaware") ? 1 : result.scale;
