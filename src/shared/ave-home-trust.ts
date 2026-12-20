@@ -134,11 +134,20 @@ const COVERED_FILES: readonly string[] = Object.freeze([
 const MEMORY_NOTE_DIRECTORY = "memories";
 const MEMORY_INDEX_KEY = "memory.md";
 
+/**
+ * The one name rule for memory notes, shared by the memory store (which files it reads as notes) and this gate (which files carry
+ * provenance): every `*.md` in the store except the `MEMORY.md` index, dot names included. A file the store reads is therefore always
+ * either admitted or held out, never ungated.
+ */
+export function isMemoryNoteFilename(name: string): boolean {
+  const folded = name.toLowerCase();
+  return folded.endsWith(".md") && folded !== MEMORY_INDEX_KEY;
+}
+
 function isMemoryNoteKey(folded: readonly string[]): boolean {
   const [directory, name] = folded;
   if (folded.length !== 2 || directory !== MEMORY_NOTE_DIRECTORY || name === undefined) return false;
-  // The index is a covered review file; a dot name is never a note the store reads.
-  return !name.startsWith(".") && name.toLowerCase().endsWith(".md") && name.toLowerCase() !== MEMORY_INDEX_KEY;
+  return isMemoryNoteFilename(name);
 }
 
 /** Directories whose every first-level entry (a file, or a whole tree hashed as one item) is an item. */
@@ -705,7 +714,8 @@ export function listAveHomeCoveredInputs(home: string): CoveredInput[] {
  */
 export function initialAveHomeTrustManifest(home: string, legacyRootConfiguration: boolean, movedConfiguration = false): string {
   const state: AveHomeTrustState = legacyRootConfiguration || listAveHomeCoveredInputs(home).some((input) => !isEmptyFile(input.path)) ? "bootstrapped:false" : "fresh";
-  return `${JSON.stringify({ version: 1, state, ...(movedConfiguration ? { oneByOne: true } : {}), entries: {} } satisfies TrustManifest, null, 2)}\n`;
+  // A fresh home has no memory notes from before provenance, so the one-shot re-admission starts closed (owner decision 2026-12-21).
+  return `${JSON.stringify({ version: 1, state, ...(movedConfiguration ? { oneByOne: true } : {}), ...(state === "fresh" ? { memoryNotesReadmitted: true } : {}), entries: {} } satisfies TrustManifest, null, 2)}\n`;
 }
 
 function parseManifest(bytes: Buffer): TrustManifest | undefined {
@@ -856,8 +866,10 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     // row approvable). Bytes that are present but do not parse are damage: those items are reviewed one by one.
     const corrupt = bytes !== undefined;
     // Damaged bytes also close the one-shot memory note re-admission: the note entries they held are gone, and history must not
-    // re-vouch for notes a damaged manifest can no longer speak for (owner decision 2026-12-21).
-    manifest = inputs.length === 0 ? { version: 1, state: "fresh", ...(corrupt ? { memoryNotesReadmitted: true as const } : {}), entries: {} }
+    // re-vouch for notes a damaged manifest can no longer speak for (owner decision 2026-12-21). A fresh home has no notes from before
+    // provenance, so its window starts closed too; otherwise a manifest deleted together with every covered file would reopen it
+    // without a pending review.
+    manifest = inputs.length === 0 ? { version: 1, state: "fresh", memoryNotesReadmitted: true, entries: {} }
       : { version: 1, state: "bootstrapped:false", ...(corrupt ? { oneByOne: true as const, memoryNotesReadmitted: true as const } : {}), entries: {} };
     changed = true;
   }
@@ -907,7 +919,9 @@ export function aveHomeMemoryNoteProvenance(path: string, content: string | Uint
 
 /** Whether the one-shot re-admission of notes from before provenance existed is still due. Never true without an active, usable manifest. */
 export function isAveHomeMemoryNoteReadmissionDue(): boolean {
-  return active !== undefined && active.unavailable === undefined && active.manifest.memoryNotesReadmitted !== true;
+  // Never while the home review is pending: a manifest that was deleted or replaced reopens the window, and history must not vouch
+  // for notes before the user has settled that review (owner decision 2026-12-21).
+  return active !== undefined && active.unavailable === undefined && !active.pendingAtBoot && active.manifest.memoryNotesReadmitted !== true;
 }
 
 /**
@@ -919,6 +933,7 @@ export function completeAveHomeMemoryNoteReadmissionSync(vouched: ReadonlyArray<
   if (trust === undefined || trust.unavailable !== undefined) throw new Error("Memory note re-admission needs a usable home content trust manifest");
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   if (trust.manifest.memoryNotesReadmitted === true) return 0;
+  if (trust.pendingAtBoot) throw new Error("Memory note re-admission waits until the Ave home review is settled");
   assertAveHomeRootWritable(trust.home, trust.home, "re-admit memory notes");
   const before = structuredClone(trust.manifest);
   let recorded = 0;

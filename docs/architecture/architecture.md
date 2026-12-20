@@ -1638,10 +1638,13 @@ memory report its history as incomplete. A crash between the memory write and
 its history row leaves no row and no mark.
 
 Memory note provenance (owner decision 2026-12-21). Each note in the user's
-`memories/` store (`memories/<name>.md`, not the `MEMORY.md` index) has an entry
+`memories/` store (every `memories/*.md`, dot names and any letter case
+included, except the `MEMORY.md` index; the store and the manifest share this
+one name rule, so a file the store reads is never ungated) has an entry
 in the home content trust manifest: the SHA-256 of the bytes Ave last wrote,
 recorded through the manifest's write intent like any covered input and dropped
-when Ave deletes the note. A note enters a turn's prompt, the long-term
+when Ave deletes the note, before the file goes, so a delete that cannot record
+the drop fails with the note still in place. A note enters a turn's prompt, the long-term
 overview sources, `memory_search`, `memory_read`, the memory map and
 id-based updates only when the bytes read match that entry; the check hashes the
 bytes already read for parsing and opens nothing more (about 3 µs per note,
@@ -1652,27 +1655,34 @@ listed by masked title in the memory panel, and grants nothing. A same-title
 save then creates a new note instead of inheriting the held-out note's
 metadata. Note entries are not review inputs: they never make home trust
 pending, never force confinement and never appear in the home review. The
-first attended turn after this existed re-admits, once, each held-out managed
+first attended turn of a boot whose home review is settled (not pending)
+re-admits, once, each held-out managed
 note whose newest change-history row is not a deletion, has no failed or
 unreadable row, and names the same body digest, masked title and scope; the
 manifest then records `memoryNotesReadmitted` and the history is never an
 admission source again. A history read that fails leaves the window open for
-the next attended turn. Damaged manifest bytes start with the window closed;
-an absent manifest (a home from before the manifest) starts with it open. Id-less legacy notes, generated overviews and
+the next attended turn. A fresh home and damaged manifest bytes start with the
+window closed. An absent manifest on a home with content (a home from before the
+manifest, or one whose manifest was deleted) starts with it open, but that home
+review is pending, so re-admission waits until the user has settled it. Id-less legacy notes, generated overviews and
 notes whose rows predate the change history (added 2026-11-04) or were rotated
 out of it have no such row and stay held out; there is no approve path for them. Known limit: `history.jsonl` is not itself a trust
-input, so between the upgrade and that first attended turn a writer who can add
-a note can also add a matching row. Side-chat and sub-agent stores live in
+input, so before re-admission runs a writer who can add a note can also add a
+matching row; deleting the manifest to reopen the window first makes the home
+review pending. Side-chat and sub-agent stores live in
 their own namespaces and are not under the manifest, as their indexes are not.
 
 Memory writes after external content (owner decision 2026-12-21). A turn that
 called an MCP or plugin tool, a builtin that reaches a model-chosen URL (web
 search, web fetch, the browser tools), a builtin surfacing MCP server data, or
 a builtin that declares an external-content result (`terminal_run`,
-`terminal_read`, `skill_read`, `agent_spawn`, `agent_send`, `agent_status`) carries the memory
+`terminal_read`, `skill_read`, `skill_load`, `agent_spawn`, `agent_send`,
+`agent_status`) carries the memory
 taint `external-tool-result` for the rest of the turn, as Codex
 `memories.disable_on_external_context` does. A tool the registry does not know
-counts as external. `memory_write` and `memory_delete` refuse with that reason
+counts as external. `read_tool_result_chunk` re-reads an earlier result and is
+as external as the tool that produced it; a result whose producer the session
+history does not name counts as external. `memory_write` and `memory_delete` refuse with that reason
 and tell the model the user can ask in a fresh turn, and automatic capture is
 skipped. `/remember` runs as a command turn that calls no tools, so it never
 carries this taint. The taint narrows memory only: the turn's permission trust
@@ -1680,7 +1690,10 @@ origin and skill-memory evidence do not change. The taint is per turn, as the
 owner decision states, so external content an earlier turn left in the
 conversation does not block a later turn; a turn that resumes an interrupted
 turn continues it and inherits the taint when the interrupted part called such
-a tool. Any call taints, refused and failed ones included. Local builtins
+a tool. Any call taints, refused and failed ones included. The taint applies from the
+next model round: a `memory_write` issued in the same round as a `web_fetch`
+still saves, because the model chose it before reading that output; every
+later round of the turn is refused. Local builtins
 (`read_file`, `grep_files`, the sandboxed shell, including a `curl` it runs)
 do not; their output keeps the existing project-file rules.
 

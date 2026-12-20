@@ -7,6 +7,7 @@ import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFile
 import {
   AveHomeInputSizeLimitError,
   aveHomeMemoryNoteProvenance,
+  isMemoryNoteFilename,
   completeAveHomeMemoryNoteReadmissionSync,
   forgetAveHomeInputSync,
   isAveHomeMemoryNoteReadmissionDue,
@@ -723,7 +724,7 @@ export class MemoryManager implements PromptMemorySource {
 
   watchMemoryNotes(onChange: () => void): () => void {
     const watcher = watch(this.memoryDir, { persistent: false }, (_eventType, filename) => {
-      if (filename === null || filename.endsWith(".md")) onChange();
+      if (filename === null || filename.toLowerCase().endsWith(".md")) onChange();
     });
     watcher.on("error", onChange);
     return () => watcher.close();
@@ -1412,9 +1413,8 @@ export class MemoryManager implements PromptMemorySource {
     options: MemoryReadOptions & { excludeMarkedMemory?: boolean; includeOtherProjects?: true } = {},
   ): NoteEntry[] {
     return readdirIfPresent(dir)
-      .filter((filename) => filename.endsWith(".md"))
+      .filter((filename) => isMemoryNoteFilename(filename))
       .flatMap((filename) => {
-        if (this.isMemoryIndexFilename(filename)) return [];
         const path = join(dir, filename);
         const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
         if (!snapshot || snapshot.tooLarge) return [];
@@ -1838,7 +1838,7 @@ export class MemoryManager implements PromptMemorySource {
   ): { filename: string; metadata: MemoryMetadataV1 } | undefined {
     const matches: Array<{ filename: string; metadata: MemoryMetadataV1; mtimeMs: number }> = [];
     for (const filename of readdirIfPresent(this.memoryDir)) {
-      if (!filename.endsWith(".md") || this.isMemoryIndexFilename(filename)) continue;
+      if (!isMemoryNoteFilename(filename)) continue;
       const path = join(this.memoryDir, filename);
       const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge) continue;
@@ -1870,7 +1870,7 @@ export class MemoryManager implements PromptMemorySource {
     lookup: { includeHeldOut?: true } = {},
   ): { filename: string; title: string; content: string; metadata: MemoryMetadataV1 } | undefined {
     for (const filename of readdirIfPresent(this.memoryDir)) {
-      if (!filename.endsWith(".md") || this.isMemoryIndexFilename(filename)) continue;
+      if (!isMemoryNoteFilename(filename)) continue;
       const path = join(this.memoryDir, filename);
       const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge) continue;
@@ -2014,7 +2014,7 @@ export class MemoryManager implements PromptMemorySource {
       filename.trim() === "" ||
       filename.includes("\0") ||
       basename(filename) !== filename ||
-      !filename.endsWith(".md")
+      !filename.toLowerCase().endsWith(".md")
     ) {
       throw new Error("deleteMemory: invalid memory filename");
     }
@@ -2036,15 +2036,17 @@ export class MemoryManager implements PromptMemorySource {
 
   /** A deleted note drops its entry, so its old bytes restored from elsewhere are not admitted. */
   private removeNote(path: string): void {
-    unlinkIfPresent(path);
+    // Entry first: if the manifest cannot be written the delete fails with the file still there, never a stale entry for bytes
+    // that could be put back later.
     forgetAveHomeInputSync(path);
+    unlinkIfPresent(path);
   }
 
   /** Notes held out of prompts and recall because Ave cannot confirm it wrote them; titles only, for the memory panel and the report. */
   listHeldOutMemoryNotes(): HeldOutMemoryNote[] {
     const heldOut: HeldOutMemoryNote[] = [];
     for (const filename of readdirIfPresent(this.memoryDir)) {
-      if (!filename.endsWith(".md") || this.isMemoryIndexFilename(filename)) continue;
+      if (!isMemoryNoteFilename(filename)) continue;
       const path = join(this.memoryDir, filename);
       const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge || !this.isHeldOutNote(path, snapshot.content)) continue;
@@ -2073,7 +2075,7 @@ export class MemoryManager implements PromptMemorySource {
       const { newest, unsure } = await this.history.readNewestRows();
       const vouched: Array<{ path: string; content: string }> = [];
       for (const filename of readdirIfPresent(this.memoryDir)) {
-        if (!filename.endsWith(".md") || this.isMemoryIndexFilename(filename)) continue;
+        if (!isMemoryNoteFilename(filename)) continue;
         const path = join(this.memoryDir, filename);
         const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
         if (!snapshot || snapshot.tooLarge || !this.isHeldOutNote(path, snapshot.content)) continue;
