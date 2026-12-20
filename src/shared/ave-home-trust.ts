@@ -232,7 +232,7 @@ function assertNoLinkBelow(home: string, path: string): Stats | undefined {
 }
 
 /** The bytes of one regular file read through a no-follow handle whose identity matches its pinned entry, or undefined when absent. */
-function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number } {
+function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number; opened: Stats } {
   if (pinned && !pinned.isFile()) throw new LinkedInputError(path);
   const flags = process.platform === "win32" ? 0 : constants.O_NONBLOCK | (pinned ? constants.O_NOFOLLOW : 0);
   const descriptor = openSync(path, constants.O_RDONLY | flags);
@@ -247,8 +247,25 @@ function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: nu
       if (count === 0) break;
       filled += count;
     }
-    return { bytes: bytes.subarray(0, filled), uid: opened.uid };
+    return { bytes: bytes.subarray(0, filled), uid: opened.uid, opened };
   } finally { closeSync(descriptor); }
+}
+
+/**
+ * Covered single files a caller only derives from (a digest, a parsed document it never changes), by resolved path: the
+ * bytes and digest last read, under the identity of the entry they were read from. A read that asks for reuse still runs
+ * the whole verification live (no link from the home down, the entry a regular file, owner, placeholder and trust verdict);
+ * only the open, read and hash are skipped, and only while the pinned entry has the same device, inode, size, modification
+ * and change time as the handle the bytes were read through. Any write changes the change time, and a replacement the
+ * inode. An entry is kept only when the whole file was read, the handle matched the pinned entry, and the file last changed
+ * before the racy window: a write within the same timestamp tick as the read could otherwise leave every time as it was.
+ * The bytes are shared between callers, which must not change them.
+ */
+const REUSED_INPUT_RACY_WINDOW_MS = 2_000;
+const reusedInputs = new Map<string, { identity: string; bytes: Buffer; hash: string }>();
+
+function inputIdentity(entry: Stats): string {
+  return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.ctimeMs}`;
 }
 
 // A dangling component or an unreadable path cannot prove absence of a policy input.
@@ -348,7 +365,7 @@ function verdict(trust: ActiveTrust, key: string, hash: string, uids: Iterable<n
  * under test behaves as before; a home refused at boot still reads untrusted.
  */
 /** @authorityBoundary */
-export function readAveHomeInputSync(path: string, { requireRegularFile = false } = {}): AveHomeInput {
+export function readAveHomeInputSync(path: string, { requireRegularFile = false, reuseUnchanged = false } = {}): AveHomeInput {
   const gate = gateFor(path);
   // A file that is (or sits inside) a first-level item of skills/, agents/ or commands/ is vouched for by that whole item.
   if (gate !== undefined && gate.kind !== "file" && gate.kind !== "note") return readThroughEntry(gate.trust.home, gate.key, path);
@@ -367,17 +384,32 @@ export function readAveHomeInputSync(path: string, { requireRegularFile = false 
     return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
   }
   if (pinned === undefined) return { status: "absent" };
+  const reuseKey = reuseUnchanged ? resolve(path) : undefined;
+  const reused = reuseKey === undefined ? undefined : reusedInputs.get(reuseKey);
   let read: { bytes: Buffer; uid: number };
-  try { read = readRegularFile(path, pinned); }
-  catch (error) {
-    if (isMissingPathError(error)) return { status: "absent" };
-    if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
-    throw error;
+  let hash: string;
+  if (reused !== undefined && pinned.isFile() && reused.identity === inputIdentity(pinned)) {
+    read = { bytes: reused.bytes, uid: pinned.uid };
+    hash = reused.hash;
+  } else {
+    if (reuseKey !== undefined) reusedInputs.delete(reuseKey);
+    let opened: Stats;
+    try { ({ opened, ...read } = readRegularFile(path, pinned)); }
+    catch (error) {
+      if (isMissingPathError(error)) return { status: "absent" };
+      if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
+      throw error;
+    }
+    hash = sha256Hex(read.bytes);
+    if (reuseKey !== undefined && read.bytes.length === opened.size && inputIdentity(opened) === inputIdentity(pinned)
+      && opened.ctimeMs < Date.now() - REUSED_INPUT_RACY_WINDOW_MS) {
+      reusedInputs.set(reuseKey, { identity: inputIdentity(opened), bytes: read.bytes, hash });
+    }
   }
   // An empty file nothing vouches for is what a file lock leaves before its first write: it holds no content, so it reads as
   // absent rather than pending. Once a hash is recorded for the key, an emptied file is a change like any other.
   if (isPlaceholder(gate.trust, gate.key, read.bytes)) return { status: "absent" };
-  const decision = verdict(gate.trust, gate.key, sha256Hex(read.bytes), [read.uid]);
+  const decision = verdict(gate.trust, gate.key, hash, [read.uid]);
   return decision.trusted ? { status: "trusted", bytes: read.bytes } : { status: "untrusted", bytes: read.bytes, reason: decision.reason };
 }
 
@@ -408,8 +440,8 @@ function readThroughEntry(home: string, key: string, path: string): AveHomeInput
 }
 
 /** Async form for async loaders; the read itself is one synchronous no-follow buffer. */
-export async function readAveHomeInput(path: string): Promise<AveHomeInput> {
-  return readAveHomeInputSync(path);
+export async function readAveHomeInput(path: string, options: { reuseUnchanged?: boolean } = {}): Promise<AveHomeInput> {
+  return readAveHomeInputSync(path, options);
 }
 
 function readRefusedInput(path: string): AveHomeInput {
@@ -1423,5 +1455,6 @@ export function _resetAveHomeTrustForTest(): void {
   inFlight.clear();
   overlapping.clear();
   reviewSnapshot = undefined;
+  reusedInputs.clear();
   setAtomicWriteGuard(undefined);
 }
