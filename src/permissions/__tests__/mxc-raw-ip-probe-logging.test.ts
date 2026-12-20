@@ -1,4 +1,6 @@
 import { createSocket } from "node:dgram";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +9,11 @@ import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-prob
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { closeFileLogSink, initFileLogSink } from "../../lib/logger.js";
 import { openMxcRawIpUdpListener } from "../mxc-raw-ip-udp.js";
-import { pinnedWxcExecSha256, probeMxcPowerShellStart, type MxcContainerRequest } from "../mxc-windows.js";
+import { configureHostResources, getConfiguredHostResources } from "../../main/host-resources.js";
+import type { MxcStartProbeHelper } from "../mxc-holder-bootstrap.js";
+import {
+  pinnedWxcExecSha256, probeMxcPowerShellStart, resolveHostMxcStartProbeHelper, type MxcContainerRequest,
+} from "../mxc-windows.js";
 
 vi.mock("../../boot/dev-flags.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../boot/dev-flags.js")>(),
@@ -126,6 +132,7 @@ type HelperCheck = "missing" | "digest mismatch" | "identity changed" | undefine
 async function helperProbe(input: {
   readonly capabilitySids: readonly string[] | null; readonly checks?: readonly HelperCheck[];
   readonly routes: readonly string[]; readonly tl: number | string; readonly udpArrival: string;
+  readonly probeHelper?: MxcStartProbeHelper; readonly readonlyPaths?: unknown[];
 }) {
   vi.mocked(openMxcRawIpUdpListener).mockResolvedValue({
     address: "192.0.2.2", port: 49154, observe: async () => input.udpArrival as "absent", close: async () => {},
@@ -136,11 +143,13 @@ async function helperProbe(input: {
     platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: "10.0.26300",
     probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
     ...(input.checks === undefined ? {} : { probeHelper: { path: HELPER, check: () => checks.shift() } }),
+    ...(input.probeHelper === undefined ? {} : { probeHelper: input.probeHelper }),
     run: async (_file, args) => {
       if (args[0] !== "--config-base64") {
         return { code: 0, stdout: `AVE_MXC_IPV6_ROUTES ${JSON.stringify(input.routes)}\r\n192.0.2.2:49152`, stderr: "" };
       }
       const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
+      input.readonlyPaths?.push(request.filesystem.readonlyPaths);
       const script = readMxcRawIpProbeScript(request.process.commandLine);
       const prefix = /'(AVE_MXC_RAW_IP [a-f0-9]{32} )'/.exec(script)?.[1];
       const controlHost = /Invoke-Tcp '127\.0\.0\.1' \d+ '(127\.[\d.]+)'/.exec(script)?.[1];
@@ -187,6 +196,45 @@ it.each(HOSTS.flatMap(host => ([
     const withheld = await helperProbe({ ...host, capabilitySids: [], ...(checks === undefined ? {} : { checks }) });
     expect(withheld).toEqual(failedTokenRead);
     expect(withheld).toMatchObject(unread);
+  },
+);
+
+it.runIf(process.platform === "win32" && /^(x64|arm64)$/u.test(process.arch))(
+  "decides a dev-layout helper with other bytes than the pin exactly as a packaged-layout mismatch and a failed token read",
+  async () => {
+    const previous = getConfiguredHostResources();
+    const checkout = await mkdtemp(join(tmpdir(), "mxc-probe-layout-"));
+    const resources = join(checkout, "resources");
+    const launcher = join(resources, "windows-job", process.arch, "ave-job.exe");
+    mkdirSync(join(resources, "windows-job", process.arch), { recursive: true });
+    writeFileSync(launcher, "locally rebuilt helper bytes");
+    const host = { routes: ["::/0"], tl: 10013, udpArrival: "absent" } as const;
+    // With a matching pin the same layout gets the grant, and the container's empty list is structural evidence.
+    const decide = async (isPackaged: boolean, pin: string) => {
+      configureHostResources({ resourcePath: resources, isPackaged });
+      vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", pin);
+      const probeHelper = await resolveHostMxcStartProbeHelper();
+      vi.unstubAllGlobals();
+      const readonlyPaths: unknown[] = [];
+      const verdict = await helperProbe({ ...host, capabilitySids: [], readonlyPaths, ...(probeHelper === undefined ? {} : { probeHelper }) });
+      return { verdict, readonlyPaths };
+    };
+    try {
+      const pinned = createHash("sha256").update("locally rebuilt helper bytes").digest("hex");
+      const failedTokenRead = await helperProbe({ ...host, capabilitySids: null });
+      expect(failedTokenRead).toMatchObject({ rawIp: "unknown", reason: "ipv6-unmeasured" });
+      const devMismatch = await decide(false, "0".repeat(64));
+      const packagedMismatch = await decide(true, "0".repeat(64));
+      expect(devMismatch).toEqual({ verdict: failedTokenRead, readonlyPaths: [[]] });
+      expect(packagedMismatch).toEqual(devMismatch);
+      expect(await decide(false, pinned)).toEqual({
+        verdict: expect.objectContaining({ rawIp: "blocked", evidenceKind: "structural" }), readonlyPaths: [[launcher]],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      if (previous !== undefined) configureHostResources(previous);
+      await cleanupTmpDir(checkout);
+    }
   },
 );
 
