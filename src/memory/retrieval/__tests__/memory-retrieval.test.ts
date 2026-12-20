@@ -117,6 +117,15 @@ describe("memory retrieval — index lifecycle", () => {
     expect(memory.searchModelVisibleMemories("warn")).toEqual([]);
   });
 
+  it("leaves no trace of a deleted note's text in the index file", async () => {
+    const memory = manager();
+    const entry = await save(memory, "Secret plan", "zebracodeword7 is the launch name.");
+    expect(titles(memory.selectRelevantMemories("zebracodeword7"))).toEqual(["Secret plan"]);
+    await memory.deleteMemory(entry.filename, {}, "user");
+    memory.selectRelevantMemories("anything");
+    expect(readFileSync(dbPath()).includes(Buffer.from("zebracodeword7"))).toBe(false);
+  });
+
   it("re-reads a note it is told about even when the file's size and mtime did not change", async () => {
     const memory = manager();
     const entry = await save(memory, "Codename", "alpha1");

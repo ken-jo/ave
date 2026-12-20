@@ -8,11 +8,11 @@
  * every selected note after reading it.
  */
 import { createRequire } from "node:module";
-import { chmodSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type BetterSqlite3 from "better-sqlite3";
 import { createLogger } from "../../lib/logger.js";
-import { isMissingPathError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../../lib/atomic-file.js";
+import { isMissingPathError, PRIVATE_FILE_MODE } from "../../lib/atomic-file.js";
 import type { TextNormalizer } from "./text-normalizer.js";
 import {
   cosineSimilarity,
@@ -86,6 +86,8 @@ interface MemoryRetrievalIndexOptions {
   dbPath: string;
   memoryDir: string;
   normalizer: TextNormalizer;
+  /** Create the index directory through the Ave home authority (a refused home must not be created here). */
+  ensureDir: (dir: string) => void;
   /** Which directory entries are notes (`.md`, not the MEMORY.md index). */
   isNoteFilename: (filename: string) => boolean;
   /** Read and parse one note file; `null` when it is missing or not a valid note. */
@@ -377,10 +379,16 @@ export class MemoryRetrievalIndex {
 
   private openAndRun<T>(work: (db: BetterSqlite3.Database) => T): T {
     const dbPath = this.options.dbPath;
-    mkdirSync(dirname(dbPath), { recursive: true, mode: PRIVATE_DIR_MODE });
+    try {
+      this.options.ensureDir(dirname(dbPath));
+    } catch (error) {
+      throw new MemoryIndexUnavailableError("home-withheld", { cause: error });
+    }
     const Database = loadSqlite();
     const db = new Database(dbPath);
     try {
+      // Freed pages are zeroed, so a deleted note's text does not linger in the file.
+      db.pragma("secure_delete = ON");
       this.ensureSchema(db);
       try { chmodSync(dbPath, PRIVATE_FILE_MODE); } catch { /* mode bits are best effort; Windows ignores them */ }
       return work(db);
@@ -408,6 +416,7 @@ export class MemoryRetrievalIndex {
       CREATE TABLE notes (rowid INTEGER PRIMARY KEY, filename TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtimeMs REAL NOT NULL, indexed INTEGER NOT NULL, meta TEXT NOT NULL);
       CREATE TABLE note_vectors (filename TEXT PRIMARY KEY, vector BLOB NOT NULL);
       CREATE VIRTUAL TABLE notes_fts USING fts5(title UNINDEXED, body UNINDEXED, title_terms, body_terms, tokenize = 'unicode61 remove_diacritics 0');
+      INSERT INTO notes_fts (notes_fts, rank) VALUES ('secure-delete', 1);
     `);
     const insert = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
     insert.run("schema", wanted.schema);

@@ -2,7 +2,7 @@ import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, watch, typ
 import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
-import { isMissingPathError } from "../lib/atomic-file.js";
+import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { AveHomeInputSizeLimitError, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { createLogger } from "../lib/logger.js";
@@ -481,6 +481,7 @@ export class MemoryManager implements PromptMemorySource {
     this.retrieval = new MemoryRetrievalIndex({
       dbPath: join(this.aveDir, "search", "memory-index.db"),
       memoryDir: this.memoryDir,
+      ensureDir: (dir) => { this.files.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE }); },
       normalizer: createTextNormalizer(DEFAULT_TEXT_NORMALIZER_ID),
       isNoteFilename: (filename) => filename.endsWith(".md") && !this.isMemoryIndexFilename(filename),
       readNote: (filename) => this.readIndexedNote(filename),
