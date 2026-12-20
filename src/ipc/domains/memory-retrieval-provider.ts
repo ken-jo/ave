@@ -1,4 +1,4 @@
-import type { MemoryEmbeddingProvider } from '../../memory/retrieval/embedding-provider.js';
+import type { MemoryEmbeddingProvider, MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-provider.js';
 import { LOCAL_MODEL_ID, LOCAL_MODEL_REVISION, PREPROCESSING_REVISION } from '../../main/memory-map/model-manifest.js';
 
 // Loaded on the first embedding request, like the memory-map runtime, so the main entry reaches no memory-map module.
@@ -17,11 +17,11 @@ const LOCAL_MODEL_DIMENSIONS = 384;
 const LOCAL_MODEL_MIN_SIMILARITY = 0.82;
 
 /** The local model as a retrieval provider over any way of running it; the app runs it in the inference child. */
-export function localModelProvider(embedTexts: (texts: string[], signal?: AbortSignal) => Promise<number[][]>): MemoryEmbeddingProvider {
+export function localModelProvider(embedTexts: (texts: string[], signal?: AbortSignal, purpose?: MemoryEmbeddingPurpose) => Promise<number[][]>): MemoryEmbeddingProvider {
   return {
     id: `${LOCAL_MODEL_ID}@${LOCAL_MODEL_REVISION}/${PREPROCESSING_REVISION}`,
     dimensions: LOCAL_MODEL_DIMENSIONS,
     minSimilarity: LOCAL_MODEL_MIN_SIMILARITY,
-    embed: async (texts, signal) => (await embedTexts([...texts], signal)).map(vector => Float32Array.from(vector)),
+    embed: async (texts, signal, purpose) => (await embedTexts([...texts], signal, purpose)).map(vector => Float32Array.from(vector)),
   };
 }

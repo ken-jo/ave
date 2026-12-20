@@ -10,6 +10,8 @@ import type { NoteEntry, ProjectScopedMemoryOptions } from '../../memory/memory-
 import type { MemoryMapRuntime } from './memory-map-runtime-win32.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 import { MemoryMapHostError } from '../../shared/memory-map-errors.js';
+import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-provider.js';
+import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
 import { lazyMemoryMapRuntime, parseMemoryMapRequest, type MemoryMapScopeResolver } from './memory-map-entry.js';
 
 interface RequestAdmission { options?: ProjectScopedMemoryOptions; assert(): void }
@@ -81,7 +83,11 @@ export function registerWindowsMemoryMapHandlers(deps: IpcDeps, resolveScope: Me
     // Before the first request no catalog has been read, so there is no source to locate.
     readSource: (id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined =>
       runtime.current()?.readSource(id, rawScope, contentRevision),
-    embedForRetrieval: async (texts: string[], signal: AbortSignal): Promise<number[][]> =>
-      (await runtime.load()).embedForRetrieval(texts, signal),
+    retrievalEmbedder: {
+      embed: async (texts: string[], signal: AbortSignal, purpose: MemoryEmbeddingPurpose): Promise<number[][]> =>
+        (await runtime.load()).embedForRetrieval(texts, signal, purpose),
+      // Before the first request there is no runtime and nothing to release.
+      release: () => { runtime.current()?.releaseRetrieval(); },
+    } satisfies MemoryRetrievalEmbedder,
   };
 }

@@ -390,4 +390,75 @@ describe("memory retrieval — hybrid ranking", () => {
     enabled = false;
     expect(titles(memory.selectRelevantMemories("what beverage"))).toEqual([]);
   });
+
+  it("aborts a running backfill batch on stop, keeps nothing from it, and resumes on the next start", async () => {
+    const signals: AbortSignal[] = [];
+    const purposes: Array<string | undefined> = [];
+    let hold = true;
+    const provider: MemoryEmbeddingProvider = {
+      id: "test-held@1",
+      dimensions: 2,
+      minSimilarity: 0.5,
+      embed: (texts, signal, purpose) => {
+        purposes.push(purpose);
+        if (signal) signals.push(signal);
+        if (!hold) return Promise.resolve(texts.map(() => Float32Array.from([1, 0])));
+        return new Promise<Float32Array[]>((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    };
+    const release = vi.fn();
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider, release } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    const running = memory.startMemoryEmbeddingBackfill();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(purposes).toEqual(["backfill"]);
+    expect(signals[0]?.aborted).toBe(false);
+    memory.stopMemoryEmbeddings();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(release).toHaveBeenCalledOnce();
+    await expect(running).resolves.toBeUndefined();
+    hold = false;
+    await memory.prepareMemoryQuery("anything");
+    await memory.startMemoryEmbeddingBackfill();
+    expect(purposes.filter((purpose) => purpose === "query")).toHaveLength(1);
+    // The aborted batch stored no vector, so the next start embeds the note again, and only once.
+    expect(purposes.filter((purpose) => purpose === "backfill")).toHaveLength(2);
+    await memory.startMemoryEmbeddingBackfill();
+    expect(purposes.filter((purpose) => purpose === "backfill")).toHaveLength(2);
+  });
+
+  it("loads the provider once, and does not call load again while it is cached", async () => {
+    const load = vi.fn(async () => conceptEmbedder([]));
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    await memory.prepareMemoryQuery("coffee");
+    await memory.startMemoryEmbeddingBackfill();
+    await memory.prepareMemoryQuery("coffee again");
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("raises no unhandled rejection when a cached provider's source would now fail to load", async () => {
+    let fail = false;
+    const load = vi.fn(async () => {
+      if (fail) throw new Error("model gone");
+      return conceptEmbedder([]);
+    });
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load } } });
+      await save(memory, "Coffee preference", "Likes pour-over coffee.");
+      await memory.prepareMemoryQuery("coffee");
+      fail = true;
+      await memory.prepareMemoryQuery("coffee again");
+      await memory.startMemoryEmbeddingBackfill();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(load).toHaveBeenCalledOnce();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
 });

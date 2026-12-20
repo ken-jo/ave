@@ -13,6 +13,7 @@ import type { z } from 'zod';
 import type { WindowsMemoryEmbeddingSettingsSchema, MemoryRetrievalSchema } from '../../shared/memory-map-validation.js';
 import { assertLocalEmbeddingRuntime, bindLocalEmbeddingRuntime, refreshLocalInferenceAdmission } from '../../main/memory-map/local-runtime-win32.js';
 import type { WindowsBackgroundAdmission } from '../../permissions/windows-background-features.js';
+import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-provider.js';
 import { runMemoryWorker, type OnInferenceAdmission } from '../../main/memory-map/worker-client-win32.js';
 import { BuildRegistry } from '../../main/memory-map/build-registry-win32.js';
 import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager-win32.js';
@@ -63,7 +64,9 @@ export interface MemoryMapRuntime {
   errorCode(error: unknown): string | undefined;
   readSource(id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined;
   /** Memory retrieval's local embeddings: the same verified model, admission and inference route as the memory map. */
-  embedForRetrieval(texts: string[], signal: AbortSignal): Promise<number[][]>;
+  embedForRetrieval(texts: string[], signal: AbortSignal, purpose: MemoryEmbeddingPurpose): Promise<number[][]>;
+  /** Nothing is kept warm on Windows: each request runs in its own child, whose exit is confirmed before its result. */
+  releaseRetrieval(): void;
 }
 
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
@@ -122,7 +125,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     signal.throwIfAborted();
     const { assertStillValid } = bindLocalEmbeddingRuntime(() => localRuntime(admission));
     if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
-    const folder = await model.validatedPath();
+    const folder = await model.validatedPath(signal);
     signal.throwIfAborted();
     assertStillValid();
     onAdmission?.(assertStillValid);
@@ -298,6 +301,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       if (error instanceof ManagedExitUnconfirmedError || error instanceof MxcProcessCleanupError) return 'local-runtime-unavailable';
       return error instanceof MemoryModelError || error instanceof MemoryMapHostError ? error.code : undefined;
     },
+    releaseRetrieval: () => {},
     embedForRetrieval: async (texts, signal) => {
       const folder = await validatedModelPath(signal);
       const releaseModel = registerModelBuild(folder);

@@ -20,6 +20,7 @@ import {
   encodeVector,
   reciprocalRankFusion,
   type MemoryEmbeddingProvider,
+  type MemoryEmbeddingPurpose,
   type MemoryEmbeddingsOption,
 } from "./embedding-provider.js";
 
@@ -146,6 +147,7 @@ export class MemoryRetrievalIndex {
   private queryProvider: MemoryEmbeddingProvider | undefined;
   private embeddings: MemoryEmbeddingsOption | undefined;
   private backfill: Promise<void> | undefined;
+  private backfillController: AbortController | undefined;
   private backfillFailure: string | undefined;
   private readonly queryVectors = new Map<string, Float32Array>();
   /**
@@ -218,6 +220,7 @@ export class MemoryRetrievalIndex {
   /** Attach, replace or remove the embeddings source; a different source drops the loaded provider. */
   setEmbeddings(embeddings: MemoryEmbeddingsOption | undefined): void {
     if (embeddings === this.embeddings) return;
+    this.stopBackfill();
     this.embeddings = embeddings;
     this.provider = undefined;
     this.queryProvider = undefined;
@@ -230,9 +233,16 @@ export class MemoryRetrievalIndex {
    */
   startBackfill(): Promise<void> {
     if (!this.embeddings?.isEnabled()) return Promise.resolve();
-    this.backfill ??= this.runBackfill().then(() => {
+    if (this.backfill) return this.backfill;
+    const controller = new AbortController();
+    this.backfillController = controller;
+    this.backfill = this.runBackfill(controller.signal).then(() => {
       this.backfillFailure = undefined;
     }, (error: unknown) => {
+      if (controller.signal.aborted) {
+        log.debug("memory note embedding stopped by request");
+        return;
+      }
       // The same failure on every turn (no model, no inference route) is logged once, until it changes or clears.
       const reason = error instanceof Error ? error.message : String(error);
       if (reason === this.backfillFailure) log.debug({ err: error }, "memory note embedding stopped again");
@@ -240,8 +250,20 @@ export class MemoryRetrievalIndex {
       this.backfillFailure = reason;
     }).finally(() => {
       this.backfill = undefined;
+      if (this.backfillController === controller) this.backfillController = undefined;
     });
     return this.backfill;
+  }
+
+  /** Abort the backfill and let the embeddings source release what it holds; the next use starts again. */
+  stopEmbeddings(): void {
+    this.stopBackfill();
+    this.embeddings?.release?.();
+  }
+
+  /** Abort the running backfill, if any (the setting was switched off, or the app is quitting); the next start resumes it. */
+  stopBackfill(): void {
+    this.backfillController?.abort(new Error("memory note embedding stopped"));
   }
 
   /**
@@ -262,7 +284,7 @@ export class MemoryRetrievalIndex {
     try {
       // Raced against the deadline as well as passed to it, so a provider that ignores the signal cannot hold the turn.
       [queryVector] = await Promise.race([
-        this.embedChecked(provider, [context.slice(0, MAX_EMBEDDING_TEXT_CHARS)], deadline.signal),
+        this.embedChecked(provider, [context.slice(0, MAX_EMBEDDING_TEXT_CHARS)], deadline.signal, "query"),
         new Promise<never>((_, reject) => {
           const fail = () => reject(deadline.signal.reason);
           if (deadline.signal.aborted) fail();
@@ -285,9 +307,10 @@ export class MemoryRetrievalIndex {
     }
   }
 
-  private async runBackfill(): Promise<void> {
+  private async runBackfill(signal: AbortSignal): Promise<void> {
     const provider = await this.loadProvider();
     for (;;) {
+      signal.throwIfAborted();
       if (!this.embeddings?.isEnabled()) return;
       const pending = this.withDb((db) => {
         this.reconcile(db);
@@ -297,7 +320,8 @@ export class MemoryRetrievalIndex {
           .all(BACKFILL_BATCH) as Array<{ filename: string; title: string; body: string }>;
       });
       if (pending.length === 0) return;
-      const vectors = await this.embedChecked(provider, pending.map((note) => `${note.title}\n${note.body}`.slice(0, MAX_EMBEDDING_TEXT_CHARS)));
+      const vectors = await this.embedChecked(provider, pending.map((note) => `${note.title}\n${note.body}`.slice(0, MAX_EMBEDDING_TEXT_CHARS)), signal, "backfill");
+      signal.throwIfAborted();
       this.withDb((db) => {
         this.syncEmbedder(db, provider);
         const insert = db.prepare("INSERT OR REPLACE INTO note_vectors (filename, vector) VALUES (?, ?)");
@@ -313,8 +337,8 @@ export class MemoryRetrievalIndex {
     }
   }
 
-  private async embedChecked(provider: MemoryEmbeddingProvider, texts: string[], signal?: AbortSignal): Promise<Float32Array[]> {
-    const vectors = await provider.embed(texts, signal);
+  private async embedChecked(provider: MemoryEmbeddingProvider, texts: string[], signal: AbortSignal, purpose: MemoryEmbeddingPurpose): Promise<Float32Array[]> {
+    const vectors = await provider.embed(texts, signal, purpose);
     if (vectors.length !== texts.length) throw new Error(`memory embedder returned ${vectors.length} vectors for ${texts.length} texts`);
     for (const vector of vectors) {
       if (vector.length !== provider.dimensions) throw new Error(`memory embedder returned ${vector.length} dimensions, expected ${provider.dimensions}`);
@@ -325,6 +349,7 @@ export class MemoryRetrievalIndex {
   private loadProvider(): Promise<MemoryEmbeddingProvider> {
     const embeddings = this.embeddings;
     if (!embeddings?.isEnabled()) throw new Error("memory embeddings are off");
+    if (this.provider) return this.provider;
     const loading = embeddings.load().catch((error: unknown) => {
       if (this.provider === loading) this.provider = undefined;
       throw error;

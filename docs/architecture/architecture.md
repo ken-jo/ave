@@ -1689,8 +1689,17 @@ reciprocal rank. Semantic recall is optional (`features.memoryRetrievalEmbedding
 default off): when on, the memory map's local model (multilingual-e5-small)
 embeds notes and the query through the memory-map runtime, so the same
 inference route admission, model verification and inference child apply and
-main never loads the model. Note vectors are float32 BLOBs in the index,
-filled in the background; a turn waits at most 3 s for its query vector, and
+main never loads the model. The verified model folder is re-hashed only on
+first use or when its files' identity (inode, size, modify and change times)
+changes, and the hash stops on abort. On macOS and Linux retrieval keeps one
+warm confined child (`InferenceSession`): the model files are streamed and
+loaded once, later requests carry only a task, admission is checked before each
+request and before each result, a turn's query goes before queued backfill,
+and the child stops on idle, a model change, a stuck request, the setting
+switched off, or quit. On Windows each request keeps its own child, because a
+result is committed only after that child's exit is confirmed. Note vectors are
+float32 BLOBs in the index, filled in the background (aborted when the setting
+is switched off or the app quits); a turn waits at most 3 s for its query vector, and
 notes join the cosine ranking only above the model's calibrated similarity
 floor. A missing model, a refused route, a failure or the deadline makes that
 turn rank by BM25 alone, with a log line. `memory_search` adds, after the

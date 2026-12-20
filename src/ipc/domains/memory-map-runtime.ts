@@ -13,7 +13,14 @@ import type { z } from 'zod';
 import type { MemoryEmbeddingSettingsSchema, MemoryRetrievalSchema } from '../../shared/memory-map-validation.js';
 import { assertLocalEmbeddingRuntime } from '../../main/memory-map/local-runtime.js';
 import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager.js';
-import { runMemoryWorker } from '../../main/memory-map/worker-client.js';
+import { InferenceSession } from '../../main/memory-map/inference-session.js';
+import { spawnInferenceSessionChild, writeRequest } from '../../main/memory-map/inference-child.js';
+import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-provider.js';
+
+/** A warm retrieval child that has served nothing for this long is stopped. */
+const RETRIEVAL_SESSION_IDLE_MS = 10 * 60_000;
+/** A retrieval request (a cold start plus one backfill batch) that runs longer than this stops the child. */
+const RETRIEVAL_SESSION_REQUEST_TIMEOUT_MS = 120_000;
 import { MemoryMapHost, MemoryMapHostError } from '../../main/memory-map/host.js';
 import { readGraphCatalog, memoryFacets, graphMemoryRevision, isGraphMemory, matchesGraphRecord, memoryMapScopeId, type ReadMemoryMapCatalog } from '../../main/memory-map/catalog.js';
 import { ProviderEmbeddings } from '../../main/memory-map/provider-embeddings.js';
@@ -52,7 +59,9 @@ export interface MemoryMapRuntime {
   errorCode(error: unknown): string | undefined;
   readSource(id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined;
   /** Memory retrieval's local embeddings: the same verified model and confined inference child as the memory map. */
-  embedForRetrieval(texts: string[], signal: AbortSignal): Promise<number[][]>;
+  embedForRetrieval(texts: string[], signal: AbortSignal, purpose: MemoryEmbeddingPurpose): Promise<number[][]>;
+  /** Stop the warm retrieval child. */
+  releaseRetrieval(): void;
 }
 
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
@@ -88,11 +97,19 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       throw error;
     }
   };
-  const validatedModelPath = () => {
+  const validatedModelPath = (signal?: AbortSignal) => {
     assertLocalEmbeddingRuntime();
     if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
-    return model.validatedPath();
+    return model.validatedPath(signal);
   };
+  // Memory retrieval embeds every turn, so it keeps one warm child instead of starting one per request.
+  const retrievalSession = new InferenceSession({
+    spawn: spawnInferenceSessionChild,
+    writeFirstFrame: writeRequest,
+    assertAdmitted: assertLocalEmbeddingRuntime,
+    idleMs: RETRIEVAL_SESSION_IDLE_MS,
+    requestTimeoutMs: RETRIEVAL_SESSION_REQUEST_TIMEOUT_MS,
+  });
   const host = new MemoryMapHost({
     provider,
     watchAuthority,
@@ -184,13 +201,14 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       return pending;
     },
     errorCode: error => error instanceof MemoryModelError || error instanceof MemoryMapHostError ? error.code : undefined,
-    embedForRetrieval: async (texts, signal) => {
-      const folder = await validatedModelPath();
+    embedForRetrieval: async (texts, signal, purpose) => {
+      const folder = await validatedModelPath(signal);
       const releaseModel = registerModelBuild(folder);
       try {
-        return await runMemoryWorker<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal);
+        return await retrievalSession.run<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal, purpose);
       } finally { releaseModel(); }
     },
+    releaseRetrieval: () => retrievalSession.stop(),
     readSource: (id, rawScope, contentRevision) => {
       const result = resolveScope(rawScope);
       if (!result.ok || sourceIndex?.scopeId !== memoryMapScopeId(result.options)) return undefined;

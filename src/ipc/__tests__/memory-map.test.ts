@@ -12,12 +12,12 @@ const state = vi.hoisted(() => ({
   get: vi.fn(async (_readCatalog: ReadMemoryMapCatalog) => null), build: vi.fn(async () => ({ snapshotId: 'snapshot' })), cancel: vi.fn(), invalidate: vi.fn(), retrieve: vi.fn(async () => ({ queryId: 'query' })),
   status: vi.fn(async () => ({ status: 'unconfigured' })), download: vi.fn(async () => ({ status: 'ready' })), modelCancel: vi.fn(), adoptExistingFolder: vi.fn(async () => ({ status: 'ready' })),
   dialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })), localConfined: true,
-  validatedPath: vi.fn(async () => '/models/e5'), runMemoryWorker: vi.fn(async () => [[0.6, 0.8]] as number[][]),
+  validatedPath: vi.fn(async (_signal?: AbortSignal) => '/models/e5'), sessionRun: vi.fn(async () => [[0.6, 0.8]] as number[][]), sessionStop: vi.fn(),
 }));
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: never) => state.handles.set(channel, handler) }, dialog: { showOpenDialog: state.dialog } }));
 vi.mock('../../main/memory-map/host.js', async importOriginal => ({ ...await importOriginal<typeof import('../../main/memory-map/host.js')>(), MemoryMapHost: class { get = state.get; build = state.build; cancel = state.cancel; invalidate = state.invalidate; retrieve = state.retrieve; } }));
 vi.mock('../../main/memory-map/model-manager.js', async importOriginal => ({ ...await importOriginal<typeof import('../../main/memory-map/model-manager.js')>(), LocalModelManager: class { status = state.status; download = state.download; cancel = state.modelCancel; adoptExistingFolder = state.adoptExistingFolder; validatedPath = state.validatedPath; } }));
-vi.mock('../../main/memory-map/worker-client.js', async importOriginal => ({ ...await importOriginal<typeof import('../../main/memory-map/worker-client.js')>(), runMemoryWorker: state.runMemoryWorker }));
+vi.mock('../../main/memory-map/inference-session.js', () => ({ InferenceSession: class { run = state.sessionRun; stop = state.sessionStop; } }));
 vi.mock('../../main/memory-map/local-runtime.js', async () => {
   const { MemoryMapHostError } = await import('../../main/memory-map/errors.js');
   return { assertLocalEmbeddingRuntime: () => { if (!state.localConfined) throw new MemoryMapHostError('local-runtime-unavailable'); } };
@@ -62,21 +62,26 @@ describe('memory retrieval embeddings over the memory-map runtime', () => {
   const register = (settings: Record<string, unknown>) => registerMemoryMapHandlers({
     settingsService: { get: (key: string) => settings[key], set: vi.fn(), hasStoredSecret: vi.fn(async () => false) },
   } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
-  it('embeds in the inference child with the verified model folder', async () => {
-    const { embedForRetrieval } = register({ memoryEmbedding: { localModelPath: '/models/e5' } });
+  it('embeds in the warm inference session with the verified model folder, and releases it', async () => {
+    const { retrievalEmbedder } = register({ memoryEmbedding: { localModelPath: '/models/e5' } });
+    retrievalEmbedder.release();
+    expect(state.sessionStop).not.toHaveBeenCalled();
     const signal = new AbortController().signal;
-    await expect(embedForRetrieval(['note text'], signal)).resolves.toEqual([[0.6, 0.8]]);
-    expect(state.runMemoryWorker).toHaveBeenCalledWith('/models/e5', { kind: 'embed-batch', texts: ['note text'], jobId: expect.any(String) }, signal);
+    await expect(retrievalEmbedder.embed(['note text'], signal, 'query')).resolves.toEqual([[0.6, 0.8]]);
+    expect(state.validatedPath).toHaveBeenCalledWith(signal);
+    expect(state.sessionRun).toHaveBeenCalledWith('/models/e5', { kind: 'embed-batch', texts: ['note text'], jobId: expect.any(String) }, signal, 'query');
+    retrievalEmbedder.release();
+    expect(state.sessionStop).toHaveBeenCalledOnce();
   });
   it('refuses without the confined route or a configured model and never starts the child', async () => {
     state.localConfined = false;
     const refused = register({ memoryEmbedding: { localModelPath: '/models/e5' } });
-    await expect(refused.embedForRetrieval(['note text'], new AbortController().signal)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+    await expect(refused.retrievalEmbedder.embed(['note text'], new AbortController().signal, 'query')).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
     state.localConfined = true;
     const unconfigured = register({});
-    await expect(unconfigured.embedForRetrieval(['note text'], new AbortController().signal)).rejects.toMatchObject({ code: 'model-unconfigured' });
+    await expect(unconfigured.retrievalEmbedder.embed(['note text'], new AbortController().signal, 'query')).rejects.toMatchObject({ code: 'model-unconfigured' });
     expect(state.validatedPath).not.toHaveBeenCalled();
-    expect(state.runMemoryWorker).not.toHaveBeenCalled();
+    expect(state.sessionRun).not.toHaveBeenCalled();
   });
 });
 

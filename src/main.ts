@@ -443,11 +443,16 @@ async function main() {
   // Host model-list probes also write settings directly, without passing through settings IPC.
   const settingsService = services.settingsService;
   // Optional semantic memory recall over the memory map's local model, default off; turning it on backfills note vectors in the background.
-  services.memoryManager.setMemoryEmbeddings(localMemoryEmbeddings(settingsService, ipcRegistration.embedMemoryForRetrieval));
+  services.memoryManager.setMemoryEmbeddings(localMemoryEmbeddings(settingsService, ipcRegistration.memoryRetrievalEmbedder));
   void services.memoryManager.startMemoryEmbeddingBackfill();
-  registerShutdownHook("memory-retrieval-embeddings", settingsService.onChanged("features", () => {
-    void services.memoryManager.startMemoryEmbeddingBackfill();
-  }));
+  const stopMemoryRetrievalSettingWatch = settingsService.onChanged("features", () => {
+    if (settingsService.get("features")?.memoryRetrievalEmbeddings === true) void services.memoryManager.startMemoryEmbeddingBackfill();
+    else services.memoryManager.stopMemoryEmbeddings();
+  });
+  registerShutdownHook("memory-retrieval-embeddings", () => {
+    stopMemoryRetrievalSettingWatch();
+    services.memoryManager.stopMemoryEmbeddings();
+  });
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);

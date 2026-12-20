@@ -14,7 +14,7 @@ import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { runWithSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
-import type { EmbedForRetrieval } from './memory-retrieval-embeddings.js';
+import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
 import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
 import { readMemoryDetail, readMemorySummaries } from "../../memory/memory-detail.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -505,7 +505,7 @@ export function isConversationHeldByTurn(id: string): boolean {
 
 /** What chat registration hands back to boot: the memory map's local embedder, for memory retrieval's optional embeddings. */
 export interface ChatRegistration {
-  embedMemoryForRetrieval: EmbedForRetrieval;
+  memoryRetrievalEmbedder: MemoryRetrievalEmbedder;
 }
 
 export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
@@ -2536,5 +2536,5 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     });
     return accepted ? { ok: true } : { ok: false, error: "invalid-answer" };
   });
-  return { embedMemoryForRetrieval: memoryGraph.embedForRetrieval };
+  return { memoryRetrievalEmbedder: memoryGraph.retrievalEmbedder };
 }

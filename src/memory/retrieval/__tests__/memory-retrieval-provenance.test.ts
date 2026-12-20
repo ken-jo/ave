@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type BetterSqlite3 from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { registerAveHomeTrustFixture } from "../../../shared/__tests__/ave-home-trust-fixture.js";
+import { approveAveHomeTrustItems, getAveHomeTrustReview, removeAveHomeTrustItem, writeAveHomeInputFileSync } from "../../../shared/ave-home-trust.js";
 import { MemoryManager } from "../../memory-manager.js";
 import type { MemoryEmbeddingProvider } from "../embedding-provider.js";
 
@@ -92,19 +93,48 @@ describe("memory retrieval — note provenance", () => {
     expect(titles(restarted.selectRelevantMemories("zebracorn").entries)).toEqual([]);
   });
 
-  it("drops a ranked note's indexed text as soon as its re-read finds it held out", async () => {
-    const { dir, manager } = trustedStore();
+  it("drops a ranked note's indexed text and vector as soon as its re-read finds it held out", async () => {
+    const { dir, manager } = trustedStore(true);
     await manager.saveMemory("zebracorn deploy", "alpha deploys with zebracorn", {}, "assistant");
-    const path = join(dir, "memories", noteFile(dir, "zebracorn deploy"));
+    const filename = noteFile(dir, "zebracorn deploy");
+    const path = join(dir, "memories", filename);
     // A whole-second mtime, so restoring it after the edit gives the index the exact size and mtime it stored.
     const pinned = new Date(Date.UTC(2026, 0, 1));
     utimesSync(path, pinned, pinned);
+    await manager.prepareMemoryQuery("zebracorn");
+    await manager.startMemoryEmbeddingBackfill();
+    expect(indexed(dir, "zebracorn")).toEqual({ texts: [expect.stringContaining("zebracorn")], vectors: [filename] });
     expect(titles(manager.selectRelevantMemories("zebracorn").entries)).toEqual(["zebracorn deploy"]);
     // Same size and mtime, different bytes: only the re-read of the ranked note can tell, and it no longer matches provenance.
     writeFileSync(path, readFileSync(path, "utf8").replace("alpha", "omega"));
     utimesSync(path, pinned, pinned);
     expect(titles(manager.selectRelevantMemories("zebracorn").entries)).toEqual([]);
     expect(indexed(dir, "zebracorn")).toEqual({ texts: [], vectors: [] });
+  });
+
+  it.each(["approve", "remove"] as const)("re-reads every note after an in-process trust %s rewrites the manifest", async (action) => {
+    const { dir, manager } = trustedStore();
+    await manager.saveMemory("zebracorn deploy", "alpha deploys with zebracorn", {}, "assistant");
+    const path = join(dir, "memories", noteFile(dir, "zebracorn deploy"));
+    // Written by Ave, so the manifest records it and both approving and removing the later outside edit rewrite the manifest.
+    writeAveHomeInputFileSync(join(dir, "AGENTS.md"), "# written by Ave\n");
+    const pinned = new Date(Date.UTC(2026, 0, 1));
+    utimesSync(path, pinned, pinned);
+    expect(titles(manager.selectRelevantMemories("zebracorn").entries)).toEqual(["zebracorn deploy"]);
+    put(dir, "AGENTS.md", "# edited outside Ave");
+    expect(boot(dir).pending).toBe(true);
+    // Same size and mtime, different bytes, and a query that does not rank the note: nothing but a full re-read can tell.
+    writeFileSync(path, readFileSync(path, "utf8").replace("alpha", "omega"));
+    utimesSync(path, pinned, pinned);
+    expect(titles(manager.selectRelevantMemories("unrelated words").entries)).toEqual([]);
+    expect(indexed(dir, "zebracorn").texts).toEqual([expect.stringContaining("zebracorn")]);
+
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("expected a home review");
+    if (action === "approve") approveAveHomeTrustItems(review.snapshotId, ["AGENTS.md"]);
+    else removeAveHomeTrustItem(review.snapshotId, "AGENTS.md");
+    expect(titles(manager.selectRelevantMemories("unrelated words").entries)).toEqual([]);
+    expect(indexed(dir, "zebracorn").texts).toEqual([]);
   });
 
   it("makes a re-admitted note selectable without any change to its file", async () => {

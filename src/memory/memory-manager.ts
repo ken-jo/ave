@@ -854,6 +854,11 @@ export class MemoryManager implements PromptMemorySource {
     return this.retrieval.startBackfill();
   }
 
+  /** Stop embedding: abort the backfill and release the embeddings source's resources (its warm inference child). */
+  stopMemoryEmbeddings(): void {
+    this.retrieval.stopEmbeddings();
+  }
+
   /**
    * Bring the retrieval index up to date for one note file after it was written, updated, restored or deleted. Ave's
    * own memory writers call this; another writer of `memories/*.md` should call it too (files written behind Ave's back

@@ -80,7 +80,8 @@ describe('memory retrieval embeddings over the memory-map runtime', () => {
     settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { source: 'local', localModelPath: '/example/model' } : undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) },
   } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
   it('embeds on the admitted inference route and keeps the result only while that route is still admitted', async () => {
-    const { embedForRetrieval } = register();
+    const { retrievalEmbedder } = register();
+    const embedForRetrieval = (texts: string[], signal: AbortSignal) => retrievalEmbedder.embed(texts, signal, 'query');
     state.runWorker.mockImplementationOnce(async (_folder, _task, _signal, _progress, onAdmission: (assert: () => void) => void) => {
       onAdmission(() => {});
       return [[1, 0]];
@@ -100,7 +101,8 @@ describe('memory retrieval embeddings over the memory-map runtime', () => {
   });
   it('refuses without a confined route or the unconfined switch and never starts the child', async () => {
     state.localConfined = false;
-    const { embedForRetrieval } = register();
+    const { retrievalEmbedder } = register();
+    const embedForRetrieval = (texts: string[], signal: AbortSignal) => retrievalEmbedder.embed(texts, signal, 'query');
     await expect(embedForRetrieval(['note text'], new AbortController().signal)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
     expect(state.runWorker).not.toHaveBeenCalled();
   });

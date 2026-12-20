@@ -6,6 +6,9 @@
  * retriever stores its vectors as float32 BLOBs keyed by `id` and `dimensions`, and drops them when either changes.
  */
 
+/** A turn's query, which a turn waits for, or the background note backfill, which nothing waits for. */
+export type MemoryEmbeddingPurpose = "query" | "backfill";
+
 export interface MemoryEmbeddingProvider {
   /** Stable id of the model and preprocessing; stored with the vectors. */
   readonly id: string;
@@ -15,14 +18,19 @@ export interface MemoryEmbeddingProvider {
    * every pair above 0.7), so the floor belongs to the model and is calibrated for it.
    */
   readonly minSimilarity: number;
-  /** One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. */
-  embed(texts: readonly string[], signal?: AbortSignal): Promise<Float32Array[]>;
+  /**
+   * One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. `purpose` lets a provider
+   * that serializes requests serve a turn's query before queued background work.
+   */
+  embed(texts: readonly string[], signal?: AbortSignal, purpose?: MemoryEmbeddingPurpose): Promise<Float32Array[]>;
 }
 
 export interface MemoryEmbeddingsOption {
   /** Read on every use, so switching the setting off stops embedding without a restart. */
   readonly isEnabled: () => boolean;
   readonly load: () => Promise<MemoryEmbeddingProvider>;
+  /** Release what the provider keeps between requests (a warm inference child), when it keeps anything. */
+  readonly release?: () => void;
 }
 
 export function encodeVector(vector: Float32Array): Buffer {
