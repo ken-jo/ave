@@ -35,7 +35,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windows::core::{HSTRING, Interface, factory};
@@ -207,7 +207,8 @@ fn main() {
         fail(3, "invalid-native-capture-target");
     }
     let hwnd = HWND(window_id as usize as *mut c_void);
-    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || window_pid(hwnd) != owner_pid {
+    // Only a top-level window of the named process: a child handle or another process's window is refused.
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd || window_pid(hwnd) != owner_pid {
         fail(4, "native-capture-window-unavailable");
     }
     TARGET_PID.store(owner_pid, Ordering::SeqCst);
