@@ -102,6 +102,8 @@ export interface SystemPromptBuilderDeps {
   /** Pull active-session card context at next prompt build; slot writes must never start turns. */
   getAppModelContext?: (sessionId: string) => string;
   getBrowserPaneGuidance?: (sessionId: string) => string;
+  /** Non-empty when browser_execute scripts run without OS confinement on this host; the model is told so. */
+  getBrowserCodeIsolationGuidance?: () => string;
   /** Render approved-server instructions as untrusted metadata through callbacks, without importing network layers. */
   mcpServerGuidanceProvider?: () => Array<{ serverId: string; instructions: string }>;
   /** Records injected memory ids; paired with the user's memory store, so isolated child builders never inherit it. */
@@ -613,12 +615,16 @@ export class SystemPromptBuilder {
         const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.navigate)
           ? deps.getBrowserPaneGuidance(this.activeSessionId)
           : "";
+        const isolationGuidance = schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
+          ? deps.getBrowserCodeIsolationGuidance?.() ?? ""
+          : "";
         return [
           "<available-tools>",
           t("be_systemPromptBuilder.toolSchemasAvailableIntro"),
           t("be_systemPromptBuilder.toolSchemasSourceNote"),
           ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, BROWSER_WORKFLOW_GUIDANCE] : []),
           ...(paneGuidance ? [paneGuidance] : []),
+          ...(isolationGuidance ? [isolationGuidance] : []),
           "",
           ...renderToolGroups(schemas, (s) =>
             `- **${s.name}**: ${s.description}`,

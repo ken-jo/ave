@@ -1,12 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeConversationLoopMemoryManager } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import type { ToolScope } from "../../engine/turn/types.js";
-import { getLocale, setLocale } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
 import { createBrowserTools } from "../../tools/browser-tools.js";
 import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
+
+const holder = vi.hoisted(() => ({ reason: undefined as string | undefined }));
+vi.mock("../../main/browser/browser-code-holder-admission.js", () => ({ browserCodeHolderUnavailableReason: () => holder.reason }));
 
 const WINDOW_ID = 1;
 const PANE = { kind: "browser", tabId: "browser:pane" } as const;
@@ -63,6 +66,17 @@ function bindPage(id: number, tabId: string, url: string, title = "Page") {
 }
 
 describe("browser pane turn guidance", () => {
+  it.each([["main", undefined], ["pane", WINDOW_ID]] as const)("tells the %s model when browser scripts run without isolation", (_scope, windowId) => {
+    const guidance = t("be_browserTools.executeUnconfinedGuidance");
+    holder.reason = "offline-holder-inactive";
+    try {
+      const tools = createLoop(windowId).buildSystemPromptForScope(SCOPE).match(/<available-tools>[\s\S]*?<\/available-tools>/)?.[0];
+      expect(tools).toContain(guidance);
+      expect(createLoop(windowId).buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(guidance);
+    } finally { holder.reason = undefined; }
+    expect(createLoop(windowId).buildSystemPromptForScope(SCOPE)).not.toContain(guidance);
+  });
+
   it.each([["main", undefined], ["pane", WINDOW_ID]] as const)("includes human verification guidance in the %s browser tool section", (_scope, windowId) => {
     const loop = createLoop(windowId);
     const rule = "If you see a CAPTCHA or other human-verification challenge, stop interacting with that page immediately. Do not click Submit, press Enter, or interact with the challenge. Show the tab, ask the user to complete verification in the browser panel, and wait for their next instruction before acting on the page.";

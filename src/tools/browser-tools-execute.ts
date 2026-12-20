@@ -1341,9 +1341,13 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       // A page dialog during the run stops the whole script: later calls would act on a page the model has not seen.
       const dialogs = watchRunDialogs(scope.windowId);
       let completedCalls = 0;
+      let unconfined = false;
+      // Every result of a run that started without OS confinement says so, including its errors.
+      const isolation = () => unconfined ? { confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice") } : {};
       try {
         const outcome = await runBrowserCodeInChild({
           code: input.code,
+          onConfinement: (confinement) => { unconfined = confinement === "none"; },
           signal: ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, dialogs.signal]) : dialogs.signal,
           executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs,
           dispatch: async (method, args, callSignal) => {
@@ -1376,6 +1380,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           done: BROWSER_TOOL.execute,
           calls: outcome.calls,
           confinement: outcome.confinement,
+          ...isolation(),
           ...(outcome.logs.length > 0 ? { logCount: outcome.logs.length } : {}),
         };
         return {
@@ -1390,6 +1395,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           return {
             output: fenceBrowserContent({
               done: BROWSER_TOOL.execute,
+              ...isolation(),
               completedCalls,
               dialog,
               error: `page opened a ${dialog.type} dialog (${JSON.stringify(dialog.message)}); stopped the script after ${completedCalls} browser calls. Read the page with browser.readText or browser.snapshot before continuing.`,
@@ -1397,10 +1403,13 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             isError: true,
           };
         }
+        const failed = (error: string): ToolExecutionResult => unconfined
+          ? { output: fenceBrowserContent({ done: BROWSER_TOOL.execute, ...isolation(), error }), isError: true }
+          : failure(error);
         if (err instanceof BrowserCodeHostRefusalError) {
-          return markHostRefusal(failure(err.message));
+          return markHostRefusal(failed(err.message));
         }
-        return failure(errorMessage(err));
+        return failed(errorMessage(err));
       } finally {
         dialogs.stop();
       }

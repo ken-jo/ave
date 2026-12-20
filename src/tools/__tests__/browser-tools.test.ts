@@ -3385,16 +3385,32 @@ describe("browser tools", () => {
       expect(h.page.calls).toEqual([]);
     });
 
-    it("reports an unavailable sandbox without affecting existing browser tools", async () => {
+    it("runs without an offline holder in a separate unconfined process and discloses it in every result", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       codeSandboxRuntime.active = false;
       try {
-        const result = await h.run(BROWSER_TOOL.execute, { code: "return 1" });
-        expect(result.isError).toBe(true);
-        expect(result.output).toContain("code sandbox unavailable");
-        expect((await h.run(BROWSER_TOOL.snapshot, { tabId: tab.handle })).isError).toBe(false);
-        expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("one at a time");
+        const result = await h.run(BROWSER_TOOL.execute, {
+          code: `const snap = await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} }); return snap.header.url;`,
+        });
+        expect(result.isError).toBe(false);
+        expectBrowserFence(result.output);
+        expect(browserHeader(result.output)).toMatchObject({
+          done: BROWSER_TOOL.execute, calls: 1, confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice"),
+        });
+        expect(result.output).toContain("https://app.example/");
+        expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot"]);
+
+        // An inner refusal still ends the unconfined run, and its error keeps the disclosure.
+        h.hooks.registerPreHook("unconfined-pre", ({ toolName }) => toolName === BROWSER_TOOL.click
+          ? { action: "deny", reason: "hook blocked inner click" } : { action: "allow" });
+        const refused = await h.run(BROWSER_TOOL.execute, {
+          code: `try { await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); } catch {} return "kept going";`,
+        });
+        expect(refused.isError).toBe(true);
+        expect(refused.hostRefused).toBe(true);
+        expect(browserHeader(refused.output)).toMatchObject({ done: BROWSER_TOOL.execute, confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice") });
+        expect(refused.output).not.toContain("kept going");
       } finally { codeSandboxRuntime.active = Boolean(route); }
     });
 
@@ -3415,6 +3431,9 @@ describe("browser tools", () => {
       expect(res.isError).toBe(false);
       expectBrowserFence(res.output);
       expect(browserHeader(res.output)).toMatchObject({ done: BROWSER_TOOL.execute, calls: 3, logCount: 1 });
+      // The holder path is unchanged: confined, with no isolation disclosure.
+      expect(browserHeader(res.output).confinement).toBe(process.platform === "darwin" ? "macos-seatbelt" : "linux-container");
+      expect(browserHeader(res.output)).not.toHaveProperty("isolation");
       expect(res.output).toContain('"ref":"e1"');
       expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot", "click", "readText"]);
     });

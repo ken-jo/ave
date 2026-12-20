@@ -13,6 +13,7 @@ import { formatDuration } from "../../../lib/turn-summary-format.js";
 import { STAGE_REQUEST_OUTPUT_TOOL } from "../../../shared/workflow-template-types.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { parseBrowserPreviewImage } from "../../../shared/browser-workspace.js";
+import { BROWSER_TOOL, browserToolResultHeader } from "../../../shared/browser-tools.js";
 import type { RenderHtmlPayload } from "../types.js";
 import { HtmlPreview } from "./HtmlPreview.js";
 import { FileEditDiff } from "./FileEditDiff.js";
@@ -101,6 +102,14 @@ function ToolBrowserPreview({ tool, inset = "px-3" }: { tool: Extract<ChatEntry,
       <img src={image.dataUrl} width={image.width} height={image.height} alt="" className="max-w-full rounded border" data-testid="tool-browser-preview" />
     </div>
   );
+}
+
+/** A browser_execute run that had no OS sandbox says so to the person, not only to the model. */
+function BrowserCodeIsolationNotice({ tool, inset = "px-3" }: { tool: ToolItem; inset?: string }) {
+  const { t } = useTranslation();
+  if (tool.source !== "builtin" || tool.name !== BROWSER_TOOL.execute || (tool.status !== "done" && tool.status !== "error") || typeof tool.result !== "string") return null;
+  if (browserToolResultHeader(tool.result)?.confinement !== "none") return null;
+  return <p className={`${inset} py-1 text-tiny text-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
 }
 
 function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number] }) {
@@ -366,6 +375,7 @@ function SingleToolInline({
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <LiveToolOutput tool={tool} />
+      <BrowserCodeIsolationNotice tool={tool} />
       <ToolBrowserPreview tool={tool} />
       <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={isError} />
       <ScheduleToolResultLine name={tool.name} input={tool.input} result={tool.result} failed={isError} onOpenRoutine={onOpenRoutine} />
@@ -531,6 +541,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
       </button>
       {tools.map(tool => <WorkflowOutputRefusal key={tool.toolUseId} tool={tool} />)}
+      {!open && tools.map((tool) => <BrowserCodeIsolationNotice key={tool.toolUseId} tool={tool} />)}
       {/* A collapsed group still shows what its running tools print. */}
       {!open && tools.map((tool) => <LiveToolOutput key={tool.toolUseId} tool={tool} />)}
       {/* A collapsed group shows only its latest page thumbnail. */}
@@ -569,6 +580,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                     : <ToolDurationBadge durationMs={tool.durationMs} />}
                 </div>
                 <LiveToolOutput tool={tool} />
+                <BrowserCodeIsolationNotice tool={tool} inset="px-2" />
                 <ToolBrowserPreview tool={tool} inset="px-2" />
                 <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={tool.status === "error"} />
                 <ScheduleToolResultLine name={tool.name} input={tool.input} result={tool.result} failed={tool.status === "error"} onOpenRoutine={onOpenRoutine} />
