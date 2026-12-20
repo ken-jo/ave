@@ -109,9 +109,9 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
     "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
-    "copyContents": "6a9a4e2ed1ab8adc858a42b3cfc0a52f65d1150707dd4a3a9617cef799538892",
-    "removeCopy": "69c30bf6d1805a1e7ace367ee93b417c8f21059d1962d6a2f7a7e1f3b0ccdddc",
-    "sweepStaleCopies": "bc4d60eba78fb0e880a300bbdd789d2441de0b0e953e798adbfd6362b8b03f8e",
+    "copyContents": "533d50f5e5df2144faf6e4d9c3a7b57f9531bc1b24ac61332361e5d2bc7d2d06",
+    "removeCopy": "7930593b0b6009a895a82585c3fe964412b29539678403834c1c1119f7371a26",
+    "sweepStaleCopies": "2520963a0cd730174bad45dd2b082a6f40e724ffc3d4b09a689bde1b6b6cd1f7",
     "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
   }
 };

@@ -19,7 +19,6 @@ const log = createLogger("subscription-runtime-copies");
 // same checks a new copy gets. `<prefix>-XXXXXX` is a staging copy (or one left by an older Ave); `.stale` marks a copy claimed for removal.
 interface CopyLayout {
   readonly prefix: "executable" | "artifact";
-  readonly name: RegExp;
   // The file every live copy has; a `.stale` copy may already have lost it.
   readonly primary: string;
   readonly files: ReadonlySet<string>;
@@ -28,7 +27,6 @@ interface CopyLayout {
 function layout(prefix: CopyLayout["prefix"], names: readonly [string, ...string[]]): CopyLayout {
   return Object.freeze({
     prefix,
-    name: new RegExp(`^${prefix}-(?:[0-9a-f]{64}|[A-Za-z0-9]{6})(?:\\.stale)?$`, "u"),
     primary: names[0],
     files: new Set(names),
   });
@@ -125,11 +123,6 @@ function moveHold(from: string, to: string): void {
   if (count) holds.set(to, (holds.get(to) ?? 0) + count);
 }
 
-// This process's own hold counts whatever the lease files say; a lease under this pid without a hold is from an exited process.
-function leased(directory: string, pids: readonly number[]): boolean {
-  return holds.has(directory) || pids.some((pid) => pid !== currentProcessId() && processAlive(pid));
-}
-
 interface CopyContents {
   readonly pids: readonly number[];
   readonly files: readonly string[];
@@ -147,6 +140,7 @@ async function copyContents(directory: string, copy: CopyLayout): Promise<CopyCo
   for (const entry of await fs.readdir(directory)) {
     const lease = LEASE_NAME.exec(entry);
     if (!copy.files.has(entry) && !lease) return null;
+    if (!lease && !/^(?:runtime|codex|codex-code-mode-host)(?:\.exe)?$/u.test(entry)) return null;
     const path = join(directory, entry);
     const file = await fs.lstat(path);
     if (!file.isFile() || file.isSymbolicLink()) return null;
@@ -161,6 +155,9 @@ async function copyContents(directory: string, copy: CopyLayout): Promise<CopyCo
 // open. A running image allows the rename but not the unlink, so a copy whose primary file cannot go is renamed back; one that lost its primary
 // stays claimed for the next sweep. Returns false when the copy was kept.
 async function removeCopy(directory: string, copy: CopyLayout, reason: "unreferenced" | "rejected"): Promise<boolean> {
+  // This process's own hold counts whatever the lease files say; a lease under this pid without a hold is from an exited process.
+  const leased = (key: string, pids: readonly number[]): boolean =>
+    holds.has(key) || pids.some((pid) => pid !== currentProcessId() && processAlive(pid));
   const contents = await copyContents(directory, copy);
   if (!contents || leased(directory, contents.pids)) return false;
   const claimed = directory.endsWith(".stale") ? directory : `${directory}.stale`;
@@ -196,9 +193,10 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
 
 // Remove the root's Ave copies that no live Ave process holds, except `current`. A locked, running or leased copy stays for a later sweep.
 async function sweepStaleCopies(runtimeDirectory: string, current: string, copy: CopyLayout): Promise<void> {
+  const name = new RegExp(`^${copy.prefix}-(?:[0-9a-f]{64}|[A-Za-z0-9]{6})(?:\\.stale)?$`, "u");
   for (const entry of await fs.readdir(runtimeDirectory)) {
     const directory = join(runtimeDirectory, entry);
-    if (!copy.name.test(entry) || directory === current) continue;
+    if (!name.test(entry) || directory === current) continue;
     await removeCopy(directory, copy, "unreferenced").catch(() => false);
   }
 }
