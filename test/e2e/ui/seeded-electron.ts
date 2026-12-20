@@ -16,7 +16,7 @@ import { cleanupTmpDir } from "../../../src/__tests__/support/tmp-dir-teardown.j
 import { canonicalPath } from "../../../src/__tests__/support/test-tmp-root.js";
 import { MAIN_CHAT_GROUP_ID } from "../../../src/contract/app-contract.js";
 import { launchBaseEnv, windowsProfileEnv } from "./windows-e2e-profile.js";
-import { ownSeededHomeOnWindows } from "./seeded-home-owner.js";
+import { ownSeededWindowsHome } from "./seeded-home-owner.js";
 export { withNativeFocusDiagnostics } from "./native-focus.js";
 import { resolveE2eExecutable } from "./background-electron.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
@@ -336,7 +336,7 @@ export async function launchSeededElectron(opts: {
     );
 
     await opts.prepareHome?.(aveHome);
-    await ownSeededHomeOnWindows(tempHome);
+    await ownSeededWindowsHome(tempHome);
     owner?.starting();
     app = await launchElectron({
       args: [opts.mainEntry ?? MAIN_ENTRY, `--user-data-dir=${userDataDir}`, "--no-sandbox", ...(opts.launchArgs ?? [])],

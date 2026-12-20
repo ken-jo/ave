@@ -17,7 +17,7 @@ export function assertNoSeededLinks(root: string): void {
  * and Ave repairs only a home its own account owns, as a home Ave creates is. An elevated run hands the seeded tree to the
  * current account; an unelevated run already owns it. A link in the tree is refused rather than followed.
  */
-export async function ownSeededHomeOnWindows(home: string): Promise<void> {
+export async function ownSeededWindowsHome(home: string): Promise<void> {
   if (process.platform !== "win32") return;
   // System32 by absolute path: a Git for Windows PATH carries its own whoami.
   const system32 = resolve(process.env.SystemRoot ?? "C:\\Windows", "System32");
