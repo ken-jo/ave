@@ -822,7 +822,7 @@ export type AvePreloadApi = {
   >;
   /** Approve the reviewed background effects; a source or scope that changed since review answers `background-effects-review-stale`. */
   approvePluginBackgroundEffects: (input: { pluginId: string; reviewSha256: string }) => Promise<
-    | { ok: true; pluginId: string; reviewSha256: string; restartFailed?: true }
+    | { ok: true; pluginId: string; reviewSha256: string }
     | { ok: false; error: string }
   >;
   /**

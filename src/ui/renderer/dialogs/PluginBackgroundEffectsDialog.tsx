@@ -14,8 +14,6 @@ export interface PluginBackgroundEffectsDialogProps {
   review: PluginBackgroundEffectsReview | null;
   /** Why the last Allow was not saved; the card stays open so it can be retried. */
   error?: string | null;
-  /** An Allow is saving and restarting the plugin. */
-  busy?: boolean;
   onDecide: (allowed: boolean) => void;
 }
 
@@ -43,7 +41,7 @@ function BackgroundEffectsList({ effects }: { effects: PluginBackgroundEffects }
   );
 }
 
-export function PluginBackgroundEffectsDialog({ review, error, busy = false, onDecide }: PluginBackgroundEffectsDialogProps) {
+export function PluginBackgroundEffectsDialog({ review, error, onDecide }: PluginBackgroundEffectsDialogProps) {
   const { t } = useTranslation();
   return (
     <Dialog open={!!review} onOpenChange={(open) => !open && onDecide(false)}>
@@ -55,8 +53,8 @@ export function PluginBackgroundEffectsDialog({ review, error, busy = false, onD
         {review && <BackgroundEffectsList effects={review.effects} />}
         {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="secondary" disabled={busy} onClick={() => onDecide(false)}>{t("pluginBackgroundEffectsDialog.cancelButton")}</Button>
-          <Button disabled={busy} onClick={() => onDecide(true)}>{t("pluginBackgroundEffectsDialog.allowButton")}</Button>
+          <Button variant="secondary" onClick={() => onDecide(false)}>{t("pluginBackgroundEffectsDialog.cancelButton")}</Button>
+          <Button onClick={() => onDecide(true)}>{t("pluginBackgroundEffectsDialog.allowButton")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -70,12 +68,11 @@ export interface PluginBackgroundEffectsUpgradeDialogProps {
   rows: readonly PluginBackgroundEffectsUpgradeRow[] | null;
   allowed: ReadonlySet<string>;
   error?: string | null;
-  busy?: boolean;
   onAllow: (row: PluginBackgroundEffectsUpgradeRow) => void;
   onLater: () => void;
 }
 
-export function PluginBackgroundEffectsUpgradeDialog({ rows, allowed, error, busy = false, onAllow, onLater }: PluginBackgroundEffectsUpgradeDialogProps) {
+export function PluginBackgroundEffectsUpgradeDialog({ rows, allowed, error, onAllow, onLater }: PluginBackgroundEffectsUpgradeDialogProps) {
   const { t } = useTranslation();
   return (
     <Dialog open={!!rows} onOpenChange={(open) => !open && onLater()}>
@@ -92,7 +89,7 @@ export function PluginBackgroundEffectsUpgradeDialog({ rows, allowed, error, bus
                 {allowed.has(row.pluginId)
                   ? <span className="text-dense text-muted-foreground">{t("pluginBackgroundEffectsUpgradeDialog.allowed")}</span>
                   : row.reviewSha256 !== null && (
-                    <Button size="sm" disabled={busy} onClick={() => onAllow(row)}>{t("pluginBackgroundEffectsDialog.allowButton")}</Button>
+                    <Button size="sm" onClick={() => onAllow(row)}>{t("pluginBackgroundEffectsDialog.allowButton")}</Button>
                   )}
               </div>
               {row.reviewSha256 === null && <p className="text-dense text-muted-foreground">{t("pluginConfigTab.backgroundEffectsUnpinned")}</p>}

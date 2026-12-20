@@ -464,7 +464,8 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (typeof pluginId !== "string" || !pluginId || typeof reviewSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(reviewSha256)) {
       return { ok: false, error: "invalid-background-effects-request" };
     }
-    if (!deps.pluginRuntime.getPluginManifest(pluginId)) return { ok: false, error: "no-such-plugin" };
+    const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
+    if (!manifest) return { ok: false, error: "no-such-plugin" };
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
@@ -479,17 +480,25 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
     if (wasApproved || !deps.pluginRuntime.isPluginEnabled(pluginId)) return { ok: true, pluginId, reviewSha256 };
     // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
-    // Both failures (a local build, a queued all-plugin mutation) repeat on retry, so the approval stays for the next start
-    // and the renderer says so.
-    const restarted = await Promise.resolve()
+    // Not awaited: a restart also waits for the plugin's startup work. Both failures (a local build, a queued all-plugin
+    // mutation) repeat on retry, so the approval stays for the next start and a notice says so.
+    const { name } = manifest;
+    void Promise.resolve()
       .then(() => deps.pluginRuntime.restartPlugin(pluginId, { skipPreparation: true }))
       .then((result) => result !== "failed", (error: unknown) => {
         log.warn(`restart after background effect approval failed (${pluginId}): %s`, errMessage(error));
         return false;
+      })
+      .then((restarted) => {
+        if (restarted) return;
+        log.warn(`restart after background effect approval did not run (${pluginId})`);
+        deps.notificationService?.fire({
+          kind: "plugin",
+          title: t("pluginBackgroundEffectsNotice.restartFailedTitle", { name }),
+          body: t("pluginBackgroundEffectsNotice.restartFailedBody"),
+        });
       });
-    if (restarted) return { ok: true, pluginId, reviewSha256 };
-    log.warn(`restart after background effect approval did not run (${pluginId})`);
-    return { ok: true, pluginId, reviewSha256, restartFailed: true as const };
+    return { ok: true, pluginId, reviewSha256 };
   });
 
   // Boot starts installed plugins with no runtime event, so the first interactive launch lists every unapproved one at once.
