@@ -3424,7 +3424,7 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
-            <PluginBackgroundEffectsPrompt />
+            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}

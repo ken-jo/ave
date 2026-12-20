@@ -376,6 +376,18 @@ describe("plugin background effects IPC", () => {
     expect(restartPlugin).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["resolves failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed")],
+    ["rejects", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("Reload local content to restart a local build"))],
+  ])("keeps the approval and reports it when the restart %s", async (_label, failRestart) => {
+    const { restartPlugin } = await running(["api.example.test"]);
+    failRestart(restartPlugin);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256, restartFailed: true });
+    expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true });
+  });
+
   it("re-asks when the same id now comes from another source", async () => {
     const { state } = await running(["api.example.test"]);
     const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };

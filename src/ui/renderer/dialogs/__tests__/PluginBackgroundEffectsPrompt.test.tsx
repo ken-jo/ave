@@ -27,6 +27,7 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     domains: ["api.example.test"],
     llm: false,
     saveError: null as string | null,
+    restartFailed: false,
   };
   const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => state.running
     ? {
@@ -41,7 +42,7 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     if (state.saveError) return { ok: false as const, error: state.saveError };
     if (input.reviewSha256 !== state.sha) return { ok: false as const, error: "background-effects-review-stale" };
     state.approved.add(input.reviewSha256);
-    return { ok: true as const, ...input };
+    return { ok: true as const, ...input, ...(state.restartFailed ? { restartFailed: true as const } : {}) };
   });
   const getPluginBackgroundEffectsUpgrade = vi.fn(async (): Promise<UpgradeAnswer> => {
     if (upgrade === "fails") throw new Error("host unavailable");
@@ -107,6 +108,24 @@ describe("the background effects card owner", () => {
     await host.settle(2);
     noCard();
     stop();
+  });
+
+  it("says so when the plugin could not restart after Allow, and stays quiet when it did", async () => {
+    const host = fakeHost();
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} />);
+    host.started();
+    await answer("허용");
+    expect(notice).not.toHaveBeenCalled();
+
+    host.state.sha = B;
+    host.state.restartFailed = true;
+    host.started();
+    await answer("허용");
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice).toHaveBeenCalledWith(expect.objectContaining({
+      severity: "warning", message: expect.stringContaining("Digest Plugin"),
+    }));
   });
 
   it("asks again when an update changes the declared scope", async () => {

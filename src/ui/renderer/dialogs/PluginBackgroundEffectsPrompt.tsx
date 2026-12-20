@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { getApi } from "../api-client.js";
+import type { NoticeInput } from "../notification-history.js";
 import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import {
   PluginBackgroundEffectsDialog,
@@ -30,8 +31,13 @@ export function onPluginBackgroundEffectsAnswered(listener: (pluginId: string) =
  * plugin is enabled or reinstalled, or its Review row asks. Boot starts installed plugins with no such event, so the first
  * interactive launch first shows one card listing every unapproved plugin, and holds the per-plugin cards until it closes.
  */
-export function PluginBackgroundEffectsPrompt() {
+export function PluginBackgroundEffectsPrompt({ onNotice }: { onNotice?: (notice: NoticeInput) => void } = {}) {
   const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  // The approval is saved either way; a plugin that could not restart keeps its denied startup work until its next start.
+  const noteRestart = useCallback((approval: { restartFailed?: true }, name: string) => {
+    if (approval.restartFailed) onNotice?.({ severity: "warning", message: t("pluginBackgroundEffectsNotice.restartFailed", { name }) });
+  }, [onNotice, t]);
   const [review, setReview] = useState<PluginBackgroundEffectsReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Plugin id -> whether the Review row asked; a request for a plugin already queued only widens to explicit.
@@ -95,9 +101,11 @@ export function PluginBackgroundEffectsPrompt() {
       return;
     }
     deciding.current = true;
+    setBusy(true);
     try {
       const approval = await getApi().approvePluginBackgroundEffects({ pluginId: shown.pluginId, reviewSha256: shown.reviewSha256 });
       if (!approval.ok && approval.error === "background-effects-review-stale") queue.current.set(shown.pluginId, true);
+      if (approval.ok) noteRestart(approval, shown.name);
       if (approval.ok || approval.error === "background-effects-review-stale" || approval.error === "background-effects-unavailable"
         || approval.error === "no-such-plugin") {
         close(shown.pluginId);
@@ -108,8 +116,9 @@ export function PluginBackgroundEffectsPrompt() {
       setError((caught instanceof Error && caught.message) || t("pluginConfigTab.backgroundEffectsError"));
     } finally {
       deciding.current = false;
+      setBusy(false);
     }
-  }, [close, t]);
+  }, [close, noteRestart, t]);
 
   // Later leaves every review it listed to its Review row; the host then shows no first-launch card again.
   const finishUpgrade = useCallback(() => {
@@ -133,9 +142,11 @@ export function PluginBackgroundEffectsPrompt() {
   const allowUpgrade = useCallback(async (row: PluginBackgroundEffectsUpgradeRow) => {
     if (deciding.current || row.reviewSha256 === null) return;
     deciding.current = true;
+    setBusy(true);
     try {
       const approval = await getApi().approvePluginBackgroundEffects({ pluginId: row.pluginId, reviewSha256: row.reviewSha256 });
       if (approval.ok) {
+        noteRestart(approval, row.name);
         allowedRows.current.add(row.pluginId);
         setAllowed(new Set(allowedRows.current));
         window.dispatchEvent(new CustomEvent(ANSWERED_EVENT, { detail: row.pluginId }));
@@ -155,8 +166,9 @@ export function PluginBackgroundEffectsPrompt() {
       setUpgradeError((caught instanceof Error && caught.message) || t("pluginConfigTab.backgroundEffectsError"));
     } finally {
       deciding.current = false;
+      setBusy(false);
     }
-  }, [finishUpgrade, t]);
+  }, [finishUpgrade, noteRestart, t]);
 
   useEffect(() => {
     let api: ReturnType<typeof getApi>;
@@ -240,11 +252,12 @@ export function PluginBackgroundEffectsPrompt() {
           rows={upgrade}
           allowed={allowed}
           error={upgradeError}
+          busy={busy}
           onAllow={(row) => void allowUpgrade(row)}
           onLater={finishUpgrade}
         />
       )}</HoldWhileClosing>
-      <HoldWhileClosing>{review && <PluginBackgroundEffectsDialog review={review} error={error} onDecide={(answer) => void decide(answer)} />}</HoldWhileClosing>
+      <HoldWhileClosing>{review && <PluginBackgroundEffectsDialog review={review} error={error} busy={busy} onDecide={(answer) => void decide(answer)} />}</HoldWhileClosing>
     </>
   );
 }

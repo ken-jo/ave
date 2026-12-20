@@ -5101,6 +5101,7 @@ export const en = {
   "pluginBackgroundEffectsDialog.workers": "Run helper processes in the background",
   "pluginBackgroundEffectsDialog.cancelButton": "Cancel",
   "pluginBackgroundEffectsDialog.allowButton": "Allow",
+  "pluginBackgroundEffectsNotice.restartFailed": "'{name}' could not restart. Its background effects are allowed and apply the next time it starts.",
   "pluginBackgroundEffectsUpgradeDialog.title": "Review extension background effects",
   "pluginBackgroundEffectsUpgradeDialog.description": "These extensions declare work outside a tool call that you have not approved. Until you allow it, each one may only write its own storage there.",
   "pluginBackgroundEffectsUpgradeDialog.allowed": "Allowed",
