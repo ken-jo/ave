@@ -431,13 +431,13 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
   }
   const { observation: { grants }, seal, assertGitPathsCurrent } = selected;
-  const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
+  const assertDispatch = (sealed: boolean): void => pathFacts(() => withLocalityDecision(() => {
     assertAdmission();
-    if (sealed) pathFacts(() => seal.verify());
+    if (sealed) seal.verify();
     if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
     input.assertCommand?.();
     if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
-  });
+  }));
   assertDispatch(false);
   input.markParserTiming?.("dispatch-verified");
   const transport = await openMxcRequestTransport(request, wxcExec, {

@@ -725,7 +725,7 @@ describe("prepareMxcShellLaunch", () => {
     const read = String.raw`C:\work\reading`;
     type PolicyOptions = Parameters<typeof policyPipe.openMxcPolicyPipe>[2];
     // Every pin the launch makes, in order, and whether it ran inside the warm session.
-    const launchPins = async (holdPathFactsSession: boolean, afterPrepare?: () => void) => {
+    const launchPins = async (holdPathFactsSession: boolean, afterPrepare?: () => void, assertCommand?: () => void) => {
       relay();
       let policy: PolicyOptions;
       const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation(async (_bytes, _pipe, options) => {
@@ -750,6 +750,7 @@ describe("prepareMxcShellLaunch", () => {
           commandLine: "x".repeat(25_000),
           filesystem: { ...INPUT.filesystem, allowRead: [read] },
           ...(holdPathFactsSession ? { holdPathFactsSession } : {}),
+          ...(assertCommand ? { assertCommand } : {}),
         }, lifecycle);
         expect(launch.argv[1]).toBe("--config");
         expect(policy).toBeTypeOf("object");
@@ -778,6 +779,19 @@ describe("prepareMxcShellLaunch", () => {
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
       expect([held.activation, held.release]).toEqual([cold.activation, cold.release]);
       expect([held.activation, held.release]).toEqual(["ok", "ok"]);
+    });
+
+    it.runIf(process.platform === "win32")("runs the dispatch liveness pins inside the session too, in the same order", async () => {
+      const command = String.raw`C:\work\command`;
+      onDrive(command);
+      const assertCommand = () => { windowsPathFacts.pinWindowsPaths([command]); };
+      const cold = await launchPins(false, undefined, assertCommand);
+      const held = await launchPins(true, undefined, assertCommand);
+      const commandPins = cold.pins.filter(pin => pin.paths.includes(command)).length;
+      expect(commandPins).toBeGreaterThan(1);
+      expect(held.pins.map(pin => pin.paths)).toEqual(cold.pins.map(pin => pin.paths));
+      expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
+      expect([held.activation, held.release]).toEqual([cold.activation, cold.release]);
     });
 
     it.runIf(process.platform === "win32")("refuses a granted directory replaced after the build exactly as without the session", async () => {

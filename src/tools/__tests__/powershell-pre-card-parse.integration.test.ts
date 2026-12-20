@@ -196,12 +196,14 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     const cold = await parseAll(project, plan);
     const coldRuns = helperUse.oneShots - coldFrom;
     expect(cold.every(ast => ast !== null)).toBe(true);
+    const sessionsFrom = helperUse.sessions.length;
     await enable();
     const warmFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
     // Each parse builds its seal once and verifies it at activation: at least two observations of two batches each.
     expect(helperUse.oneShots - warmFrom).toBeLessThanOrEqual(coldRuns - 4 * CONTAINER_ROWS.length);
-    expect(helperUse.sessions.length).toBeGreaterThan(0);
+    // One session helper serves all four parses.
+    expect(helperUse.sessions.length - sessionsFrom).toBe(1);
   });
 
   it("parses exactly as without the session when its helper dies in the middle of a parse", TIMEOUT, async (testContext) => {
