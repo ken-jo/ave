@@ -8,8 +8,6 @@ import { CODEX_CLI_MINIMUM_VERSION } from "../shared/codex-subscription.js";
 import { meetsMinimumCliVersion } from "../shared/subscription-runtime.js";
 import {
   CodexExecutableArtifactError,
-  copyCodexExecutableArtifact,
-  discardCodexExecutableArtifact,
   verifyCodexExecutableArtifact,
   type CodexExecutableArtifact,
 } from "./codex-executable-artifact.js";
@@ -27,6 +25,7 @@ import {
   validateCodexRuntimeDirectory,
 } from "./codex-conversation-runtime.js";
 import { forceKillManagedChildProcess } from "./managed-child-processes.js";
+import { openCodexRuntimeCopy, type SubscriptionRuntimeCopy } from "./subscription-runtime-copies.js";
 import {
   cliEnvironmentValue,
   cliExecutableCandidates,
@@ -385,7 +384,7 @@ export interface CodexUserRuntimeLocatorOptions {
 }
 
 // Finds the user's `codex` and qualifies a private copy once per content hash. Changed bytes are probed again; a probe that could not run is not
-// remembered, so the next request tries again.
+// remembered, so the next request tries again. Unchanged bytes reuse the same verified copy across resolves and starts.
 export class CodexUserRuntimeLocator {
   private readonly run: CodexProbeRunner;
   private readonly platform: NodeJS.Platform;
@@ -393,8 +392,8 @@ export class CodexUserRuntimeLocator {
   private readonly env: NodeJS.ProcessEnv;
   private readonly homeDir: string;
   private readonly verdicts = new Map<string, Promise<CodexResolvedRuntime>>();
-  private readonly artifacts = new Set<CodexExecutableArtifact>();
-  private readonly pendingDiscards = new Set<CodexExecutableArtifact>();
+  // Each resolve holds its copy; a duplicate or disposal releases the hold, a failed copy is rejected.
+  private readonly artifacts = new Map<CodexExecutableArtifact, SubscriptionRuntimeCopy>();
   private disposed = false;
   private lastVersion: string | null = null;
 
@@ -420,20 +419,15 @@ export class CodexUserRuntimeLocator {
     let verdict = this.verdicts.get(identity);
     if (!verdict) {
       verdict = this.qualify(artifact).catch(async (error: unknown) => {
-        let discarded = false;
-        try {
-          await this.discard(artifact);
-          discarded = true;
-        } finally {
-          if (!discarded || !(error instanceof CodexUserRuntimeError) || error.code === "codex-runtime-start-failed") {
-            this.verdicts.delete(identity);
-          }
-        }
+        // A refused copy is removed now or by a later sweep; only a compatibility verdict is remembered.
+        await this.discard(artifact, true);
+        if (!(error instanceof CodexUserRuntimeError) || error.code === "codex-runtime-start-failed") this.verdicts.delete(identity);
         throw error;
       });
       this.verdicts.set(identity, verdict);
     } else {
-      await this.discard(artifact);
+      // A duplicate of a refused copy goes with it; one of a qualified copy only drops its hold.
+      await verdict.then(() => this.discard(artifact), () => this.discard(artifact, true));
     }
     try {
       const resolved = await verdict;
@@ -441,12 +435,13 @@ export class CodexUserRuntimeLocator {
         await verifyCodexExecutableArtifact(resolved);
       } catch (error) {
         this.verdicts.delete(identity);
-        await this.discard(resolved);
+        await this.discard(resolved, true);
         if (error instanceof CodexExecutableLocationError) throw unsafeLocation(error.message);
         if (error instanceof CodexExecutableArtifactError) throw invalidExecutable(error.message);
         throw error;
       }
       if (this.disposed) throw startFailed();
+      await this.artifacts.get(this.held(resolved))?.admitted();
       this.lastVersion = resolved.version;
       return resolved;
     } catch (error) {
@@ -455,19 +450,26 @@ export class CodexUserRuntimeLocator {
     }
   }
 
-  // Release only this locator's copies after its transports have stopped.
+  // Release this locator's holds after its transports have stopped; unreferenced copies are swept on a later start.
   async dispose(): Promise<void> {
     this.disposed = true;
     await Promise.allSettled(this.verdicts.values());
     this.verdicts.clear();
-    await Promise.all([...this.artifacts].map((artifact) => this.discard(artifact)));
+    await Promise.all([...this.artifacts.keys()].map((artifact) => this.discard(artifact)));
   }
 
-  private async discard(artifact: CodexExecutableArtifact): Promise<void> {
-    this.pendingDiscards.add(artifact);
-    await discardCodexExecutableArtifact(artifact);
-    this.artifacts.delete(artifact);
-    this.pendingDiscards.delete(artifact);
+  // A qualified runtime is a new object over the artifact the resolve holds.
+  private held(artifact: CodexExecutableArtifact): CodexExecutableArtifact {
+    if (this.artifacts.has(artifact)) return artifact;
+    for (const key of this.artifacts.keys()) if (key.executable === artifact.executable) return key;
+    return artifact;
+  }
+
+  private async discard(artifact: CodexExecutableArtifact, rejected = false): Promise<void> {
+    const key = this.held(artifact);
+    const copy = this.artifacts.get(key);
+    this.artifacts.delete(key);
+    await (rejected ? copy?.reject() : copy?.release());
   }
 
   private async locate(): Promise<string> {
@@ -481,13 +483,12 @@ export class CodexUserRuntimeLocator {
   private async snapshot(executable: string): Promise<CodexExecutableArtifact> {
     try {
       if (this.disposed) throw startFailed();
-      for (const artifact of this.pendingDiscards) await this.discard(artifact);
-      const artifact = await copyCodexExecutableArtifact(executable, this.options.runtimeDirectory, this.platform, this.arch);
+      const { artifact, copy } = await openCodexRuntimeCopy(executable, this.options.runtimeDirectory, this.platform, this.arch);
       if (this.disposed) {
-        await discardCodexExecutableArtifact(artifact);
+        await copy.release();
         throw startFailed();
       }
-      this.artifacts.add(artifact);
+      this.artifacts.set(artifact, copy);
       return artifact;
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw unsafeLocation(error.message);

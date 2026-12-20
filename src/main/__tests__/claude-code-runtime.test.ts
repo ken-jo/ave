@@ -902,7 +902,7 @@ describe("Claude Code CLI discovery", () => {
     },
   );
 
-  it("discards private copies after retryable qualification failures", NATIVE_PROBE_HEAVY_TEST, async () => {
+  it("reuses one private copy across retryable qualification failures", NATIVE_PROBE_HEAVY_TEST, async () => {
     vi.spyOn(authenticity, "authenticateClaudeCodeExecutable").mockResolvedValue();
     const directories = await paths();
     normalizeFixtureAncestorPermissions(directories.runtimeHome);
@@ -914,10 +914,14 @@ describe("Claude Code CLI discovery", () => {
     });
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, spawn, env: {}, candidates: () => [executable] });
     owners.push(client);
+    const copy = `executable-${createHash("sha256").update(readFileSync(executable)).digest("hex")}`;
+    const inodes = new Set<bigint>();
     for (let retry = 0; retry < 3; retry++) {
       await expect(client.getStatus()).rejects.toMatchObject({ code: "claude-code-runtime-unavailable" });
-      expect(readdirSync(directories.runtimeHome).filter((name) => name.startsWith("executable-"))).toEqual([]);
+      expect(readdirSync(directories.runtimeHome).filter((name) => name.startsWith("executable-"))).toEqual([copy]);
+      inodes.add(statSync(join(directories.runtimeHome, copy, process.platform === "win32" ? "runtime.exe" : "runtime"), { bigint: true }).ino);
     }
+    expect(inodes.size).toBe(1);
   });
 
   it("has no way to set or clear a path", async () => {

@@ -1,13 +1,11 @@
 import { promises as fs } from "node:fs";
-import { join } from "node:path";
 import { authenticateClaudeCodeExecutable } from "./claude-code-authenticity.js";
+import { openClaudeCodeRuntimeCopy } from "./subscription-runtime-copies.js";
 import {
-  copyNativeExecutableFile, discardCodexExecutableArtifact, hashExecutableFile, openExecutableFile,
-  verifyCodexExecutableArtifact, type CodexExecutableArtifact,
+  hashExecutableFile, openExecutableFile, verifyCodexExecutableArtifact, type CodexExecutableArtifact,
 } from "./codex-executable-artifact.js";
 import {
-  assertCodexExecutableLocation, assertCodexPrivateRuntimeDirectory, createPrivateObjects, createPrivateTempDirectory,
-  type CodexLocationTrustInputs,
+  assertCodexExecutableLocation, assertCodexPrivateRuntimeDirectory, type CodexLocationTrustInputs,
 } from "./codex-executable-location.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import type { CliDiscoveryEnvironment } from "./user-cli-discovery.js";
@@ -16,6 +14,7 @@ export interface ClaudeCodeExecutable {
   readonly executable: string;
   readonly identity: string;
   readonly verify: () => Promise<void>;
+  // Drops this pin's hold; the copy stays for reuse until a sweep finds it unreferenced.
   readonly discard: () => Promise<void>;
 }
 
@@ -72,17 +71,9 @@ export async function pinClaudeCodeExecutable(
   } finally { await input.close(); }
   const sourceHash = await contentHash(source, trustInputs);
   await assertCodexPrivateRuntimeDirectory(runtimeDirectory, "native");
-  const directory = await createPrivateTempDirectory(join(runtimeDirectory, "executable-"));
+  const copy = await openClaudeCodeRuntimeCopy(source, runtimeDirectory, sourceHash, discovery.platform, process.arch, trustInputs);
   try {
-    await assertCodexPrivateRuntimeDirectory(directory, "native");
-    const primary = await createPrivateObjects(async (created) => {
-      const copy = await copyNativeExecutableFile(source,
-        join(directory, discovery.platform === "win32" ? "runtime.exe" : "runtime"), discovery.platform, process.arch, "native", trustInputs);
-      created.push(copy.executable);
-      return copy;
-    });
-    if (primary.contentHash !== sourceHash) throw new Error("Subscription executable changed");
-    const artifact: CodexExecutableArtifact = Object.freeze({ ...primary, companion: null });
+    const artifact: CodexExecutableArtifact = Object.freeze({ executable: copy.executable, contentHash: sourceHash, companion: null });
     await authenticateClaudeCodeExecutable(artifact.executable, source, sourceHash, discovery.platform, process.arch, releaseFetch);
     const verify = async (): Promise<void> => {
       await assertCodexExecutableLocation(candidate, "native", trustInputs);
@@ -92,12 +83,13 @@ export async function pinClaudeCodeExecutable(
       await verifyCodexExecutableArtifact(artifact, "native");
     };
     await verify();
+    await copy.admitted();
     return Object.freeze({ executable: artifact.executable,
       identity: JSON.stringify([source, sourceHash]), verify,
-      discard: () => discardCodexExecutableArtifact(artifact),
+      discard: copy.release,
     });
   } catch (error) {
-    await fs.rm(directory, { recursive: true, force: true });
+    await copy.reject();
     throw error;
   }
 }

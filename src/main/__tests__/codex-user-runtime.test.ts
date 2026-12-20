@@ -1,6 +1,6 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CODEX_CLI_MINIMUM_VERSION } from "../../shared/codex-subscription.js";
 import { meetsMinimumCliVersion } from "../../shared/subscription-runtime.js";
@@ -13,13 +13,16 @@ import {
   parseCodexVersion,
   resolveCodexNativeExecutable,
   type CodexProbeRunner,
+  type CodexUserRuntimeLocatorOptions,
 } from "../codex-user-runtime.js";
 import { completeCodexSchemas } from "../../__tests__/support/codex-protocol-schemas.js";
 import { nativeExecutableBytes, normalizeFixtureAncestorPermissions, writeNativeExecutable } from "../../__tests__/support/native-executable.js";
 import { verifyCodexExecutableArtifact } from "../codex-executable-artifact.js";
+import { openCodexRuntimeCopy } from "../subscription-runtime-copies.js";
 import * as executableLocation from "../codex-executable-location.js";
 import { createPrivateDirectories } from "../codex-executable-location.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { exitedPid, fileInode } from "../../__tests__/support/runtime-copy-fixtures.js";
 
 const aclProbeMode = vi.hoisted(() => ({ real: false }));
 // Admission probes and ownership claims are counted apart: each private directory or copy the runtime creates costs one claim by design, while admission
@@ -312,7 +315,7 @@ async function locatorHarness(input: {
   const dirs = Object.fromEntries(["home", "sqlite", "workspace", "temp"].map((name) => [name, join(root, name)]));
   const runtimeDirectory = join(dirs.home!, "runtime");
   await createPrivateDirectories([...Object.values(dirs), runtimeDirectory]);
-  const locator = new CodexUserRuntimeLocator({
+  const options: CodexUserRuntimeLocatorOptions = {
     runtimeHome: dirs.home!,
     runtimeDirectory,
     sqliteHome: dirs.sqlite!,
@@ -321,8 +324,8 @@ async function locatorHarness(input: {
     ...(input.realProbes ? {} : { run: input.run ?? scriptedRunner(input.script ?? {}, input.calls) }),
     env: input.env?.(root) ?? { PATH: join(root, "path-bin") },
     homeDir: join(root, "user-home"),
-  });
-  return { root, dirs, locator };
+  };
+  return { root, dirs, locator: new CodexUserRuntimeLocator(options), options };
 }
 
 describe("CodexUserRuntimeLocator", () => {
@@ -471,7 +474,7 @@ describe("CodexUserRuntimeLocator", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("shares one qualified copy concurrently and removes its own copies on disposal", async () => {
+  it("shares one qualified copy concurrently and keeps it for the next start after disposal", async () => {
     const calls: string[][] = [];
     const { root, locator, dirs } = await locatorHarness({ calls });
     writeNative(join(root, "path-bin", NATIVE_NAME));
@@ -480,79 +483,8 @@ describe("CodexUserRuntimeLocator", () => {
     expect(calls).toHaveLength(3);
     expect(readdirSync(join(dirs.home!, "runtime"))).toHaveLength(1);
     await locator.dispose(); await locator.dispose();
-    expect(readdirSync(join(dirs.home!, "runtime"))).toEqual([]);
+    expect(readdirSync(dirname(resolved[0]!.executable))).toEqual([NATIVE_NAME]);
     await expect(locator.resolve()).rejects.toMatchObject({ code: "codex-runtime-start-failed" });
-  });
-
-  it("retains cleanup ownership after a removal error so disposal can retry", async () => {
-    const { root, locator, dirs } = await locatorHarness();
-    writeNative(join(root, "path-bin", NATIVE_NAME));
-    const artifact = await locator.resolve();
-    const remove = fs.rm.bind(fs);
-    const failure = Object.assign(new Error("temporary cleanup failure"), { code: "EIO" });
-    let failed = false;
-    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
-      if (!failed && String(args[0]) === dirname(artifact.executable)) { failed = true; throw failure; }
-      return remove(...args);
-    });
-    await expect(locator.dispose()).rejects.toBe(failure);
-    expect(readdirSync(join(dirs.home!, "runtime"))).toHaveLength(1);
-    await locator.dispose();
-    expect(readdirSync(join(dirs.home!, "runtime"))).toEqual([]);
-  });
-
-  it.each(["start-failed", "version-unsupported"] as const)("evicts a %s verdict when discard fails and retains cleanup ownership", async (failureKind) => {
-    const calls: string[][] = [];
-    const script: ProbeScript = failureKind === "start-failed" ? { fail: "version" } : { version: "0.1.0" };
-    const { root, locator, dirs } = await locatorHarness({ script, calls });
-    writeNative(join(root, "path-bin", NATIVE_NAME));
-    const runtime = join(dirs.home!, "runtime");
-    const remove = fs.rm.bind(fs);
-    const failure = Object.assign(new Error("temporary cleanup failure"), { code: "EIO" });
-    let failed = false;
-    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
-      if (!failed && String(args[0]).startsWith(join(runtime, "artifact-"))) { failed = true; throw failure; }
-      return remove(...args);
-    });
-    await expect(locator.resolve()).rejects.toBe(failure);
-    expect(calls).toHaveLength(1);
-    expect(readdirSync(runtime)).toHaveLength(1);
-    delete script.fail; delete script.version;
-    await expect(locator.resolve()).resolves.toMatchObject({ version: "0.153.4" });
-    expect(calls).toHaveLength(4);
-    expect(readdirSync(runtime)).toHaveLength(1);
-    await locator.dispose();
-    expect(readdirSync(runtime)).toEqual([]);
-  });
-
-  it("bounds private copies while resolve cleanup keeps failing", async () => {
-    const calls: string[][] = [];
-    const script: ProbeScript = { fail: "version" };
-    const { root, locator, dirs } = await locatorHarness({ script, calls });
-    writeNative(join(root, "path-bin", NATIVE_NAME));
-    const attempt = () => locator.resolve();
-    const failedProbeCount = 1;
-    const runtime = join(dirs.home!, "runtime");
-    const remove = fs.rm.bind(fs);
-    const failure = Object.assign(new Error("persistent cleanup failure"), { code: "EIO" });
-    let blocked = true;
-    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
-      if (blocked && String(args[0]).startsWith(join(runtime, "artifact-"))) throw failure;
-      return remove(...args);
-    });
-    await expect(attempt()).rejects.toBe(failure);
-    delete script.fail;
-    for (let retry = 0; retry < 3; retry += 1) {
-      await expect(attempt()).rejects.toBe(failure);
-      expect(readdirSync(runtime)).toHaveLength(1);
-      expect(calls).toHaveLength(failedProbeCount);
-    }
-    blocked = false;
-    await expect(locator.resolve()).resolves.toMatchObject({ version: "0.153.4" });
-    expect(readdirSync(runtime)).toHaveLength(1);
-    expect(calls).toHaveLength(failedProbeCount + 3);
-    await locator.dispose();
-    expect(readdirSync(runtime)).toEqual([]);
   });
 
   it("evicts a corrupted cached artifact and qualifies fresh source bytes on retry", async () => {
@@ -566,14 +498,15 @@ describe("CodexUserRuntimeLocator", () => {
     chmodSync(first.executable, 0o700); writeFileSync(first.executable, bytes); chmodSync(first.executable, 0o500);
     await expect(locator.resolve()).rejects.toMatchObject({ code: "codex-runtime-invalid-executable" });
     const next = await locator.resolve();
-    expect(next.executable).not.toBe(first.executable);
+    expect(readFileSync(next.executable)).toEqual(nativeExecutableBytes());
     expect(next.contentHash).toBe(first.contentHash);
     expect(calls).toHaveLength(6);
+    expect(readdirSync(dirname(dirname(next.executable)))).toEqual([basename(dirname(next.executable))]);
     // The unbatched admission used 54 probes for these three resolutions.
     if (HOST === "win32") expect(accessRuleProbes.count - before).toBeLessThanOrEqual(33);
-    // One claim for the harness directories; each of the three copies claims its directory and its files; each of the two qualifications claims its probe
-    // root and that root's four directories.
-    if (HOST === "win32") expect(accessRuleProbes.claims - claimsBefore).toBe(1 + 3 * 2 + 2 * 2);
+    // One claim for the harness directories; each of the two copies (the second resolve reuses the held one) claims its directory and its files; each of
+    // the two qualifications claims its probe root and that root's four directories.
+    if (HOST === "win32") expect(accessRuleProbes.claims - claimsBefore).toBe(1 + 2 * 2 + 2 * 2);
   });
 
   it("runs every probe against the same copy despite an injected source and ancestor replacement", async () => {
@@ -754,5 +687,255 @@ describe("CodexUserRuntimeLocator", () => {
     vi.stubGlobal("process", { ...process, execPath });
     expect(statSync(applications).mode & 0o777).toBe(0o775);
     await expect(locator.resolve()).rejects.toMatchObject({ code: "codex-runtime-invalid-executable" });
+  });
+});
+
+describe("Codex runtime copies across starts", () => {
+  const HELPER_NAME = HOST === "win32" ? "codex-code-mode-host.exe" : "codex-code-mode-host";
+  const artifacts = (runtime: string) => readdirSync(runtime).filter((name) => name.startsWith("artifact-")).sort();
+
+  async function start(options: CodexUserRuntimeLocatorOptions) {
+    const locator = new CodexUserRuntimeLocator(options);
+    return { locator, resolved: await locator.resolve() };
+  }
+
+  // A copy left by an older or killed Ave: a random name, a partial primary and optionally a lease.
+  async function leftArtifact(runtime: string, name: string, files: Record<string, number | string>): Promise<string> {
+    const directory = join(runtime, name);
+    await createPrivateDirectories([directory]);
+    for (const [file, content] of Object.entries(files)) {
+      writeFileSync(join(directory, file), typeof content === "number" ? nativeExecutableBytes().subarray(0, content) : content);
+    }
+    return directory;
+  }
+
+  function changeSource(source: string, marker: number): void {
+    const bytes = readFileSync(source); bytes[bytes.length - 1] = marker;
+    chmodSync(source, 0o700); writeFileSync(source, bytes);
+  }
+
+  it("reuses the verified copy with its companion across starts when neither file changed", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    writeNative(join(dirname(source), HELPER_NAME));
+    const first = await start(options);
+    const inodes = [fileInode(first.resolved.executable), fileInode(first.resolved.companion!.executable)];
+    await first.locator.dispose();
+    const verify = vi.spyOn(await import("../codex-executable-artifact.js"), "verifyCodexExecutableArtifact");
+    const second = await start(options);
+    expect(second.resolved.executable).toBe(first.resolved.executable);
+    expect([fileInode(second.resolved.executable), fileInode(second.resolved.companion!.executable)]).toEqual(inodes);
+    expect(verify).toHaveBeenCalled();
+    expect(artifacts(options.runtimeDirectory)).toEqual([basename(dirname(first.resolved.executable))]);
+    expect(readdirSync(dirname(second.resolved.executable)).sort()).toEqual([NATIVE_NAME, HELPER_NAME, `lease-${process.pid}`].sort());
+    await second.locator.dispose();
+  });
+
+  it("makes exactly one new copy for changed bytes, removes the old one once released, and logs it", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const first = await start(options);
+    const old = basename(dirname(first.resolved.executable));
+    changeSource(source, 41);
+    const second = await start(options);
+    expect(artifacts(options.runtimeDirectory)).toEqual([old, basename(dirname(second.resolved.executable))].sort());
+    await first.locator.dispose(); await second.locator.dispose();
+    const info = vi.spyOn(console, "log");
+    changeSource(source, 42);
+    const third = await start(options);
+    expect(artifacts(options.runtimeDirectory)).toEqual([basename(dirname(third.resolved.executable))]);
+    const removed = info.mock.calls.map((call) => call[1] as { copy?: string; bytes?: number; reason?: string } | undefined)
+      .filter((fields) => fields?.copy);
+    expect(removed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ copy: old, bytes: nativeExecutableBytes().length, reason: "unreferenced" }),
+      expect.objectContaining({ copy: basename(dirname(second.resolved.executable)), reason: "unreferenced" }),
+    ]));
+    expect(JSON.stringify(removed)).not.toContain(root);
+    await third.locator.dispose();
+  });
+
+  it("removes a partial leftover of an exited process and keeps one a live process leases", async () => {
+    const { root, options } = await locatorHarness();
+    writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    await leftArtifact(runtime, "artifact-E2x3Mo", { [NATIVE_NAME]: 1024, [`lease-${await exitedPid()}`]: "" });
+    await leftArtifact(runtime, "artifact-Li7veA", { [NATIVE_NAME]: 1024, [HELPER_NAME]: 512, [`lease-${process.ppid}`]: "" });
+    const current = await start(options);
+    expect(artifacts(runtime)).toEqual(["artifact-Li7veA", basename(dirname(current.resolved.executable))].sort());
+    await current.locator.dispose();
+  });
+
+  it("keeps an artifact folder holding anything besides runtime files and leases, and never follows links", async () => {
+    const { root, options } = await locatorHarness();
+    writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    const foreign = await leftArtifact(runtime, "artifact-Fo4rgN", { [NATIVE_NAME]: 1024, "notes.txt": "user" });
+    await leftArtifact(runtime, "artifact-Ne5tdA", { [NATIVE_NAME]: 1024 });
+    mkdirSync(join(runtime, "artifact-Ne5tdA", "data"));
+    writeFileSync(join(runtime, "artifact-Fi1eAb"), "file");
+    await leftArtifact(runtime, "artifact-notes", { [NATIVE_NAME]: 1024 });
+    const target = await leftArtifact(root, "outside", { [NATIVE_NAME]: 1024 });
+    symlinkSync(target, join(runtime, "artifact-Li9nkA"), HOST === "win32" ? "junction" : "dir");
+    const current = await start(options);
+    expect(artifacts(runtime)).toEqual(["artifact-Fi1eAb", "artifact-Fo4rgN", "artifact-Li9nkA", "artifact-Ne5tdA", "artifact-notes",
+      basename(dirname(current.resolved.executable))].sort());
+    expect(readdirSync(foreign).sort()).toEqual([NATIVE_NAME, "notes.txt"]);
+    expect(readdirSync(target)).toEqual([NATIVE_NAME]);
+    await current.locator.dispose();
+    if (HOST === "win32") rmdirSync(join(runtime, "artifact-Li9nkA")); else unlinkSync(join(runtime, "artifact-Li9nkA"));
+  });
+
+  it.each(["start-failed", "version-unsupported"] as const)("keeps one %s copy while its removal fails and removes it once removal works", async (failureKind) => {
+    const calls: string[][] = [];
+    const script: ProbeScript = failureKind === "start-failed" ? { fail: "version" } : { version: "0.1.0" };
+    const { root, locator, options } = await locatorHarness({ script, calls });
+    writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    const unlink = fs.unlink.bind(fs);
+    let blocked = true;
+    vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+      if (blocked && String(path).startsWith(join(runtime, "artifact-")) && !/lease-\d+$/u.test(String(path))) {
+        throw Object.assign(new Error("injected removal failure"), { code: "EIO" });
+      }
+      return unlink(path);
+    });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(locator.resolve()).rejects.toMatchObject({ code: `codex-runtime-${failureKind}` });
+      expect(artifacts(runtime)).toHaveLength(1);
+      expect(artifacts(runtime)[0]).toMatch(/^artifact-[0-9a-f]{64}$/u);
+    }
+    // Only a compatibility verdict is remembered; a start failure probes again.
+    expect(calls).toHaveLength(failureKind === "start-failed" ? 3 : 1);
+    blocked = false;
+    if (failureKind === "start-failed") {
+      delete script.fail;
+      const resolved = await locator.resolve();
+      expect(artifacts(runtime)).toEqual([basename(dirname(resolved.executable))]);
+    } else {
+      await expect(locator.resolve()).rejects.toMatchObject({ code: "codex-runtime-version-unsupported" });
+      expect(artifacts(runtime)).toEqual([]);
+    }
+    await locator.dispose();
+  });
+
+  it("restores a stale copy whose removal fails and removes it on a later start", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    const stale = await leftArtifact(runtime, "artifact-Fa1lsA", { [NATIVE_NAME]: 1024, [HELPER_NAME]: 512 });
+    const unlink = fs.unlink.bind(fs);
+    let blocked = true;
+    vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+      if (blocked && String(path).startsWith(`${stale}.stale`)) throw Object.assign(new Error("injected removal failure"), { code: "EBUSY" });
+      return unlink(path);
+    });
+    const first = await start(options);
+    expect(readdirSync(stale).sort()).toEqual([NATIVE_NAME, HELPER_NAME].sort());
+    await first.locator.dispose();
+    blocked = false;
+    changeSource(source, 44);
+    const second = await start(options);
+    expect(artifacts(runtime)).toEqual([basename(dirname(second.resolved.executable))]);
+    await second.locator.dispose();
+  });
+
+  it("restores a copy whose lease appeared between the first check and the claim", async () => {
+    const { root, options } = await locatorHarness();
+    writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    const raced = await leftArtifact(runtime, "artifact-Ra7ceA", { [NATIVE_NAME]: 1024 });
+    const readdir = fs.readdir.bind(fs) as (path: string) => Promise<string[]>;
+    let injected = false;
+    vi.spyOn(fs, "readdir").mockImplementation((async (path: string) => {
+      const entries = await readdir(path);
+      if (!injected && String(path) === raced) {
+        injected = true;
+        writeFileSync(join(raced, `lease-${process.ppid}`), "");
+      }
+      return entries;
+    }) as typeof fs.readdir);
+    const current = await start(options);
+    expect(injected).toBe(true);
+    expect(artifacts(runtime)).toEqual(["artifact-Ra7ceA", basename(dirname(current.resolved.executable))].sort());
+    expect(readdirSync(raced).sort()).toEqual([NATIVE_NAME, `lease-${process.ppid}`].sort());
+    await current.locator.dispose();
+  });
+
+  it("returns a hold only after its lease is on disk, even when another hold is writing it", async () => {
+    const { root, options } = await locatorHarness();
+    writeNative(join(root, "path-bin", NATIVE_NAME));
+    const first = await start(options);
+    const directory = dirname(first.resolved.executable);
+    await first.locator.dispose();
+    const lease = join(directory, `lease-${process.pid}`);
+    expect(existsSync(lease)).toBe(false);
+    const writeFile = fs.writeFile.bind(fs);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+      if (String(args[0]) === lease) await gate;
+      return writeFile(...args);
+    });
+    const locator = new CodexUserRuntimeLocator(options);
+    const settled: string[] = [];
+    const resolves = [locator.resolve(), locator.resolve()].map((pending, index) => pending.then((resolved) => {
+      settled.push(`resolve-${index}`);
+      return resolved;
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(settled).toEqual([]);
+    expect(existsSync(lease)).toBe(false);
+    open();
+    const resolved = await Promise.all(resolves);
+    expect(resolved[0]!.executable).toBe(first.resolved.executable);
+    expect(existsSync(lease)).toBe(true);
+    await locator.dispose();
+  });
+
+  it("reuses the copy another start published first and drops its own staging copy without waiting", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    const writeFile = fs.writeFile.bind(fs);
+    let rival: Promise<Awaited<ReturnType<typeof openCodexRuntimeCopy>>> | null = null;
+    vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+      const path = String(args[0]);
+      // While this start fills its staging copy, another start publishes the same bytes at the keyed name.
+      if (!rival && /artifact-[A-Za-z0-9]{6}[\\/]lease-\d+$/u.test(path)) {
+        rival = openCodexRuntimeCopy(source, runtime, HOST, process.arch);
+        await rival;
+      }
+      return writeFile(...args);
+    });
+    const started = Date.now();
+    const mine = await openCodexRuntimeCopy(source, runtime, HOST, process.arch);
+    const other = await rival!;
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(mine.copy.reused).toBe(true);
+    expect(mine.copy.directory).toBe(other.copy.directory);
+    expect(artifacts(runtime)).toEqual([basename(other.copy.directory)]);
+    await mine.copy.release(); await other.copy.release();
+  });
+
+  it.skipIf(HOST !== "win32")("keeps a copy with an open handle and removes it on a later start once closed", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const runtime = options.runtimeDirectory;
+    const locked = await leftArtifact(runtime, "artifact-Lo3kdA", { [NATIVE_NAME]: 1024 });
+    const handle = await fs.open(join(locked, NATIVE_NAME), "r");
+    let closed = false;
+    try {
+      const first = await start(options);
+      expect(artifacts(runtime)).toContain("artifact-Lo3kdA");
+      expect(readdirSync(locked)).toEqual([NATIVE_NAME]);
+      await first.locator.dispose();
+      await handle.close(); closed = true;
+      changeSource(source, 43);
+      const second = await start(options);
+      expect(artifacts(runtime)).toEqual([basename(dirname(second.resolved.executable))]);
+      await second.locator.dispose();
+    } finally {
+      if (!closed) await handle.close();
+    }
   });
 });

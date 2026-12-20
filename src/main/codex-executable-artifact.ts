@@ -5,15 +5,11 @@ import { basename, dirname, join } from "node:path";
 import {
   assertCodexExecutableLocation,
   assertCodexLocations,
-  assertCodexPrivateRuntimeDirectory,
-  createPrivateObjects,
-  createPrivateTempDirectory,
   type CodexLocationRequest,
   type CodexLocationTrustInputs,
 } from "./codex-executable-location.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
-import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { hostPlatform } from "../shared/platform.js";
 
 const HASH_BUFFER_BYTES = 1024 * 1024;
@@ -141,7 +137,8 @@ export async function copyNativeExecutableFile(
   return artifact;
 }
 
-async function companionSource(source: string, platform: NodeJS.Platform): Promise<string | null> {
+// The native companion the Codex CLI loads beside itself, admitted and resolved, or null when it has none.
+export async function codexCompanionSource(source: string, platform: NodeJS.Platform): Promise<string | null> {
   const name = platform === "win32" ? "codex-code-mode-host.exe" : "codex-code-mode-host";
   const directory = dirname(source);
   const packageDirectory = basename(directory) === "bin" ? dirname(directory)
@@ -163,41 +160,6 @@ async function companionSource(source: string, platform: NodeJS.Platform): Promi
     return fs.realpath(candidate);
   }
   return null;
-}
-
-// Copy the executable and its optional native companion into one private artifact.
-export async function copyCodexExecutableArtifact(
-  source: string,
-  runtimeDirectory: string,
-  platform: NodeJS.Platform = process.platform,
-  arch: NodeJS.Architecture = process.arch,
-): Promise<CodexExecutableArtifact> {
-  await assertCodexLocations([
-    { path: source, kind: "executable", routeKind: "native" },
-    { path: runtimeDirectory, kind: "private-directory", routeKind: "native" },
-  ]);
-  const directory = await createPrivateTempDirectory(join(runtimeDirectory, "artifact-"));
-  try {
-    await assertCodexPrivateRuntimeDirectory(directory, "native");
-    const artifact = await createPrivateObjects(async (created) => {
-      const primary = await copyNativeExecutableFile(source, join(directory, platform === "win32" ? "codex.exe" : "codex"), platform, arch);
-      created.push(primary.executable);
-      const companion = await companionSource(source, platform);
-      const companionCopy = companion === null ? null : await copyNativeExecutableFile(
-        companion,
-        join(directory, platform === "win32" ? "codex-code-mode-host.exe" : "codex-code-mode-host"),
-        platform,
-        arch,
-      );
-      if (companionCopy) created.push(companionCopy.executable);
-      return Object.freeze({ ...primary, companion: companionCopy });
-    });
-    await verifyCodexExecutableArtifact(artifact);
-    return artifact;
-  } catch (error) {
-    await fs.rm(directory, { recursive: true, force: true });
-    throw error;
-  }
 }
 
 // Recheck the private copy immediately before each probe or app-server spawn.
@@ -226,9 +188,4 @@ export async function verifyCodexExecutableArtifact(
       await input.close();
     }
   }
-}
-
-// Only callers that just created this artifact may discard it.
-export async function discardCodexExecutableArtifact(artifact: CodexExecutableArtifact): Promise<void> {
-  await retryOnTransientFsLock(() => fs.rm(dirname(artifact.executable), { recursive: true, force: true }));
 }
