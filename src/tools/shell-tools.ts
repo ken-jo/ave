@@ -46,7 +46,7 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
 
 import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve as pathResolve, win32 as win32Path } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -5884,37 +5884,11 @@ function spawnManagedPowerShell(
   } catch (error) { launch.cleanup(); throw error; }
 }
 
-// Host parser results by parser image identity (device, file ID, write and change times, size) and command text.
-const hostPowerShellAsts = new Map<string, PowerShellAstSummary>();
-const HOST_POWERSHELL_AST_LIMIT = 64;
-const HOST_POWERSHELL_AST_TEXT_LIMIT = 16 * 1024;
-
-function hostPowerShellAstKey(executable: string, command: string): string | undefined {
-  if (command.length > HOST_POWERSHELL_AST_TEXT_LIMIT) return undefined;
-  let descriptor: number | undefined;
-  try {
-    descriptor = openSync(executable, "r");
-    const image = fstatSync(descriptor, { bigint: true });
-    return JSON.stringify([image.dev.toString(), image.ino.toString(), image.mtimeNs.toString(), image.ctimeNs.toString(), image.size.toString(), command]);
-  } catch {
-    return undefined;
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
-}
-
 async function parsePowerShellAst(command: string, authorized = false): Promise<PowerShellAstSummary> {
   if (!isPowerShellStartupPinned() && !authorized) throw new Error(POWERSHELL_STARTUP_UNPROVEN_REASON);
-  let key: string | undefined;
   return new Promise<PowerShellAstSummary>((resolve, reject) => {
     const executable = resolvePowerShellExecutable();
     assertManagedChildProcessAdmissionOpen("tool:powershell-parser");
-    key = hostPowerShellAstKey(executable, command);
-    const known = key === undefined ? undefined : hostPowerShellAsts.get(key);
-    if (known !== undefined) {
-      resolve(structuredClone(known));
-      return;
-    }
     const parser = spawnManagedPowerShell(
       executable, POWER_SHELL_AST_PARSER,
       {
@@ -5939,19 +5913,11 @@ async function parsePowerShellAst(command: string, authorized = false): Promise<
         reject(new Error(`PowerShell parser exited with ${code}: ${Buffer.concat(stderr).toString("utf-8").trim()}`));
         return;
       }
-      let summary: PowerShellAstSummary;
       try {
-        summary = normalizePowerShellAstSummary(JSON.parse(response.read()));
+        resolve(normalizePowerShellAstSummary(JSON.parse(response.read())));
       } catch (err) {
         reject(new Error(`PowerShell parser returned invalid JSON: ${(err as Error).message}`));
-        return;
       }
-      if (key !== undefined) {
-        hostPowerShellAsts.delete(key);
-        hostPowerShellAsts.set(key, structuredClone(summary));
-        if (hostPowerShellAsts.size > HOST_POWERSHELL_AST_LIMIT) hostPowerShellAsts.delete(hostPowerShellAsts.keys().next().value as string);
-      }
-      resolve(summary);
     });
     parser.stdin!.end(command);
   }).catch((err) => ({
