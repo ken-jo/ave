@@ -2,7 +2,7 @@
  * The child process, its loopback channel and the grant holder are in-memory stand-ins; no socket, process or wall-clock wait. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -244,6 +244,29 @@ it.runIf(process.platform === "win32")("uses the ordinary boundary and framed pr
     const stopping = track(instance.stop?.());
     await runOutStopGrace();
     expect(await stopping.outcome).toBeUndefined();
+  }
+});
+
+it.runIf(process.platform === "win32")("starts a development build's plugin child from the staged runtime, never the checkout's", async () => {
+  const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
+  const { _resetMxcDevHolderHostForTest, setMxcDevHolderHost } = await import("../../../permissions/mxc-holder-host.js");
+  const denied = join(root, "protected");
+  const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
+    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }]);
+  const staged = join(root, "home", "runtime", "mxc-dev-holder", "0".repeat(32));
+  const pluginChildEntry = join(staged, "resources", "app.asar.unpacked", "app-0123456789abcdef", "dist", "src", "main", "plugin-child-main.js");
+  setMxcDevHolderHost({ executable: join(staged, "electron.exe"), resources: join(staged, "resources"), home: join(root, "home"),
+    supervisorEntry: join(dirname(pluginChildEntry), "mxc-extension-supervisor.js"), pluginChildEntry });
+  dispatchManaged.mockRejectedValueOnce(new Error("stop after the definition"));
+  try {
+    const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild: async () => { throw limitation; }, registerSandboxEnvelope: registration().register }));
+    await expect(factory(runtimeContext({
+      pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+    }))).rejects.toThrow("stop after the definition");
+    expect(dispatchManaged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "plugin-child" }),
+      expect.objectContaining({ args: [pluginChildEntry], scripts: [pluginChildEntry, join(root, "never-imported.mjs")] }));
+  } finally {
+    _resetMxcDevHolderHostForTest();
   }
 });
 

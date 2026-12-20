@@ -1,16 +1,18 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { contentHash } from "../../__tests__/support/content-hash.js";
 import type { WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import {
-  _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, createMxcDevHolderFiles, MxcDevHolderRefusedError, parseMxcDevHolderPins,
+  _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, assertMxcDevPackageAcl, createMxcDevHolderFiles, MxcDevHolderRefusedError, parseMxcDevHolderPins,
   prepareMxcDevHolder, stageMxcDevHolder, type MxcDevHolderDependencies, type MxcDevHolderFiles, type MxcDevHolderPins, type MxcDevHolderWrites,
 } from "../mxc-dev-holder.js";
 import { mxcSupervisorEnvironment } from "../mxc-extension-process.js";
-import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, MXC_DEV_HOLDER_HOME_ENV, mxcHolderWorkloadCommand, setMxcDevHolderHost } from "../mxc-holder-host.js";
+import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, MXC_DEV_HOLDER_HOME_ENV, mxcHolderPluginChildEntry, mxcHolderWorkloadCommand,
+  setMxcDevHolderHost } from "../mxc-holder-host.js";
 
 const USER = "S-1-5-21-1-2-3-1001";
 const AUTHENTICATED_USERS = "S-1-5-11";
@@ -69,6 +71,16 @@ describe("checkout permission gate", () => {
       ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2)] }) : facts()))).toThrow(`${source} is writable by S-1-5-11`);
   });
 
+  it("checks the checkout folders of the staged packages", () => {
+    const checked: string[] = [];
+    const modules = { "pino/index.js": "a".repeat(64), "pino/node_modules/sonic-boom/index.js": "a".repeat(64), "@pinojs/redact/index.js": "a".repeat(64) };
+    assertMxcDevPackageAcl(CHECKOUT, modules, paths => { checked.push(...paths); return ownerOnly(paths); });
+    expect(checked).toEqual(["@pinojs", "@pinojs/redact", "pino"].map(name => winPath.join(CHECKOUT, "node_modules", ...name.split("/"))));
+    const pino = winPath.join(CHECKOUT, "node_modules", "pino");
+    expect(() => assertMxcDevPackageAcl(CHECKOUT, modules, paths => paths.map(path => path === pino
+      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2, 0x01)] }) : facts()))).toThrow(`${pino} is writable by S-1-5-11`);
+  });
+
   it("counts an inheritable entry on a checked folder as a writer of what is inside it", () => {
     const main = winPath.join(CHECKOUT, "dist", "src", "main");
     expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === main
@@ -88,8 +100,9 @@ describe("checkout permission gate", () => {
 
 describe("development holder pins", () => {
   const job = "a".repeat(64);
-  const text = (extra: Record<string, unknown> = {}) => JSON.stringify({ version: 1, arch: "x64", job,
-    electron: { "electron.exe": "b".repeat(64) }, sdk: {}, supervisor: { "mxc-extension-supervisor.js": "c".repeat(64) }, ...extra });
+  const app = { "mxc-extension-supervisor.js": "c".repeat(64), "plugin-child-main.js": "c".repeat(64) };
+  const text = (extra: Record<string, unknown> = {}) => JSON.stringify({ version: 2, arch: "x64", job,
+    electron: { "electron.exe": "b".repeat(64) }, sdk: {}, modules: {}, app, ...extra });
 
   it("accepts pins for this architecture and job helper", () => {
     expect(parseMxcDevHolderPins(text(), "x64", job).electron["electron.exe"]).toBe("b".repeat(64));
@@ -98,9 +111,16 @@ describe("development holder pins", () => {
   it("refuses another architecture, another job helper, a path escape or a bad digest", () => {
     expect(() => parseMxcDevHolderPins(text(), "arm64", job)).toThrow(/do not match this build/u);
     expect(() => parseMxcDevHolderPins(text(), "x64", "d".repeat(64))).toThrow(/do not match this build/u);
-    expect(() => parseMxcDevHolderPins(text({ supervisor: { "mxc-extension-supervisor.js": "c".repeat(64), "../x.js": "c".repeat(64) } }),
-      "x64", job)).toThrow(/invalid path/u);
+    expect(() => parseMxcDevHolderPins(text({ app: { ...app, "../x.js": "c".repeat(64) } }), "x64", job)).toThrow(/invalid path/u);
+    expect(() => parseMxcDevHolderPins(text({ modules: { "pino/../../x.js": "c".repeat(64) } }), "x64", job)).toThrow(/invalid path/u);
     expect(() => parseMxcDevHolderPins(text({ sdk: { "koffi/index.js": "zz" } }), "x64", job)).toThrow(/invalid/u);
+  });
+
+  it("refuses earlier pins, pins without the plugin child runtime, and a package file pinned twice", () => {
+    expect(() => parseMxcDevHolderPins(text({ version: 1 }), "x64", job)).toThrow(/do not match this build/u);
+    expect(() => parseMxcDevHolderPins(text({ app: { "mxc-extension-supervisor.js": "c".repeat(64) } }), "x64", job)).toThrow(/incomplete/u);
+    expect(() => parseMxcDevHolderPins(text({ sdk: { "koffi/index.js": "d".repeat(64) }, modules: { "koffi/index.js": "d".repeat(64) } }),
+      "x64", job)).toThrow(/invalid/u);
   });
 });
 
@@ -125,7 +145,10 @@ function fixture(): { pins: MxcDevHolderPins; deps: MxcDevHolderDependencies } {
     electron: { "electron.exe": write("node_modules/electron/dist/electron.exe", "electron"),
       "ffmpeg.dll": write("node_modules/electron/dist/ffmpeg.dll", "ffmpeg"), "icudtl.dat": write("node_modules/electron/dist/icudtl.dat", "icu") },
     sdk: { "koffi/index.js": write("node_modules/koffi/index.js", "koffi") },
-    supervisor: { "mxc-extension-supervisor.js": write("dist/src/main/mxc-extension-supervisor.js", "entry"),
+    modules: { "pino/package.json": write("node_modules/pino/package.json", JSON.stringify({ name: "pino", main: "index.js" })),
+      "pino/index.js": write("node_modules/pino/index.js", "module.exports = 1;") },
+    app: { "mxc-extension-supervisor.js": write("dist/src/main/mxc-extension-supervisor.js", "entry"),
+      "plugin-child-main.js": write("dist/src/main/plugin-child-main.js", "import \"./chunks/a.js\";"),
       "chunks/a.js": write("dist/src/main/chunks/a.js", "chunk") },
   };
   const writes: MxcDevHolderWrites = {
@@ -156,7 +179,7 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
   it("stages the pinned payload in the installed layout and reuses it only while it verifies", () => {
     const { pins, deps } = fixture();
     const first = stageMxcDevHolder(pins, deps);
-    expect(first.copied).toBe(9);
+    expect(first.copied).toBe(12);
     expect(first.host.executable).toBe(join(first.root, "electron.exe"));
     expect(readFileSync(join(first.host.resources, "windows-job", "x64", "ave-job.exe"), "utf8")).toBe("job");
     expect(readFileSync(join(first.host.resources, "app.asar.unpacked", "node_modules", "koffi", "index.js"), "utf8")).toBe("koffi");
@@ -170,13 +193,33 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
     expect(JSON.parse(readFileSync(join(app, "package.json"), "utf8"))).toEqual({ type: "module", private: true });
 
     const second = stageMxcDevHolder(pins, deps);
-    expect([second.reused, second.copied]).toEqual([9, 0]);
+    expect([second.reused, second.copied]).toEqual([12, 0]);
 
     // A staged file that no longer has its pin is replaced from the checkout, never reused.
     writeFileSync(second.host.executable, "replaced");
     const third = stageMxcDevHolder(pins, deps);
-    expect([third.reused, third.copied]).toEqual([8, 1]);
+    expect([third.reused, third.copied]).toEqual([11, 1]);
     expect(readFileSync(third.host.executable, "utf8")).toBe("electron");
+  });
+
+  it("runs the plugin child runtime from the staged copy, resolving its package scope and packages inside it", () => {
+    const { pins, deps } = fixture();
+    const staged = stageMxcDevHolder(pins, deps);
+    const entry = staged.host.pluginChildEntry;
+    const inside = (path: string) => !winPath.relative(staged.root, path).startsWith("..");
+    expect(inside(entry)).toBe(true);
+    expect(readFileSync(entry, "utf8")).toBe("import \"./chunks/a.js\";");
+    // Node reads the nearest package.json above an entry for its module type; it must be the staged app's, never the checkout's.
+    let scope: string | undefined;
+    for (let directory = dirname(entry); scope === undefined && dirname(directory) !== directory; directory = dirname(directory)) {
+      if (existsSync(join(directory, "package.json"))) scope = join(directory, "package.json");
+    }
+    expect(scope).toBe(join(dirname(dirname(dirname(dirname(entry)))), "package.json"));
+    expect(inside(createRequire(entry).resolve("pino"))).toBe(true);
+    // A packaged build's uv folder, which a plugin's runtime read grant names, exists for the container grant.
+    expect(existsSync(join(home, "runtime", "uv"))).toBe(true);
+    setMxcDevHolderHost(staged.host);
+    expect(mxcHolderPluginChildEntry(join(checkout, "dist", "src", "main", "plugin-child-main.js"))).toBe(entry);
   });
 
   it("refuses when the checkout copy does not match its pin", () => {
@@ -191,12 +234,14 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
     const dll = join(first.root, "version.dll");
     const addon = join(first.host.resources, "app.asar.unpacked", "node_modules", "koffi", "extra.node");
     const folder = join(first.host.resources, "mxc", "x64", "planted");
-    const planted = [dll, addon, folder];
+    const shadow = join(first.host.resources, "app.asar.unpacked", "node_modules", "pino", "lib.js");
+    const planted = [dll, addon, folder, shadow];
     writeFileSync(dll, "planted");
     writeFileSync(addon, "planted");
+    writeFileSync(shadow, "planted");
     mkdirSync(folder);
     const second = stageMxcDevHolder(pins, deps);
-    expect([second.reused, second.copied]).toEqual([9, 0]);
+    expect([second.reused, second.copied]).toEqual([12, 0]);
     for (const path of planted) expect(existsSync(path), path).toBe(false);
   });
 
@@ -234,7 +279,7 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
     const { pins, deps } = fixture();
     const first = stageMxcDevHolder(pins, deps);
     writeFileSync(join(checkout, "dist", "src", "main", "chunks", "a.js"), "chunk 2");
-    const next = stageMxcDevHolder({ ...pins, supervisor: { ...pins.supervisor, "chunks/a.js": sha("chunk 2") } }, deps);
+    const next = stageMxcDevHolder({ ...pins, app: { ...pins.app, "chunks/a.js": sha("chunk 2") } }, deps);
     expect(next.root).toBe(first.root);
     expect(existsSync(first.host.supervisorEntry)).toBe(false);
     expect(readFileSync(join(dirname(next.host.supervisorEntry), "chunks", "a.js"), "utf8")).toBe("chunk 2");
@@ -253,12 +298,21 @@ describe("the packaged gate", () => {
 
   it.runIf(process.platform === "win32")("runs an unpackaged development build from its staged copy", () => {
     const { pins, deps } = fixture();
-    writeFileSync(join(checkout, "dist", "src", "main", "mxc-dev-holder-pins.json"), JSON.stringify({ version: 1, ...pins }));
+    writeFileSync(join(checkout, "dist", "src", "main", "mxc-dev-holder-pins.json"), JSON.stringify({ version: 2, ...pins }));
     prepareMxcDevHolder(false, deps);
     const host = getMxcDevHolderHost();
     expect(host?.executable).toMatch(/[\\/]runtime[\\/]mxc-dev-holder[\\/][0-9a-f]{32}[\\/]electron\.exe$/u);
     expect(mxcHolderWorkloadCommand(process.execPath)).toBe(host?.executable);
     expect(mxcHolderWorkloadCommand("C:\\Tools\\other.exe")).toBe("C:\\Tools\\other.exe");
+  });
+
+  it.runIf(process.platform === "win32")("refuses an unpackaged run whose staged package folder another principal can write", () => {
+    const { pins, deps } = fixture();
+    writeFileSync(join(checkout, "dist", "src", "main", "mxc-dev-holder-pins.json"), JSON.stringify({ version: 2, ...pins }));
+    const pino = join(checkout, "node_modules", "pino");
+    expect(() => prepareMxcDevHolder(false, { ...deps, readDacls: paths => paths.map(path => path === pino
+      ? facts({ aces: [allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts()) })).toThrow(`${pino} is writable by S-1-5-11`);
+    expect(getMxcDevHolderHost()).toBeUndefined();
   });
 
   it.runIf(process.platform === "win32")("refuses an unpackaged run from a checkout another principal can write", () => {
@@ -409,7 +463,8 @@ describe("the supervisor's development hold mode", () => {
     const base = { SystemRoot: "C:\\Windows", PATH: "C:\\Windows\\System32" };
     const state = join(root, "supervisor-state");
     expect(mxcSupervisorEnvironment(base, state)[MXC_DEV_HOLDER_HOME_ENV]).toBeUndefined();
-    setMxcDevHolderHost({ executable: "C:\\h\\electron.exe", resources: "C:\\h\\resources", supervisorEntry: "C:\\h\\s.js", home: "C:\\Users\\alice\\.ave" });
+    setMxcDevHolderHost({ executable: "C:\\h\\electron.exe", resources: "C:\\h\\resources", supervisorEntry: "C:\\h\\s.js",
+      pluginChildEntry: "C:\\h\\p.js", home: "C:\\Users\\alice\\.ave" });
     expect(mxcSupervisorEnvironment(base, state)[MXC_DEV_HOLDER_HOME_ENV]).toBe("C:\\Users\\alice\\.ave");
   });
 

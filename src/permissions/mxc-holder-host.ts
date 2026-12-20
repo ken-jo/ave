@@ -4,6 +4,8 @@ export interface MxcDevHolderHost {
   readonly executable: string;
   readonly resources: string;
   readonly supervisorEntry: string;
+  /** The staged plugin child runtime a container plugin child runs in place of the checkout's. */
+  readonly pluginChildEntry: string;
   /** The Ave home the copy was staged under; the supervisor refuses an image anywhere else. */
   readonly home: string;
 }
@@ -25,6 +27,12 @@ export function getMxcDevHolderHost(): MxcDevHolderHost | undefined {
 /** The Electron image a Windows holder starts in place of this process's own image. */
 export function mxcHolderExecutable(): string {
   return devHost?.executable ?? process.execPath;
+}
+
+/** A Windows container plugin child runs the staged plugin child runtime when a development copy is staged: the checkout
+ * is not granted to the container, and its package scope and packages are not reachable from there. */
+export function mxcHolderPluginChildEntry(entry: string): string {
+  return process.platform === "win32" ? devHost?.pluginChildEntry ?? entry : entry;
 }
 
 /** A Windows holder workload naming this process's own image runs the holder image instead. */

@@ -3,6 +3,7 @@ import { getConfiguredHostResources } from "../../main/host-resources.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 import { startWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionManagedStart } from "../../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
+import { mxcHolderPluginChildEntry } from "../../permissions/mxc-holder-host.js";
 import type { PluginDirectoryReadGrantSnapshot } from "../../permissions/plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError } from "../../permissions/plugin-directory-read-grant-types.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
@@ -821,8 +822,9 @@ export function createOutOfProcessPluginFactory(
         // Derived before the planner creates anything, so nothing between its staging and the adapter can strand it.
         const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
         const posix = processLaunch && process.platform !== "win32" ? resolvePosixHolderLaunch(processLaunch.command, baseEnv) : undefined;
+        const managedEntry = mxcHolderPluginChildEntry(childEntryPath);
         const intent = { pluginId, command: posix?.command ?? processLaunch?.command ?? process.execPath,
-          args: processLaunch ? [...(posix?.prefix ?? []), ...processLaunch.args] : [childEntryPath],
+          args: processLaunch ? [...(posix?.prefix ?? []), ...processLaunch.args] : [managedEntry],
           cwd: context.pluginRoot, baseEnv,
           ...(posix ? { interpretedFiles: posix.files.filter((file) => file !== posix.command) } : {}),
           ...(processLaunch ? { processEnv: processLaunch.env } : {}) };
@@ -864,7 +866,7 @@ export function createOutOfProcessPluginFactory(
               source: context.pluginRoot,
               generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity }),
               ...(local ? { packageHash: local.capture.receipt.artifactSha256, assertPackageCurrent: assertLocalCurrent } : {}),
-              command: intent.command, args: intent.args, scripts: [childEntryPath, spec.launch.entryPath],
+              command: intent.command, args: intent.args, scripts: [managedEntry, spec.launch.entryPath],
               ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
               cwd: intent.cwd, environment: intent.baseEnv,
             };

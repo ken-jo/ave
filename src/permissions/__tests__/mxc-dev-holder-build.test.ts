@@ -6,7 +6,7 @@ import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   assertNoMxcDevHolderPayload, assertSupervisorBareNamesStaged, MXC_DEV_HOLDER_MARKER, MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild,
-  supervisorBareNames, supervisorClosure,
+  supervisorBareNames, supervisorClosure, writeMxcDevHolderPins,
 } from "../../../scripts/lib/mxc-dev-holder-build.mjs";
 import { MXC_DEV_HOLDER_MARKER as MAIN_MARKER } from "../mxc-dev-holder.js";
 import { MXC_DEV_STAGED_IMAGE_MARKER } from "../mxc-dev-staged-image.js";
@@ -121,9 +121,45 @@ describe("staged supervisor module resolution", () => {
     expect(() => assertSupervisorBareNamesStaged(new Map([["@scope/other", "a.js"]]), ["@scope/pkg"])).toThrow(/@scope\/other/u);
   });
 
-  it("the pins writer refuses a supervisor that names an unstaged package", () => {
-    const lib = readFileSync("scripts/lib/mxc-dev-holder-build.mjs", "utf8");
-    expect(lib).toContain("assertSupervisorBareNamesStaged(supervisorBareNames(metafile, outdir, repoRoot, closure), Object.keys(sdk).map(packageName));");
+  it("pins the supervisor and plugin child code under one app map, and the packages they load in the checkout's nesting", async () => {
+    const put = (relative: string, content: string) => {
+      mkdirSync(join(root, relative, ".."), { recursive: true });
+      writeFileSync(join(root, relative), content);
+    };
+    const manifest = (name: string, extra: Record<string, unknown> = {}) => JSON.stringify({ name, version: "1.0.0", ...extra });
+    put("node_modules/electron/dist/electron.exe", "electron");
+    put("node_modules/koffi/index.js", "koffi");
+    put("node_modules/pino/package.json", manifest("pino", { dependencies: { "sonic-boom": "1", atomic: "1" }, optionalDependencies: { absent: "1" } }));
+    put("node_modules/pino/index.js", "pino");
+    put("node_modules/pino/node_modules/sonic-boom/package.json", manifest("sonic-boom"));
+    put("node_modules/pino/node_modules/sonic-boom/index.js", "nested");
+    put("node_modules/pino/node_modules/unused/package.json", manifest("unused"));
+    put("node_modules/sonic-boom/package.json", manifest("sonic-boom"));
+    put("node_modules/atomic/package.json", manifest("atomic"));
+    put("node_modules/atomic/lib/index.js", "atomic");
+    put("src/shared.ts", "export const shared = 1;");
+    put("src/mxc-extension-supervisor.ts", "import { createRequire } from \"node:module\";\nimport { shared } from \"./shared.js\";\nexport const ffi = () => [shared, createRequire(import.meta.url)(\"koffi\")];");
+    put("src/plugin-child-main.ts", "import pino from \"pino\";\nimport { shared } from \"./shared.js\";\nexport const log = () => [shared, pino];");
+    const outdir = join(root, "dist");
+    const compile = () => build({ absWorkingDir: root, outdir, bundle: true, splitting: true, format: "esm", platform: "node", metafile: true,
+      write: true, logLevel: "silent", chunkNames: "chunks/[name]-[hash]", external: ["pino"],
+      entryPoints: { "mxc-extension-supervisor": join(root, "src/mxc-extension-supervisor.ts"), "plugin-child-main": join(root, "src/plugin-child-main.ts") } });
+    const launcherPins = { sdk: { files: { "koffi/index.js": "x" }, architectures: { x64: {} } } };
+    const write = async () => writeMxcDevHolderPins({ repoRoot: root, outdir, metafile: (await compile()).metafile, arch: "x64", jobSha256: "a".repeat(64), launcherPins });
+    expect(await write()).toBe(true);
+    const pins = JSON.parse(readFileSync(join(outdir, MXC_DEV_HOLDER_PINS_FILE), "utf8"));
+    expect(pins.version).toBe(2);
+    expect(Object.keys(pins.app).filter(file => !file.startsWith("chunks/"))).toEqual(["mxc-extension-supervisor.js", "plugin-child-main.js"]);
+    expect(Object.keys(pins.app).filter(file => file.startsWith("chunks/"))).toHaveLength(1);
+    expect(Object.keys(pins.sdk)).toEqual(["koffi/index.js"]);
+    expect(Object.keys(pins.modules)).toEqual(["atomic/lib/index.js", "atomic/package.json", "pino/index.js",
+      "pino/node_modules/sonic-boom/index.js", "pino/node_modules/sonic-boom/package.json", "pino/package.json"]);
+    put("src/plugin-child-main.ts", "import pino from \"pino\";\nimport other from \"not-installed\";\nexport const log = () => [pino, other];");
+    const { metafile } = await build({ absWorkingDir: root, outdir, bundle: true, splitting: true, format: "esm", platform: "node",
+      metafile: true, write: true, logLevel: "silent", external: ["pino", "not-installed"],
+      entryPoints: { "mxc-extension-supervisor": join(root, "src/mxc-extension-supervisor.ts"), "plugin-child-main": join(root, "src/plugin-child-main.ts") } });
+    expect(() => writeMxcDevHolderPins({ repoRoot: root, outdir, metafile, arch: "x64", jobSha256: "a".repeat(64), launcherPins }))
+      .toThrow("Development holder package is not installed: not-installed");
   });
 });
 

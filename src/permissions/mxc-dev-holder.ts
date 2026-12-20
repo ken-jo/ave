@@ -7,7 +7,7 @@ import type * as Ffi from "koffi";
 import { MXC_DEV_HOLDER_PINS_FILE } from "../../scripts/lib/mxc-dev-holder-build.mjs";
 import { getHostResources } from "../main/host-resources.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
-import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
+import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { createLogger } from "../lib/logger.js";
 import { admitWindowsReparse, readWindowsDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { MxcCapabilityUnavailableError } from "./mxc-extension-errors.js";
@@ -40,7 +40,10 @@ export interface MxcDevHolderPins {
   readonly job: string;
   readonly electron: Readonly<Record<string, string>>;
   readonly sdk: Readonly<Record<string, string>>;
-  readonly supervisor: Readonly<Record<string, string>>;
+  /** Packages the staged code loads by name, beside the SDK, in the checkout's nesting. */
+  readonly modules: Readonly<Record<string, string>>;
+  /** The supervisor and plugin child code, under one app folder. */
+  readonly app: Readonly<Record<string, string>>;
 }
 
 /** A file held with read sharing only, so nobody can write, rename or delete it while held. Its digest is read through
@@ -76,6 +79,18 @@ export interface MxcDevHolderDependencies {
   readonly assertRuntimeBoundary: (home: string) => void;
 }
 
+/** The checkout's folders holding the staged packages (`modules` pins) take the same writer check as the SDK folders. */
+export function assertMxcDevPackageAcl(checkout: string, modules: Readonly<Record<string, string>>,
+  readDacls: MxcDevHolderDependencies["readDacls"]): void {
+  const packages = new Set(Object.keys(modules).map(relative => {
+    const parts = relative.split("/");
+    return parts.slice(0, parts[0]?.startsWith("@") ? 2 : 1).join("/");
+  }));
+  const scopes = new Set([...packages].filter(name => name.startsWith("@")).map(name => name.split("/")[0] as string));
+  assertTrustedWriters([...scopes, ...packages].sort()
+    .map(name => ({ path: winPath.join(checkout, "node_modules", ...name.split("/")), rights: FOLDER_WRITE_RIGHTS })), readDacls);
+}
+
 /** The checkout the development build runs from must not be writable by anyone but this user, SYSTEM and Administrators:
  * it supplies the pins and every staged byte. Its folders above may not be movable or relabelled by anyone else. */
 export function assertMxcDevCheckoutAcl(checkout: string, arch: string,
@@ -93,6 +108,11 @@ export function assertMxcDevCheckoutAcl(checkout: string, arch: string,
   for (let parent = winPath.dirname(checkout); winPath.dirname(parent) !== parent; parent = winPath.dirname(parent)) {
     checked.push({ path: parent, rights: ANCESTOR_REPLACE_RIGHTS });
   }
+  assertTrustedWriters(checked, readDacls);
+}
+
+function assertTrustedWriters(checked: readonly { readonly path: string; readonly rights: number }[],
+  readDacls: MxcDevHolderDependencies["readDacls"]): void {
   const facts = readDacls(checked.map(entry => entry.path));
   for (const [index, { path, rights }] of checked.entries()) {
     const fact = facts[index];
@@ -130,22 +150,25 @@ export function parseMxcDevHolderPins(text: string, arch: string, jobSha256: str
   try { parsed = JSON.parse(text) as Record<string, unknown>; } catch (cause) {
     throw new MxcDevHolderRefusedError("development holder pins are invalid", { cause });
   }
-  if (parsed.version !== 1 || parsed.arch !== arch || !jobSha256 || parsed.job !== jobSha256) {
+  if (parsed.version !== 2 || parsed.arch !== arch || !jobSha256 || parsed.job !== jobSha256) {
     throw new MxcDevHolderRefusedError("development holder pins do not match this build; restart the development launcher");
   }
-  const electron = digestMap(parsed.electron), sdk = digestMap(parsed.sdk), supervisor = digestMap(parsed.supervisor);
-  if (!electron["electron.exe"] || !supervisor["mxc-extension-supervisor.js"]
+  const electron = digestMap(parsed.electron), sdk = digestMap(parsed.sdk), modules = digestMap(parsed.modules), app = digestMap(parsed.app);
+  if (!electron["electron.exe"] || !app[SUPERVISOR_ENTRY] || !app[PLUGIN_CHILD_ENTRY]
     || Object.keys(electron).some(name => name.includes("/"))) {
     throw new MxcDevHolderRefusedError("development holder pins are incomplete");
   }
-  return { arch, job: jobSha256, electron, sdk, supervisor };
+  if (Object.keys(modules).some(relative => Object.hasOwn(sdk, relative))) throw new MxcDevHolderRefusedError("development holder pins are invalid");
+  return { arch, job: jobSha256, electron, sdk, modules, app };
 }
 
 const digestOf = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
 interface StagedFile { readonly target: string; readonly sha256: string; readonly source?: string; readonly content?: string }
 
-// Gives the staged supervisor code a module scope of its own (`app.asar.unpacked\app-<digest>`), beside the staged packages.
+const SUPERVISOR_ENTRY = "mxc-extension-supervisor.js";
+const PLUGIN_CHILD_ENTRY = "plugin-child-main.js";
+// Gives the staged supervisor and plugin child code a module scope of its own (`app.asar.unpacked\app-<digest>`), beside the staged packages.
 const APP_PACKAGE = `${JSON.stringify({ type: "module", private: true })}\n`;
 const HOST_DIGEST = /^[a-f0-9]{32}$/u;
 
@@ -172,8 +195,8 @@ function pruneStagedCopies(parent: string, current: string, writes: MxcDevHolder
  * the process. */
 export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDependencies) {
   const { checkout, home, arch, files, writes } = deps;
-  const hostDigest = digestOf(JSON.stringify({ arch, job: pins.job, electron: pins.electron, sdk: pins.sdk })).slice(0, 32);
-  const appDigest = digestOf(JSON.stringify(pins.supervisor)).slice(0, 16);
+  const hostDigest = digestOf(JSON.stringify({ arch, job: pins.job, electron: pins.electron, sdk: pins.sdk, modules: pins.modules })).slice(0, 32);
+  const appDigest = digestOf(JSON.stringify(pins.app)).slice(0, 16);
   const runtime = winPath.join(home, AVE_HOME_RUNTIME_DIRECTORY);
   const parent = winPath.join(runtime, MXC_DEV_HOLDER_DIRECTORY);
   const root = winPath.join(parent, hostDigest);
@@ -185,13 +208,14 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   const staged: StagedFile[] = [
     ...Object.entries(pins.electron).map(([name, sha256]) => ({
       source: winPath.join(checkout, "node_modules", "electron", "dist", name), target: winPath.join(root, name), sha256 })),
-    ...Object.entries(pins.sdk).map(([relative, sha256]) => ({ source: winPath.join(checkout, "node_modules", ...relative.split("/")),
+    ...[...Object.entries(pins.sdk), ...Object.entries(pins.modules)].map(([relative, sha256]) => ({
+      source: winPath.join(checkout, "node_modules", ...relative.split("/")),
       target: winPath.join(unpacked, "node_modules", ...relative.split("/")), sha256 })),
     { source: winPath.join(checkout, "resources", "windows-job", arch, "ave-job.exe"),
       target: winPath.join(resources, "windows-job", arch, "ave-job.exe"), sha256: pins.job },
     { content: runtimePins, target: winPath.join(resources, "mxc", arch, "supervisor-runtime-pins.json"), sha256: digestOf(runtimePins) },
     { content: APP_PACKAGE, target: winPath.join(app, "package.json"), sha256: digestOf(APP_PACKAGE) },
-    ...Object.entries(pins.supervisor).map(([relative, sha256]) => ({
+    ...Object.entries(pins.app).map(([relative, sha256]) => ({
       source: winPath.join(checkout, "dist", "src", "main", ...relative.split("/")),
       target: winPath.join(app, "dist", "src", "main", ...relative.split("/")), sha256 })),
   ];
@@ -216,6 +240,10 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   let reused = 0, copied = 0;
   try {
     deps.assertRuntimeBoundary(home);
+    // A packaged build fills this folder with its uv copy; a plugin's runtime read grant names it, and a container grant
+    // target must exist. The development build runs uv from the checkout, so the folder stays empty.
+    const uv = winPath.join(runtime, AVE_RUNTIME_LAYOUT.uv);
+    if (lstatSync(uv, { throwIfNoEntry: false }) === undefined) writes.mkdir(uv);
     pruneStagedCopies(parent, hostDigest, writes);
     for (const file of staged) {
       holdDirectory(winPath.dirname(file.target));
@@ -245,7 +273,8 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   return {
     root, reused, copied, holds,
     host: { executable: winPath.join(root, "electron.exe"), resources, home,
-      supervisorEntry: winPath.join(app, "dist", "src", "main", "mxc-extension-supervisor.js") },
+      supervisorEntry: winPath.join(app, "dist", "src", "main", SUPERVISOR_ENTRY),
+      pluginChildEntry: winPath.join(app, "dist", "src", "main", PLUGIN_CHILD_ENTRY) },
   };
 }
 
@@ -340,6 +369,7 @@ export function prepareMxcDevHolder(isPackaged: boolean, deps?: Partial<MxcDevHo
     throw new MxcDevHolderRefusedError("development holder pins are missing; start Ave with the development launcher", { cause });
   }
   const pins = parseMxcDevHolderPins(text, arch, jobSha256);
+  assertMxcDevPackageAcl(checkout, pins.modules, readDacls);
   const home = deps?.home ?? aveHome();
   const staged = stageMxcDevHolder(pins, {
     files: deps?.files ?? createMxcDevHolderFiles(), readDacls, checkout, arch, jobSha256, home,
