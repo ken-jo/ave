@@ -9,6 +9,7 @@ import {
   freezeBoundary,
   compactWithBoundary,
   renderBoundaryAsPreamble,
+  summaryInputKey,
   type CompactBoundary,
   type CompactRecapReviewer,
 } from "../structured-compact.js";
@@ -327,6 +328,81 @@ function makeLongHistory(turnCount: number): GenericMessage[] {
 }
 
 const buildProviderMessages = (messages: GenericMessage[]) => messages;
+
+describe("compactWithBoundary — summary request on the cached prefix", () => {
+  const ids = (messages: GenericMessage[]) => messages.map((message, index) => ({ ...message, meta: { ...message.meta, messageId: `m${index}` } }) as GenericMessage);
+  const capturing = (responses: string[]) => {
+    const calls: Array<{ prompt: string; cachedPrefix: unknown }> = [];
+    let idx = 0;
+    const reviewer: CompactRecapReviewer = {
+      review: async (_task, prompt, options) => {
+        calls.push({ prompt, cachedPrefix: options?.cachedPrefix });
+        return responses[idx++] ?? responses[responses.length - 1] ?? "";
+      },
+    };
+    return { reviewer, calls };
+  };
+  const request = { opaque: "last chat request" };
+
+  it("reads the rows the prefix carries from it and sends only the others as digest lines, each row once", async () => {
+    const messages = ids(makeLongHistory(50));
+    // The prefix carried the first 40 rows; the next summarized rows were appended after it was sent.
+    const coveredKeys = new Set(messages.slice(0, 40).map((row) => summaryInputKey(row) as string));
+    const { reviewer, calls } = capturing([makeFullSummaryText()]);
+    const r = await compactWithBoundary({
+      buildProviderMessages, messages, memoryReviewer: reviewer, preserveRecentTokens: 200, sessionId: "test-sess",
+      preflightTokens: 100_000, compactNum: 1,
+      cachedPrefix: { coveredKeys, prefixTokens: 1_000, maxInputTokens: 200_000, request },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.cachedPrefix).toBe(request);
+    expect(r.summaryInput?.mode).toBe("cached-prefix");
+    const prefix = (r.summaryInput?.prefixRows ?? []).map(summaryInputKey);
+    const digest = (r.summaryInput?.digestRows ?? []).map(summaryInputKey);
+    expect(prefix).toEqual(messages.slice(0, 40).map(summaryInputKey));
+    expect(digest.length).toBeGreaterThan(0);
+    expect(digest.every((key) => !coveredKeys.has(key as string))).toBe(true);
+    // Together they are exactly the rows compaction removed, each once.
+    expect([...prefix, ...digest]).toEqual(messages.slice(0, prefix.length + digest.length).map(summaryInputKey));
+    expect(r.removedCount).toBe(prefix.length + digest.length);
+    // The prompt carries digest lines only for rows after the prefix; no boundary to quote since the prefix ends earlier.
+    expect(calls[0]?.prompt).toContain(t("be_structuredCompact.cachedPrefixInstruction"));
+    expect(calls[0]?.prompt).toContain(String((messages[40] as { content: string }).content).slice(0, 40));
+    expect(calls[0]?.prompt).not.toContain(String((messages[0] as { content: string }).content).slice(0, 40));
+  });
+
+  it("quotes the first verbatim row when the prefix also carries the preserved tail", async () => {
+    const messages = ids(makeLongHistory(50));
+    const coveredKeys = new Set(messages.map((row) => summaryInputKey(row) as string));
+    const { reviewer, calls } = capturing([makeFullSummaryText()]);
+    const r = await compactWithBoundary({
+      buildProviderMessages, messages, memoryReviewer: reviewer, preserveRecentTokens: 200, sessionId: "test-sess",
+      preflightTokens: 100_000, compactNum: 1,
+      cachedPrefix: { coveredKeys, prefixTokens: 1_000, maxInputTokens: 200_000, request },
+    });
+    expect(r.summaryInput?.digestRows).toEqual([]);
+    const firstKept = r.newHistory[1] as { content: string };
+    expect(calls[0]?.prompt).toContain(`«${firstKept.content.replace(/\s+/g, " ").trim().slice(0, 160)}»`);
+  });
+
+  it.each([
+    ["the summary request would not fit the route", { prefixTokens: 199_900, maxInputTokens: 200_000 }, [makeFullSummaryText()], 1],
+    ["the cached-prefix reply is not a full summary", { prefixTokens: 1_000, maxInputTokens: 200_000 }, ["", makeFullSummaryText()], 2],
+  ] as const)("sends the digest alone when %s", async (_label, sizes, responses, expectedCalls) => {
+    const messages = ids(makeLongHistory(50));
+    const coveredKeys = new Set(messages.map((row) => summaryInputKey(row) as string));
+    const { reviewer, calls } = capturing([...responses]);
+    const r = await compactWithBoundary({
+      buildProviderMessages, messages, memoryReviewer: reviewer, preserveRecentTokens: 200, sessionId: "test-sess",
+      preflightTokens: 100_000, compactNum: 1,
+      cachedPrefix: { coveredKeys, ...sizes, request },
+    });
+    expect(calls).toHaveLength(expectedCalls);
+    expect(calls.at(-1)?.cachedPrefix).toBeUndefined();
+    expect(r.summaryInput?.mode).toBe("digest");
+    expect(r.boundary?.structuredSummary.sections.Goal).toBe("auth refactor");
+  });
+});
 
 describe("compactWithBoundary — recap reviewer integration", () => {
   it("splits, calls the reviewer, parses, returns frozen boundary + new history", async () => {

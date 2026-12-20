@@ -48,7 +48,7 @@ import { compactionModelSelection } from "../shared/compaction-model.js";
 import { generateSuggestedReplies, type SuggestionModelRoute } from "./suggested-replies.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { resolveSystemSubagentRoute } from "./system-subagent-route.js";
-import { buildProvider, generateText, generateTextForRoute, resolveVendorName } from "./turn/provider.js";
+import { buildProvider, generateText, generateTextForRoute, generateTextOnCachedPrefix, resolveVendorName } from "./turn/provider.js";
 import type { GenerateTextOptions } from "./turn/provider.js";
 import { fireLifecycleEvent, fireUserPromptSubmit } from "./turn/lifecycle-hooks.js";
 import {
@@ -80,6 +80,7 @@ import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
 import type { A2AAgentCausalContext } from "./a2a-agent-message-envelope.js";
 import type {
+  CachedChatRequest,
   TurnCallbacks,
   RunTurnOptions,
 
@@ -245,6 +246,8 @@ export class ConversationLoop {
   compactNum: number = 0;
   /** The request size the next turn-boundary tool-result clear waits for (see clearAgedToolResults). */
   toolResultClearArmedAbove = 0;
+  /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). */
+  lastCachedChatRequest: CachedChatRequest | undefined;
 
   contextErrorPending: boolean = false;
 
@@ -590,6 +593,21 @@ export class ConversationLoop {
     }
     const route = await resolveSystemSubagentRoute(this.deps, selection.model);
     return generateTextForRoute(route.provider, route.llmSettings, prompt, systemPrompt, abortSignal, options);
+  }
+
+  /** Compaction's summary request sent after the last chat request as its cached prefix (see compactionCachedPrefix). The
+   * reviewer's own instructions open the appended message, since the system prompt is the cached chat one. */
+  async generateCompactionTextOnCachedPrefix(
+    request: CachedChatRequest,
+    prompt: string,
+    systemPrompt?: string,
+    abortSignal?: AbortSignal,
+    outputTokenLimit?: number,
+  ): Promise<string> {
+    const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
+    return generateTextOnCachedPrefix(
+      request.provider, this.deps.settingsService.get("llm"), request.params, userText, abortSignal, outputTokenLimit,
+    );
   }
 
   getVendor(): string {

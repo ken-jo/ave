@@ -441,3 +441,20 @@ export interface ProviderRequestDiagnostics {
   activePluginIds: string[];
   toolExposure: ToolExposureMetrics;
 }
+
+/**
+ * The last chat request that completed with the provider reporting prompt-cache use, kept so compaction can repeat it as
+ * a cached prefix (see compactionCachedPrefix). `params` is the request exactly as handed to the provider, without its
+ * abort signal and control observer.
+ */
+export interface CachedChatRequest {
+  provider: import("../llm/types.js").LLMProvider;
+  params: Omit<import("../llm/types.js").StreamTurnParams, "abortSignal" | "onRequestControls">;
+  /** The route identity the request was sent on (contextBudgetForCurrentRuntime().identity). */
+  identity: string;
+  sentAt: number;
+  /** The held history rows the request carried, to prove later that none of them changed. */
+  heldRows: import("../conversation-history.js").HeldRowsSnapshot;
+  /** Summary-input keys of the rows the request carried: `id:<messageId>` and `run:<scheduleRunId>`. */
+  coveredKeys: ReadonlySet<string>;
+}

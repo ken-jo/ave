@@ -2,15 +2,23 @@ import { RetiredModelError } from "../llm/retired-model-error.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
+import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
 import type { GenericMessage, MessageMeta } from "../llm/types.js";
 import type {
+  CachedChatRequest,
   CompactTriggerSource,
   PreflightGuardOptions,
   RequestProjectionContext,
   TurnCallbacks,
 } from "./types.js";
-import { compactWithBoundary, DEFAULT_PRESERVE_RECENT_TURNS, renderBoundaryAsPreamble, type CompactRecapReviewer } from "../structured-compact.js";
+import {
+  compactWithBoundary,
+  DEFAULT_PRESERVE_RECENT_TURNS,
+  renderBoundaryAsPreamble,
+  type CompactionCachedPrefix,
+  type CompactRecapReviewer,
+} from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import {
   clearAgedToolResults,
@@ -268,18 +276,54 @@ export type ManualCompactOptions = Pick<TurnCallbacks, "onCompactOccurred" | "on
   focus?: string;
 };
 
-/** Keep the shared reviewer queue, but resolve the summarizer on the loop whose history is being compacted. */
+/** Keep the shared reviewer queue, but resolve the summarizer on the loop whose history is being compacted. A request
+ * offered as a cached prefix (see compactionCachedPrefix) is sent through the chat provider after that prefix. */
 function compactionReviewer(self: ConversationLoop): CompactRecapReviewer | undefined {
   const shared = self.deps.memoryReviewer;
   if (!shared) return undefined;
   return {
-    review: (task, prompt, options) => shared.review(task, prompt, {
-      ...options,
-      recapCaller: (text, generation) => self.generateCompactionText(
-        text, generation.systemPrompt, generation.signal, generation.maxTokens,
-      ),
-    }),
+    review: (task, prompt, options) => {
+      const { cachedPrefix, ...rest } = options ?? {};
+      return shared.review(task, prompt, {
+        ...rest,
+        recapCaller: (text, generation) => cachedPrefix === undefined
+          ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens)
+          : self.generateCompactionTextOnCachedPrefix(
+            cachedPrefix as CachedChatRequest, text, generation.systemPrompt, generation.signal, generation.maxTokens,
+          ),
+      });
+    },
   };
+}
+
+/**
+ * The last chat request, offered to compaction as a cached prefix only when it can really hit the provider's prompt cache:
+ * the provider reported cache use for it, compaction runs on the same provider, route and cache key (no separate
+ * compaction model, which can never share the chat cache), within the cache lifetime, and every history row it carried is
+ * still held unchanged. Forced recovery follows a request the route refused as too large, so it never repeats one.
+ * Otherwise there is none, and the summary request is today's digest alone.
+ */
+function withCachedPrefix(cachedPrefix: CompactionCachedPrefix | undefined): { cachedPrefix?: CompactionCachedPrefix } {
+  return cachedPrefix === undefined ? {} : { cachedPrefix };
+}
+
+function compactionCachedPrefix(self: ConversationLoop, forceRecover = false): CompactionCachedPrefix | undefined {
+  const request = self.lastCachedChatRequest;
+  if (!request || forceRecover || !self.provider || request.provider !== self.provider) return undefined;
+  const llm = self.deps.settingsService.get("llm");
+  const selection = compactionModelSelection(llm, self.deps.settingsService.get("marketplace").installedProviderPresets);
+  if (selection.model || selection.unavailableLabel) return undefined;
+  if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
+  const budget = contextBudgetForCurrentRuntime(self);
+  if (request.identity !== budget.identity || request.params.promptCacheKey !== self.sessionId) return undefined;
+  if (Date.now() - request.sentAt > PROMPT_CACHE_LIFETIME_MS) return undefined;
+  if (!self.history.holdsUnchanged(request.heldRows)) return undefined;
+  const prefixTokens = self.projectProviderRequestInput({
+    systemPrompt: request.params.systemPrompt,
+    messages: request.params.messages,
+    toolSchemas: request.params.tools ?? [],
+  }).totalTokens;
+  return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
 function compactionInputBudget(self: ConversationLoop, chatPreflight: number): number | undefined {
@@ -370,6 +414,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         sessionId,
         preflightTokens: preflight,
         summaryInputTokens: compactionInputBudget(self, preflight),
+        ...withCachedPrefix(compactionCachedPrefix(self)),
         abortSignal,
         ...(callbacks?.focus !== undefined ? { focus: callbacks.focus } : {}),
       });
@@ -791,6 +836,7 @@ export async function runPreflightGuard(
         sessionId,
         preflightTokens: preflight,
         summaryInputTokens: compactionInputBudget(self, preflight),
+        ...withCachedPrefix(compactionCachedPrefix(self, forceRecover)),
         ...(abortSignal !== undefined && { abortSignal }),
       });
 

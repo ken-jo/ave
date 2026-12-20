@@ -44,6 +44,8 @@ type HistoryEntry =
 
 /** What was committed under a row id: the row object, and digests of it with and without its metadata. */
 interface CommittedRow { row: GenericMessage; full: string; bare: string }
+/** Opaque: only {@link ConversationHistory.holdsUnchanged} reads it. */
+export type HeldRowsSnapshot = readonly object[];
 
 export class ConversationHistory {
   /** Written only by commit(); every other method builds the next array and hands it there. */
@@ -193,6 +195,27 @@ export class ConversationHistory {
     if (index < 0) return false;
     this.commit(this.messages.filter((_, i) => i !== index), { via: "transform" });
     return true;
+  }
+
+  /** What each held row among `requestRows` was when a request carried it, so a later caller can prove none of them changed
+   * (see {@link holdsUnchanged}). Rows the history does not hold (host parts, schedule runs) are not part of it. */
+  snapshotHeldRows(requestRows: readonly GenericMessage[]): HeldRowsSnapshot {
+    const held = new Set(this.messages);
+    return requestRows.flatMap((row) => {
+      const id = row.meta?.messageId;
+      const entry = typeof id === "string" ? this.committed.get(id) : undefined;
+      return entry && held.has(entry.row) ? [entry] : [];
+    });
+  }
+
+  /** True when every row of the snapshot is still held and unchanged: not removed, rewritten or given new metadata since. */
+  holdsUnchanged(snapshot: HeldRowsSnapshot): boolean {
+    const held = new Set(this.messages);
+    return snapshot.every((entry) => {
+      const { row } = entry as CommittedRow;
+      const id = row.meta?.messageId;
+      return typeof id === "string" && this.committed.get(id) === entry && held.has(row);
+    });
   }
 
   /** A request carrying `requestRows` was handed to the provider: the model has seen each held row among them. A row

@@ -13,7 +13,7 @@ import { renderTurnContext } from "../../prompts/turn-context.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
-import type { GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
+import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
@@ -963,6 +963,8 @@ export async function queryLoop(
       });
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = requestForRound.messages;
+      // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
+      let sentRequest: CachedChatRequest | undefined;
       if (!(self.provider instanceof FallbackProvider)) {
         callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
       }
@@ -990,8 +992,23 @@ export async function queryLoop(
             callbacks?.onTextDelta?.(text);
           },
           // A later request that ends without usage must not put the projection back.
-          onRequestStarted: () => {
+          onRequestStarted: (request) => {
             self.history.noteRequestSent(requestRows);
+            // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
+            if (request.continuationPrefill !== true) {
+              const { abortSignal: _signal, onRequestControls: _controls, ...params } = request;
+              sentRequest = {
+                provider: turnProvider,
+                params,
+                identity: runtimeContextBudget.identity,
+                sentAt: Date.now(),
+                heldRows: self.history.snapshotHeldRows(requestRows),
+                coveredKeys: new Set(requestRows.flatMap(({ meta }) => [
+                  ...(typeof meta?.messageId === "string" ? [`id:${meta.messageId}`] : []),
+                  ...(meta?.scheduleRunId !== undefined ? [`run:${meta.scheduleRunId}`] : []),
+                ])),
+              };
+            }
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined
               ? { ...requestModelSettings, pricing: primaryRequestPricing }
               : requestModelSettings;
@@ -1014,6 +1031,9 @@ export async function queryLoop(
       );
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
+      // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
+      const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
+      self.lastCachedChatRequest = cacheReported ? sentRequest : undefined;
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {

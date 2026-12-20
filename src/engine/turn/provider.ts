@@ -1,6 +1,6 @@
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
-import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
+import type { LLMProvider, LLMVendor, ProviderConfig, StreamTurnParams } from "../llm/types.js";
 import type { LLMSettings, SettingsService } from "../../data/settings-store.js";
 import {
   canUseLlmVendorWithoutApiKey,
@@ -274,9 +274,46 @@ export async function generateTextForRoute(
     if (!provider || !model || !providerMatchesActiveChatRuntime(provider, llm)) {
       throw new Error("LLM provider not configured");
     }
-    if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     // This background caller owns its ceiling; applying it in shared transport would also clamp chat.
     const outputTokenLimit = clampBackgroundOutputTokenLimit(options?.outputTokenLimit);
+    return collectOneShotText(provider, {
+      systemPrompt,
+      messages: [{ role: "user", content: prompt }],
+      tools: [],
+      model,
+      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+    }, abortSignal, outputTokenLimit);
+}
+
+/**
+ * Compaction's cached-prefix request: the last chat request exactly as it was sent (system prompt, tools, model, thinking
+ * and output controls, cache key and messages), with one user message appended. Everything before that message is the
+ * prefix the provider already holds in its prompt cache. The request's own output controls stay as they were, since a
+ * changed thinking setting would invalidate the cached messages; the text is cut at `textTokenLimit` instead. A tool
+ * call the model makes is not executed and yields no text.
+ */
+export async function generateTextOnCachedPrefix(
+  provider: LLMProvider,
+  llm: LLMSettings,
+  params: Omit<StreamTurnParams, "abortSignal" | "onRequestControls">,
+  userText: string,
+  abortSignal?: AbortSignal,
+  textTokenLimit?: number,
+): Promise<string> {
+  if (!providerMatchesActiveChatRuntime(provider, llm)) throw new Error("LLM provider not configured");
+  return collectOneShotText(provider, {
+    ...params,
+    messages: [...params.messages, { role: "user", content: userText }],
+  }, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit));
+}
+
+async function collectOneShotText(
+  provider: LLMProvider,
+  request: Omit<StreamTurnParams, "abortSignal">,
+  abortSignal: AbortSignal | undefined,
+  outputTokenLimit: number | undefined,
+): Promise<string> {
+    if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     const outputLimitController = outputTokenLimit === undefined
       ? undefined
       : new AbortController();
@@ -288,14 +325,7 @@ export async function generateTextForRoute(
     let outputLimitReached = false;
     let text = "";
     try {
-    for await (const ev of provider.streamTurn({
-      systemPrompt,
-      messages: [{ role: "user", content: prompt }],
-      tools: [],
-      model,
-      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
-      abortSignal: providerAbortSignal,
-    })) {
+    for await (const ev of provider.streamTurn({ ...request, abortSignal: providerAbortSignal })) {
       if (abortSignal?.aborted) throw new Error("LLM generation aborted");
       if (ev.type === "text_delta" && ev.text) {
         const nextText = text + ev.text;

@@ -4,11 +4,14 @@
  * Run: bun scripts/perf/bench-compaction-cache.ts [--json]
  *
  * Works unchanged on the base and the head. It drives the real ConversationLoop through a fixed scripted session (each turn
- * one tool round and an answer) with a recording provider, then runs a manual compaction. A summary request the loop sends
- * through its own provider is recorded there; one it sends through the hidden one-shot summarizer
- * (`generateCompactionText`) is recorded by a stub in its place. Both are replayed through the real Claude API adapter, and
- * the cached part is the longest run of wire blocks the summary request repeats from the last chat request, which is what a
- * provider prefix cache can serve. Tokens use the host estimator on the blocks' text.
+ * one tool round and an answer) with a recording provider whose chat rounds report prompt-cache use, then runs a manual
+ * compaction, either right away ("warm") or after an idle gap past the cache lifetime ("cold"). A summary request the
+ * loop sends through its own provider is recorded there; one it sends through the hidden one-shot summarizer
+ * (`generateCompactionText`) is recorded by a stub in its place. Both are replayed through the real Claude API adapter.
+ * When warm, the cached part is the longest run of wire blocks the summary request repeats from the last chat request,
+ * which is what a provider prefix cache can serve; when cold, nothing is cached. Tokens use the host estimator on the
+ * blocks' text. Billed-equivalent input uses Anthropic's standard rates: a cache read at 0.1x, the rest a 5-minute cache
+ * write at 1.25x (every Claude request carries cache breakpoints, the one-shot summarizer's included).
  */
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +38,7 @@ const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-bu
 const { fakeLlmSettings } = await import("../../src/shared/__tests__/fake-llm-settings.js");
 const { mintUserKeyboardIntent } = await import("../../src/shared/chat-origin.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
-const { SUMMARY_TEMPLATE_HEADERS_V1, SUMMARY_TEMPLATE_PROMPT_V1 } = await import("../../src/engine/structured-compact.js");
+const { SUMMARY_TEMPLATE_HEADERS_V1 } = await import("../../src/engine/structured-compact.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type StreamTurnParams = import("../../src/engine/llm/types.js").StreamTurnParams;
 
@@ -85,7 +88,12 @@ class RecordingProvider {
     }
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
-    yield* next;
+    // Chat rounds report cache use, as a Claude route with prompt caching does.
+    for (const event of next) {
+      yield event.type === "message_complete"
+        ? { ...event, usage: { inputTokens: 1_000, outputTokens: 20, cacheReadTokens: 600, cacheWriteTokens: 400 } }
+        : event;
+    }
   }
 }
 
@@ -152,11 +160,10 @@ async function wireBlocks(request: Recorded): Promise<string[]> {
 }
 
 type Shape = "tool-heavy" | "chat-only";
+type Cache = "warm" | "cold";
 interface Sample {
   ms: number; inputTokens: number; cacheReadTokens: number; uncachedTokens: number; summaryRequests: number;
-  // What a summary sent as the conversation's own cached prefix would carry: the last chat request (cache-read) plus the
-  // final answer and the summary instruction (uncached). Counted on the same wire blocks; nothing is sent.
-  projectedPrefixCacheRead: number; projectedPrefixUncached: number;
+  mode: string;
 }
 
 // Chat-only rows stay under the digest's 800-character clip, so the digest carries about the whole history.
@@ -166,7 +173,7 @@ function chatTurnText(turn: number, who: "user" | "assistant"): string {
   return Array.from({ length: 70 }, () => words[Math.floor(next() * words.length)]).join(" ").slice(0, 700);
 }
 
-async function runOnce(shape: Shape): Promise<Sample> {
+async function runOnce(shape: Shape, cache: Cache): Promise<Sample> {
   const dir = mkdtempSync(join(scratch, "session-"));
   mkdirSync(join(dir, "sessions"), { recursive: true });
   const repository = new SessionRepository({ aveDir: dir });
@@ -193,10 +200,9 @@ async function runOnce(shape: Shape): Promise<Sample> {
     };
   await loop.resetAndResume(SESSION_ID);
   const turns = shape === "tool-heavy" ? TURNS : CHAT_TURNS;
-  let lastAnswer = "";
   for (let turn = 0; turn < turns; turn++) {
     currentTurn = turn;
-    lastAnswer = shape === "tool-heavy" ? `Turn ${turn}: the probe shows ${turn * 3 + 1} handles in use.` : chatTurnText(turn, "assistant");
+    const lastAnswer = shape === "tool-heavy" ? `Turn ${turn}: the probe shows ${turn * 3 + 1} handles in use.` : chatTurnText(turn, "assistant");
     if (shape === "tool-heavy") {
       provider.script.push([{ type: "tool_call", id: `toolu_probe_${turn}`, name: "probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }]);
     }
@@ -206,8 +212,15 @@ async function runOnce(shape: Shape): Promise<Sample> {
     await loop.runTurn(text, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
   }
   provider.compacting = true;
+  const realNow = Date.now;
+  if (cache === "cold") Date.now = () => realNow() + 6 * 60 * 1000;
   const start = performance.now();
-  const result = await loop.manualCompact();
+  let result: Awaited<ReturnType<typeof loop.manualCompact>>;
+  try {
+    result = await loop.manualCompact();
+  } finally {
+    Date.now = realNow;
+  }
   const ms = performance.now() - start;
   if (!result.compacted) throw new Error(`compaction did not run: ${result.summary}`);
   const lastChat = provider.requests.findLast((request) => request.kind === "chat");
@@ -217,16 +230,15 @@ async function runOnce(shape: Shape): Promise<Sample> {
   const previous = await wireBlocks(lastChat);
   const next = await wireBlocks(summary);
   let shared = 0;
-  while (shared < previous.length && shared < next.length && previous[shared] === next[shared]) shared++;
+  if (cache === "warm") while (shared < previous.length && shared < next.length && previous[shared] === next[shared]) shared++;
   const tokens = (blocks: string[]) => blocks.reduce((sum, block) => sum + estimateTokens(block), 0);
   const cacheReadTokens = tokens(next.slice(0, shared));
   const uncachedTokens = tokens(next.slice(shared));
-  const instruction = SUMMARY_TEMPLATE_PROMPT_V1.replace("{{conversationText}}", "");
   rmSync(dir, { recursive: true, force: true });
   return {
     ms, inputTokens: cacheReadTokens + uncachedTokens, cacheReadTokens, uncachedTokens, summaryRequests: summaries.length,
-    projectedPrefixCacheRead: tokens(previous),
-    projectedPrefixUncached: estimateTokens(lastAnswer) + estimateTokens(instruction),
+    // A cached-prefix request repeats the chat messages; the digest alone is one user message.
+    mode: summary.messages.length > 1 ? "cached-prefix" : "digest",
   };
 }
 
@@ -236,36 +248,33 @@ function stats(values: number[]): { median: number; p90: number } {
   return { median: at(0.5), p90: at(0.9) };
 }
 
-// Anthropic bills a cache read at 0.1x the base input price (a 5-minute cache write at 1.25x); this weights the split the same way.
-const billed = (uncached: number, cacheRead: number) => Math.round(uncached + 0.1 * cacheRead);
+// Anthropic's standard rates: a cache read at 0.1x the base input price, a 5-minute cache write at 1.25x.
+const billed = (uncached: number, cacheRead: number) => Math.round(1.25 * uncached + 0.1 * cacheRead);
 
-async function measure(shape: Shape) {
-  for (let i = 0; i < WARMUP; i++) await runOnce(shape);
+async function measure(shape: Shape, cache: Cache) {
+  for (let i = 0; i < WARMUP; i++) await runOnce(shape, cache);
   const samples: Sample[] = [];
-  for (let i = 0; i < ITERATIONS; i++) samples.push(await runOnce(shape));
+  for (let i = 0; i < ITERATIONS; i++) samples.push(await runOnce(shape, cache));
   const [first] = samples;
   if (!first) throw new Error("no samples");
   return {
     shape,
+    cache,
+    mode: first.mode,
     wallMs: stats(samples.map((sample) => sample.ms)),
     summaryRequests: first.summaryRequests,
     inputTokens: first.inputTokens,
     cacheReadTokens: first.cacheReadTokens,
     uncachedTokens: first.uncachedTokens,
     billedEquivalentInputTokens: billed(first.uncachedTokens, first.cacheReadTokens),
-    projectedPrefix: {
-      cacheReadTokens: first.projectedPrefixCacheRead,
-      uncachedTokens: first.projectedPrefixUncached,
-      billedEquivalentInputTokens: billed(first.projectedPrefixUncached, first.projectedPrefixCacheRead),
-      // A cold cache (idle past the TTL) pays the whole prefix at the write price.
-      coldCacheBilledEquivalentInputTokens: Math.round(1.25 * (first.projectedPrefixCacheRead + first.projectedPrefixUncached)),
-    },
     deterministic: samples.every((sample) => sample.inputTokens === first.inputTokens && sample.cacheReadTokens === first.cacheReadTokens),
   };
 }
 
 try {
-  const report = { bench: "compaction-cache", iterations: ITERATIONS, shapes: [await measure("tool-heavy"), await measure("chat-only")] };
+  const shapes = [];
+  for (const shape of ["tool-heavy", "chat-only"] as const) for (const cache of ["warm", "cold"] as const) shapes.push(await measure(shape, cache));
+  const report = { bench: "compaction-cache", iterations: ITERATIONS, shapes };
   if (process.argv.includes("--json")) console.log(JSON.stringify(report));
   else console.log(JSON.stringify(report, null, 2));
 } finally {

@@ -1580,6 +1580,22 @@ second summarizer and no summary below that threshold. The summarizer reads the
 transcript and schedule runs without host parts, so host text is never
 summarized as something the user said.
 
+When the last chat request can still be served from the provider's prompt
+cache, the summary request repeats it byte for byte as a cached prefix (its
+system prompt, tools, model, thinking and output controls, cache key and
+messages) and appends one user message: the summarizer's instructions, a line
+telling it where the summarized part ends inside that prefix (the first row
+that stays verbatim, quoted), the summary template, and digest lines only for
+summarized rows the prefix did not carry, so each summarized row is read once.
+The text inside `<turn-context>` blocks is named host context. This applies only
+when the provider reported cache use for that request, compaction runs on the
+same provider, route and cache key (no separate compaction model, which can
+never share the chat cache), within the cache lifetime, every history row the
+request carried is still unchanged, forced recovery is not running, and the
+request fits the route. Otherwise, or when that request fails or its reply is
+not a full 12-section summary, the summary request is the digest alone, as
+above. Both go through the shared reviewer queue, where a summary runs ahead of
+queued background memory work.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
