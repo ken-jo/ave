@@ -360,6 +360,11 @@ describe("plugin background effects IPC", () => {
       .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
     await vi.waitFor(() => expect(restartPlugin).toHaveBeenCalledWith("plugin-config", { skipPreparation: true }));
     expect(restartPlugin).toHaveBeenCalledTimes(1);
+    // A second Allow from another window or the Review row restarts nothing.
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restartPlugin).toHaveBeenCalledTimes(1);
 
     restartPlugin.mockClear();
     deps.pluginBackgroundEffects.revoke("plugin-config");

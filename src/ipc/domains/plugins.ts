@@ -469,6 +469,8 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
     if (store.reviewSha256(subject) !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
+    // A second Allow (another window, the Review row) saves nothing new and must not restart the plugin again.
+    const wasApproved = store.isApproved(subject);
     try {
       store.approve(subject);
     } catch (error) {
@@ -476,7 +478,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: false, error: "background-effects-update-failed" };
     }
     // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
-    if (deps.pluginRuntime.isPluginEnabled(pluginId)) {
+    if (!wasApproved && deps.pluginRuntime.isPluginEnabled(pluginId)) {
       void Promise.resolve()
         .then(() => deps.pluginRuntime.restartPlugin(pluginId, { skipPreparation: true }))
         .then((result) => {
