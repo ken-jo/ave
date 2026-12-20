@@ -38,16 +38,17 @@ impl Drop for LocalText {
 
 /// # Safety
 ///
-/// `sid` must be non-null and point to memory that stays readable for the call and holds at least
-/// a SID header, so `IsValidSid` can read it. A header that fails validation is never read further.
+/// `sid` must be non-null and point to a complete SID that stays readable for the call: at least
+/// 8 + 4 * SubAuthorityCount bytes, where SubAuthorityCount is the byte at offset 1. `IsValidSid`
+/// checks only the revision and the sub-authority count; it does not make a short SID safe.
 unsafe fn sid_text(sid: *const c_void) -> Result<String, ()> {
-    // SAFETY: the caller guarantees `sid` is readable for IsValidSid.
+    // SAFETY: the caller guarantees `sid` points to a complete, readable SID.
     if unsafe { win32::IsValidSid(sid) } == 0 {
         return Err(());
     }
     let mut text = null_mut();
-    // SAFETY: IsValidSid accepted `sid`, so the whole SID is readable; on success the OS allocates `text`,
-    // which LocalText frees.
+    // SAFETY: the caller guarantees all 8 + 4 * SubAuthorityCount bytes of `sid` are readable; on success the
+    // OS allocates `text`, which LocalText frees.
     if unsafe { win32::ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
         return Err(());
     }
@@ -77,9 +78,10 @@ unsafe fn sid_text(sid: *const c_void) -> Result<String, ()> {
 ///
 /// # Safety
 ///
-/// Every non-null SID pointer among the first `count` entries of `buffer` must point to memory
-/// that stays readable for the call and holds at least a SID header, as in a buffer that
-/// `GetTokenInformation` filled for a live token. The bounds of `buffer` itself are checked here.
+/// Every non-null SID pointer among the first `count` entries of `buffer` must point to a complete
+/// SID that stays readable for the call: at least 8 + 4 * SubAuthorityCount bytes, where
+/// SubAuthorityCount is the byte at offset 1. A buffer that `GetTokenInformation` filled for a live
+/// token meets this. The bounds of `buffer` itself are checked here.
 pub unsafe fn parse_and_format_token_groups(buffer: &[u8]) -> Result<Vec<String>, ()> {
     let count = u32::from_ne_bytes(buffer.get(..4).ok_or(())?.try_into().map_err(|_| ())?) as usize;
     let end = count.checked_mul(GROUP_STRIDE).and_then(|bytes| bytes.checked_add(GROUPS_OFFSET)).ok_or(())?;
@@ -90,7 +92,7 @@ pub unsafe fn parse_and_format_token_groups(buffer: &[u8]) -> Result<Vec<String>
         let at = GROUPS_OFFSET + index * GROUP_STRIDE + offset_of!(SidAndAttributes, sid);
         // SAFETY: `at + size_of::<usize>()` is inside the checked range; the read is unaligned-safe.
         let sid = unsafe { buffer.as_ptr().add(at).cast::<*const c_void>().read_unaligned() };
-        // SAFETY: non-null, and the caller guarantees every SID pointer in the buffer is readable.
+        // SAFETY: non-null, and the caller guarantees every SID pointer in the buffer points to a complete SID.
         if sid.is_null() { Err(()) } else { unsafe { sid_text(sid) } }
     }).collect()
 }

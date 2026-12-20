@@ -42,7 +42,7 @@ fn groups(count: u32, pointers: &[*mut c_void], length: Option<usize>) -> Vec<u8
 /// # Safety
 ///
 /// The same contract as `parse_and_format_token_groups`: every non-null SID pointer in `buffer`
-/// must be readable for at least a SID header.
+/// must point to a complete SID, 8 + 4 * SubAuthorityCount readable bytes.
 unsafe fn case(name: &str, buffer: &[u8]) {
     // SAFETY: forwarded from this function's contract.
     match unsafe { parse_and_format_token_groups(buffer) } {
@@ -55,9 +55,10 @@ fn main() {
     let internet = Sid::new("S-1-15-3-1");
     let private = Sid::new("S-1-15-3-3");
     let custom = Sid::new("S-1-15-3-1024-1-2-3-4-5-6-7");
-    let mut not_a_sid = [0xffu8; 16];
-    // SAFETY: every non-null pointer below is a live `Sid` or the 16-byte `not_a_sid` array, each readable for
-    // a SID header and alive until `main` returns.
+    // Revision and SubAuthorityCount 0xff: sized for 255 sub-authorities so all its claimed bytes are readable.
+    let mut not_a_sid = [0xffu8; 8 + 4 * 255];
+    // SAFETY: every non-null pointer below is a live `Sid` from ConvertStringSidToSidW or `not_a_sid`; each
+    // holds all 8 + 4 * SubAuthorityCount bytes its header claims and stays alive until `main` returns.
     unsafe {
         case("empty", &groups(0, &[], None));
         case("one", &groups(1, &[internet.0], None));
