@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
-import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
+import { browserHostIdentity, browserTargetId, inspectBrowserTarget, presentedBrowserBounds } from "./browser-native-target.js";
 import { openUserBrowserTab, startReviewSite, typeAddress } from "./browser-review-fixture.js";
 import { browserCall } from "./browser-execute-call.js";
 import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
@@ -112,7 +112,9 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     await expect(addressRow.getByTestId("chat-side-panel-browser-go")).toBeVisible();
     expect(await browserTargetId(ctx.app, url)).toBe(guestId);
     // The shipping preload/IPC/native guest must agree with the visible chrome. The Browser guide never opens on its own on a
-    // tab an agent owns: docked in the chrome, it would move the page under the agent's next action.
+    // tab an agent owns: docked in the chrome, it would move the page under the agent's next action. Give its evaluation a
+    // moment to run first, so absence is not read before the guide could have appeared.
+    await ctx.page.waitForTimeout(1_000);
     await expect(ctx.page.getByTestId("surface-guide")).toHaveCount(0);
     const toolsToggle = ctx.page.getByTestId("browser-workspace-toggle");
     await toolsToggle.click();
@@ -264,6 +266,8 @@ test("docks the Browser guide above the page, clear of it, with the Library clos
     await setWindowSize(app, 900, 800, page);
     await openUserBrowserTab(page);
     await typeAddress(page, site.base);
+    const host = await browserHostIdentity(app, page);
+    const pageUrl = new URL(site.base).href;
     const guide = page.getByTestId("surface-guide").and(page.locator('[data-guide-lesson="browser-tab-v1"]'));
     const slot = page.locator('[data-testid="web-surface-slot"]:visible');
     const expectClearOfPage = async () => {
@@ -277,6 +281,11 @@ test("docks the Browser guide above the page, clear of it, with the Library clos
       const overlapY = Math.min(card.y + card.height, pageBox.y + pageBox.height) - Math.max(card.y, pageBox.y);
       expect(overlapX <= 0 || overlapY <= 0).toBe(true);
       expect(pageBox.height).toBeGreaterThan(0);
+      // The native page itself, once its bounds catch up with the slot, starts below the card too.
+      await expect.poll(async () => {
+        const native = await presentedBrowserBounds(app, host.windowId, pageUrl);
+        return native !== null && native.y >= card.y + card.height - 1 && Math.abs(native.y - pageBox.y) <= 1;
+      }).toBe(true);
     };
     await expectClearOfPage();
     await guide.getByTestId("surface-guide:next").click();

@@ -67,3 +67,29 @@ export async function inspectBrowserTarget(app: ElectronApplication, windowId: n
     };
   }, { windowId, url });
 }
+
+/** Where the native page for `url` is drawn in its window, in the chrome's CSS pixels, or null while it is parked. */
+export async function presentedBrowserBounds(app: ElectronApplication, windowId: number, url: string) {
+  return app.evaluate(({ BaseWindow, webContents }, target) => {
+    const owner = BaseWindow.fromId(target.windowId);
+    const [contents, ...others] = webContents.getAllWebContents().filter(candidate => candidate.getURL() === target.url);
+    const chrome = owner ? Reflect.get(owner, "webContents") as Electron.WebContents | undefined : undefined;
+    if (!owner || !contents || others.length > 0 || !chrome) throw new Error("Native browser target or owner is unavailable");
+    type Bounds = { x: number; y: number; width: number; height: number };
+    type NativeView = { children: NativeView[]; webContents?: { id: number }; getBounds(): Bounds };
+    const find = (view: NativeView, origin: { x: number; y: number }): Bounds | null => {
+      const bounds = view.getBounds();
+      const at = { ...bounds, x: origin.x + bounds.x, y: origin.y + bounds.y };
+      if (view.webContents?.id === contents.id) return at;
+      for (const child of view.children) {
+        const found = find(child, at);
+        if (found) return found;
+      }
+      return null;
+    };
+    const found = owner.contentView.children.map(child => find(child as NativeView, { x: 0, y: 0 })).find(Boolean) ?? null;
+    if (!found || found.width <= 0 || found.height <= 0) return null;
+    const zoom = chrome.getZoomFactor();
+    return { x: found.x / zoom, y: found.y / zoom, width: found.width / zoom, height: found.height / zoom };
+  }, { windowId, url });
+}
