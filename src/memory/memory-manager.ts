@@ -2,7 +2,8 @@ import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, watch, typ
 import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
-import { isMissingPathError, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
+import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
   AveHomeInputSizeLimitError,
@@ -1188,12 +1189,13 @@ export class MemoryManager implements PromptMemorySource {
   }
 
   /** Record a lifecycle pass start, so the six-hour cadence holds across restarts. Throws when the mark cannot be written. */
-  recordLifecycleRun(options: ProjectScopedMemoryOptions, atMs: number): void {
+  async recordLifecycleRun(options: ProjectScopedMemoryOptions, atMs: number): Promise<void> {
     const runs = { ...this.readLifecycleRuns(), [lifecycleScopeKey(options)]: new Date(atMs).toISOString() };
     // Bounded: the oldest projects drop first.
     const kept = Object.entries(runs).sort((left, right) => right[1].localeCompare(left[1])).slice(0, MAX_LIFECYCLE_RUN_SCOPES);
     this.files.mkdir(this.memoryDir, { recursive: true });
-    writeUtf8FileAtomicSync(join(this.memoryDir, LIFECYCLE_STATE_FILE), `${JSON.stringify({ v: 1, runs: Object.fromEntries(kept) })}\n`);
+    // Through the bound home writer, like every other write under the Ave home.
+    await writeAuthorityFileAtomicAtPath(join(this.memoryDir, LIFECYCLE_STATE_FILE), `${JSON.stringify({ v: 1, runs: Object.fromEntries(kept) })}\n`);
   }
 
   private readLifecycleRuns(): Record<string, string> {

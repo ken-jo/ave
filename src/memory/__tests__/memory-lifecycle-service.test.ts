@@ -159,7 +159,7 @@ describe("memory lifecycle pass", () => {
   it("does not trust a recorded run in the future: the pass runs and rewrites the mark", async () => {
     await save("A fact", "Alpha.");
     await save("B fact", "Beta.");
-    store.recordLifecycleRun({}, NOW.getTime() + 24 * 60 * 60 * 1000);
+    await store.recordLifecycleRun({}, NOW.getTime() + 24 * 60 * 60 * 1000);
     const quiet = reviewer(() => answer());
     await new MemoryLifecycleService({ memoryManager: store, memoryReviewer: quiet, now: () => NOW }).runOnIdle();
     expect(quiet.review).toHaveBeenCalledTimes(1);

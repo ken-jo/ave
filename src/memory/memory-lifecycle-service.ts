@@ -70,7 +70,7 @@ export class MemoryLifecycleService {
         // A mark in the future (a clock moved back, a hand-edited file) is not trusted: the pass runs and rewrites it.
         if (last !== undefined && last <= now && now - last < (this.deps.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS)) continue;
         try {
-          this.deps.memoryManager.recordLifecycleRun(scope, now);
+          await this.deps.memoryManager.recordLifecycleRun(scope, now);
         } catch (error) {
           // Without a durable mark the pass would repeat on every idle cycle; skip it until the mark can be written.
           log.warn("memory lifecycle run not recorded, pass skipped: %s", (error as Error).message);
