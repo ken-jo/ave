@@ -1505,14 +1505,25 @@ round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
 Tool results are capped once, when they enter history, and never change after
-that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
-`truncated` at append, and every request sends the same bounded head/tail stub
-with its original size and `toolUseId`; the full text stays recoverable through
-`read_tool_result_chunk` (below). VS Code Copilot caps a result at 50% of the
-window because it has no recovery path; Ave's cap is the existing preview budget
-because the chunk reader recovers the rest, and a small fixed cap keeps one
-large result from crowding out the turn. There is no later stubbing of older
-results inside a turn. Session files saved before this rule can hold
+that. The cap is set per turn from the route's window: the room between the
+compaction threshold and the usable window (`toolResultTokenCap`), so a result
+that arrives just under the threshold still fits, bounded by
+`MIN_TOOL_RESULT_TOKENS` (2,000) and `MAX_TOOL_RESULT_TOKENS` (25,000, Claude
+Code's Read default; Codex uses 10,000 per model). A 200K window gets the full
+25,000, the 128K fallback about 19,600 and a 32K model about 5,100. Before a turn
+sets one, an append uses the floor, as does a tool call with no model round
+behind it. `read_file` fits its line window to the
+same cap the history applies, so a read is never stubbed. A result over the cap
+is marked `truncated` at append, and every request sends the same bounded
+head/tail stub with its original size and `toolUseId`; the full text stays
+recoverable through `read_tool_result_chunk` (below). The stub and every chunk
+page fit under the floor, so recovery works on the smallest window. VS Code
+Copilot caps a result at 50% of the window because it has no recovery path.
+Restore (reload, compaction, image eviction) never measures against the current
+cap: a held mark stays while its content is over the floor, and an unmarked row
+is marked only over the ceiling. A row is therefore capped once, by the turn that
+appended it, even after a switch to a smaller model; compaction owns that
+case. There is no later stubbing of older results inside a turn. Session files saved before this rule can hold
 `compactedAt` rows; they still serialize as the stub they were saved as, so a
 reload sends the same bytes.
 

@@ -2,12 +2,47 @@
 
 import { estimateTokens } from "./token-estimate.js";
 
-export const MAX_TOOL_RESULT_TOKENS = 2_000;
-/** Browser read and script results keep headroom under the tool-result ceiling for their escaped transport form. */
-export const BROWSER_READ_RESULT_TOKENS = Math.floor(MAX_TOOL_RESULT_TOKENS * 0.8);
+/**
+ * The single source for how large one tool result may be.
+ *
+ * The ceiling follows Claude Code's Read default (25,000 tokens per call); Codex's per-model policy is 10,000 tokens
+ * on the same windows. A model's own cap is the room its window leaves above the compaction threshold, so a result
+ * that arrives just under that threshold still fits the usable window; {@link toolResultTokenCap} derives it.
+ */
+export const MAX_TOOL_RESULT_TOKENS = 25_000;
+/**
+ * The cap no model goes below, and a tool call's cap when no model round names a window. The recovery stub and every
+ * recovery page are sized to fit under it, so a stubbed result stays readable on the smallest window.
+ */
+export const MIN_TOOL_RESULT_TOKENS = 2_000;
+/** Browser read and script results keep headroom under the smallest cap for their escaped transport form. */
+export const BROWSER_READ_RESULT_TOKENS = Math.floor(MIN_TOOL_RESULT_TOKENS * 0.8);
 
 /** Skip exact scans above the byte ceiling so adversarial payloads cannot monopolize the event loop. */
 export const HARD_BYTES_CEILING = 50_000_000;
+
+/** The route's resolved budget: usable input and the request size at which a turn compacts first. */
+export interface ToolResultBudget {
+  readonly usableContext: number;
+  readonly preflight: number;
+}
+
+/** One result may fill the room between the compaction threshold and the usable window, within the floor and ceiling. */
+export function toolResultTokenCap(budget: ToolResultBudget): number {
+  const room = Math.floor(budget.usableContext - budget.preflight);
+  if (!Number.isFinite(room) || room < MIN_TOOL_RESULT_TOKENS) return MIN_TOOL_RESULT_TOKENS;
+  return Math.min(room, MAX_TOOL_RESULT_TOKENS);
+}
+
+/** A cap must come from {@link toolResultTokenCap} or one of the bounds; anything else is a caller bug. */
+export function assertToolResultTokenCap(capTokens: number): number {
+  if (!Number.isSafeInteger(capTokens) || capTokens < MIN_TOOL_RESULT_TOKENS || capTokens > MAX_TOOL_RESULT_TOKENS) {
+    throw new Error(
+      `tool result cap must be an integer in ${MIN_TOOL_RESULT_TOKENS}..${MAX_TOOL_RESULT_TOKENS} tokens, got ${capTokens}`,
+    );
+  }
+  return capTokens;
+}
 
 /** Undefined truncated means no metadata marking is needed. */
 export interface TrimmedToolResult {
@@ -19,7 +54,8 @@ export interface TrimmedToolResult {
   };
 }
 
-export function trimOversizedToolResult(content: string): TrimmedToolResult {
+export function trimOversizedToolResult(content: string, capTokens: number): TrimmedToolResult {
+  assertToolResultTokenCap(capTokens);
   // Use originalLines:-1 to signal that the hard byte ceiling skipped exact scanning.
   if (content.length > HARD_BYTES_CEILING) {
     return {
@@ -32,7 +68,7 @@ export function trimOversizedToolResult(content: string): TrimmedToolResult {
     };
   }
   const originalTokens = estimateTokens(content);
-  if (originalTokens <= MAX_TOOL_RESULT_TOKENS) return {};
+  if (originalTokens <= capTokens) return {};
   return {
     truncated: {
       originalLines: countLines(content),

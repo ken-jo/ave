@@ -82,6 +82,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
+import { toolResultTokenCap } from "../../shared/tool-result-trim.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import {
   authorizationRequiredStateOf,
@@ -180,6 +181,9 @@ export async function queryLoop(
     const subscriptionUsageIsOpaque = subscriptionRuntime !== undefined;
     const runtimeContextBudget = contextBudgetForCurrentRuntime(self);
     const model = runtimeContextBudget.model;
+    // One result cap per turn, from this route's window: read_file fits to it and the history marks against it.
+    const turnToolResultTokenCap = toolResultTokenCap(runtimeContextBudget);
+    self.history.setToolResultTokenCap(turnToolResultTokenCap);
     // Subscription reasoning never inherits inactive API-key settings.
     // API thinking budgets share the route-resolved effective output limit.
     const effectiveOutput = runtimeContextBudget.output;
@@ -1726,6 +1730,7 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          toolResultTokenCap: turnToolResultTokenCap,
         });
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
@@ -1784,6 +1789,7 @@ export async function queryLoop(
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
             ownedOutputCaptures.add(capture);

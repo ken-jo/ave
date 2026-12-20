@@ -12,6 +12,8 @@ import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams,
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
+import { MIN_TOOL_RESULT_TOKENS, toolResultTokenCap } from "../../shared/tool-result-trim.js";
+import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { createWebFetchTool, fenceWebContent } from "../../tools/web-fetch.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { MAX_AGENT_SPAWNS_PER_ROUND } from "../../shared/subagent-policy.js";
@@ -1053,10 +1055,41 @@ describe("ConversationLoop queryLoop", () => {
     expect(JSON.stringify(assistantWithTools!.toolCalls)).not.toContain(truncated);
   });
 
+  it("gives the tool and the history the same result cap, derived from the route's window", async () => {
+    const toolRegistry = new ToolRegistry();
+    const seen: Array<number | undefined> = [];
+    toolRegistry.register(createDynamicTool({
+      name: "cap_probe",
+      description: "reports its result cap",
+      source: "builtin",
+      category: "read",
+      isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async (_input, ctx) => {
+        seen.push(ctx.toolResultTokenCap);
+        return { output: "ok", isError: false };
+      },
+    }));
+    const provider = new FakeProvider([
+      [{ type: "tool_call", id: "probe-1", name: "cap_probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, disableSessionPersistence: true }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    await loop.runTurn("probe the cap", undefined, undefined, { ...userKeyboardTurn() });
+
+    const expected = toolResultTokenCap(contextBudgetForCurrentRuntime(loop));
+    // The fixture's route has a real window, so the cap is above the floor a call without a round gets.
+    expect(expected).toBeGreaterThan(MIN_TOOL_RESULT_TOKENS);
+    expect(seen).toEqual([expected]);
+    expect(loop.getHistory().getToolResultTokenCap()).toBe(expected);
+  });
+
   it.each(["long_tool", "web_fetch"])("lets the model recover a %s result through the builtin chunk tool", async (toolName) => {
     const toolRegistry = new ToolRegistry();
+    // Over the 25,000-token ceiling, so any window's cap marks it.
     const body = Array.from(
-      { length: toolName === "web_fetch" ? 1_000 : 160 },
+      { length: 2_000 },
       (_, i) => `row-${i.toString().padStart(3, "0")}: ${"x".repeat(60)}`,
     ).join("\n");
     const url = "https://93.184.216.34/document";

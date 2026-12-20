@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertToolResultTokenCap,
   HARD_BYTES_CEILING,
   MAX_TOOL_RESULT_TOKENS,
-  trimOversizedToolResult,
+  MIN_TOOL_RESULT_TOKENS,
+  toolResultTokenCap,
+  trimOversizedToolResult as trimAt,
 } from "../tool-result-trim.js";
+import { getPreflightThreshold, getUsableContext } from "../context-budget.js";
+
+// The pre-existing cases pin the threshold behaviour at the smallest cap, which the history uses before a round sets one.
+const CAP = MIN_TOOL_RESULT_TOKENS;
+const trimOversizedToolResult = (content: string) => trimAt(content, CAP);
+const capForWindow = (window: number) =>
+  toolResultTokenCap({ usableContext: getUsableContext(window), preflight: getPreflightThreshold(window) });
 
 describe("trimOversizedToolResult (Issue #902)", () => {
   it("passes small content unchanged (no truncated info)", () => {
@@ -12,7 +22,7 @@ describe("trimOversizedToolResult (Issue #902)", () => {
   });
 
   it("passes content right at the token limit", () => {
-    const lines = "x".repeat((MAX_TOOL_RESULT_TOKENS - 1) * 4);
+    const lines = "x".repeat((CAP - 1) * 4);
     const result = trimOversizedToolResult(lines);
     expect(result.truncated).toBeUndefined();
   });
@@ -28,11 +38,11 @@ describe("trimOversizedToolResult (Issue #902)", () => {
     const result = trimOversizedToolResult(oneLong);
     expect(result.truncated).toBeDefined();
     expect(result.truncated!.originalLines).toBe(1);
-    expect(result.truncated!.originalTokens).toBeGreaterThan(MAX_TOOL_RESULT_TOKENS);
+    expect(result.truncated!.originalTokens).toBeGreaterThan(CAP);
   });
 
   it("trimmedAt is a valid ISO timestamp", () => {
-    const lines = "x".repeat(MAX_TOOL_RESULT_TOKENS * 4 + 1);
+    const lines = "x".repeat(CAP * 4 + 1);
     const result = trimOversizedToolResult(lines);
     expect(result.truncated!.trimmedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(Number.isNaN(Date.parse(result.truncated!.trimmedAt))).toBe(false);
@@ -50,5 +60,44 @@ describe("trimOversizedToolResult (Issue #902)", () => {
     expect(result.truncated!.originalLines).toBe(-1);
     expect(result.truncated!.originalTokens).toBe(-1);
     expect(result.truncated!.originalBytes).toBe(huge.length);
+  });
+});
+
+describe("toolResultTokenCap: one source, scaled to the model's window", () => {
+  it("takes the reference ceiling on a window with room above the compaction threshold", () => {
+    expect(MAX_TOOL_RESULT_TOKENS).toBe(25_000);
+    expect(capForWindow(200_000)).toBe(MAX_TOOL_RESULT_TOKENS);
+    expect(capForWindow(1_000_000)).toBe(MAX_TOOL_RESULT_TOKENS);
+  });
+
+  it("scales down to the room between the compaction threshold and the usable window", () => {
+    for (const window of [128_000, 64_000, 32_000]) {
+      const usable = getUsableContext(window);
+      const preflight = getPreflightThreshold(window);
+      const cap = capForWindow(window);
+      expect(cap).toBe(usable - preflight);
+      expect(cap).toBeLessThan(MAX_TOOL_RESULT_TOKENS);
+      // A result that arrives just below the threshold still fits the usable window.
+      expect(preflight + cap).toBeLessThanOrEqual(usable);
+    }
+  });
+
+  it("never goes below the floor the recovery stub is sized for", () => {
+    expect(capForWindow(8_000)).toBe(MIN_TOOL_RESULT_TOKENS);
+    expect(toolResultTokenCap({ usableContext: 0, preflight: 0 })).toBe(MIN_TOOL_RESULT_TOKENS);
+    expect(toolResultTokenCap({ usableContext: Number.NaN, preflight: 0 })).toBe(MIN_TOOL_RESULT_TOKENS);
+  });
+
+  it("marks against the cap it is given", () => {
+    const text = "x".repeat(MIN_TOOL_RESULT_TOKENS * 4 * 3);
+    expect(trimAt(text, MIN_TOOL_RESULT_TOKENS).truncated).toBeDefined();
+    expect(trimAt(text, MAX_TOOL_RESULT_TOKENS).truncated).toBeUndefined();
+  });
+
+  it("refuses a cap outside the floor and ceiling", () => {
+    for (const bad of [0, MIN_TOOL_RESULT_TOKENS - 1, MAX_TOOL_RESULT_TOKENS + 1, 2_000.5, Number.NaN]) {
+      expect(() => assertToolResultTokenCap(bad)).toThrow(/tool result cap must be an integer/);
+      expect(() => trimAt("x", bad)).toThrow(/tool result cap must be an integer/);
+    }
   });
 });

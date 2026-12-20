@@ -2,7 +2,7 @@ import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.
 
 import type { GenericMessage } from "./llm/types.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
-import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { assertToolResultTokenCap, MAX_TOOL_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
 import { normalizeLocalUserContentParts } from "../main/subscription-attachment-input.js";
 import { createHash } from "node:crypto";
@@ -55,10 +55,21 @@ export class ConversationHistory {
   private readonly maxMessages: number;
   private userQuoteSessionId: string | undefined;
   private userQuoteEvidence = new WeakMap<GenericMessage, { text: string; bare: string; messageId: string; revoked: boolean }>();
+  /** Token cap applied when a tool result is appended. The floor until a model round sets its window's cap. */
+  private toolResultTokenCap = MIN_TOOL_RESULT_TOKENS;
 
   constructor(options?: ConversationHistoryOptions) {
     // Default history is unbounded; token compaction owns context reduction.
     this.maxMessages = normalizeMaxMessages(options?.maxMessages);
+  }
+
+  /** Set by each model round from its route's window before any result of that round enters; rows already held keep their mark. */
+  setToolResultTokenCap(capTokens: number): void {
+    this.toolResultTokenCap = assertToolResultTokenCap(capTokens);
+  }
+
+  getToolResultTokenCap(): number {
+    return this.toolResultTokenCap;
   }
 
   append(message: GenericMessage, provenance?: HistoryAppendProvenance): StoredMessage {
@@ -91,7 +102,7 @@ export class ConversationHistory {
         typeof userText.sessionId !== "string" || !userText.sessionId.trim() || typeof userText.text !== "string")) {
       throw new Error("User quotation evidence requires a native user row, session and original text");
     }
-    const stored = stampMessageId(stampCreatedAt(stampImageShown(applyToolResultCap(message))));
+    const stored = stampMessageId(stampCreatedAt(stampImageShown(applyToolResultCap(message, { capTokens: this.toolResultTokenCap }))));
     const next = [...this.messages];
     next.splice(index, 0, stored);
     this.commit(next, { via: "append", row: stored, provenance });
@@ -400,10 +411,13 @@ function normalizeMaxMessages(maxMessages: number | undefined): number {
 }
 
 /** Mark oversized tool results without replacing raw inspection content.
- * Restore re-measures and strips forged truncation or serializedStub claims; append is idempotent. */
+ * Append measures against the round's cap and is idempotent. Restore re-measures and strips forged truncation or
+ * serializedStub claims, but never against the current cap: a row was capped once, by the round that appended it, and
+ * a later restore (reload, compaction, image placeholder) under a smaller cap must not change what was already sent.
+ * So a restored mark stays while its content is over the floor, and an unmarked row is marked only over the ceiling. */
 function applyToolResultCap(
   message: GenericMessage,
-  opts?: { recompute?: boolean },
+  opts: { recompute: true } | { capTokens: number },
 ): GenericMessage {
   if (message.role !== "tool_result") return message;
   if (message.meta?.outputArtifact !== undefined) {
@@ -411,13 +425,17 @@ function applyToolResultCap(
     const { outputArtifact: _oldArtifact, ...meta } = message.meta;
     message = { ...message, meta: { ...meta, ...(outputArtifact ? { outputArtifact } : { outputArtifactUnavailable: true as const }) } };
   }
-  if (!opts?.recompute && message.meta?.truncated !== undefined) return message;
+  const recompute = "recompute" in opts;
+  if (!recompute && message.meta?.truncated !== undefined) return message;
+  const markedCap = !recompute
+    ? opts.capTokens
+    : message.meta?.truncated !== undefined ? MIN_TOOL_RESULT_TOKENS : MAX_TOOL_RESULT_TOKENS;
   // Host-bounded skill instructions must not be clipped; also strip forged truncation flags.
   const trimmed = isBoundedSkillReadResult(message)
     ? { truncated: undefined }
-    : trimOversizedToolResult(message.content);
+    : trimOversizedToolResult(message.content, markedCap);
   if (trimmed.truncated === undefined) {
-    if (!opts?.recompute) return message;
+    if (!recompute) return message;
     // Sub-cap restored content still needs forged host metadata removed.
     if (message.meta?.truncated === undefined && message.meta?.serializedStub === undefined) {
       return message;
