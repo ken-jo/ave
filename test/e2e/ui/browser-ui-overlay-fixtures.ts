@@ -107,7 +107,27 @@ export async function captureOverlay(fixture: UiLayerFixture, overlay: Locator, 
     return [{ kind: element.getAttribute("data-testid") ?? element.tagName, tabId: element.getAttribute("data-tab-id"),
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, ancestors }];
   }));
-  const geometry = { pageRect, overlayRect, intersection, area, overlayPoint, exposed, pixels, paint };
+  // What composites over the live page: the hole's ancestors (each must keep the native branch that clears its paint) and
+  // every element whose backdrop or filter reaches the page box.
+  const filters = await fixture.page.evaluate((page) => {
+    const label = (node: Element) => node.getAttribute("data-testid") ?? `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ""}`;
+    const effects = (node: Element) => { const style = getComputedStyle(node); return { backdropFilter: style.backdropFilter, filter: style.filter }; };
+    const hole = document.querySelector("[data-ave-native-page]");
+    const ancestors: Array<{ node: string; branch: boolean; backdropFilter: string; filter: string }> = [];
+    for (let node: Element | null = hole; node; node = node.parentElement) {
+      ancestors.push({ node: label(node), branch: node.hasAttribute("data-ave-native-branch"), ...effects(node) });
+    }
+    const covering = [...document.querySelectorAll("*")].flatMap(node => {
+      const { backdropFilter, filter } = effects(node);
+      if (backdropFilter === "none" && filter === "none") return [];
+      const rect = node.getBoundingClientRect();
+      if (rect.right <= page.x || rect.bottom <= page.y || rect.left >= page.x + page.width || rect.top >= page.y + page.height) return [];
+      return [{ node: label(node), branch: node.hasAttribute("data-ave-native-branch"), backdropFilter, filter,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }];
+    });
+    return { ancestors, covering };
+  }, pageRect);
+  const geometry = { pageRect, overlayRect, intersection, area, overlayPoint, exposed, pixels, paint, filters };
   const geometryPath = testInfo.outputPath(`${name}-geometry.json`);
   await fs.writeFile(geometryPath, JSON.stringify(geometry, null, 2));
   await testInfo.attach(`${name}-geometry`, { contentType: "application/json", path: geometryPath });
@@ -144,7 +164,7 @@ export async function assertExposedActionPaint(fixture: UiLayerFixture, rendered
   expect(point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height).toBe(false);
   const [actual] = await sampleNativeWindow(fixture.app, rendered.capture, [point]);
   const path = testInfo.outputPath(`${name}-page-action-paint.json`);
-  await fs.writeFile(path, JSON.stringify({ point, computed: action.computed, expected: action.expected, actual, paint: rendered.geometry.paint }, null, 2));
+  await fs.writeFile(path, JSON.stringify({ point, computed: action.computed, expected: action.expected, actual, paint: rendered.geometry.paint, filters: rendered.geometry.filters }, null, 2));
   await testInfo.attach(`${name}-page-action-paint`, { path, contentType: "application/json" });
   const tolerance = capturedColorTolerance(await windowDisplayScale(fixture.app, fixture.host.windowId));
   expect(capturedColorDistance(actual ?? [], action.expected), `Page action pixel ${JSON.stringify(actual)} vs ${JSON.stringify(action.expected)}`)
