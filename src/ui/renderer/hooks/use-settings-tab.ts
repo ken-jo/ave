@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AveApi } from "../types.js";
+import { isIpcErrorResult, type AveApi } from "../types.js";
 import { normalizeSettingsTab, type SettingsTab } from "../../../shared/settings-tabs.js";
 import { usePrefersReducedMotion } from "./use-prefers-reduced-motion.js";
 
@@ -33,6 +33,10 @@ export function useSettingsTab(api: AveApi): UseSettingsTabResult {
   // A ref, not state: this setter stands in for a `useState` setter at call sites whose dep arrays omit it, so its identity
   // must never change.
   const hydratedRef = useRef(false);
+  // The tab last stored or sent. Radix reports one click twice (mousedown, then focus under automatic activation), and
+  // reselecting the open tab reports it again: neither is a change to save.
+  const persistedRef = useRef<SettingsTab | undefined>(undefined);
+  const requestRef = useRef(0);
   const [restoresApplied, setRestoresApplied] = useState(0);
 
   useEffect(() => {
@@ -43,7 +47,8 @@ export function useSettingsTab(api: AveApi): UseSettingsTabResult {
         if (cancelled) return;
         const stored = settings?.system?.settingsTab;
         if (stored === undefined) return;
-        setSettingsTabState(normalizeSettingsTab(stored));
+        persistedRef.current = normalizeSettingsTab(stored);
+        setSettingsTabState(persistedRef.current);
         setRestoresApplied((applied) => applied + 1);
       })
       .catch(() => {
@@ -62,8 +67,15 @@ export function useSettingsTab(api: AveApi): UseSettingsTabResult {
       const normalized = normalizeSettingsTab(tab);
       setSettingsTabState(normalized);
       // Guard against persisting the seed back before the initial read resolves.
-      if (!hydratedRef.current) return;
-      void api.updateSettings({ system: { settingsTab: normalized } });
+      if (!hydratedRef.current || normalized === persistedRef.current) return;
+      persistedRef.current = normalized;
+      const request = ++requestRef.current;
+      const releaseFailedSave = () => {
+        if (requestRef.current === request) persistedRef.current = undefined;
+      };
+      void api.updateSettings({ system: { settingsTab: normalized } }).then((result) => {
+        if (isIpcErrorResult(result)) releaseFailedSave();
+      }, releaseFailedSave);
     },
     [api],
   );
