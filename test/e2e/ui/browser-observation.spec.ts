@@ -7,6 +7,7 @@ import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import type { AgentObservationEvent } from "../../../src/shared/agent-observation.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { readWindowGeometry } from "./window-geometry.js";
+import { matchesNativeSize } from "./native-size.js";
 
 interface BrowserGuestGeometry {
   at: number;
@@ -154,7 +155,7 @@ for (const type of ['touchstart', 'touchend', 'touchcancel', 'click', 'mousedown
       if (!window) throw new Error("Browser fixture window unavailable");
       const { width, height } = window.getContentBounds();
       return { width, height };
-    })).toEqual({ width: 1280, height: 860 });
+    }).then((size) => matchesNativeSize(size, { width: 1280, height: 860 }))).toBe(true);
     await page.evaluate(async () => {
       await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback-browser");
       const mode = await window.ave.permission.setMode("strict");

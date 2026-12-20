@@ -7,6 +7,7 @@ import { writeFile } from "node:fs/promises";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron, setWindowSize } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
+import { matchesNativeSize } from "./native-size.js";
 
 test.use({ trace: "on" });
 for (const width of [1360, 900]) {
@@ -307,7 +308,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
     const evidencePath = test.info().outputPath("parked-click-focus.json");
     await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
     await test.info().attach("parked-click-focus.json", { path: evidencePath, contentType: "application/json" });
-    expect(native.owner.content).toMatchObject({ width, height: 800 });
+    expect(matchesNativeSize(native.owner.content, { width, height: 800 }), JSON.stringify(native.owner.content)).toBe(true);
     expect(native.guests).toHaveLength(1);
     expect(native.guests[0]?.clicks).toBe("1");
     expect(native.guests[0]?.trusted).toBe("true");
