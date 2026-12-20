@@ -180,3 +180,42 @@ test("rejects the retired package even from Windows-only code", async (t) => {
     });
   }
 });
+
+test("keeps the core protocol self-contained, type-only imports included", async (t) => {
+  const { parseSourceTexts } = await import("../../scripts/lib/ts7-ast.mjs");
+  const { coreProtocolBoundaryViolations } = await import("../../scripts/lib/core-protocol-boundary.mjs");
+  const violationsOf = (file, code) =>
+    coreProtocolBoundaryViolations(file, parseSourceTexts(new Map([[file, code]])).get(file));
+  const rejected = [
+    ["Electron", 'import { app } from "electron";', /imports electron/u],
+    ["type-only Electron", 'import type { BrowserWindow } from "electron";', /imports electron/u],
+    ["a Node builtin", 'import { readFileSync } from "node:fs";', /imports node:fs/u],
+    ["main", 'import { x } from "../main/app-state.js";', /outside core-protocol/u],
+    ["type-only IPC", 'import type { Channel } from "../ipc/channels.js";', /outside core-protocol/u],
+    ["an engine re-export", 'export type { PlatformConversationEvent } from "../engine/conversation-platform-protocol.js";', /outside core-protocol/u],
+    ["an engine import type", 'type E = import("../engine/turn/types.js").TurnCallbacks;', /outside core-protocol/u],
+    ["a dynamic import", 'void import("../main.js");', /outside core-protocol/u],
+    ["a require", 'const e = require("electron");', /imports electron/u],
+    ["an import-equals", 'import e = require("electron");', /imports electron/u],
+    ["a computed specifier", 'const name = "electron"; void import(name);', /non-literal module specifier/u],
+    ["a path that climbs back in from outside", 'import "../../src/core-protocol/json.js";', /outside core-protocol/u],
+  ];
+  for (const [title, code, error] of rejected) {
+    await t.test(`rejects ${title}`, () => {
+      const violations = violationsOf("core-protocol/framing.ts", code);
+      assert.equal(violations.length, 1, violations.join("\n"));
+      assert.match(violations[0], error);
+    });
+  }
+  await t.test("accepts sibling imports and leaves tests and other directories alone", () => {
+    assert.deepEqual(violationsOf("core-protocol/framing.ts", 'import type { JsonValue } from "./json.js";'), []);
+    assert.deepEqual(violationsOf("core-protocol/__tests__/parity.test.ts", 'import "../../engine/turn/types.js";'), []);
+    assert.deepEqual(violationsOf("main/app-state.ts", 'import "electron";'), []);
+  });
+  await t.test("passes the real tree", () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../src");
+    const found = [];
+    findRuntimeImportCycles(root, (file, source) => found.push(...coreProtocolBoundaryViolations(file, source)));
+    assert.deepEqual(found, []);
+  });
+});

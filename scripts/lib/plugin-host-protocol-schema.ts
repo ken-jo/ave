@@ -97,7 +97,7 @@ function firstParagraph(text: string): string {
   return text.replace(/\r\n?/g, "\n").trim().split(/\n\s*\n/)[0]!.replace(/\s*\n\s*/g, " ");
 }
 
-function summaryOf(node: ts.Node): string | undefined {
+export function summaryOf(node: ts.Node): string | undefined {
   for (const doc of ts.getJSDocCommentsAndTags(node)) {
     if (!ts.isJSDoc(doc)) continue;
     const text = ts.getTextOfJSDocComment(doc.comment);
@@ -205,7 +205,7 @@ export function excludeNeverProperties(
 }
 
 // Rewrite draft-07 references and tuple items into the published schema dialect.
-function to2020(value: unknown): unknown {
+export function to2020(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(to2020);
   if (!value || typeof value !== "object") return value;
   const out: JsonSchema = {};
@@ -233,7 +233,7 @@ function to2020(value: unknown): unknown {
 
 // Normalize key order and line endings for byte-stable output.
 // Summary text must be normalized before cutting to avoid retaining a stray CR.
-function sortKeys(value: unknown): unknown {
+export function sortKeys(value: unknown): unknown {
   if (typeof value === "string") return value.replace(/\r\n?/g, "\n");
   if (Array.isArray(value)) return value.map(sortKeys);
   if (!value || typeof value !== "object") return value;
