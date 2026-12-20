@@ -32,6 +32,24 @@ const COMMANDS = {
   quoting: "Write-Output 'it''s single' \"say \"\"double\"\"\" `\"escaped`\" @('a', 'b')",
 } as const;
 const TIMING_MESSAGE = "Windows PowerShell launch timing";
+const PARSE_UNAVAILABLE_MESSAGE = "PowerShell pre-card parse unavailable";
+// A comment that pushes an empty script's request past the launcher command-line limit, so its policy goes over the pipe.
+const PIPE_PADDED_EMPTY_SCRIPT = `# ${"x".repeat(2000)}\n`;
+
+// Counts the path-facts helper's one-shot runs; each launch check that pins paths starts one.
+const helperRuns = vi.hoisted(() => ({ runs: [] as Array<{ at: number; ms: number }> }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFileSync = ((file: string, ...rest: unknown[]) => {
+    const started = performance.now();
+    try {
+      return (actual.execFileSync as (file: string, ...args: unknown[]) => unknown)(file, ...rest);
+    } finally {
+      if (/ave-path-kind\.exe$/iu.test(file)) helperRuns.runs.push({ at: started, ms: performance.now() - started });
+    }
+  }) as typeof actual.execFileSync;
+  return { ...actual, execFileSync, default: { ...actual, execFileSync } };
+});
 
 // Lets the real launch path run a stand-in script, so the launch-to-exit split is measured on that path itself.
 const parserOverride = vi.hoisted(() => ({ script: undefined as string | undefined }));
@@ -108,16 +126,29 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     const plan = getHostShellExecutionPlan();
     expect(plan.mode).toBe("os-sandbox");
 
-    let marks: Array<{ stage: string; elapsedMs: number }> = [];
+    let marks: Array<{ stage: string; elapsedMs: number; at: number }> = [];
+    let unavailable: string[] = [];
     logger.level = "debug";
     vi.spyOn(logger, "debug").mockImplementation(((fields: unknown, message?: string) => {
       if (message === TIMING_MESSAGE && typeof fields === "object" && fields !== null) {
         const { stage, elapsedMs } = fields as { stage: string; elapsedMs: number };
-        marks.push({ stage, elapsedMs });
+        marks.push({ stage, elapsedMs, at: performance.now() });
+      }
+      if (message === PARSE_UNAVAILABLE_MESSAGE && typeof fields === "object" && fields !== null) {
+        unavailable.push(String((fields as { reason?: unknown }).reason));
       }
     }) as typeof logger.debug);
 
     const rows: BenchRow[] = [];
+    const transports: Record<string, string[]> = {};
+    const transportOf = (): string => marks.some((mark) => mark.stage === "parser-policy-pipe-ready") ? "pipe"
+      : marks.some((mark) => mark.stage === "parser-inline-policy-ready") ? "inline" : "unrecorded";
+    const noteTransport = (metric: string, seen: Set<string>): void => { transports[metric] = [...seen].sort(); };
+    // Helper runs and their summed time for one call, up to `until` (performance.now() scale) when given.
+    const helperCost = (since: number, until = Number.POSITIVE_INFINITY) => {
+      const runs = helperRuns.runs.filter((run) => run.at >= since && run.at <= until);
+      return { count: runs.length, ms: runs.reduce((sum, run) => sum + run.ms, 0) };
+    };
     const stages: Record<string, BenchRow[]> = {};
     const stageSamples = (key: string, perCall: Array<Map<string, number>>): void => {
       const names = [...new Set(perCall.flatMap((deltas) => [...deltas.keys()]))];
@@ -130,50 +161,87 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
 
     for (const [name, command] of Object.entries(COMMANDS)) {
       const perCall: Array<Map<string, number>> = [];
-      rows.push(row(`pre-card classify ms (${name})`, await sampled(async () => {
+      const helper: Array<{ count: number; ms: number }> = [];
+      const seen = new Set<string>();
+      const metric = `pre-card classify ms (${name})`;
+      rows.push(row(metric, await sampled(async () => {
         marks = [];
         const started = performance.now();
         const parsed = await parsePowerShellAstBeforeCard(command, project, plan, undefined);
         const elapsed = performance.now() - started;
         expect(parsed, command).toBeDefined();
         perCall.push(stageDeltas(marks));
+        helper.push(helperCost(started));
+        seen.add(transportOf());
         return elapsed;
       })));
+      noteTransport(metric, seen);
+      rows.push(row(`pre-card path-facts helper runs (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`pre-card path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
       stageSamples(`pre-card (${name})`, perCall.slice(warmup));
     }
 
     for (const [name, command] of Object.entries(COMMANDS)) {
       const perCall: Array<Map<string, number>> = [];
-      rows.push(row(`execute-time classify ms (${name})`, await sampled(async () => {
+      const helper: Array<{ count: number; ms: number }> = [];
+      const seen = new Set<string>();
+      const metric = `execute-time classify ms (${name})`;
+      rows.push(row(metric, await sampled(async () => {
         marks = [];
+        const started = performance.now();
         const result = await new PowerShellTool().execute({ command, timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000 },
           { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: plan });
         expect(result.isError, result.output).toBeFalsy();
         const done = marks.find((mark) => mark.stage === "ast-checks-done");
         if (done === undefined) throw new Error("execute-time classification recorded no ast-checks-done stage");
-        perCall.push(stageDeltas(marks.filter((mark) => mark.elapsedMs <= done.elapsedMs)));
+        const classified = marks.filter((mark) => mark.elapsedMs <= done.elapsedMs);
+        perCall.push(stageDeltas(classified));
+        // The timing marks count from the command's own start, which follows `started` by the call's setup only.
+        helper.push(helperCost(started, started + done.elapsedMs));
+        seen.add(classified.some((mark) => mark.stage === "parser-policy-pipe-ready") ? "pipe"
+          : classified.some((mark) => mark.stage === "parser-inline-policy-ready") ? "inline" : "unrecorded");
         return done.elapsedMs;
       })));
+      noteTransport(metric, seen);
+      rows.push(row(`execute-time path-facts helper runs (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`execute-time path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
       stageSamples(`execute-time (${name})`, perCall.slice(warmup));
     }
 
     // The same split on the real pre-card path: launch to exit with a stand-in script, then with the parser.
-    const realLaunch = async (script: string | undefined): Promise<number> => {
+    const realLaunch = async (script: string | undefined, helper: number[], seen: Set<string>): Promise<number> => {
       parserOverride.script = script;
       try {
         marks = [];
-        await parsePowerShellAstBeforeCard(COMMANDS.pipeline, project, plan, undefined);
+        unavailable = [];
+        const parsed = await parsePowerShellAstBeforeCard(COMMANDS.pipeline, project, plan, undefined);
+        // A stand-in script prints nothing, so a clean run ends at decoding its empty reply, never at a failed launch.
+        if (script === undefined) expect(parsed).toBeDefined();
+        else expect(unavailable.join("\n")).toMatch(/JSON/u);
         const launched = marks.find((mark) => mark.stage === "parser-launch");
         const exited = marks.find((mark) => mark.stage === "parser-exit");
         if (launched === undefined || exited === undefined) throw new Error("real launch recorded no launch or exit stage");
+        helper.push(helperCost(launched.at, exited.at).ms);
+        seen.add(transportOf());
         return exited.elapsedMs - launched.elapsedMs;
       } finally {
         parserOverride.script = undefined;
       }
     };
-    rows.push(row("real-path launch to exit ms (empty script)", await sampled(() => realLaunch(""))));
-    rows.push(row("real-path launch to exit ms (global variable scan only)", await sampled(() => realLaunch("$initialVariables = @(Get-Variable -Scope Global | ForEach-Object Name)"))));
-    rows.push(row("real-path launch to exit ms (parser, pipeline)", await sampled(() => realLaunch(undefined))));
+    const realLaunches: Record<string, string | undefined> = {
+      "empty script": "",
+      "empty script padded past the inline limit": PIPE_PADDED_EMPTY_SCRIPT,
+      "global variable scan only": "$initialVariables = @(Get-Variable -Scope Global | ForEach-Object Name)",
+      "parser, pipeline": undefined,
+    };
+    for (const [name, script] of Object.entries(realLaunches)) {
+      const helper: number[] = [];
+      const seen = new Set<string>();
+      const metric = `real-path launch to exit ms (${name})`;
+      rows.push(row(metric, await sampled(() => realLaunch(script, helper, seen))));
+      noteTransport(metric, seen);
+      rows.push(row(`real-path path-facts helper ms inside launch to exit (${name})`, helper.slice(warmup)));
+    }
 
     // The launch-to-exit split, by subtraction on the same route: a container that runs nothing, then PowerShell
     // that runs nothing, then the parser.
@@ -220,7 +288,8 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     rows.push(row("host parser run ms (pipeline, cross-check)", await sampled(() =>
       runToExit(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(powerShellAstParserFor(COMMANDS.pipeline))], base))));
 
-    const result: BenchResult = { host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup, iterations, firstCallMs, rows, stages };
+    const pathEntries = (process.env.PATH ?? "").split(";").filter(Boolean).length;
+    const result: BenchResult = { host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup, iterations, firstCallMs, pathEntries, rows, stages, transports };
     writeFileSync(out, JSON.stringify(result));
   } finally {
     vi.restoreAllMocks();

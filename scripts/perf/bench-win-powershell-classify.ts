@@ -15,7 +15,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface BenchRow { metric: string; median: number; p90: number; samples: number[] }
-export interface BenchResult { host: string; warmup: number; iterations: number; firstCallMs: number; rows: BenchRow[]; stages: Record<string, BenchRow[]> }
+export interface BenchResult {
+  host: string; warmup: number; iterations: number; firstCallMs: number; pathEntries: number;
+  rows: BenchRow[]; stages: Record<string, BenchRow[]>;
+  /** How each parser launch's container policy reached the launcher: inline on its command line, or over a named pipe. */
+  transports: Record<string, string[]>;
+}
 
 if (process.platform !== "win32") throw new Error("bench-win-powershell-classify measures the Windows container route; run it on Windows.");
 
@@ -49,8 +54,11 @@ try {
   if (json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {
-    console.log(`host ${result.host}, warm-up ${result.warmup}, iterations ${result.iterations}`);
-    for (const row of result.rows) console.log(`${row.metric.padEnd(58)} median ${row.median.toFixed(1)} ms  p90 ${row.p90.toFixed(1)} ms`);
+    console.log(`host ${result.host}, PATH entries ${result.pathEntries}, warm-up ${result.warmup}, iterations ${result.iterations}`);
+    for (const row of result.rows) {
+      const transport = result.transports[row.metric]?.join("/") ?? "";
+      console.log(`${row.metric.padEnd(66)} median ${row.median.toFixed(1)}  p90 ${row.p90.toFixed(1)}  ${transport}`);
+    }
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
