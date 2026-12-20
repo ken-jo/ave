@@ -90,7 +90,9 @@ export interface Tool {
   /** Permission policy; declared only on `category === "meta"` tools. Tells the executor to take the explicit
    * short-circuit path rather than the standard Layer 3 decision matrix. See {@link ToolDecisionOverride} for semantics. */
   readonly decisionOverride?: ToolDecisionOverride;
-  /** Executor opt-in for tools whose adjacent invocations can safely run concurrently. The default is strict ordered execution. */
+  /** Builtin-only executor opt-in for tools whose adjacent invocations can safely run concurrently. Declare it only when the handler
+   * neither writes, changes shared session state, nor opens a card of its own; decisions still run one at a time in order (see
+   * parallel-segment.ts). The default is strict ordered execution. */
   readonly parallelSafe?: boolean;
   /** Host-only builtin opt-in: wait for interrupted work and its cleanup to settle before publishing the interruption result. Settlement does not change the original timeout
    * or cancellation into success. The builtin must stop new work on abort and settle after cleanup; a stuck in-process operation can therefore delay the result indefinitely. */

@@ -425,6 +425,8 @@ abstract class FileTool<TSchema extends z.ZodTypeAny> extends ZodTool<TSchema> {
 
 export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
   readonly name = "read_file";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Read a UTF-8 text file from the workspace. Returns a header line (path, line range, total lines) " +
@@ -1000,6 +1002,8 @@ export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
 
 export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
   readonly name = "list_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "List files and directories under a workspace path. Returns JSON with path, entries and truncated; each " +
@@ -1054,6 +1058,8 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
 
 export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
   readonly name = "glob_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Find files by glob pattern under the workspace. Searches paths, not file contents.";
@@ -1109,6 +1115,8 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
 
 export class GrepFilesTool extends FileTool<typeof GrepFilesInputSchema> {
   readonly name = "grep_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description = GREP_FILES_DESCRIPTION;
   readonly inputSchema = GrepFilesInputSchema;
