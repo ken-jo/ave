@@ -176,9 +176,21 @@ const gate = services.approvalGate as unknown as {
   headlessDenied: unknown;
   resolveFromDesktopRendererWithFreshIdentity(id: string, answer: Record<string, unknown>, surface: unknown): Promise<unknown>;
 };
-if (!("resolveSurface" in gate) || !("headlessDenied" in gate)) {
-  throw new Error("bench-main-blocking: ApprovalGate no longer has resolveSurface/headlessDenied; update the stand-in renderer wiring");
+const loopInternals = loop as unknown as { deps: { approvalSurface?: string }; sessionProjectRoot: string | null };
+// Every private field the bench writes must already exist: a rename must fail here, not quietly add a new property
+// that nothing reads (which would leave the headless approval path in place and measure refusals).
+const requiredFields: [object, string, string][] = [
+  [gate, "resolveSurface", "ApprovalGate"],
+  [gate, "headlessDenied", "ApprovalGate"],
+  [gate, "resolveFromDesktopRendererWithFreshIdentity", "ApprovalGate"],
+  [loopInternals, "deps", "ConversationLoop"],
+  [loopInternals.deps ?? {}, "approvalSurface", "ConversationLoop.deps"],
+  [loopInternals, "sessionProjectRoot", "ConversationLoop"],
+];
+for (const [owner, field, ownerName] of requiredFields) {
+  if (!(field in owner)) throw new Error(`bench-main-blocking: ${ownerName}.${field} no longer exists; update the bench wiring before measuring`);
 }
+const rendererFailures: string[] = [];
 let cardsThisTurn = 0;
 const bashRoutes = new Set<string>();
 const renderer = {
@@ -194,16 +206,18 @@ const renderer = {
     cardsThisTurn += 1;
     if (card.toolName === "bash") bashRoutes.add(card.commandRoute ? `${card.commandRoute.kind}:${card.commandRoute.reason ?? ""}` : "none");
     queueMicrotask(() => {
-      void gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, renderer);
+      gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, renderer).then(
+        (decision) => { if (decision === null) rendererFailures.push(`${card.toolName}: the gate refused the stand-in renderer's answer`); },
+        (error: unknown) => { rendererFailures.push(`${card.toolName}: ${String(error)}`); },
+      );
     });
   },
 };
 installApprovalCardPresenters(desktopApprovalCardPresenters);
 gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
-const loopDeps = (loop as unknown as { deps: { approvalSurface?: string } }).deps;
-loopDeps.approvalSurface = "interactive";
-(loop as unknown as { sessionProjectRoot: string | null }).sessionProjectRoot = project;
+loopInternals.deps.approvalSurface = "interactive";
+loopInternals.sessionProjectRoot = project;
 updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: renderer as never });
 
 // The scripted model: one tool call per round, then text. Round gaps (model asks -> next request) are timed per tool.
@@ -238,6 +252,7 @@ async function runOneTurn() {
   callIndex = 0;
   lastAskKind = null;
   cardsThisTurn = 0;
+  rendererFailures.length = 0;
   for (const kind of TOOL_CYCLE) gaps[kind].length = 0;
   const userKeyboardIntent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true });
   if (userKeyboardIntent === undefined) throw new Error("bench-main-blocking: keyboard intent was refused");
@@ -251,6 +266,7 @@ async function runOneTurn() {
   });
   const wallMs = performance.now() - started;
   const delay = trace.finish("scripted-turn");
+  if (rendererFailures.length > 0) throw new Error(`bench-main-blocking: approval answers failed: ${rendererFailures.join("; ")}`);
   if (result.text !== "done" || result.toolCalls.length !== TOOL_CALLS) {
     throw new Error(`bench-main-blocking: turn ended early (text=${JSON.stringify(result.text)}, calls=${result.toolCalls.length}, stop=${result.stopReason ?? "none"})`);
   }
