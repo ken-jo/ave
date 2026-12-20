@@ -40,7 +40,7 @@ See Settings → Permissions for isolation status.
 `bun run dev` builds the Windows extension holder into the development build. At boot it copies the pinned Electron runtime, the native SDK files and the supervisor to `%USERPROFILE%\.ave\runtime\mxc-dev-holder` and runs extension holders from that copy. It needs:
 
 - `bun run build:windows-job` done, and the Electron runtime present in `node_modules/electron/dist`.
-- A checkout that only you, SYSTEM and Administrators can write. A checkout under your profile usually qualifies. A folder on a secondary drive often inherits write access for Authenticated Users and is refused.
+- A checkout that only you, SYSTEM and Administrators can write, in a location where nobody else can move or relabel a parent folder. Boot checks the checkout folder, `src`, `scripts`, `package.json`, the build output, and the Electron, SDK and job helper folders. A checkout under your profile usually qualifies. A folder on a secondary drive often inherits write access for Authenticated Users and is refused. `node_modules` must be a real folder, not a link.
 
 When boot refuses, the log shows `boot: MXC holder runtime unavailable` with the reason, for example `Development extension host refused: D:\src\ave is writable by S-1-5-11`. `bun run start` and other plain builds do not include the development holder.
 

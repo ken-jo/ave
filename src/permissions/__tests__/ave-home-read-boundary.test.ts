@@ -99,8 +99,10 @@ const reallowed = (): string[] => [
   join(aveHome(), "mcp-data", "example-server"),
   join(aveHome(), "runtime", "python-envs", "example"),
   join(aveHome(), "runtime", "uv"),
-  join(aveHome(), "runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef"),
+  ...(process.platform === "win32" ? [devHolderCopy()] : []),
 ];
+// A development build's staged holder copy is re-opened on Windows only.
+const devHolderCopy = (): string => join(aveHome(), "runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef");
 const withheld = (): string[] => [
   aveHome(),
   // Container staging lives outside the Ave home on every platform: what an earlier version left here is not re-opened.
@@ -118,6 +120,7 @@ const withheld = (): string[] => [
   join(aveHome(), "runtime"),
   join(aveHome(), "runtime", "example-tool"),
   join(aveHome(), "future-child", "alice.txt"),
+  ...(process.platform === "win32" ? [] : [devHolderCopy()]),
 ];
 
 afterEach(() => setProcessPlatform(HOST_PLATFORM));
@@ -153,8 +156,13 @@ describe("the Ave home re-allow table", () => {
       expect(isAveHomeReadReallowed(["mxc-staging", "0123456789abcdef0123456789abcdef", "home"], platform)).toBe(false);
       expect(isAveHomeReadReallowed(["workspace"], platform)).toBe(true);
     }
-    // Every row applies everywhere.
-    expect(AVE_HOME_READ_REALLOWS.filter((row) => row.platforms !== undefined)).toEqual([]);
+    // Every row applies everywhere but a development build's Windows holder copy.
+    expect(AVE_HOME_READ_REALLOWS.filter((row) => row.platforms !== undefined).map((row) => [row.segments, row.platforms]))
+      .toEqual([[["runtime", "mxc-dev-holder"], ["win32"]]]);
+    expect(isAveHomeReadReallowed(["runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef"], "win32")).toBe(true);
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(isAveHomeReadReallowed(["runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef"], platform)).toBe(false);
+    }
   });
 });
 

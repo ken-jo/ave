@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  assertNoMxcDevHolderPayload, MXC_DEV_HOLDER_MARKER, MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild, supervisorClosure,
+  assertNoMxcDevHolderPayload, assertSupervisorBareNamesStaged, MXC_DEV_HOLDER_MARKER, MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild,
+  supervisorBareNames, supervisorClosure,
 } from "../../../scripts/lib/mxc-dev-holder-build.mjs";
 import { MXC_DEV_HOLDER_MARKER as MAIN_MARKER } from "../mxc-dev-holder.js";
 import { MXC_DEV_STAGED_IMAGE_MARKER } from "../mxc-dev-staged-image.js";
@@ -89,6 +90,38 @@ describe("release payload check", () => {
     expect(closure.length).toBe(enabled ? 2 : 1);
     if (enabled) expect(() => assertNoMxcDevHolderPayload(outdir)).toThrow(/package payload: chunks\/dev-/u);
     else expect(() => assertNoMxcDevHolderPayload(outdir)).not.toThrow();
+  });
+});
+
+describe("staged supervisor module resolution", () => {
+  it("finds the bundle's external imports and its by-name runtime requires, minified too", async () => {
+    const source = join(root, "src");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "mxc-extension-supervisor.ts"), [
+      "import { createRequire } from \"node:module\";",
+      "import { readFileSync } from \"node:fs\";",
+      "import \"external-package/sub\";",
+      "export const ffi = () => createRequire(import.meta.url)(\"koffi\");",
+      "export const fs = () => createRequire(import.meta.url)(\"original-fs\");",
+      "export const read = readFileSync;",
+    ].join("\n"));
+    const outdir = join(root, "main");
+    const result = await build({ absWorkingDir: root, entryPoints: { "mxc-extension-supervisor": join(source, "mxc-extension-supervisor.ts") },
+      outdir, bundle: true, splitting: true, format: "esm", platform: "node", metafile: true, write: true, logLevel: "silent",
+      minify: true, external: ["external-package"] });
+    const closure = supervisorClosure(result.metafile, outdir, root);
+    const names = supervisorBareNames(result.metafile, outdir, root, closure);
+    expect([...names.keys()].sort()).toEqual(["external-package/sub", "koffi", "node:fs", "node:module", "original-fs"]);
+    expect(() => assertSupervisorBareNamesStaged(names, ["koffi", "external-package"])).not.toThrow();
+    expect(() => assertSupervisorBareNamesStaged(names, ["koffi"]))
+      .toThrow("Development holder supervisor code names an unstaged package: external-package/sub in mxc-extension-supervisor.js");
+    expect(() => assertSupervisorBareNamesStaged(new Map([["@scope/pkg/x", "a.js"]]), ["@scope/pkg"])).not.toThrow();
+    expect(() => assertSupervisorBareNamesStaged(new Map([["@scope/other", "a.js"]]), ["@scope/pkg"])).toThrow(/@scope\/other/u);
+  });
+
+  it("the pins writer refuses a supervisor that names an unstaged package", () => {
+    const lib = readFileSync("scripts/lib/mxc-dev-holder-build.mjs", "utf8");
+    expect(lib).toContain("assertSupervisorBareNamesStaged(supervisorBareNames(metafile, outdir, repoRoot, closure), Object.keys(sdk).map(packageName));");
   });
 });
 

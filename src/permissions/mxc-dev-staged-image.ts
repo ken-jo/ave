@@ -32,6 +32,16 @@ function tokenUserSid(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.Li
   try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
 }
 
+// Where the development main process stages the Electron image (`stageMxcDevHolder`); an installed image never sits here.
+const STAGED_EXECUTABLE = /[\\/]runtime[\\/]mxc-dev-holder[\\/][a-f0-9]{32}[\\/]electron\.exe$/iu;
+
+/** The development hold mode is for an unpackaged build's staged copy only: an installed or packaged image is refused. */
+export function assertMxcDevStagedExecutable(executable: string): void {
+  if (!STAGED_EXECUTABLE.test(executable)) {
+    throw new MxcCapabilityUnavailableError(`${MXC_DEV_STAGED_IMAGE_MARKER}: a packaged or installed image never uses the development hold mode`);
+  }
+}
+
 /** A development build's supervisor runs from the copy its main process staged (`mxc-dev-holder.ts`). It holds only that
  * copy's Electron image and job helper, anchored at its own image directory, each read through the held handle against
  * the pin the staged runtime pins and this bundle carry. The staged copy need not be on the boot volume; its fixed volume
@@ -39,6 +49,7 @@ function tokenUserSid(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.Li
 export function createMxcDevStagedImageHold(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle,
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined, resources: string, arch: string,
 ): (command: string) => MxcHeldSupervisorImage {
+  assertMxcDevStagedExecutable(process.execPath);
   const root = winPath.dirname(process.execPath);
   if (winPath.relative(winPath.join(root, "resources"), resources) !== "") {
     throw new MxcCapabilityUnavailableError(`${MXC_DEV_STAGED_IMAGE_MARKER}: supervisor is not running from a staged copy`);

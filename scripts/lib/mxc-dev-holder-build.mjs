@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
 import path from "node:path";
 
 // Present in every dev-holder module the main bundle can load. A release payload must contain none of it.
@@ -53,6 +54,35 @@ export function supervisorClosure(metafile, outdir, absWorkingDir) {
   return [...closure].sort();
 }
 
+// A by-name load the bundler cannot see: `createRequire(import.meta.url)("name")`, also as minified.
+const RUNTIME_REQUIRE = /\(import\.meta\.url\)+\s*\(\s*["']([^"']+)["']\s*\)/gu;
+// Resolved by the runtime itself, never from a folder; `original-fs` is Electron's.
+const BUILTINS = new Set([...builtinModules, "original-fs"]);
+const packageName = (specifier) => specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+
+/** Every bare name the supervisor closure loads: the bundle's external imports and its by-name runtime requires. */
+export function supervisorBareNames(metafile, outdir, absWorkingDir, closure) {
+  const wanted = new Set(closure);
+  const names = new Map();
+  for (const [file, output] of Object.entries(metafile.outputs)) {
+    const relative = path.relative(outdir, path.resolve(absWorkingDir, file)).split(path.sep).join("/");
+    if (!wanted.has(relative)) continue;
+    for (const { path: imported, external } of output.imports) if (external) names.set(imported, relative);
+    for (const [, specifier] of readFileSync(path.resolve(absWorkingDir, file), "utf8").matchAll(RUNTIME_REQUIRE)) names.set(specifier, relative);
+  }
+  return names;
+}
+
+/** The staged supervisor resolves a bare name through the staged `node_modules` beside its app folder and, past it, through
+ * every folder up to the drive root. Refuse a bare name the staged packages do not answer. */
+export function assertSupervisorBareNamesStaged(names, stagedPackages) {
+  const staged = new Set(stagedPackages);
+  for (const [specifier, file] of names) {
+    if (specifier.startsWith("node:") || BUILTINS.has(specifier) || specifier.startsWith(".") || staged.has(packageName(specifier))) continue;
+    throw new Error(`Development holder supervisor code names an unstaged package: ${specifier} in ${file}`);
+  }
+}
+
 /** Pin what the development holder stages. Without an Electron runtime or the job helper no pins are written, and the
  * holder then reports itself unavailable. */
 export function writeMxcDevHolderPins({ repoRoot, outdir, metafile, arch, jobSha256, launcherPins }) {
@@ -63,8 +93,9 @@ export function writeMxcDevHolderPins({ repoRoot, outdir, metafile, arch, jobSha
   const nodeModules = path.join(repoRoot, "node_modules");
   const sdk = Object.fromEntries(Object.keys({ ...launcherPins.sdk.files, ...launcherPins.sdk.architectures[arch] }).sort()
     .map((relative) => [relative, sha256(path.join(nodeModules, relative))]));
-  const supervisor = Object.fromEntries(supervisorClosure(metafile, outdir, repoRoot)
-    .map((relative) => [relative, sha256(path.join(outdir, relative))]));
+  const closure = supervisorClosure(metafile, outdir, repoRoot);
+  assertSupervisorBareNamesStaged(supervisorBareNames(metafile, outdir, repoRoot, closure), Object.keys(sdk).map(packageName));
+  const supervisor = Object.fromEntries(closure.map((relative) => [relative, sha256(path.join(outdir, relative))]));
   const pins = { version: 1, marker: MXC_DEV_HOLDER_MARKER, arch, job: jobSha256, electron: electronPins(electronDirectory), sdk, supervisor };
   writeFileSync(target, `${JSON.stringify(pins, null, 2)}\n`, "utf8");
   return true;

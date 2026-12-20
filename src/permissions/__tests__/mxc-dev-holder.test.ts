@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -56,7 +57,24 @@ describe("checkout permission gate", () => {
     expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x40000))).toThrow(MxcDevHolderRefusedError);
   });
 
-  it("ignores inherit-only and deny entries and refuses a link or unreadable permissions", () => {
+  it("checks the sources the development watcher rebuilds from", () => {
+    const checked: string[] = [];
+    assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => { checked.push(...paths); return ownerOnly(paths); });
+    for (const relative of [["src"], ["scripts"], ["package.json"], ["dist", "src", "main"], ["dist", "src", "main", "chunks"]]) {
+      expect(checked).toContain(winPath.join(CHECKOUT, ...relative));
+    }
+    const source = winPath.join(CHECKOUT, "src");
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === source
+      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2)] }) : facts()))).toThrow(`${source} is writable by S-1-5-11`);
+  });
+
+  it("counts an inheritable entry on a checked folder as a writer of what is inside it", () => {
+    const main = winPath.join(CHECKOUT, "dist", "src", "main");
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === main
+      ? facts({ aces: [...TRUSTED_ACES, allow(AUTHENTICATED_USERS, 0x2, 0x01 | 0x08)] }) : facts()))).toThrow(`${main} is writable by S-1-5-11`);
+  });
+
+  it("ignores non-inheriting inherit-only and deny entries and refuses a link or unreadable permissions", () => {
     expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(() => facts({
       aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x1301bf, 0x08), { type: 1, flags: 0, mask: 0x1301bf, sid: AUTHENTICATED_USERS }],
     })))).not.toThrow();
@@ -115,6 +133,7 @@ function fixture(): { pins: MxcDevHolderPins; deps: MxcDevHolderDependencies } {
     write: (path, content) => writeFileSync(path, content, { flag: "wx" }),
     unlink: path => unlinkSync(path),
     remove: path => rmSync(path, { recursive: true, force: true }),
+    rename: (from, to) => renameSync(from, to),
   };
   const files: MxcDevHolderFiles = {
     holdFile: path => existsSync(path) ? { digest: sha(readFileSync(path)), release: () => {} } : undefined,
@@ -136,7 +155,7 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
   it("stages the pinned payload in the installed layout and reuses it only while it verifies", () => {
     const { pins, deps } = fixture();
     const first = stageMxcDevHolder(pins, deps);
-    expect(first.copied).toBe(8);
+    expect(first.copied).toBe(9);
     expect(first.host.executable).toBe(join(first.root, "electron.exe"));
     expect(readFileSync(join(first.host.resources, "windows-job", "x64", "ave-job.exe"), "utf8")).toBe("job");
     expect(readFileSync(join(first.host.resources, "app.asar.unpacked", "node_modules", "koffi", "index.js"), "utf8")).toBe("koffi");
@@ -144,14 +163,18 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
       .toEqual({ version: 1, arch: "x64", files: { "electron.exe": pins.electron["electron.exe"], "ffmpeg.dll": pins.electron["ffmpeg.dll"] } });
     expect(readFileSync(first.host.supervisorEntry, "utf8")).toBe("entry");
     expect(readFileSync(join(dirname(first.host.supervisorEntry), "chunks", "a.js"), "utf8")).toBe("chunk");
+    // The supervisor code has its own module scope beside the staged packages, so a bare name resolves to a staged package.
+    const app = dirname(dirname(dirname(dirname(first.host.supervisorEntry))));
+    expect(dirname(app)).toBe(join(first.host.resources, "app.asar.unpacked"));
+    expect(JSON.parse(readFileSync(join(app, "package.json"), "utf8"))).toEqual({ type: "module", private: true });
 
     const second = stageMxcDevHolder(pins, deps);
-    expect([second.reused, second.copied]).toEqual([8, 0]);
+    expect([second.reused, second.copied]).toEqual([9, 0]);
 
     // A staged file that no longer has its pin is replaced from the checkout, never reused.
     writeFileSync(second.host.executable, "replaced");
     const third = stageMxcDevHolder(pins, deps);
-    expect([third.reused, third.copied]).toEqual([7, 1]);
+    expect([third.reused, third.copied]).toEqual([8, 1]);
     expect(readFileSync(third.host.executable, "utf8")).toBe("electron");
   });
 
@@ -159,6 +182,51 @@ describe.runIf(process.platform === "win32")("development holder staging", () =>
     const { pins, deps } = fixture();
     writeFileSync(join(checkout, "node_modules", "electron", "dist", "ffmpeg.dll"), "changed after the build");
     expect(() => stageMxcDevHolder(pins, deps)).toThrow(/staged ffmpeg\.dll does not match its pin/u);
+  });
+
+  it("removes anything in the staged copy that is not pinned, on a fresh stage and on reuse", () => {
+    const { pins, deps } = fixture();
+    const first = stageMxcDevHolder(pins, deps);
+    const dll = join(first.root, "version.dll");
+    const addon = join(first.host.resources, "app.asar.unpacked", "node_modules", "koffi", "extra.node");
+    const folder = join(first.host.resources, "mxc", "x64", "planted");
+    const planted = [dll, addon, folder];
+    writeFileSync(dll, "planted");
+    writeFileSync(addon, "planted");
+    mkdirSync(folder);
+    const second = stageMxcDevHolder(pins, deps);
+    expect([second.reused, second.copied]).toEqual([9, 0]);
+    for (const path of planted) expect(existsSync(path), path).toBe(false);
+  });
+
+  it("refuses when an unpinned file cannot be removed", () => {
+    const { pins, deps } = fixture();
+    const first = stageMxcDevHolder(pins, deps);
+    writeFileSync(join(first.root, "version.dll"), "planted");
+    expect(() => stageMxcDevHolder(pins, { ...deps, writes: { ...deps.writes, remove: () => { throw new Error("in use"); } } }))
+      .toThrow(/version\.dll is not part of the staged copy and could not be removed/u);
+  });
+
+  it("prunes earlier staged copies only, never the current one or anything else", () => {
+    const { pins, deps } = fixture();
+    const parent = join(home, "runtime", "mxc-dev-holder");
+    const old = join(parent, "f".repeat(32));
+    const other = join(parent, "notes");
+    mkdirSync(old, { recursive: true });
+    writeFileSync(join(old, "electron.exe"), "old");
+    mkdirSync(other);
+    const sibling = join(home, "runtime", "python");
+    mkdirSync(sibling);
+    const first = stageMxcDevHolder(pins, deps);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+    expect(existsSync(sibling)).toBe(true);
+    expect(existsSync(first.host.executable)).toBe(true);
+    // A copy another process holds is left.
+    mkdirSync(old);
+    const held = deps.writes;
+    stageMxcDevHolder(pins, { ...deps, writes: { ...held, rename: () => { throw new Error("EBUSY"); } } });
+    expect(existsSync(old)).toBe(true);
   });
 
   it("drops an earlier supervisor copy beside the current one", () => {
@@ -224,7 +292,7 @@ describe.runIf(process.platform === "win32")("held staged files", () => {
     const held: { release(): void }[] = [];
     const tracking: MxcDevHolderFiles = {
       holdFile: path => { const hold = files.holdFile(path); if (hold) held.push(hold); return hold; },
-      holdDirectory: path => { const hold = files.holdDirectory(path); held.push(hold); return hold; },
+      holdDirectory: (path, shareWrite) => { const hold = files.holdDirectory(path, shareWrite); held.push(hold); return hold; },
     };
     try {
       const staged = stageMxcDevHolder(pins, { ...deps, files: tracking });
@@ -237,6 +305,47 @@ describe.runIf(process.platform === "win32")("held staged files", () => {
     } finally {
       for (const hold of held) hold.release();
     }
+  });
+
+  it("lets other runtimes install into the runtime folder while the staged copy is held, and keeps the staged folders fixed", () => {
+    const { pins, deps } = fixture();
+    const staged = stageMxcDevHolder(pins, { ...deps, files: createMxcDevHolderFiles() });
+    const runtime = join(home, "runtime");
+    try {
+      // The managed Python install moves a fresh tree into place by rename.
+      mkdirSync(join(runtime, ".python-stage", "fresh"), { recursive: true });
+      renameSync(join(runtime, ".python-stage", "fresh"), join(runtime, "python"));
+      writeFileSync(join(runtime, ".python-stage", "file"), "x");
+      renameSync(join(runtime, ".python-stage", "file"), join(runtime, "file"));
+      expect(existsSync(join(runtime, "python"))).toBe(true);
+      expect(() => renameSync(runtime, `${runtime}.old`)).toThrow(/EBUSY|EPERM/u);
+      expect(() => renameSync(join(runtime, "mxc-dev-holder"), join(runtime, "moved"))).toThrow(/EBUSY|EPERM/u);
+      expect(() => renameSync(staged.root, `${staged.root}.old`)).toThrow(/EBUSY|EPERM/u);
+    } finally {
+      for (const hold of staged.holds) hold.release();
+    }
+  });
+
+  it("refuses a staged folder or file that is a link", () => {
+    const files = createMxcDevHolderFiles();
+    const target = join(root, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "image.exe"), "bytes");
+    const junction = join(root, "junction");
+    execFileSync("cmd.exe", ["/d", "/c", "mklink", "/J", junction, target], { stdio: "ignore" });
+    expect(() => files.holdDirectory(junction)).toThrow(/is a link or not the expected kind/u);
+    expect(() => files.holdFile(target)).toThrow(MxcDevHolderRefusedError);
+    expect(() => files.holdDirectory(join(target, "image.exe"))).toThrow(/is a link or not the expected kind/u);
+    files.holdDirectory(target).release();
+  });
+
+  it("refuses to stage through a junction in the staged copy", () => {
+    const { pins, deps } = fixture();
+    const first = stageMxcDevHolder(pins, deps);
+    const elsewhere = join(root, "elsewhere");
+    renameSync(first.host.resources, elsewhere);
+    execFileSync("cmd.exe", ["/d", "/c", "mklink", "/J", first.host.resources, elsewhere], { stdio: "ignore" });
+    expect(() => stageMxcDevHolder(pins, { ...deps, files: createMxcDevHolderFiles() })).toThrow(/resources is a link or not the expected kind/u);
   });
 });
 
@@ -259,5 +368,24 @@ describe.runIf(process.platform === "win32")("the development hold mode", () => 
     held.release();
     expect(() => hold(sha("other bytes"))).toThrow(MxcImagePathUnverifiedError);
     expect(() => hold(sha("staged image"), dacl([allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x2)]))).toThrow(MxcInstallAclWeakError);
+  });
+});
+
+describe("the supervisor's development hold mode", () => {
+  it("is refused unless the supervisor runs from a staged development copy", async () => {
+    const { assertMxcDevStagedExecutable } = await import("../mxc-dev-staged-image.js");
+    expect(() => assertMxcDevStagedExecutable("C:\\Users\\alice\\.ave\\runtime\\mxc-dev-holder\\0123456789abcdef0123456789abcdef\\electron.exe"))
+      .not.toThrow();
+    for (const image of ["C:\\Program Files\\Ave\\Ave.exe", "C:\\Users\\alice\\AppData\\Local\\Programs\\Ave\\electron.exe",
+      "C:\\Users\\alice\\.ave\\runtime\\mxc-dev-holder\\electron.exe"]) {
+      expect(() => assertMxcDevStagedExecutable(image), image).toThrow(/never uses the development hold mode/u);
+    }
+  });
+
+  it("checks the image before anything else when the hold mode is created", async () => {
+    const { createMxcDevStagedImageHold } = await import("../mxc-dev-staged-image.js");
+    const unused = new Proxy({}, { get: () => { throw new Error("touched"); } });
+    expect(() => createMxcDevStagedImageHold(unused as never, unused as never, unused as never, () => undefined, "C:\\x\\resources", "x64"))
+      .toThrow(/never uses the development hold mode/u);
   });
 });

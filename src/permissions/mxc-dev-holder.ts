@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { constants, copyFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { win32 as winPath } from "node:path";
@@ -49,7 +50,9 @@ interface MxcDevHeldFile { readonly digest: string; release(): void }
 export interface MxcDevHolderFiles {
   /** Undefined when nothing exists at `path`. A link, a directory or anything not an ordinary file refuses. */
   holdFile(path: string): MxcDevHeldFile | undefined;
-  holdDirectory(path: string): { release(): void };
+  /** `shareWrite` lets others add, rename or remove entries inside the folder; the folder itself still cannot be renamed or
+   * deleted while held. */
+  holdDirectory(path: string, shareWrite?: boolean): { release(): void };
 }
 
 /** Writes beneath the Ave home's runtime folder. */
@@ -59,6 +62,7 @@ export interface MxcDevHolderWrites {
   write(path: string, content: string): void;
   unlink(path: string): void;
   remove(path: string): void;
+  readonly rename: (from: string, to: string) => void;
 }
 
 export interface MxcDevHolderDependencies {
@@ -78,12 +82,13 @@ export function assertMxcDevCheckoutAcl(checkout: string, arch: string,
   readDacls: MxcDevHolderDependencies["readDacls"]): void {
   const checked = [
     ...[
-      [], ["dist"], ["dist", "src"], ["dist", "src", "main"], ["dist", "src", "main", "chunks"], ["resources"],
+      [], ["src"], ["scripts"], ["dist"], ["dist", "src"], ["dist", "src", "main"], ["dist", "src", "main", "chunks"], ["resources"],
       ["resources", "windows-job"], ["resources", "windows-job", arch], ["node_modules"], ["node_modules", "electron"],
       ["node_modules", "electron", "dist"], ["node_modules", "@microsoft"], ["node_modules", "@microsoft", "mxc-sdk"],
       ["node_modules", "@koromix"], ["node_modules", "koffi"],
     ].map(segments => ({ path: winPath.join(checkout, ...segments), rights: FOLDER_WRITE_RIGHTS })),
-    { path: winPath.join(checkout, "dist", "src", "main", MXC_DEV_HOLDER_PINS_FILE), rights: FILE_WRITE_RIGHTS },
+    ...[["package.json"], ["dist", "src", "main", MXC_DEV_HOLDER_PINS_FILE]]
+      .map(segments => ({ path: winPath.join(checkout, ...segments), rights: FILE_WRITE_RIGHTS })),
   ];
   for (let parent = winPath.dirname(checkout); winPath.dirname(parent) !== parent; parent = winPath.dirname(parent)) {
     checked.push({ path: parent, rights: ANCESTOR_REPLACE_RIGHTS });
@@ -96,7 +101,10 @@ export function assertMxcDevCheckoutAcl(checkout: string, arch: string,
     }
     const trusted = new Set([fact.currentUserSid, WINDOWS_SYSTEM_SID, WINDOWS_ADMINISTRATORS_SID].filter(Boolean) as string[]);
     if (!trusted.has(fact.dacl.owner)) throw new MxcDevHolderRefusedError(`${path} is owned by ${fact.dacl.owner}`);
-    const writer = untrustedAclWriter(fact.dacl, rights, trusted);
+    // A checked folder's inheritable entries reach the files and folders inside it, so they count as written here.
+    const aces = rights === FOLDER_WRITE_RIGHTS
+      ? fact.dacl.aces.map(ace => (ace.flags & 0x03) !== 0 ? { ...ace, flags: ace.flags & ~0x08 } : ace) : fact.dacl.aces;
+    const writer = untrustedAclWriter({ aces }, rights, trusted);
     if (writer !== undefined) throw new MxcDevHolderRefusedError(`${path} is writable by ${writer}`);
   }
 }
@@ -137,9 +145,31 @@ const digestOf = (value: string | Buffer) => createHash("sha256").update(value).
 
 interface StagedFile { readonly target: string; readonly sha256: string; readonly source?: string; readonly content?: string }
 
+// Gives the staged supervisor code a module scope of its own (`app.asar.unpacked\app-<digest>`), beside the staged packages.
+const APP_PACKAGE = `${JSON.stringify({ type: "module", private: true })}\n`;
+const HOST_DIGEST = /^[a-f0-9]{32}$/u;
+
+/** Remove earlier staged copies under the development holder folder: only `<digest>` folders Ave staged, never the current
+ * one. A copy another process still holds cannot be moved aside, so it is left. */
+function pruneStagedCopies(parent: string, current: string, writes: MxcDevHolderWrites): void {
+  let names: string[];
+  try { names = readdirSync(parent); } catch { return; }
+  for (const name of names) {
+    const path = winPath.join(parent, name);
+    if (name.startsWith(".prune-")) {
+      try { writes.remove(path); } catch { /* still in use */ }
+    } else if (HOST_DIGEST.test(name) && name !== current) {
+      const aside = winPath.join(parent, `.prune-${name}-${randomBytes(4).toString("hex")}`);
+      try { writes.rename(path, aside); } catch { continue; }
+      try { writes.remove(aside); } catch { /* removed on a later stage */ }
+    }
+  }
+}
+
 /** Stage the pinned holder payload under the private runtime folder and hold every staged file and folder. A copy already
- * there is reused only when each held file still has its pin; anything else is replaced, and a fresh copy that does not
- * match its pin refuses. Returns the holds, which the caller keeps for the life of the process. */
+ * there is reused only when each held file still has its pin and nothing else is in it; anything else is replaced or
+ * removed, and a fresh copy that does not match its pin refuses. Returns the holds, which the caller keeps for the life of
+ * the process. */
 export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDependencies) {
   const { checkout, home, arch, files, writes } = deps;
   const hostDigest = digestOf(JSON.stringify({ arch, job: pins.job, electron: pins.electron, sdk: pins.sdk })).slice(0, 32);
@@ -148,23 +178,27 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   const parent = winPath.join(runtime, MXC_DEV_HOLDER_DIRECTORY);
   const root = winPath.join(parent, hostDigest);
   const resources = winPath.join(root, "resources");
-  const app = winPath.join(resources, `app-${appDigest}`);
+  const unpacked = winPath.join(resources, "app.asar.unpacked");
+  const app = winPath.join(unpacked, `app-${appDigest}`);
   const executables = Object.entries(pins.electron).filter(([name]) => /\.(?:exe|dll)$/iu.test(name));
   const runtimePins = `${JSON.stringify({ version: 1, arch, files: Object.fromEntries(executables) }, null, 2)}\n`;
   const staged: StagedFile[] = [
     ...Object.entries(pins.electron).map(([name, sha256]) => ({
       source: winPath.join(checkout, "node_modules", "electron", "dist", name), target: winPath.join(root, name), sha256 })),
     ...Object.entries(pins.sdk).map(([relative, sha256]) => ({ source: winPath.join(checkout, "node_modules", ...relative.split("/")),
-      target: winPath.join(resources, "app.asar.unpacked", "node_modules", ...relative.split("/")), sha256 })),
+      target: winPath.join(unpacked, "node_modules", ...relative.split("/")), sha256 })),
     { source: winPath.join(checkout, "resources", "windows-job", arch, "ave-job.exe"),
       target: winPath.join(resources, "windows-job", arch, "ave-job.exe"), sha256: pins.job },
     { content: runtimePins, target: winPath.join(resources, "mxc", arch, "supervisor-runtime-pins.json"), sha256: digestOf(runtimePins) },
+    { content: APP_PACKAGE, target: winPath.join(app, "package.json"), sha256: digestOf(APP_PACKAGE) },
     ...Object.entries(pins.supervisor).map(([relative, sha256]) => ({
       source: winPath.join(checkout, "dist", "src", "main", ...relative.split("/")),
       target: winPath.join(app, "dist", "src", "main", ...relative.split("/")), sha256 })),
   ];
   const holds: { release(): void }[] = [];
   const heldDirectories = new Set<string>();
+  // The runtime folder is shared with other runtimes that install by renaming into it, so it is held without denying that;
+  // it still cannot be moved or deleted. Everything from the development holder folder down is Ave's own and held fully.
   const holdDirectory = (directory: string) => {
     for (let current = directory, chain: string[] = []; ; current = winPath.dirname(current)) {
       chain.unshift(current);
@@ -172,7 +206,7 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
         for (const entry of chain) {
           if (heldDirectories.has(entry.toLowerCase())) continue;
           if (entry !== runtime && lstatSync(entry, { throwIfNoEntry: false }) === undefined) writes.mkdir(entry);
-          holds.push(files.holdDirectory(entry));
+          holds.push(files.holdDirectory(entry, entry === runtime));
           heldDirectories.add(entry.toLowerCase());
         }
         return;
@@ -182,6 +216,7 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   let reused = 0, copied = 0;
   try {
     deps.assertRuntimeBoundary(home);
+    pruneStagedCopies(parent, hostDigest, writes);
     for (const file of staged) {
       holdDirectory(winPath.dirname(file.target));
       let held = files.holdFile(file.target);
@@ -202,21 +237,33 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
       } else reused++;
       holds.push(held);
     }
+    removeUnpinned(root, new Set(staged.map(file => file.target.toLowerCase())), heldDirectories, unpacked, writes);
   } catch (error) {
     for (const hold of holds.splice(0).reverse()) hold.release();
     throw error;
-  }
-  // Earlier supervisor copies of this runtime are not held by this process; the next stage replaces them.
-  for (const name of readdirSync(resources)) {
-    if (name.startsWith("app-") && name !== `app-${appDigest}`) {
-      try { writes.remove(winPath.join(resources, name)); } catch { /* still in use */ }
-    }
   }
   return {
     root, reused, copied, holds,
     host: { executable: winPath.join(root, "electron.exe"), resources,
       supervisorEntry: winPath.join(app, "dist", "src", "main", "mxc-extension-supervisor.js") },
   };
+}
+
+/** Nothing but the pinned files and their folders may stay in the staged copy: a library beside the image would load before
+ * any check runs. An earlier supervisor folder another process still uses is left; nothing loads from it by search. */
+function removeUnpinned(directory: string, pinned: ReadonlySet<string>, folders: ReadonlySet<string>, unpacked: string,
+  writes: MxcDevHolderWrites): void {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = winPath.join(directory, entry.name);
+    const key = path.toLowerCase();
+    if (entry.isDirectory() && folders.has(key)) removeUnpinned(path, pinned, folders, unpacked, writes);
+    else if (!(entry.isFile() && pinned.has(key))) {
+      const staleApp = entry.isDirectory() && directory === unpacked && entry.name.startsWith("app-");
+      try { writes.remove(path); } catch (cause) {
+        if (!staleApp) throw new MxcDevHolderRefusedError(`${path} is not part of the staged copy and could not be removed`, { cause });
+      }
+    }
+  }
 }
 
 function aveHomeWrites(root: string): MxcDevHolderWrites {
@@ -227,6 +274,7 @@ function aveHomeWrites(root: string): MxcDevHolderWrites {
     write: (path, content) => authority.write(path, content, { flag: "wx", mode: 0o600 }),
     unlink: path => authority.unlink(path),
     remove: path => authority.remove(path, { recursive: true, force: true }),
+    rename: (from, to) => authority.rename(from, to),
   };
 }
 
@@ -237,9 +285,9 @@ export function createMxcDevHolderFiles(): MxcDevHolderFiles {
   const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const read = kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  const retain = (path: string, directory: boolean) => {
-    // Read sharing only: no writer, rename or delete while held. Never follow a link.
-    const handle = open(path, directory ? 0x20081 : 0x80000000, 1, null, 3, directory ? 0x02200000 : 0x00200000, null);
+  const retain = (path: string, directory: boolean, shareWrite = false) => {
+    // Read sharing (and, when asked, write sharing): no rename or delete while held. Never follow a link.
+    const handle = open(path, directory ? 0x20081 : 0x80000000, shareWrite ? 3 : 1, null, 3, directory ? 0x02200000 : 0x00200000, null);
     if (!handle || handle === -1 || handle === -1n) throw new MxcDevHolderRefusedError(`${path} could not be held`);
     const info = Buffer.alloc(8);
     if (!attributes(handle, 9, info, info.length) || (info.readUInt32LE() & 0x400) !== 0
@@ -269,7 +317,7 @@ export function createMxcDevHolderFiles(): MxcDevHolderFiles {
         throw error;
       }
     },
-    holdDirectory: path => ({ release: retain(path, true).release }),
+    holdDirectory: (path, shareWrite) => ({ release: retain(path, true, shareWrite).release }),
   };
 }
 
