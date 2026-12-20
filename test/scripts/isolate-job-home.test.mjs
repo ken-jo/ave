@@ -28,12 +28,34 @@ describe("job home isolation", () => {
       TEMP: "C:\\ave-ci-abc123\\tmp", TMP: "C:\\ave-ci-abc123\\tmp",
       AVE_TEST_TMP_ROOT: "C:\\ave-ci-abc123\\home\\ave-test-tmp",
       LOCALAPPDATA: "C:\\ave-ci-abc123\\home\\local-app-data", APPDATA: "C:\\ave-ci-abc123\\home\\app-data",
+      PSModulePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules",
+      PSModuleAnalysisCachePath: "C:\\ave-ci-abc123\\home\\local-app-data\\Microsoft\\Windows\\PowerShell\\ModuleAnalysisCache",
       AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "1:2:3",
     });
     assert.deepEqual(publish.mock.calls.map(call => call.arguments), [
       [{ AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "unknown" }], [values],
     ]);
   });
+  it("resolves built-in cmdlets from $PSHOME before any other module and keeps an absolute analysis cache",
+    { skip: process.platform !== "win32" }, async () => {
+      const systemRoot = process.env.SystemRoot;
+      const { PSModulePath, PSModuleAnalysisCachePath } = await isolationAssignments(
+        { platform: "win32", runnerTemp: tmpdir(), systemRoot }, () => `${win32.parse(systemRoot).root}ave-ci-abc123`,
+        mock.fn(), () => "1:2:3");
+      const script = `
+$cache = [psobject].Assembly.GetType('System.Management.Automation.AnalysisCacheData').GetField('cacheStoreLocation', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+$modules = 'Test-Path', 'Join-Path', 'Get-Process', 'ConvertTo-Json', 'Get-FileHash', 'Get-Acl' | ForEach-Object { (Get-Command $_).Module.Path }
+[Console]::Out.Write((@{ path = $env:PSModulePath; cache = $cache; modules = @($modules) } | ConvertTo-Json -Compress))`;
+      const { PSModulePath: _ambient, ...env } = process.env;
+      const result = JSON.parse(execFileSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", script],
+        { encoding: "utf8", windowsHide: true, env: { ...env, PSModulePath, PSModuleAnalysisCachePath } }));
+      // 5.1 left the path as given: no Program Files entry was inserted ahead of $PSHOME.
+      assert.equal(result.path, PSModulePath);
+      assert.equal(result.cache, PSModuleAnalysisCachePath);
+      assert.ok(win32.isAbsolute(result.cache));
+      const builtIn = PSModulePath.split(";")[0].toLowerCase();
+      for (const base of result.modules) assert.ok(base.toLowerCase().startsWith(`${builtIn}\\`), base);
+    });
   it("leaves room for socket paths before publishing environment changes", async () => {
     await assert.rejects(() => isolationAssignments({ platform: "darwin", runnerTemp: "/".padEnd(81, "a") }), /socket path/);
   });
