@@ -195,6 +195,9 @@ function codeCall(tool: BrowserToolName, input: Record<string, unknown>): { code
   return { code: `const r = await browser.${method}(${JSON.stringify(input)}); if (!r.ok) throw new Error(r.raw); return { header: r.header, body: r.body };` };
 }
 
+/** Lets a handler that outlived its settled call write anything it still would. */
+const settleLateRows = () => new Promise((resolve) => setTimeout(resolve, 100));
+
 describe("browser tools", () => {
   // Model-side browser work runs as browser_execute scripts; without the holder fixture they run unconfined.
   let sandboxBundleRoot: string;
@@ -1947,6 +1950,37 @@ describe("browser tools", () => {
     expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
     expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+  });
+
+  // A card wait that throws never reaches its admission. The site gate keeps that failure for its request and the click
+  // goes on; the card is closed, so a Stop while the click settles keeps the click's allow.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop follows a site card wait that threw (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const wait = vi.spyOn(h.gate, "requestAndWait").mockRejectedValueOnce(new Error("card integrity failure"));
+    let event: Parameters<CdpSession["onEvent"]>[0] = () => {};
+    const cdp: CdpSession = { send: async () => {}, onEvent: (listener) => { event = listener; return () => {}; } };
+    h.page.actions.click = async (target) => {
+      if (!target.authorizeSite) throw new Error("Missing site authorization");
+      const gate = await gateBrowserSiteNavigation(cdp, "main", { active: () => !target.signal.aborted, signal: target.signal, authorize: target.authorizeSite });
+      event("Fetch.requestPaused", { requestId: "original", frameId: "main", resourceType: "Document", request: { url: "https://b.example/" } });
+      try {
+        await vi.waitFor(() => expect(gate.waiting()).toBe(false));
+      } finally { gate(); }
+      stop.abort();
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, ref: "e1" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.click, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.click);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
   });
 
   it("defaults to an owned background tab when none is shown", async () => {
