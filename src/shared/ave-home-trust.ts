@@ -659,8 +659,11 @@ export function forgetAveHomeInputSync(path: string): void {
   if (gate.trust.manifest.entries[gate.key] === undefined) return;
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   assertAveHomeRootWritable(gate.trust.home, path);
+  const entry = gate.trust.manifest.entries[gate.key];
   delete gate.trust.manifest.entries[gate.key];
-  persist(gate.trust);
+  // A drop that cannot be recorded is undone in memory too, so the input stays admitted, as it still is on disk.
+  try { persist(gate.trust); }
+  catch (error) { gate.trust.manifest.entries[gate.key] = entry; throw error; }
 }
 
 /** One covered input that exists on disk. */
