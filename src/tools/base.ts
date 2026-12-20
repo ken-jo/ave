@@ -72,6 +72,12 @@ export interface ToolPolicyContext {
   readonly approvalMemoryScope?: ApprovalMemoryScope;
 }
 
+/** What a tool's `parallelSafe` judgment may know: the execution metadata its handler will see for this batch
+ * (`spawnDepth`, `stageSubAgents`, `supportsA2AParentDelivery`, `approvalSurface`), host-derived, never tool input. */
+export interface ParallelSafetyContext {
+  readonly metadata: Readonly<Record<string, unknown>>;
+}
+
 export interface Tool {
   readonly availableInWorkspace?: (workspace?: string) => boolean;
   /** Offered to the model only in a conversation for which this returns true, checked on every request; absent means every conversation. */
@@ -90,8 +96,11 @@ export interface Tool {
   /** Permission policy; declared only on `category === "meta"` tools. Tells the executor to take the explicit
    * short-circuit path rather than the standard Layer 3 decision matrix. See {@link ToolDecisionOverride} for semantics. */
   readonly decisionOverride?: ToolDecisionOverride;
-  /** Executor opt-in for tools whose adjacent invocations can safely run concurrently. The default is strict ordered execution. */
-  readonly parallelSafe?: boolean;
+  /** Builtin-only executor opt-in for tools whose adjacent invocations can safely run concurrently. Declare it only when the handler
+   * neither writes, changes shared session state, nor opens a card of its own, and when its decision reads no state written as a
+   * sibling's result is delivered; decisions still run one at a time in order (see
+   * parallel-segment.ts). The default is strict ordered execution. */
+  readonly parallelSafe?: boolean | ((context: ParallelSafetyContext) => boolean);
   /** Host-only builtin opt-in: wait for interrupted work and its cleanup to settle before publishing the interruption result. Settlement does not change the original timeout
    * or cancellation into success. The builtin must stop new work on abort and settle after cleanup; a stuck in-process operation can therefore delay the result indefinitely. */
   readonly awaitCancellationSettlement?: true;
@@ -191,7 +200,7 @@ export abstract class ZodTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny>
   readonly source: ToolSource = "builtin";
   abstract readonly category: ToolCategory;
   readonly decisionOverride?: ToolDecisionOverride;
-  readonly parallelSafe?: boolean;
+  readonly parallelSafe?: Tool["parallelSafe"];
   readonly awaitCancellationSettlement?: true;
   readonly requiresImageInput?: true;
   readonly pluginId?: string;
@@ -234,7 +243,7 @@ export interface DynamicToolSpec {
   category: ToolCategory;
   categoryForInput?: (input: unknown, ctx?: ToolPolicyContext) => ToolCategory;
   decisionOverride?: ToolDecisionOverride;
-  parallelSafe?: boolean;
+  parallelSafe?: Tool["parallelSafe"];
   pluginId?: string;
   pluginGeneration?: PluginToolGenerationOwner;
   workerId?: string;
