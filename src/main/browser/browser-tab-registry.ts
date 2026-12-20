@@ -755,6 +755,12 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     });
   }
 
+  /** Calls currently waiting for Resume on a tab; read-only, for E2E evidence. */
+  pendingResumeWaiters(handle: string): number {
+    const tab = this.tabs.get(handle);
+    return tab ? this.resumeWaiters.get(tab)?.size ?? 0 : 0;
+  }
+
   private settleResumeWaiters(tab: BrowserTabRecord<G>, resumed: boolean): void {
     for (const finish of this.resumeWaiters.get(tab) ?? []) finish(resumed);
   }

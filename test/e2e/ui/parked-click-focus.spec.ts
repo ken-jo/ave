@@ -8,6 +8,7 @@ import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron, setWindowSize } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
 import { matchesNativeSize } from "./native-size.js";
+import { BROWSER_E2E_HOOKS_KEY, type BrowserE2eHooks } from "../../../src/main/browser/browser-e2e-hooks.js";
 
 test.use({ trace: "on" });
 for (const width of [1360, 900]) {
@@ -415,14 +416,16 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         return target.executeJavaScript("document.getElementById('page-editor').value");
       }, targetId)).toBe(osTyping ? "PAGEKEYS" : "P");
       await expect(composer).toHaveValue("unfinished rename draft");
-      // Still waiting: no tool result has reached the model and the page saw no second click.
+      // The script's click is admitted and parked in waitForResume; the page saw no second click.
+      await expect.poll(() => app.evaluate((_electron, input) =>
+        (globalThis as unknown as Record<string, BrowserE2eHooks>)[input.key].pendingResumeWaiters(input.handle),
+      { key: BROWSER_E2E_HOOKS_KEY, handle: tabId })).toBe(1);
       expect(resumeAgent).toBeUndefined();
-      await expect.poll(() => app.evaluate(async ({ webContents }, id) => {
+      expect(await app.evaluate(async ({ webContents }, id) => {
         const target = webContents.fromId(id);
         if (!target) throw new Error("Paused native target unavailable");
         return target.executeJavaScript("document.body.dataset.clicks");
       }, targetId)).toBe("1");
-      expect(resumeAgent).toBeUndefined();
       const resumed = await page.evaluate(async tab => {
         const tabs = window.aveApi.browserTabs;
         if (!tabs) throw new Error("Native browser resume API unavailable");
@@ -434,15 +437,9 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       expect(resumedControl).toMatchObject({ mode: "agent-active", owner: beforeTakeover.owner });
       await expect.poll(() => resumeAgent !== undefined).toBe(true);
       expect(pausedResult).toMatch(/"error"\s*:/);
-      // Both texts live in src/tools/browser-tools-execute.ts (not exported); which one depends on when the script's
-      // click is admitted. Admitted while paused, it waits in mutationTarget and Resume ends it with the stopped-action
-      // text. Admitted after Resume, runMutation refuses it because Resume reset the hand-back snapshots. The script
-      // result is truncated, so match each leading part.
-      const resumeOutcomes = [
-        "The previous browser action was stopped. Take a fresh browser.snapshot() before sending page input.",
-        "The user changed this page; take a snapshot first.",
-      ];
-      expect(resumeOutcomes.some(text => pausedResult.includes(text)), pausedResult).toBe(true);
+      // Resume ends the waiting call with mutationTarget's text in src/tools/browser-tools-execute.ts (not exported).
+      // The "user changed this page" refusal after Resume is covered by browser-ui-keyboard-takeover.spec.ts.
+      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot() before sending page input.");
       await page.getByTestId("chat-side-panel-close").click();
       await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).attached).toBe(false);
       await composer.focus();

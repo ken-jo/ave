@@ -1087,6 +1087,8 @@ describe("scoped browser control", () => {
     vi.useFakeTimers();
     try {
       const expired = registry.waitForResume(tab, ACTOR);
+      expect(registry.pendingResumeWaiters(tab.handle)).toBe(1);
+      expect(registry.pendingResumeWaiters("missing")).toBe(0);
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserResumeWaitMs);
       await expect(expired).resolves.toBe(false);
       expect(tab.controlMode).toBe("human-paused");
@@ -1099,6 +1101,7 @@ describe("scoped browser control", () => {
       const closed = registry.waitForResume(tab, ACTOR);
       registry.guestDestroyed(71);
       await expect(closed).resolves.toBe(false);
+      expect(registry.pendingResumeWaiters(tab.handle)).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
