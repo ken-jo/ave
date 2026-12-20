@@ -49,7 +49,7 @@ import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
+import { nextToolTrustOrigin, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { isHostExitAbort } from "./turn-journal.js";
@@ -149,13 +149,15 @@ export async function queryLoop(
       requestAnchor?: RequestAnchor;
       permissionUserIntent?: string;
       rolePrompt?: ActiveRolePrompt;
-      onMemoryCaptureTaint?: (reason: "staged-guidance") => void;
+      onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
       onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
       memoryQuery?: string;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
+      isMemoryExternalToolResult?: () => boolean;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -1847,6 +1849,7 @@ export async function queryLoop(
           ...(bounds.turnMessageId !== undefined ? { turnMessageId: bounds.turnMessageId } : {}),
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
+          ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
@@ -2108,6 +2111,12 @@ export async function queryLoop(
       );
       if (rationaleBatch.rationaleUsage) {
         recordProviderUsage(rationaleBatch.rationaleUsage, false);
+      }
+      // Memory only (owner decision 2026-12-21): external tool output blocks memory writes and capture for the rest of the turn. It does
+      // not change the permission trust origin, so the other-principal floor and its tree rows are untouched.
+      if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
+        toolResultProducerIn(self.history.getMessages()))) {
+        bounds.onMemoryCaptureTaint?.("external-tool-result");
       }
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
       if (nextTrustOrigin !== toolTrustOrigin) {

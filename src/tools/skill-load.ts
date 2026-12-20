@@ -64,6 +64,9 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
     name: "skill_load",
     description: t("be_skillLoad.toolDescription"),
     source: "builtin",
+    // A skill body comes from a plugin, an MCP server or a user folder, not from Ave, as skill_read's resources do: memory writes and
+    // capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     // Read-only tool results still require content-bound approval on first load and whenever body or bundle changes.
     category: SKILL_LOAD_CATEGORY,
     isReadOnly: () => true,

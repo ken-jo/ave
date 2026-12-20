@@ -184,6 +184,8 @@ export interface ExecuteOptions {
   turnMessageId?: string;
   /** True unless the host saw only the user's own keyboard text in this turn; memory_write and memory_delete refuse while true. */
   memoryWriteTainted?: boolean;
+  /** Set when the taint is external tool output taken in this turn, so memory tools name that reason (owner decision 2026-12-21). */
+  memoryExternalToolResult?: true;
   supportsA2AParentDelivery?: boolean;
   approvalReasonPrefix?: string;
   a2aCausalContext?: A2AAgentCausalContext;
