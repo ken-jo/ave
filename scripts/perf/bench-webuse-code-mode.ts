@@ -182,7 +182,7 @@ function stats(values: number[]): { median: number; p90: number; n: number } {
 const pageResult = fenceBrowserReadContent({ tabId: "tab-1", url: PAGE_URL, title: "Bench form" }, "Bench page body ".repeat(20));
 
 // --- description leg ----------------------------------------------------------------------------------------------
-const fakeTab = { windowId: 1, guest: { id: 7, getURL: () => PAGE_URL, isDestroyed: () => false } };
+const benchTab = { windowId: 1, guest: { id: 7, getURL: () => PAGE_URL, isDestroyed: () => false } };
 const deps = {
   windowIdForHostedSession: (sessionId: string) => sessionId === SESSION_ID ? 1 : null,
   liveOriginSessionId: () => undefined,
@@ -198,7 +198,7 @@ const deps = {
     tabActionAccess: () => undefined,
     workingBrowserTab: () => ({ ok: false, error: "no working tab" }),
     defaultBrowserTab: () => ({ ok: false, error: "no default tab" }),
-    liveTabInWindow: () => fakeTab,
+    liveTabInWindow: () => benchTab,
   },
 } as unknown as Parameters<typeof createBrowserTools>[0];
 
