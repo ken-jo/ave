@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
-import { renameDirectory } from "../lib/transient-fs-lock-retry.js";
+import { renameDirectory, renameDirectoryOnce } from "../lib/transient-fs-lock-retry.js";
 import {
   CodexExecutableArtifactError, copyNativeExecutableFile, openExecutableFile, verifyCodexExecutableArtifact,
 } from "./codex-executable-artifact.js";
@@ -91,11 +91,11 @@ async function removeCopy(directory: string, runtime: string): Promise<boolean> 
   if (!pids || leased(directory, pids)) return false;
   const claimed = directory.endsWith(".stale") ? directory : `${directory}.stale`;
   const restore = async (): Promise<false> => {
-    if (claimed !== directory) await fs.rename(claimed, directory).catch(() => undefined);
+    if (claimed !== directory) await renameDirectoryOnce(claimed, directory).catch(() => undefined);
     return false;
   };
   if (claimed !== directory) {
-    try { await fs.rename(directory, claimed); } catch { return false; }
+    try { await renameDirectoryOnce(directory, claimed); } catch { return false; }
     const recheck = await copyLeases(claimed, runtime).catch(() => null);
     if (!recheck || leased(directory, recheck)) return restore();
   }

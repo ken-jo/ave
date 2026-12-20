@@ -393,7 +393,8 @@ describe("subscription runtime copies across starts", () => {
     const [command, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/c", "exit 0"]] : ["/bin/sh", ["-c", ":"]];
     const child = execFile(command, args as string[]);
     await new Promise((resolve) => child.once("exit", resolve));
-    return child.pid!;
+    if (child.pid === undefined) throw new Error("Fixture process did not start");
+    return child.pid;
   }
 
   it("reuses the sealed copy when the source is unchanged and still authenticates it", async () => {
