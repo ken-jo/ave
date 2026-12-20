@@ -8,7 +8,7 @@
  * guide the user asks for (Getting Started) skips the budget and the seen state, takes the user to its surface when it is not
  * already on screen, and records the lesson as seen when the user closes or completes it.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
@@ -22,6 +22,7 @@ import { listGuideCues, subscribeGuideCues, type GuideCueEntry } from "../onboar
 import { createEditingTracker, findGuideAnchor, windowAttended, type EditingTracker } from "../onboarding/guide-attention.js";
 import {
   GUIDE_ANCHOR_ATTRIBUTE,
+  GUIDE_DOCK_ATTRIBUTE,
   SURFACE_GUIDES,
   scenarioSettled,
   type GuideRecord,
@@ -36,34 +37,17 @@ export const GUIDE_STALE_GRACE_MS = 300;
 const GUIDE_REPLAY_WAIT_MS = 5000;
 const COLLISION_PADDING = 8;
 const SIDE_OFFSET = 4;
-const MIN_SCROLL_HEIGHT = 44;
 
-type GuideAnchor = NonNullable<ComponentProps<typeof Anchor>["virtualRef"]>["current"];
+/** The chrome row a docked lesson's card is laid out in, inside the cue's surface. */
+function findGuideDock(scope: ParentNode, lesson: SurfaceGuideId): HTMLElement | null {
+  const dock = SURFACE_GUIDES[lesson].dock;
+  return dock ? scope.querySelector<HTMLElement>(`[${GUIDE_DOCK_ATTRIBUTE}="${dock}"]`) : null;
+}
 
-function useBrowserPlacement(chrome: HTMLElement | null): GuideAnchor {
-  const [revision, setRevision] = useState(0);
-  const pane = chrome?.parentElement;
-  const toolbar = chrome && findGuideAnchor(chrome, ["browser-tools"]);
-  useEffect(() => {
-    if (!chrome || !pane || !toolbar) return;
-    const observer = new ResizeObserver(() => setRevision((current) => current + 1));
-    observer.observe(pane);
-    observer.observe(chrome);
-    observer.observe(toolbar);
-    return () => observer.disconnect();
-  }, [chrome, pane, toolbar]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new anchor asks the popper to position itself again after a resize.
-  return useMemo(() => chrome && pane && toolbar ? {
-    contextElement: chrome,
-    getBoundingClientRect: () => {
-      const bounds = chrome.getBoundingClientRect();
-      const bottom = Math.min(pane.getBoundingClientRect().bottom, window.innerHeight);
-      // Reserve a scrollable strip over the Library when it fills the pane.
-      const top = Math.max(toolbar.getBoundingClientRect().bottom,
-        Math.min(bounds.bottom, bottom - COLLISION_PADDING - SIDE_OFFSET - MIN_SCROLL_HEIGHT));
-      return new DOMRect(bounds.x, top, bounds.width, 0);
-    },
-  } : null, [chrome, pane, toolbar, revision]);
+/** The step's anchor on screen in `scope`; a docked lesson's step also needs its dock, or it has nowhere to go. */
+function stepAnchor(scope: ParentNode, lesson: SurfaceGuideId, index: number): HTMLElement | null {
+  if (SURFACE_GUIDES[lesson].dock && !findGuideDock(scope, lesson)) return null;
+  return findGuideAnchor(scope, stepOf(lesson, index).anchors);
 }
 
 export interface SurfaceGuideHostProps {
@@ -106,7 +90,7 @@ function locateStep(cue: GuideCueEntry, from: number): Located | null {
   const scope = cue.scope();
   if (!scope) return null;
   for (let index = from; index < SURFACE_GUIDES[cue.lesson].steps.length; index += 1) {
-    const anchor = findGuideAnchor(scope, stepOf(cue.lesson, index).anchors);
+    const anchor = stepAnchor(scope, cue.lesson, index);
     if (anchor) return { cue, stepIndex: index, anchor };
   }
   return null;
@@ -236,7 +220,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       }
       const cue = findCue(active.lesson, active.surfaceKey);
       const scope = cue?.scope();
-      const anchor = scope ? findGuideAnchor(scope, stepOf(active.lesson, active.stepIndex).anchors) : null;
+      const anchor = scope ? stepAnchor(scope, active.lesson, active.stepIndex) : null;
       if (!cue || (!anchor && (waitingForPaint || !automatic))) {
         // Let a tab move between panes before releasing its unpainted reservation or closing its callout.
         missingSinceRef.current ??= now;
@@ -350,21 +334,18 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   const shownNow = view !== null && !held && view.anchor !== null
     && (!props.replay || props.replay.seq === view.replaySeq)
     && (view.replaySeq !== null || props.tourState?.tipsEnabled === true);
-  useFirstVisibleFrame(shownNow && placed && presentedSeq.current !== view.seq ? view.seq : null, contentRef, () => {
+  const guide = view ? SURFACE_GUIDES[view.lesson] : null;
+  const dockScope = view && guide?.dock ? findCue(view.lesson, view.surfaceKey)?.scope() : null;
+  const dock = dockScope && view ? findGuideDock(dockScope, view.lesson) : null;
+  useFirstVisibleFrame(shownNow && (placed || dock !== null) && presentedSeq.current !== view.seq ? view.seq : null, contentRef, () => {
     if (!view || activeRef.current?.seq !== view.seq) return;
     presentedSeq.current = view.seq;
     setAnnouncement(t(stepOf(view.lesson, view.stepIndex).titleKey));
     if (view.replaySeq === null) autoTip.acknowledge();
   });
 
-  const guide = view ? SURFACE_GUIDES[view.lesson] : null;
-  const placementScope = view && guide?.placementAnchor ? findCue(view.lesson, view.surfaceKey)?.scope() : null;
-  const placementAnchor = placementScope && guide?.placementAnchor
-    ? findGuideAnchor(placementScope, [guide.placementAnchor])
-    : null;
-  const browserAnchor = useBrowserPlacement(shownNow ? placementAnchor : null);
-  const anchorRef = useMemo(() => ({ current: null as GuideAnchor }), []);
-  anchorRef.current = browserAnchor ?? placementAnchor ?? view?.anchor ?? null;
+  const anchorRef = useMemo(() => ({ current: null as HTMLElement | null }), []);
+  anchorRef.current = view?.anchor ?? null;
 
   const finish = useCallback((outcome: "complete" | "dismiss") => {
     const active = activeRef.current;
@@ -408,62 +389,74 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   return (
     <>
       <div className="sr-only" role="status" aria-live="polite" data-testid="surface-guide:announcer">{announcement}</div>
-      {shownNow && guide && step ? (
-        <Root>
-          <Anchor virtualRef={anchorRef} />
-          {createPortal(
-          <div className="pointer-events-none">
-            <Content
-              ref={contentRef}
-              side={step.side}
-              align="start"
-              alignOffset={placementAnchor ? COLLISION_PADDING : 0}
-              avoidCollisions={!placementAnchor}
-              collisionPadding={COLLISION_PADDING}
-              collisionBoundary={placementAnchor?.parentElement ?? []}
-              sideOffset={SIDE_OFFSET}
-              className={`ave-float pointer-events-auto z-50 w-80 origin-(--radix-popper-transform-origin) rounded-md border bg-popover text-popover-foreground shadow-e3 ${
-                placementAnchor ? "max-h-(--radix-popper-available-height) max-w-(--radix-popper-available-width) overflow-y-auto" : "max-w-[calc(100vw-1rem)]"
-              }`}
-              role="dialog"
-              data-state="open"
-              onPlaced={() => setPlaced(true)}
-              aria-labelledby={titleId}
-              aria-describedby={bodyId}
-              data-testid="surface-guide"
-              data-guide-lesson={view.lesson}
-              data-guide-step={view.stepIndex}
-              data-guide-target={view.anchor?.getAttribute(GUIDE_ANCHOR_ATTRIBUTE) ?? undefined}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
-                event.stopPropagation();
-                finish("dismiss");
-              }}
-            >
-              <div className="space-y-2 p-3">
-                <div className="flex items-start gap-2">
-                  <p id={titleId} className="min-w-0 flex-1 text-body-sm font-medium">{t(step.titleKey)}</p>
-                  <Button type="button" variant="ghost" size="icon" className="-mr-1 -mt-1 h-6 w-6 shrink-0"
-                    aria-label={t("surfaceGuides.close")} onClick={() => finish("dismiss")} data-testid="surface-guide:close">
-                    <X className="h-3.5 w-3.5" aria-hidden />
-                  </Button>
-                </div>
-                <p id={bodyId} className="text-body-sm text-muted-foreground">{t(step.bodyKey)}</p>
-                <div className="flex items-center gap-2 pt-1">
-                  {guide.steps.length > 1 ? (
-                    <span className="mr-auto text-micro tabular-nums text-muted-foreground" data-testid="surface-guide:progress">
-                      {t("surfaceGuides.progress", { current: String(view.stepIndex + 1), total: String(guide.steps.length) })}
-                    </span>
-                  ) : <span className="mr-auto" />}
-                  <Button type="button" size="sm" onClick={nextStep ? advance : () => finish("complete")} data-testid="surface-guide:next">
-                    {t(nextStep ? "surfaceGuides.next" : "surfaceGuides.done")}
-                  </Button>
-                </div>
-              </div>
-            </Content>
-          </div>, document.body)}
-        </Root>
-      ) : null}
+      {shownNow && guide && step ? (() => {
+        const card = {
+          role: "dialog",
+          "data-state": "open",
+          "aria-labelledby": titleId,
+          "aria-describedby": bodyId,
+          "data-testid": "surface-guide",
+          "data-guide-lesson": view.lesson,
+          "data-guide-step": view.stepIndex,
+          "data-guide-target": view.anchor?.getAttribute(GUIDE_ANCHOR_ATTRIBUTE) ?? undefined,
+          onKeyDown: (event: ReactKeyboardEvent) => {
+            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            event.stopPropagation();
+            finish("dismiss");
+          },
+        } as const;
+        const body: ReactNode = (
+          <div className="space-y-2 p-3">
+            <div className="flex items-start gap-2">
+              <p id={titleId} className="min-w-0 flex-1 text-body-sm font-medium">{t(step.titleKey)}</p>
+              <Button type="button" variant="ghost" size="icon" className="-mr-1 -mt-1 h-6 w-6 shrink-0"
+                aria-label={t("surfaceGuides.close")} onClick={() => finish("dismiss")} data-testid="surface-guide:close">
+                <X className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+            </div>
+            <p id={bodyId} className="text-body-sm text-muted-foreground">{t(step.bodyKey)}</p>
+            <div className="flex items-center gap-2 pt-1">
+              {guide.steps.length > 1 ? (
+                <span className="mr-auto text-micro tabular-nums text-muted-foreground" data-testid="surface-guide:progress">
+                  {t("surfaceGuides.progress", { current: String(view.stepIndex + 1), total: String(guide.steps.length) })}
+                </span>
+              ) : <span className="mr-auto" />}
+              <Button type="button" size="sm" onClick={nextStep ? advance : () => finish("complete")} data-testid="surface-guide:next">
+                {t(nextStep ? "surfaceGuides.next" : "surfaceGuides.done")}
+              </Button>
+            </div>
+          </div>
+        );
+        // A docked card is part of its surface's chrome: the content below (a live page) gives up its height, so the card
+        // never covers it, whichever way a native page stacks against the document.
+        if (dock) {
+          return createPortal(
+            <div ref={contentRef} {...card} data-side="bottom"
+              className="ave-float mx-2 mb-2 w-80 max-w-[calc(100%-1rem)] rounded-md border bg-popover text-popover-foreground shadow-e3">
+              {body}
+            </div>, dock);
+        }
+        return (
+          <Root>
+            <Anchor virtualRef={anchorRef} />
+            {createPortal(
+            <div className="pointer-events-none">
+              <Content
+                ref={contentRef}
+                {...card}
+                side={step.side}
+                align="start"
+                collisionPadding={COLLISION_PADDING}
+                sideOffset={SIDE_OFFSET}
+                className="ave-float pointer-events-auto z-50 w-80 max-w-[calc(100vw-1rem)] origin-(--radix-popper-transform-origin) rounded-md border bg-popover text-popover-foreground shadow-e3"
+                onPlaced={() => setPlaced(true)}
+              >
+                {body}
+              </Content>
+            </div>, document.body)}
+          </Root>
+        );
+      })() : null}
     </>
   );
 }

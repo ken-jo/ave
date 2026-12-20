@@ -214,7 +214,7 @@ test("keeps the Browser guide reachable when the Library fills the pane", async 
     const list = page.getByTestId("browser-library").getByRole("list");
     await expect(list.getByRole("listitem")).toHaveCount(60);
     await expect.poll(() => toolsToggle.evaluate((toggle) => {
-      const chrome = toggle.closest('[data-guide-anchor="browser-chrome-end"]');
+      const chrome = toggle.closest('[data-testid="browser-control-toolbar"]')?.parentElement;
       return chrome?.parentElement
         ? chrome.getBoundingClientRect().bottom - chrome.parentElement.getBoundingClientRect().bottom
         : 0;
@@ -238,7 +238,8 @@ test("keeps the Browser guide reachable when the Library fills the pane", async 
     await expectClearOfControls();
     const close = guide.getByTestId("surface-guide:close");
     const next = guide.getByTestId("surface-guide:next");
-    await list.getByRole("button").last().evaluate((button) => button.focus({ preventScroll: true }));
+    // The card sits in the chrome between the tools and the Library.
+    await toolsToggle.focus();
     for (let tab = 0; tab < 25 && !await close.evaluate((button) => button === document.activeElement); tab++) {
       await page.keyboard.press("Tab");
     }
