@@ -1,7 +1,8 @@
 // Type declarations for scripts/lib/windows-job-build.mjs.
 import type { WindowsPathKindBuild, WindowsPathKindCompiler } from "./windows-path-kind-build.mjs";
 
-export type WindowsJobTarget = "ave-job" | "ave-job-failure" | "ave-job-query-failure" | "ave-job-policy-reader-test";
+export type WindowsJobTarget =
+  | "ave-job" | "ave-job-failure" | "ave-job-query-failure" | "ave-job-policy-reader-test" | "ave-job-token-capabilities-fixture";
 export type WindowsJobBuild = WindowsPathKindBuild;
 export interface WindowsJobBinaryReceipt {
   invocation: string;
@@ -13,7 +14,7 @@ export interface WindowsJobReceipt extends WindowsJobBuild {
   sha256: string;
   sources: Record<string, string>;
   sourceSha256: string;
-  fixtures?: Partial<Record<"failure" | "queryFailure" | "policyReader", WindowsJobBinaryReceipt>>;
+  fixtures?: Partial<Record<"failure" | "queryFailure" | "policyReader" | "tokenCapabilities", WindowsJobBinaryReceipt>>;
 }
 export const WINDOWS_JOB_ALLOWED_DLLS: ReadonlySet<string>;
 export const WINDOWS_JOB_TARGETS: Readonly<Record<WindowsJobTarget, { source: string; feature?: string; key?: string }>>;
@@ -42,7 +43,7 @@ export function verifyWindowsJobReceipt(root: string, arch: string, options?: {
   fixtures?: boolean;
   uploadedFixtures?: boolean;
   expectedReceiptSha256?: string;
-}): { sha256: string; sourceSha256: string; failure?: string; queryFailure?: string; policyReader?: string };
+}): { sha256: string; sourceSha256: string; failure?: string; queryFailure?: string; policyReader?: string; tokenCapabilities?: string };
 export function assertWindowsJobArtifactDigests(root: string, arch: string, digests: {
   jobSha256?: string;
   receiptSha256?: string;

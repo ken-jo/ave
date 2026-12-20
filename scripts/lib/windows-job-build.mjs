@@ -14,12 +14,15 @@ const RECIPE = [
 export const WINDOWS_JOB_ALLOWED_DLLS = Object.freeze(new Set([
   "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "kernel32.dll", "ntdll.dll",
 ]));
-const FEATURES = ["fixture-invalid-job", "fixture-policy-reader", "fixture-unqueryable-job"];
+const FEATURES = ["fixture-invalid-job", "fixture-policy-reader", "fixture-token-capabilities", "fixture-unqueryable-job"];
 export const WINDOWS_JOB_TARGETS = Object.freeze({
   "ave-job": { source: "main.rs" },
   "ave-job-failure": { source: "failure-fixture.rs", feature: "fixture-invalid-job", key: "failure" },
   "ave-job-query-failure": { source: "query-failure-fixture.rs", feature: "fixture-unqueryable-job", key: "queryFailure" },
   "ave-job-policy-reader-test": { source: "policy-reader-fixture.rs", feature: "fixture-policy-reader", key: "policyReader" },
+  "ave-job-token-capabilities-fixture": {
+    source: "token-capabilities-fixture.rs", feature: "fixture-token-capabilities", key: "tokenCapabilities",
+  },
 });
 // The failure fixture never leaves the producing job; the other two are uploaded with the launcher.
 const UPLOADED_FIXTURES = ["ave-job-query-failure", "ave-job-policy-reader-test"];

@@ -13,7 +13,10 @@ import {
 } from "./lib/windows-path-kind-build.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const FIXTURES = { failure: "ave-job-failure", queryFailure: "ave-job-query-failure", policyReader: "ave-job-policy-reader-test" };
+const FIXTURES = {
+  failure: "ave-job-failure", queryFailure: "ave-job-query-failure", policyReader: "ave-job-policy-reader-test",
+  tokenCapabilities: "ave-job-token-capabilities-fixture",
+};
 
 function assertNoCargoConfig(directory) {
   for (let parent = directory; ; parent = dirname(parent)) {
@@ -45,9 +48,13 @@ const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 export function buildWindowsJob({
   root = ROOT, arch = process.arch, outDir, fixtures = false,
   failureFixture = fixtures, queryFailureFixture = fixtures, policyReaderFixture = fixtures,
+  tokenCapabilitiesFixture = fixtures,
 } = {}) {
   if (process.platform !== "win32") throw new Error("The Windows job launcher requires a Windows build");
-  const wanted = { failure: failureFixture, queryFailure: queryFailureFixture, policyReader: policyReaderFixture };
+  const wanted = {
+    failure: failureFixture, queryFailure: queryFailureFixture, policyReader: policyReaderFixture,
+    tokenCapabilities: tokenCapabilitiesFixture,
+  };
   if (outDir && Object.values(wanted).some(Boolean)) throw new Error("Windows job launcher fixtures are published only to the checkout");
   // rust-lld treats each '%' in its output path as a temp-name placeholder.
   const staging = realpathSync(tmpdir());
@@ -134,6 +141,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "failure-fixture": { type: "boolean" },
       "query-failure-fixture": { type: "boolean" },
       "policy-reader-fixture": { type: "boolean" },
+      "token-capabilities-fixture": { type: "boolean" },
       "out-dir": { type: "string" },
     },
   });
@@ -144,6 +152,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     failureFixture: values["failure-fixture"] ?? fixtures,
     queryFailureFixture: values["query-failure-fixture"] ?? fixtures,
     policyReaderFixture: values["policy-reader-fixture"] ?? fixtures,
+    tokenCapabilitiesFixture: values["token-capabilities-fixture"] ?? fixtures,
   });
   console.log(`[windows-job] built ave-job.exe ${sha256} (receipt ${receiptSha256})`);
 }

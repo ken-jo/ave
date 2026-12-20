@@ -47,6 +47,7 @@ pub const JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION: i32 = 7;
 pub const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
 pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 pub const TOKEN_IS_APP_CONTAINER: i32 = 29;
+pub const TOKEN_CAPABILITIES: i32 = 30;
 
 pub const WAIT_OBJECT_0: u32 = 0;
 pub const WAIT_TIMEOUT: u32 = 258;
@@ -59,6 +60,7 @@ pub const ERROR_INVALID_ENVIRONMENT: u32 = 10;
 pub const ERROR_GEN_FAILURE: u32 = 31;
 pub const ERROR_INVALID_PARAMETER: u32 = 87;
 pub const ERROR_BROKEN_PIPE: u32 = 109;
+pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 pub const ERROR_INVALID_NAME: u32 = 123;
 pub const ERROR_NO_DATA: u32 = 232;
 pub const ERROR_PIPE_NOT_CONNECTED: u32 = 233;
@@ -276,11 +278,15 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> Handle;
     pub fn GetProcAddress(module: Handle, name: *const u8) -> *mut c_void;
     pub fn GetStringTypeW(kind: u32, source: *const u16, count: i32, types: *mut u16) -> i32;
+    pub fn LocalFree(memory: *mut c_void) -> *mut c_void;
 }
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
     pub fn GetTokenInformation(token: Handle, class: i32, info: *mut c_void, size: u32, returned: *mut u32) -> i32;
+    pub fn IsValidSid(sid: *const c_void) -> i32;
+    pub fn ConvertSidToStringSidW(sid: *const c_void, text: *mut *mut u16) -> i32;
+    pub fn ConvertStringSidToSidW(text: *const u16, sid: *mut *mut c_void) -> i32;
 }
 
 /// A NUL-terminated UTF-16 copy of `text`.
