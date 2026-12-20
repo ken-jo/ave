@@ -10,7 +10,7 @@ import {
   isAdmissionDeniedPath,
   isSensitivePath,
 } from "../sensitive-paths.js";
-import { localFs } from "../../shared/local-path-io.js";
+import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 
 withSourceHostResources();
 
@@ -125,6 +125,31 @@ describe.skipIf(process.platform === "win32")("shared Ave home index for sensiti
       Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
     }
     expectSameVerdicts(cases);
+  });
+
+  it.each([
+    ["a non-ASCII home", (base: string) => { const home = join(base, "프로필"); mkdirSync(home, { recursive: true }); return home; }],
+    ["a row linked through a non-ASCII target", (base: string) => {
+      const home = join(base, "profile");
+      mkdirSync(join(base, "금고"), { recursive: true });
+      mkdirSync(home, { recursive: true });
+      symlinkSync(join(base, "금고"), join(home, "secrets"));
+      return home;
+    }],
+  ])("costs no more than an unshared check for %s", (_label, makeHome) => {
+    const home = makeHome(root);
+    vi.stubEnv("AVE_HOME", home);
+    const file = put(join(root, "project", "a.ts"));
+    const lookups = [vi.spyOn(localFs, "realpathNative"), vi.spyOn(localFs, "lstat"), vi.spyOn(localFs, "lstatBigint")];
+    const count = (check: () => unknown): number => {
+      check();
+      for (const spy of lookups) spy.mockClear();
+      check();
+      return lookups.reduce((total, spy) => total + spy.mock.calls.length, 0);
+    };
+    const shared = count(() => expect(isSensitivePath(file, "read")).toBeNull());
+    const unshared = count(() => expect(withLocalityDecision(() => reference.sensitive(file, "read"))).toBeNull());
+    expect(shared).toBeLessThanOrEqual(unshared);
   });
 
   it("follows a protected row's link when it is retargeted", () => {

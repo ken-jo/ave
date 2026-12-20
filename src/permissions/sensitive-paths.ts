@@ -1374,7 +1374,14 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
  * it retargeted, rebuilds the list, while writes beside the rows do not. Change times are not compared, so no timestamp
  * granularity is relied on. A list is kept only when the walk could vouch for every route, read the same after resolving
  * as before, and spelled every name in ASCII: on a normalization-insensitive volume a rename between Unicode forms keeps
- * the identity but changes the spelling realpath returns.
+ * the identity but changes the spelling realpath returns. A home whose routes cannot be shared that way (a non-ASCII name,
+ * a link the walk cannot vouch for) is remembered as such for its spelling and platform, and its rows are then resolved
+ * per check without a witness, as before the list was shared; it is not tried again until the configured home changes.
+ *
+ * Accepted risk (security review 2026-12-21): a process of the same user that can write the home or its parent may swap a
+ * row's directory for a link and rename it back while the list is being built. Identity, type and link target then read
+ * the same before and after, and the wrong row is kept until the witness changes, where per-check resolution misjudged one
+ * check. Winning that race needs write access to the home, which confined children do not have.
  */
 const ADMISSION_ENTRY_SET: ReadonlySet<SensitiveEntry> = new Set(ADMISSION_PATH_ENTRIES);
 let sharedApplicationRows: {
@@ -1386,6 +1393,7 @@ let sharedApplicationRows: {
   witness: ReadonlyArray<[string, ChainEntry]>;
 } | undefined;
 const sharedApplicationRowsOwner = {};
+let unshareableApplicationRows: { home: string; platform: NodeJS.Platform } | undefined;
 
 function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   const home = aveHome();
@@ -1400,6 +1408,11 @@ function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
     }
   }
   sharedApplicationRows = undefined;
+  if (NON_ASCII.test(home)) unshareableApplicationRows = { home, platform: process.platform };
+  if (unshareableApplicationRows?.home === home && unshareableApplicationRows.platform === process.platform) {
+    const all = applicationPaths(canonicalizePathForMatch(home), SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
+    return admissionOnly ? all.filter(path => ADMISSION_ENTRY_SET.has(path.entry)) : all;
+  }
   const readings = new Map<string, ChainEntry | undefined>();
   const read = (path: string): ChainEntry | undefined => {
     if (!readings.has(path)) readings.set(path, readChainEntry(path));
@@ -1416,8 +1429,9 @@ function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   const all = applicationPaths(canonicalHome, SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
   const admission = all.filter(path => ADMISSION_ENTRY_SET.has(path.entry));
   const witness = [...recorded];
-  if (vouched && witness.every(([path, entry]) => !NON_ASCII.test(path) && (entry?.link === undefined || !NON_ASCII.test(entry.link))
-    && sameChainEntry(readChainEntry(path), entry, false))) {
+  if (!vouched || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
+    unshareableApplicationRows = { home, platform: process.platform };
+  } else if (witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
     sharedApplicationRows = { home, platform: process.platform, all, admission, witness };
   }
   return admissionOnly ? admission : all;

@@ -4913,7 +4913,17 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   Any other root is refused. Settings then shows the exact `icacls` command. It
   drops inheritance, then removes every grant and deny of each explicit extra
   principal (`/remove *<sid>`).
-  The boundary list is checked against the sensitive-path table. The first
+  The boundary list is checked against the sensitive-path table. The host
+  guard (`src/permissions/sensitive-paths.ts`) matches a path against the
+  table's Ave home rows as resolved now. Off Windows the resolved rows are
+  shared across checks and rebuilt when any entry their resolution walked reads
+  a different identity, type or link target, or a missing name appears; a home
+  with a non-ASCII name or a link the walk cannot vouch for resolves its rows
+  on every check. Accepted risk (security review 2026-12-21): a same-user
+  process with write access to the home or its parent that swaps a row's
+  directory for a link and back while the rows are resolved can keep a wrong
+  row until the next change, not for one check only; confined children cannot
+  write there. The first
   protected boot commits `config` with defaults, never with root content: root
   settings, policy and secrets are unverified, so only the closed restriction
   fields (`permissions.blockReadsOutsideWorkingDirectories` and `managed` when
@@ -5430,7 +5440,14 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   be handed the buffer and digest read before, while the file's pinned entry
   keeps the device, inode, size, modification and change time of the handle it
   was read through and had last changed two seconds before that read; the link
-  walk, owner and trust verdict still run on every read. An absent, unreadable or
+  walk, owner and trust verdict still run on every read. On an NFS or SMB home
+  the reuse skips the open that revalidates attributes, and the pinned lstat may
+  return cached attributes (up to the client's attribute cache, typically 60 s),
+  so a reused read may be that stale; its digest and verdict stay consistent.
+  On Linux a shared-mapping write to an already dirty page does not move the
+  modification or change time until writeback, so such an edit to a trusted
+  file may keep the old trusted bytes in use until then: detection is delayed,
+  nothing is injected. An absent, unreadable or
   mismatching manifest or entry means untrusted, and untrusted reads as absent
   apart from the closed restriction overlay above (marketplace revocations also
   still apply). A link anywhere below the home, a POSIX file owned by another
