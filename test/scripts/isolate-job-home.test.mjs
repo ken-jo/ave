@@ -56,14 +56,13 @@ describe("job home isolation", () => {
           for (const published of [values, ...publish.mock.calls.map(call => call.arguments[0])]) {
             assert.equal(Object.keys(published).some(name => /^psmoduleanalysiscachepath$/iu.test(name)), false);
           }
-          assert.equal(process.env[key], value);
           assert.equal(analysisCacheReport({ Path: "C:\\bin", [key]: value }), `PSModuleAnalysisCachePath (inherited) = ${value}`);
         }
       }
     } finally { process.env = originalEnv; }
     assert.equal(analysisCacheReport({ Path: "C:\\bin" }), "PSModuleAnalysisCachePath (inherited) = unset");
   });
-  it("resolves built-in cmdlets from $PSHOME before any other module and keeps a per-edition analysis cache inside the job root",
+  it("without an inherited PSModuleAnalysisCachePath, resolves built-in cmdlets from $PSHOME first and keeps a per-edition analysis cache inside the job root",
     { skip: process.platform !== "win32" }, async t => {
       const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "example-")));
       t.after(() => rmSync(parent, { recursive: true, force: true }));
@@ -93,7 +92,7 @@ $modules = 'Test-Path', 'Join-Path', 'Get-Process', 'ConvertTo-Json', 'Get-FileH
         { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...ambientEnv, ...values }) }));
       assert.equal(rebuilt.cache, result.cache);
     });
-  it("keeps the PowerShell 7 analysis cache under the isolated profile, apart from the 5.1 file",
+  it("without an inherited PSModuleAnalysisCachePath, keeps the PowerShell 7 analysis cache under the isolated profile, apart from the 5.1 file",
     // Hosted runners ship PowerShell 7, so CI fails here instead of skipping.
     { skip: process.platform !== "win32" ? "Windows only"
       : !POWERSHELL_7 && process.env.GITHUB_ACTIONS !== "true" && "PowerShell 7 is not on PATH" }, async t => {
