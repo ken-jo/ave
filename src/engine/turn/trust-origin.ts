@@ -5,6 +5,8 @@ import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
 import type { ToolResult, ToolUseBlock } from "../../tools/executor.js";
+import type { Tool } from "../../tools/base.js";
+import { isTurnStartMessage, toolResultRowsWithId, type GenericMessage } from "../llm/types.js";
 
 // Derive taint from pasted and fenced resource material after replay folds attachments into text.
 // Otherwise server-authored content enters the untainted reviewer and cache partition.
@@ -86,4 +88,76 @@ export function nextToolTrustOrigin(
   return toolUses.some((toolUse) => successful.has(toolUse.id) && FILE_CONTENT_RESULT_TOOLS.has(toolUse.name))
     ? "file-content"
     : current;
+}
+
+/**
+ * Whether a tool's result is content Ave does not author (owner decision 2026-12-21, after Codex
+ * `memories.disable_on_external_context`): every MCP and plugin tool, a builtin that reaches a model-chosen external URL (web search,
+ * web fetch, the browser tools), a builtin surfacing MCP server data, and a builtin that declares an external-content result. A name
+ * the registry does not know is treated as external, so a tool that cannot be classified never leaves memory writable. Local
+ * builtins (file reads, edits, shells) are not external here: shell network access passes its own egress approval.
+ */
+export function isExternalContentTool(tool: Pick<Tool, "source" | "arbitraryEgress" | "requiresMcpScope" | "externalContentResult"> | undefined): boolean {
+  if (tool === undefined || tool.source !== "builtin") return true;
+  return tool.arbitraryEgress === true || tool.requiresMcpScope === true || tool.externalContentResult === true;
+}
+
+/**
+ * Whether this round called an external-content tool. Every call counts, an error or refused one included: an error body can be the
+ * server's text too, and failing closed here costs only a memory write the user can ask for in a fresh turn.
+ */
+export function roundTookExternalContent(
+  toolUses: readonly ToolUseBlock[],
+  findTool: (name: string) => Tool | undefined,
+  producerOf: ToolResultProducer,
+): boolean {
+  return toolUses.some((toolUse) => callTookExternalContent(toolUse, findTool, producerOf));
+}
+
+/** The names recorded on every session tool result with this id (undefined where a row names none); empty when there is none. */
+export type ToolResultProducer = (toolUseId: string) => ReadonlyArray<string | undefined>;
+
+/**
+ * Whether one call brings external content into the turn. A call that re-reads an earlier tool result (`rereadsToolResult`) is as
+ * external as that result's producer. Ids can repeat, so every row with the id counts: the call is external when any of them came
+ * from an external tool or another re-reader, names no producer, or when no row exists.
+ */
+function callTookExternalContent(
+  call: { name: string; input?: Record<string, unknown> },
+  findTool: (name: string) => Tool | undefined,
+  producerOf: ToolResultProducer,
+): boolean {
+  const tool = findTool(call.name);
+  if (tool?.source !== "builtin" || tool.rereadsToolResult !== true) return isExternalContentTool(tool);
+  const toolUseId = call.input?.toolUseId;
+  const producers = typeof toolUseId === "string" ? producerOf(toolUseId) : [];
+  if (producers.length === 0) return true;
+  return producers.some((name) => {
+    if (name === undefined) return true;
+    const producer = findTool(name);
+    return producer?.rereadsToolResult === true || isExternalContentTool(producer);
+  });
+}
+
+/** The producer lookup over a session history, through the same row lookup the chunk reader uses. */
+export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolResultProducer {
+  return (toolUseId) => toolResultRowsWithId(messages, toolUseId).map((row) => row.toolName);
+}
+
+/**
+ * Whether the turn a resumed turn continues already called an external-content tool: the assistant rows after the last turn-start
+ * row. A resumed turn carries the interrupted turn's results in context, so it inherits the memory taint (owner decision 2026-12-21).
+ */
+export function continuedTurnTookExternalContent(
+  messages: readonly GenericMessage[],
+  findTool: (name: string) => Tool | undefined,
+): boolean {
+  const producerOf = toolResultProducerIn(messages);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    if (isTurnStartMessage(message)) return false;
+    if (message.role === "assistant" && message.toolCalls?.some((call) => callTookExternalContent(call, findTool, producerOf))) return true;
+  }
+  return false;
 }

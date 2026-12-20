@@ -248,6 +248,7 @@ export interface ExecutionStageContext {
   memoryIncludeUnscoped: boolean | undefined;
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
+  memoryExternalToolResult: true | undefined;
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
@@ -321,6 +322,7 @@ export async function executeAuthorizedToolInvocation(
     memoryIncludeUnscoped,
     turnMessageId,
     memoryWriteTainted,
+    memoryExternalToolResult,
     a2aCausalContext,
     toolResultChunkReader,
     toolResultTokenCap: requestedToolResultTokenCap,
@@ -915,6 +917,7 @@ export async function executeAuthorizedToolInvocation(
               ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
@@ -1054,6 +1057,7 @@ export async function executeAuthorizedToolInvocation(
       ...(turnMessageId !== undefined ? { turnMessageId } : {}),
       // Fail closed: only an explicit false from the turn lets memory tools write.
       memoryWriteTainted: memoryWriteTainted !== false,
+      ...(memoryExternalToolResult === true ? { memoryExternalToolResult: true } : {}),
       supportsA2AParentDelivery: supportsA2AParentDelivery === true,
       ...(invocationPermissionContext.approvalSurface
         ? { approvalSurface: invocationPermissionContext.approvalSurface }
@@ -1487,6 +1491,9 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
+                  // Every decision for this call, a late card at handler admission included, is final here; the next
+                  // member of a parallel segment may now take its decision while this handler runs.
+                  services.releaseOrderedDecision?.();
                   // A browser_execute inner call stopped after its approval (a run refusal or a page dialog) never acts. It is
                   // acting from its first page action, which the handler reports once any site card inside it resolved;
                   // a run stop then lets it finish.

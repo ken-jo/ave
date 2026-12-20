@@ -45,6 +45,8 @@ import { CompressionStatus } from "../../shared/compact-status.js";
 const SESSION_ID = "3f1c2a9e-7b4d-4e21-9c6a-5d8e0f1a2b3c";
 // Over the 25,000-token ceiling, so the host stubs it on any window.
 const LARGE_RESULT = "large result line\n".repeat(6_000);
+// Under the per-result cap, above the size the turn-start clear considers.
+const MEDIUM_RESULT = "medium result line of a source file\n".repeat(90);
 const IMAGE = { data: "iVBORw0KGgo=", mimeType: "image/png", width: 8, height: 8 };
 
 type Recorded = Pick<StreamTurnParams, "systemPrompt" | "messages" | "tools">;
@@ -53,18 +55,27 @@ type Recorded = Pick<StreamTurnParams, "systemPrompt" | "messages" | "tools">;
 class RecordingProvider implements LLMProvider {
   readonly vendor = "claude" as const;
   readonly requests: Recorded[] = [];
+  /** The call class and usage-record context each request named. */
+  readonly usage: Array<Pick<StreamTurnParams, "functionId" | "usageContext">> = [];
   /** How many compactions had run when each request was sent. */
   readonly compactionsBefore: number[] = [];
   /** A `"fail"` entry receives the request, then fails it the way a dropped connection does. */
   readonly script: Array<StreamEvent[] | "fail"> = [];
+  /** Report prompt-cache use on every answer, as a Claude route with caching does. */
+  reportCache = false;
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
+    this.usage.push(structuredClone({ functionId: input.functionId, usageContext: input.usageContext }));
     this.compactionsBefore.push(vi.mocked(compactWithBoundary).mock.calls.length);
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
     if (next === "fail") throw new Error("provider connection reset");
-    yield* next;
+    for (const event of next) {
+      yield this.reportCache && event.type === "message_complete"
+        ? { ...event, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50 } }
+        : event;
+    }
   }
 }
 
@@ -92,6 +103,7 @@ function registry(): ToolRegistry {
     return { output: "skill loaded", isError: false };
   });
   tool("small", async () => ({ output: "ok", isError: false }));
+  tool("medium", async () => ({ output: MEDIUM_RESULT, isError: false }));
   tool("guide", async () => { toolHooks.guide?.(); return { output: "guided", isError: false }; });
   tool("tick", async () => { toolHooks.tick?.(); return { output: "ticked", isError: false }; });
   return tools;
@@ -282,6 +294,125 @@ describe("request history is append-only", () => {
     },
   );
 
+  it.each(["claude", "openai-compatible"] as const)(
+    "breaks the prefix on the %s wire once, at the turn boundary where older large results are cleared",
+    async (vendor) => {
+      const repository = new SessionRepository({ aveDir: dir });
+      const provider = new RecordingProvider();
+      const loop = makeLoop(repository, provider);
+      await loop.resetAndResume(SESSION_ID);
+      const decisions: TurnDecisionEvent[] = [];
+      const runTurn = async (text: string) => {
+        provider.script.push(toolCall(`toolu_medium_${provider.requests.length}`, "medium"), answer("read"));
+        await loop.runTurn(text, { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+        expect(provider.script).toEqual([]);
+      };
+      for (let turn = 0; turn < 8; turn++) await runTurn(`read the module, pass ${turn}`);
+      expect(decisions.some((event) => event.kind === "tool_result.clear")).toBe(false);
+      // A threshold the conversation has passed half of, but not all, after an idle gap past the cache lifetime: the clear
+      // runs, compaction does not.
+      const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
+      process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(Math.floor(projected * 1.6));
+      vi.setSystemTime(new Date("2026-12-10T10:06:00+09:00"));
+      const clearTurn = provider.requests.length;
+      await runTurn("read the module once more");
+      await runTurn("and once more");
+      expect(vi.mocked(compactWithBoundary)).not.toHaveBeenCalled();
+      expect(decisions.filter((event) => event.kind === "tool_result.clear")).toHaveLength(1);
+      // The three turns before the one just asked keep their results in full; the five before them are cleared.
+      const results = (loop as unknown as { history: { getMessages: () => Array<{ role: string; toolUseId?: string; meta?: { compactedAt?: string } }> } })
+        .history.getMessages().filter((row) => row.role === "tool_result");
+      expect(results.filter((row) => row.meta?.compactedAt !== undefined).map((row) => row.toolUseId))
+        .toEqual(["toolu_medium_0", "toolu_medium_2", "toolu_medium_4", "toolu_medium_6", "toolu_medium_8"]);
+
+      const wire = await Promise.all(provider.requests.map((request) => wireBlocks(vendor, request)));
+      const breaks = wire.flatMap((blocks, n) => (n > 0 && firstBreak(wire[n - 1] ?? [], blocks) >= 0 ? [n] : []));
+      expect(breaks).toEqual([clearTurn]);
+      // Everything before the oldest cleared result is repeated; that result is now the stub that names it.
+      const at = firstBreak(wire[clearTurn - 1] ?? [], wire[clearTurn] ?? []);
+      expect((wire[clearTurn - 1] ?? [])[at]).toContain("medium result line");
+      expect((wire[clearTurn] ?? [])[at]).toContain("read_tool_result_chunk");
+    },
+  );
+
+  it("with the provider cache warm, clears older results only where the turn-start guard would compact, and then does not compact", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    provider.reportCache = true;
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const decisions: TurnDecisionEvent[] = [];
+    const runTurn = async (text: string) => {
+      provider.script.push(toolCall(`toolu_medium_${provider.requests.length}`, "medium"), answer("read"));
+      await loop.runTurn(text, { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+      expect(provider.script).toEqual([]);
+    };
+    for (let turn = 0; turn < 8; turn++) await runTurn(`read the module, pass ${turn}`);
+    const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
+    // Past half the threshold but under it, with the cache warm: the cache is worth more than the clear.
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(Math.floor(projected * 1.6));
+    await runTurn("read the module again");
+    expect(decisions.some((event) => event.kind === "tool_result.clear")).toBe(false);
+    // At the threshold the alternative is compaction now: the clear runs first and brings the request back under it.
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(Math.floor(projected * 0.95));
+    await runTurn("read the module once more");
+    await runTurn("and once more");
+    expect(decisions.filter((event) => event.kind === "tool_result.clear")).toHaveLength(1);
+    expect(vi.mocked(compactWithBoundary)).not.toHaveBeenCalled();
+  });
+
+  it("counts the cache lifetime from the last request sent with reported cache use, not from the last row", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const decisions: TurnDecisionEvent[] = [];
+    const runTurn = async (text: string) => {
+      provider.script.push(toolCall(`toolu_medium_${provider.requests.length}`, "medium"), answer("read"));
+      await loop.runTurn(text, { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+    };
+    for (let turn = 0; turn < 8; turn++) await runTurn(`read the module, pass ${turn}`);
+    const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
+    // The rows are fresh, but no request reported cache use: nothing is known to be cached, so the lapsed rule applies
+    // from half the threshold.
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(Math.floor(projected * 1.6));
+    expect(loop.lastPromptCacheWriteAt).toBeUndefined();
+    await runTurn("read the module again");
+    expect(decisions.filter((event) => event.kind === "tool_result.clear")).toHaveLength(1);
+  });
+
+  it("stops replaying signed thinking after the row the turn-boundary image placeholder rewrites", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const thinkingRound = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    provider.script.push(thinkingRound(toolCall("toolu_read", "small"), "read"), thinkingRound(answer("read"), "read-answer"));
+    await loop.runTurn("read first", undefined, undefined, { ...userKeyboardTurn() });
+    provider.script.push(
+      thinkingRound(toolCall("toolu_shot", "shot"), "shot"),
+      thinkingRound(toolCall("toolu_after", "small"), "after"),
+      thinkingRound(answer("seen"), "shot-answer"),
+    );
+    await loop.runTurn("take a screenshot", undefined, undefined, { ...userKeyboardTurn() });
+    provider.script.push(answer("ok"));
+    await loop.runTurn("thanks", undefined, undefined, { ...userKeyboardTurn() });
+
+    const last = provider.requests.at(-1) as Recorded;
+    const shotResult = last.messages.findIndex((row) => row.role === "tool_result" && row.toolUseId === "toolu_shot");
+    const withThinking = last.messages.flatMap((row, index) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0 ? [index] : []);
+    // The placeholder rewrote the screenshot result: the round after it no longer sends its thinking, while the older run
+    // (through the call that asked for the screenshot) still does.
+    const after = last.messages.findIndex((row) => row.role === "assistant" && row.toolCalls?.some((call) => call.id === "toolu_after"));
+    expect(after).toBeGreaterThan(shotResult);
+    expect(withThinking.length).toBe(2);
+    expect(withThinking.every((index) => index < shotResult)).toBe(true);
+    // The turn before the placeholder sent it: the rewrite is what stopped it.
+    const before = provider.requests.at(-2) as Recorded;
+    expect(before.messages.some((row) => row.role === "assistant" && row.thinkingBlocks?.some((block) => block.signature === "sig-after"))).toBe(true);
+  });
+
   it("compacts a turn whose images reach the per-request bound, below the token threshold", async () => {
     const repository = new SessionRepository({ aveDir: dir });
     const provider = new RecordingProvider();
@@ -356,6 +487,29 @@ describe("request history is append-only", () => {
     const sent = JSON.stringify(provider.requests[0]?.messages);
     expect(sent).toContain("<turn-context>");
     expect(sent).not.toContain("Only items that changed");
+  });
+
+  it("names every chat round as ave.turn with its session, turn, round and projection for the usage record", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    toolHooks.tick = () => undefined;
+    provider.script.push(toolCall("toolu_tick", "tick"), answer("done"));
+
+    await loop.runTurn("check the value", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.usage).toHaveLength(2);
+    const [first, second] = provider.usage;
+    expect(first?.functionId).toBe("ave.turn");
+    expect(second?.functionId).toBe("ave.turn");
+    expect(first?.usageContext?.sessionId).toBe(loop.sessionId);
+    expect(second?.usageContext?.sessionId).toBe(loop.sessionId);
+    expect(first?.usageContext?.turnId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second?.usageContext?.turnId).toBe(first?.usageContext?.turnId);
+    expect(second?.usageContext?.round).toBe((first?.usageContext?.round ?? 0) + 1);
+    expect(first?.usageContext?.projection?.systemPromptTokens).toBeGreaterThan(0);
+    expect(second?.usageContext?.projection?.messageTokens).toBeGreaterThan(first?.usageContext?.projection?.messageTokens ?? 0);
   });
 
   it("writes turn context for new input only: the first request and injected guidance, not a tool or nudge round", async () => {

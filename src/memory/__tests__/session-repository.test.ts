@@ -174,7 +174,25 @@ describe("SessionRepository", () => {
     await repository.saveSession(sessionId, [{ role: "user", content: "read it" }, live] as never);
     const first = repository.loadSession(sessionId)?.[1] as { content?: string } | undefined;
     expect(first?.content).toContain("origLen=2583");
+    // The stub names the result and how to read it back; the text stays recoverable after the reload.
+    expect(first?.content).toContain('toolUseId="t1"');
+    expect(first?.content).toContain("read_tool_result_chunk");
+    expect(repository.loadToolResultArtifact(sessionId, "t1")?.content).toBe(live.content);
     // Resume, then save again: the stub must not be rebuilt from its own length.
+    await repository.saveSession(sessionId, repository.loadSession(sessionId) ?? []);
+    expect(repository.loadSession(sessionId)?.[1]).toEqual(first);
+    await repository.saveSession(sessionId, repository.loadSession(sessionId) ?? []);
+    expect(repository.loadSession(sessionId)?.[1]).toEqual(first);
+    expect(repository.loadToolResultArtifact(sessionId, "t1")?.content).toBe(live.content);
+  });
+
+  it("keeps a stub saved before stubs named their result byte-for-byte", async () => {
+    const sessionId = "bbbbbbbb-1111-2222-3333-555555555555";
+    const legacy = { role: "tool_result", toolUseId: "t1", toolName: "read_file",
+      content: "[tool_result stripped: tool=read_file, origLen=2583]", meta: { compactedAt: "2026-01-01T00:00:00.000Z", serializedStub: true } };
+    await repository.saveSession(sessionId, [{ role: "user", content: "read it" }, legacy] as never);
+    const first = repository.loadSession(sessionId)?.[1] as { content?: string } | undefined;
+    expect(first?.content).toBe(legacy.content);
     await repository.saveSession(sessionId, repository.loadSession(sessionId) ?? []);
     expect(repository.loadSession(sessionId)?.[1]).toEqual(first);
   });

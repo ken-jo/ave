@@ -6,6 +6,10 @@ import type { GenericMessage, LLMProvider, ThinkingBlock } from "../llm/types.js
 import { serializeMessageForEstimation } from "../llm/types.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { estimateRequestInputProjection } from "../request-input-projection.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
+
+/** These cases carry no images; the tokenizer only completes the route. */
+const TILES: ImageTokenRoute = { kind: "openai" };
 
 const ASSISTANT: Extract<GenericMessage, { role: "assistant" }> = {
   role: "assistant",
@@ -22,8 +26,8 @@ describe("request reasoning projection", () => {
 
     expect(genericToModelMessages([withThought], vendor))
       .toEqual(genericToModelMessages([ASSISTANT], vendor));
-    expect(estimateRequestInputProjection({ ...input, messages: [withThought] }, { vendor }))
-      .toEqual(estimateRequestInputProjection({ ...input, messages: [ASSISTANT] }, { vendor }));
+    expect(estimateRequestInputProjection({ ...input, messages: [withThought], imageTokenRoute: TILES }, { vendor }))
+      .toEqual(estimateRequestInputProjection({ ...input, messages: [ASSISTANT], imageTokenRoute: TILES }, { vendor }));
     expect(serializeMessageForEstimation(withThought)).toContain(THINKING);
     expect(withThought.thought).toBe(THINKING);
   });
@@ -33,11 +37,11 @@ describe("request reasoning projection", () => {
     const withDisplayCopy = { ...signed, thought: THINKING };
     const wire = genericToModelMessages([signed], vendor);
     const plainWire = genericToModelMessages([ASSISTANT], vendor);
-    const baseline = estimateMessageTokensForWire(ASSISTANT, vendor);
-    const projected = estimateMessageTokensForWire(signed, vendor);
+    const baseline = estimateMessageTokensForWire(ASSISTANT, { vendor, imageRoute: TILES });
+    const projected = estimateMessageTokensForWire(signed, { vendor, imageRoute: TILES });
 
     expect(genericToModelMessages([withDisplayCopy], vendor)).toEqual(wire);
-    expect(estimateMessageTokensForWire(withDisplayCopy, vendor)).toBe(projected);
+    expect(estimateMessageTokensForWire(withDisplayCopy, { vendor, imageRoute: TILES })).toBe(projected);
     if (vendor === "claude") {
       expect(wire).not.toEqual(plainWire);
       expect(projected).toBeGreaterThan(baseline + 10_000);
@@ -57,8 +61,8 @@ describe("request reasoning projection", () => {
     };
     expect(genericToModelMessages([unsigned], "claude"))
       .toEqual(genericToModelMessages([ASSISTANT], "claude"));
-    expect(estimateMessageTokensForWire(unsigned, "claude"))
-      .toBe(estimateMessageTokensForWire(ASSISTANT, "claude"));
+    expect(estimateMessageTokensForWire(unsigned, { vendor: "claude", imageRoute: TILES }))
+      .toBe(estimateMessageTokensForWire(ASSISTANT, { vendor: "claude", imageRoute: TILES }));
   });
 
   it("preserves signed empty blocks and signatures exactly as the mapper sends them", () => {
@@ -73,8 +77,8 @@ describe("request reasoning projection", () => {
         { type: "text", text: ASSISTANT.content },
         { type: "tool-call" }],
     });
-    expect(estimateMessageTokensForWire(signedEmpty, "claude"))
-      .toBeGreaterThan(estimateMessageTokensForWire(ASSISTANT, "claude"));
+    expect(estimateMessageTokensForWire(signedEmpty, { vendor: "claude", imageRoute: TILES }))
+      .toBeGreaterThan(estimateMessageTokensForWire(ASSISTANT, { vendor: "claude", imageRoute: TILES }));
   });
 
   it("conservatively counts valid signed blocks when the route is unknown without counting their display copy", () => {
@@ -83,7 +87,7 @@ describe("request reasoning projection", () => {
     const unsigned = { ...ASSISTANT, thinkingBlocks: [{ thinking: THINKING, signature: "" }] };
 
     expect(estimateMessageTokensForWire(signed))
-      .toBe(estimateMessageTokensForWire(signed, "claude"));
+      .toBe(estimateMessageTokensForWire(signed, { vendor: "claude", imageRoute: TILES }));
     expect(estimateMessageTokensForWire(withDisplayCopy))
       .toBe(estimateMessageTokensForWire(signed));
     expect(estimateMessageTokensForWire(unsigned))
@@ -102,7 +106,7 @@ describe("request reasoning projection", () => {
       },
     };
 
-    expect(estimateRequestInputProjection({ systemPrompt: "system", messages, toolSchemas: [] }, provider))
+    expect(estimateRequestInputProjection({ imageTokenRoute: { kind: "openai" }, systemPrompt: "system", messages, toolSchemas: [] }, provider))
       .toBe(nativeProjection);
   });
 });

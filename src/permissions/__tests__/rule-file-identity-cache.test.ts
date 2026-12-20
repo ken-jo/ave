@@ -2,15 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-// Count the opens of each covered file: a read the verifier made, as opposed to one it reused.
-const opened = vi.hoisted(() => ({ paths: [] as string[] }));
+// Count the opens of each covered file: every reuse read still opens and reads it.
+// `entries` stands in for what a path's lstat reports, as an edit that restored size, modification and change time leaves
+// it: a writer setting NTFS ChangeTime back, or any same-size edit plus utimes on FAT or exFAT, where ctime is the mtime.
+const opened = vi.hoisted(() => ({ paths: [] as string[], entries: new Map<string, import("node:fs").Stats>() }));
 vi.mock("node:fs", async (original) => {
   const real = await original<typeof import("node:fs")>();
   const openSync = ((path: import("node:fs").PathLike, ...rest: unknown[]) => {
     opened.paths.push(String(path));
     return (real.openSync as (...args: unknown[]) => number)(path, ...rest);
   }) as typeof real.openSync;
-  return { ...real, default: { ...real, openSync }, openSync };
+  const lstatSync = ((path: import("node:fs").PathLike, ...rest: unknown[]) =>
+    opened.entries.get(String(path)) ?? (real.lstatSync as (...args: unknown[]) => unknown)(path, ...rest)) as typeof real.lstatSync;
+  return { ...real, default: { ...real, openSync, lstatSync }, openSync, lstatSync };
 });
 
 import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
@@ -18,17 +22,17 @@ import { approveAveHomeTrustItems, getAveHomeTrustReview, readAveHomeInputSync }
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { capturePersistedPolicyVersion, isPersistedPolicyVersionCurrent, type PersistedPolicyVersion } from "../persisted-policy-version.js";
 import { __resetSessionStoreForTest, lookupUserDecision, recordApproval, userApprovalFilePath } from "../user-approval-store.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
 const { home, boot } = registerAveHomeTrustFixture();
 
-// A reused read is seeded only from a file that last changed before the racy-timestamp window; the tests move the clock
-// past it instead of sleeping.
-const realNow = Date.now.bind(Date);
 beforeEach(() => {
-  vi.spyOn(Date, "now").mockImplementation(() => realNow() + 10_000);
   __resetSessionStoreForTest();
 });
+const hostPlatform = process.platform;
 afterEach(() => {
+  setProcessPlatform(hostPlatform);
+  opened.entries.clear();
   vi.restoreAllMocks();
   __resetSessionStoreForTest();
 });
@@ -65,14 +69,18 @@ async function trustedHome(): Promise<{ dir: string; rulesPath: string }> {
   return { dir, rulesPath };
 }
 
-describe("rule and approval files reused by verified identity", () => {
-  it("reads an unchanged rules file once across repeated currency checks", async () => {
+describe("rule and approval file reads reused only for equal bytes", () => {
+  it("reads an unchanged rules file on every currency check but hands out the bytes it read first", async () => {
     const { rulesPath } = await trustedHome();
     const version = versionOf(rulesPath);
-    expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
+    const first = readAveHomeInputSync(rulesPath, { reuseUnchanged: true });
     opened.paths.length = 0;
     for (let check = 0; check < 8; check++) expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
-    expect(opensOf(rulesPath)).toBe(0);
+    // No metadata proves the bytes unchanged, so every check reads the file.
+    expect(opensOf(rulesPath)).toBe(8);
+    const again = readAveHomeInputSync(rulesPath, { reuseUnchanged: true });
+    if (first.status !== "trusted" || again.status !== "trusted") throw new Error("rules file not trusted");
+    expect(again.bytes).toBe(first.bytes);
   });
 
   it("parses the approvals file once across lookups that miss the session store", async () => {
@@ -88,13 +96,14 @@ describe("rule and approval files reused by verified identity", () => {
 
   it("reads the rules file again when it is edited in place, even keeping its size and modification time", async () => {
     const { rulesPath } = await trustedHome();
-    // A whole-second modification time can be put back exactly, so only the change time tells the edit apart.
+    // A whole-second modification time can be put back exactly.
     const second = 1_700_000_000;
     utimesSync(rulesPath, second, second);
     const version = versionOf(rulesPath);
     expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
     expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
     const before = statSync(rulesPath);
+    // On Windows the clock tick can hold the earlier change and this one alike, so even the change time may read the same.
     writeFileSync(rulesPath, rules("two"));
     utimesSync(rulesPath, second, second);
     const after = statSync(rulesPath);
@@ -103,7 +112,29 @@ describe("rule and approval files reused by verified identity", () => {
     expect(isPersistedPolicyVersionCurrent(version)).toBe(false);
     expect(readAveHomeInputSync(rulesPath).status).toBe("untrusted");
   });
-
+  it.each([
+    { platform: process.platform, label: "this host" },
+    { platform: "win32" as const, label: "Windows" },
+  ])("reads the rules file again on $label when an in-place edit restores size, modification and change time", async ({ platform }) => {
+    // Well past any racy-timestamp window, so a cache that trusted an unchanged identity would have kept the first read.
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 10_000);
+    const { rulesPath } = await trustedHome();
+    const version = versionOf(rulesPath);
+    expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
+    expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
+    const before = statSync(rulesPath);
+    writeFileSync(rulesPath, rules("owt"));
+    expect(statSync(rulesPath).size).toBe(before.size);
+    // The pinned entry reads exactly as it did when the bytes were cached.
+    opened.entries.set(rulesPath, before);
+    // Switching the platform also drops O_NOFOLLOW/O_NONBLOCK on the open and the POSIX owner check, not only the cache rule.
+    setProcessPlatform(platform);
+    opened.paths.length = 0;
+    expect(isPersistedPolicyVersionCurrent(version)).toBe(false);
+    expect(opensOf(rulesPath)).toBe(1);
+    expect(readAveHomeInputSync(rulesPath, { reuseUnchanged: true }).status).toBe("untrusted");
+  });
   it("reads the rules file again when a new file replaces it", async () => {
     const { rulesPath } = await trustedHome();
     const version = versionOf(rulesPath);
@@ -171,15 +202,5 @@ describe("rule and approval files reused by verified identity", () => {
     renameSync(rulesPath, `${rulesPath}.moved`);
     mkdirSync(rulesPath);
     expect(isPersistedPolicyVersionCurrent(version)).toBe(false);
-  });
-
-  it("does not reuse a read of a file changed within the racy-timestamp window", async () => {
-    vi.mocked(Date.now).mockImplementation(() => realNow());
-    const { rulesPath } = await trustedHome();
-    const version = versionOf(rulesPath);
-    expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
-    opened.paths.length = 0;
-    expect(isPersistedPolicyVersionCurrent(version)).toBe(true);
-    expect(opensOf(rulesPath)).toBe(1);
   });
 });

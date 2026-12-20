@@ -9,6 +9,10 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../../engine/telemetry/model-call-ids.js";
+
+/** The daily summary is its own model-call class for usage telemetry. */
+const USAGE_SUMMARY_CALL = { functionId: MODEL_CALL_FUNCTION_IDS.usageSummary };
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 
@@ -125,10 +129,14 @@ describe("ave:usage:daily-summary", () => {
     expect(mockGenerateText).toHaveBeenCalledWith(
       expect.stringContaining("\"date\":\"2026-07-04\""),
       expect.stringContaining("Ave Insights"),
+      undefined,
+      USAGE_SUMMARY_CALL,
     );
     expect(mockGenerateText).toHaveBeenCalledWith(
       expect.stringContaining("\"totalTokens\":120"),
       expect.any(String),
+      undefined,
+      USAGE_SUMMARY_CALL,
     );
   });
 
@@ -197,6 +205,8 @@ describe("ave:usage:daily-summary", () => {
     expect(mockGenerateText).toHaveBeenCalledWith(
       expect.stringContaining("\"date\":\"unknown\""),
       expect.any(String),
+      undefined,
+      USAGE_SUMMARY_CALL,
     );
   });
 });
