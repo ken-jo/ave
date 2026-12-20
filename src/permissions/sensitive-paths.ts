@@ -33,7 +33,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, sep, resolve as pathResolve, relative as pathRelative, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
-import { globMatch } from "../lib/glob-matcher.js";
+import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
 import type { PathEffect } from "./allowed-directories.js";
@@ -895,6 +895,9 @@ function resolveSessionReadRoot(configured: string): string | undefined {
   return withLocalityDecision(() => sessionReadRootAt(canonicalizePathForMatch(configured), canonicalizePathForMatch));
 }
 
+// The credential patterns a session read root must not fall under, compiled once per platform (which sets their case folding).
+const sessionRootGuards = new Map<NodeJS.Platform, readonly ((path: string) => boolean)[]>();
+
 function sessionReadRootAt(home: string, canonicalize: (path: string) => string): string | undefined {
   const lexicalRoot = foldCanonicalPathSeparators(sessionStorePath(home));
   const canonicalRoot = canonicalize(lexicalRoot);
@@ -903,8 +906,12 @@ function sessionReadRootAt(home: string, canonicalize: (path: string) => string)
   // The native filesystem policy interprets these as patterns, not literals.
   if (/[\0\r\n*?\[\]]/.test(canonicalRoot)) return undefined;
   // A configured application root inside a credential store cannot turn that store into an allowed native read subtree.
-  if (policyMatchPaths(caseFoldForMatch(canonicalRoot)).some((candidate) =>
-    SENSITIVE_PATH_PATTERNS.some((pattern) => !READ_ONLY_NAMESPACE_PATTERNS.has(pattern) && globMatch(candidate, pattern)))) return undefined;
+  let guards = sessionRootGuards.get(process.platform);
+  if (guards === undefined) {
+    guards = SENSITIVE_PATH_PATTERNS.filter((pattern) => !READ_ONLY_NAMESPACE_PATTERNS.has(pattern)).map((pattern) => compileGlobMatcher(pattern));
+    sessionRootGuards.set(process.platform, guards);
+  }
+  if (policyMatchPaths(caseFoldForMatch(canonicalRoot)).some((candidate) => guards.some((test) => test(candidate)))) return undefined;
   return canonicalRoot;
 }
 
@@ -1354,6 +1361,82 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
   }));
 }
 
+/**
+ * The resolved Ave home rows, shared by every matcher that resolves with `canonicalizePathForMatch` off Windows, where
+ * matcher facts outlive a decision (on Windows they live for one decision, and each check resolves the rows as before).
+ * Resolving the rows is most of a check's filesystem work: one realpath walk per row.
+ *
+ * Only the rows are shared, never a verdict: each check still resolves its own operand and reads every other root live.
+ * The list is reused while the configured home is the same string and every entry the rows' resolution passed through
+ * reads the same on a fresh lstat: from the volume root down to each row (or to the first missing name on its way), and
+ * the route of every link target. An entry is the same when its identity, type and link target are; a missing name must
+ * still be missing. Realpath depends on nothing else, so a row created, removed, replaced or retargeted, or a link above
+ * it retargeted, rebuilds the list, while writes beside the rows do not. Change times are not compared, so no timestamp
+ * granularity is relied on. A list is kept only when the walk could vouch for every route, read the same after resolving
+ * as before, and spelled every name in ASCII: on a normalization-insensitive volume a rename between Unicode forms keeps
+ * the identity but changes the spelling realpath returns. A home whose routes cannot be shared that way (a non-ASCII name,
+ * a link the walk cannot vouch for) is remembered as such for its spelling and platform, and its rows are then resolved
+ * per check without a witness, as before the list was shared; it is not tried again until the configured home changes.
+ *
+ * Accepted risk (security review 2026-12-21): a process of the same user that can write the home or its parent may swap a
+ * row's directory for a link and rename it back while the list is being built. Identity, type and link target then read
+ * the same before and after, and the wrong row is kept until the witness changes, where per-check resolution misjudged one
+ * check. Winning that race needs write access to the home, which confined children do not have.
+ */
+const ADMISSION_ENTRY_SET: ReadonlySet<SensitiveEntry> = new Set(ADMISSION_PATH_ENTRIES);
+let sharedApplicationRows: {
+  home: string;
+  // The bases are case-folded as the platform folds names.
+  platform: NodeJS.Platform;
+  all: ApplicationPath[];
+  admission: ApplicationPath[];
+  witness: ReadonlyArray<[string, ChainEntry]>;
+} | undefined;
+const sharedApplicationRowsOwner = {};
+let unshareableApplicationRows: { home: string; platform: NodeJS.Platform } | undefined;
+
+function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
+  const home = aveHome();
+  const shared = sharedApplicationRows;
+  if (shared?.home === home && shared.platform === process.platform) {
+    // One synchronous decision reads the witness once, as it resolves each other root once.
+    const confirmed = decisionMemo<NonNullable<typeof sharedApplicationRows>>(sharedApplicationRowsOwner);
+    if (confirmed.get(home) === shared) return admissionOnly ? shared.admission : shared.all;
+    if (shared.witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
+      confirmed.set(home, shared);
+      return admissionOnly ? shared.admission : shared.all;
+    }
+  }
+  sharedApplicationRows = undefined;
+  if (NON_ASCII.test(home)) unshareableApplicationRows = { home, platform: process.platform };
+  if (unshareableApplicationRows?.home === home && unshareableApplicationRows.platform === process.platform) {
+    const all = applicationPaths(canonicalizePathForMatch(home), SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
+    return admissionOnly ? all.filter(path => ADMISSION_ENTRY_SET.has(path.entry)) : all;
+  }
+  const readings = new Map<string, ChainEntry | undefined>();
+  const read = (path: string): ChainEntry | undefined => {
+    if (!readings.has(path)) readings.set(path, readChainEntry(path));
+    return readings.get(path);
+  };
+  const recorded = new Map<string, ChainEntry>();
+  // The home's route is read before it is resolved, and each row's route before the row is resolved.
+  let vouched = recordResolutionChain(home, read, recorded);
+  const canonicalHome = canonicalizePathForMatch(home);
+  for (const entry of SENSITIVE_PATH_ENTRIES) {
+    if (entry.anchor !== "ave-home") continue;
+    vouched = vouched && recordResolutionChain(pathResolve(canonicalHome, ...entry.segments), read, recorded);
+  }
+  const all = applicationPaths(canonicalHome, SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
+  const admission = all.filter(path => ADMISSION_ENTRY_SET.has(path.entry));
+  const witness = [...recorded];
+  if (!vouched || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
+    unshareableApplicationRows = { home, platform: process.platform };
+  } else if (witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
+    sharedApplicationRows = { home, platform: process.platform, all, admission, witness };
+  }
+  return admissionOnly ? admission : all;
+}
+
 function readSensitivityEvidence() {
   const targets: { native: string; identity: string | undefined }[] = [];
   const canonicalize = (path: string): string => {
@@ -1496,8 +1579,9 @@ function createPathSensitivityMatcher(
   interface ApplicationNode { children: Map<string, ApplicationNode>; directories: ApplicationPath[] }
   const buildApplicationIndex = () => {
     const root: ApplicationNode = { children: new Map(), directories: [] };
-    const paths = readEvidence?.application ?? applicationPaths(matchingCanonicalize(aveHome()),
-      admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, matchingCanonicalize);
+    const paths = readEvidence?.application
+      ?? (matchingCanonicalize === canonicalizePathForMatch && process.platform !== "win32" ? sharedApplicationPaths(admissionOnly)
+        : applicationPaths(matchingCanonicalize(aveHome()), admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, matchingCanonicalize));
     const exact = new Map<string, ApplicationPath[]>();
     const rotations = new Map<string, ApplicationPath[]>();
     for (const path of paths) {
