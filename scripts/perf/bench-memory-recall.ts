@@ -20,7 +20,8 @@
  *     input alone changes. No src change.
  *
  * Metrics per query type: Recall@6 (target among the selected notes; selection holds at most 6), MRR over the selection,
- * the share of injected notes that are not the target, the share of queries that inject nothing, injected tokens
+ * the share of injected notes that are irrelevant (neither the target nor its `alsoRelevant` other-language twin, which is
+ * counted apart), cross-project leaks (notes of project beta selected for a project-alpha query; expected 0), the share of queries that inject nothing, injected tokens
  * (`MemorySelection.usedTokens`), note-file opens per selection, and selection wall time (median and p90 over every
  * selection of the measured iterations, after 1 warm-up pass).
  */
@@ -30,7 +31,7 @@ import { performance } from "node:perf_hooks";
 import { WARMUP, REPO_ROOT, cliOptions, installReadCounter, prepareScratchAveHome, round, stats } from "./memory-bench-support.js";
 
 interface FixtureNote { key: string; scope: "global" | "alpha" | "beta"; title: string; content: string; target: boolean }
-interface FixtureQuery { id: string; type: string; lang: string; text: string; target: string; previousTurns?: string[] }
+interface FixtureQuery { id: string; type: string; lang: string; text: string; target: string; alsoRelevant: string[]; previousTurns?: string[] }
 interface Fixture { seed: number; queryScope: "alpha"; notes: FixtureNote[]; queries: FixtureQuery[] }
 
 interface ScopeOptions { projectRoot?: string; projectName?: string }
@@ -99,19 +100,21 @@ try {
       passTimes.push(performance.now() - passStart);
     }
     // Quality and read counts come from one further pass; selection is deterministic, so every pass selects the same notes.
-    const byType = new Map<string, { n: number; hits: number; rr: number; injected: number; irrelevant: number; empty: number; tokens: number; opens: number }>();
+    const byType = new Map<string, { n: number; hits: number; rr: number; injected: number; irrelevant: number; twins: number; leaks: number; empty: number; tokens: number; opens: number }>();
     for (const query of fixture.queries) {
       reads.reset();
       const { selection } = await run(query);
       const opens = reads.count();
       const keys = selection.ids.map((id) => keyById.get(id) ?? `unknown:${id}`);
       const rank = keys.indexOf(query.target) + 1;
-      const row = byType.get(query.type) ?? { n: 0, hits: 0, rr: 0, injected: 0, irrelevant: 0, empty: 0, tokens: 0, opens: 0 };
+      const row = byType.get(query.type) ?? { n: 0, hits: 0, rr: 0, injected: 0, irrelevant: 0, twins: 0, leaks: 0, empty: 0, tokens: 0, opens: 0 };
       row.n += 1;
       row.hits += rank > 0 ? 1 : 0;
       row.rr += rank > 0 ? 1 / rank : 0;
       row.injected += keys.length;
-      row.irrelevant += keys.filter((key) => key !== query.target).length;
+      row.irrelevant += keys.filter((key) => key !== query.target && !query.alsoRelevant.includes(key)).length;
+      row.twins += keys.filter((key) => query.alsoRelevant.includes(key)).length;
+      row.leaks += keys.filter((key) => key.endsWith("-beta")).length;
       row.empty += keys.length === 0 ? 1 : 0;
       row.tokens += selection.usedTokens;
       row.opens += opens;
@@ -126,6 +129,8 @@ try {
         recallAt6: round(row.hits / row.n),
         mrr: round(row.rr / row.n),
         irrelevantInjectedRate: row.injected === 0 ? 0 : round(row.irrelevant / row.injected),
+        otherLanguageTwinInjected: row.twins,
+        crossProjectLeaks: row.leaks,
         emptySelectionRate: round(row.empty / row.n),
         meanInjectedNotes: round(row.injected / row.n, 2),
         meanTokensInjected: round(row.tokens / row.n, 1),
@@ -140,7 +145,7 @@ try {
     }
     const all = [...byType.values()].reduce((sum, row) => ({
       n: sum.n + row.n, hits: sum.hits + row.hits, rr: sum.rr + row.rr, injected: sum.injected + row.injected,
-      irrelevant: sum.irrelevant + row.irrelevant, empty: sum.empty + row.empty, tokens: sum.tokens + row.tokens, opens: sum.opens + row.opens,
+      irrelevant: sum.irrelevant + row.irrelevant, twins: sum.twins + row.twins, leaks: sum.leaks + row.leaks, empty: sum.empty + row.empty, tokens: sum.tokens + row.tokens, opens: sum.opens + row.opens,
     }));
     results.push({ ...rowFor("all", all, [...timesByType.values()].flat()), passMedianMs: round(stats(passTimes).median), passP90Ms: round(stats(passTimes).p90) });
   }

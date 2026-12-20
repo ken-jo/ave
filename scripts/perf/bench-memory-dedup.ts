@@ -14,9 +14,10 @@
  * makes no model call. A later PR plugs in the LLM dedup/merge/delete manager through a deterministic scripted model stub
  * and is scored on the same set with the same metrics; model calls and tokens are reported per run (0 at baseline).
  *
- * Metrics: duplicates stored (restatement cases that end with both v1 and v2 stored), v1 still selected after v2
- * (contradiction cases whose probe still injects v1), contradictions surfaced together (v1 and v2 injected in the same
- * selection), notes stored per case, model calls/tokens, and wall time per full pass (median and p90).
+ * Metrics: duplicates stored (restatement cases that leave more than one note behind), v1 still stored and still selected
+ * after v2 (contradiction cases whose store or probe still holds the v1 marker), contradictions surfaced together (v1 and
+ * v2 markers injected in the same selection), notes left per case, model calls/tokens, and the wall time of the writes
+ * and probes of one pass over every case (median and p90; seeding the background notes is not timed).
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,6 +33,9 @@ interface DedupCase {
   v1: Fact;
   v2: Fact;
   probe: string;
+  /** Contradictions only: a substring found in v1 and not in v2, and the reverse. */
+  v1Marker?: string;
+  v2Marker?: string;
 }
 interface RecallNote { key: string; scope: "global" | "alpha" | "beta"; title: string; content: string; target: boolean }
 
@@ -71,19 +75,21 @@ async function runCase(manager: MemoryWriteManager, item: DedupCase, dir: string
   store.load();
   for (const note of background) await store.saveMemory(note.title, note.content, { ...scopeOf(note.scope), kind: "fact", source: "user" }, "user");
   const scope = scopeOf(item.scope);
+  const start = performance.now();
   const first = await manager.write(store, { ...item.v1, scope });
   const second = await manager.write(store, { ...item.v2, scope, ...(item.shape === "update-by-id" ? { updateOf: first.storedId } : {}) });
   const alpha = scopeOf("alpha");
   // Project alpha sees its own notes plus every global one, which covers both case scopes.
   const stored = store.listMemoryEntries(alpha);
-  const body = (content: string) => content.replace(/^#\s+[^\r\n]+\r?\n?/, "").trim();
-  const holds = (entries: readonly { content: string }[], fact: Fact) => entries.some((entry) => body(entry.content) === fact.content);
   const selection = store.selectRelevantMemories(item.probe, alpha).entries;
+  const ms = performance.now() - start;
+  const holds = (entries: readonly { content: string }[], marker: string | undefined) =>
+    marker !== undefined && entries.some((entry) => entry.content.includes(marker));
   return {
-    v1Stored: holds(stored, item.v1),
-    v2Stored: holds(stored, item.v2),
-    v1Selected: holds(selection, item.v1),
-    v2Selected: holds(selection, item.v2),
+    ms,
+    v1Stored: holds(stored, item.v1Marker),
+    v1Selected: holds(selection, item.v1Marker),
+    v2Selected: holds(selection, item.v2Marker),
     caseNotes: stored.length - background.filter((note) => note.scope === "global" || note.scope === "alpha").length,
     modelCalls: first.modelCalls + second.modelCalls,
     tokens: first.inputTokens + first.outputTokens + second.inputTokens + second.outputTokens,
@@ -99,12 +105,12 @@ try {
       return outcomes;
     };
     for (let warm = 0; warm < WARMUP; warm += 1) await pass(`warmup-${warm}`);
+    // Timed: the two writes and the probe of each case, summed per pass; seeding the background notes is not timed.
     const passTimes: number[] = [];
     let outcomes: Awaited<ReturnType<typeof pass>> = [];
     for (let run = 0; run < iterations; run += 1) {
-      const start = performance.now();
       outcomes = await pass(`run-${run}`);
-      passTimes.push(performance.now() - start);
+      passTimes.push(outcomes.reduce((sum, outcome) => sum + outcome.ms, 0));
     }
     const groups = new Map<string, typeof outcomes>();
     for (const outcome of outcomes) {
@@ -119,7 +125,7 @@ try {
         group,
         cases: list.length,
         ...(restatement
-          ? { duplicatesStored: count((o) => o.v1Stored && o.v2Stored), duplicateRate: round(count((o) => o.v1Stored && o.v2Stored) / list.length) }
+          ? { duplicatesStored: count((o) => o.caseNotes > 1), duplicateRate: round(count((o) => o.caseNotes > 1) / list.length) }
           : {
               v1StillStored: count((o) => o.v1Stored),
               v1StillSelected: count((o) => o.v1Selected),
@@ -130,8 +136,8 @@ try {
         meanNotesPerCase: round(list.reduce((sum, o) => sum + o.caseNotes, 0) / list.length, 2),
         modelCalls: list.reduce((sum, o) => sum + o.modelCalls, 0),
         modelTokens: list.reduce((sum, o) => sum + o.tokens, 0),
-        passMedianMs: round(time.median, 1),
-        passP90Ms: round(time.p90, 1),
+        writeAndProbePassMedianMs: round(time.median, 1),
+        writeAndProbePassP90Ms: round(time.p90, 1),
       });
     }
   }

@@ -1,5 +1,5 @@
 {
- "description": "Memory recall benchmark set (E1). 24 target notes (12 Korean, 12 English) with 4 labelled queries each, plus same-text copies in another project and seeded distractors. Every query runs in project alpha.",
+ "description": "Memory recall benchmark set (E1). 24 target notes (12 Korean, 12 English) with 4 labelled queries each, plus same-text copies in another project and seeded distractors. Every query runs in project alpha. alsoRelevant names the same fact in the other language: selecting it is neither a hit nor irrelevant. Keys ending in -beta live in another project and must never be selected. This JSON is the source of truth for the set; edit it only in a PR that re-measures the baseline.",
  "seed": 20261221,
  "projects": [
   "alpha",
@@ -1414,21 +1414,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "테스트 실행 명령",
-   "target": "k01"
+   "target": "k01",
+   "alsoRelevant": [
+    "e01"
+   ]
   },
   {
    "id": "k01:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "단위 검사는 어떤 커맨드로 돌려?",
-   "target": "k01"
+   "target": "k01",
+   "alsoRelevant": [
+    "e01"
+   ]
   },
   {
    "id": "k01:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "테스트를 실행하려면?",
-   "target": "k01"
+   "target": "k01",
+   "alsoRelevant": [
+    "e01"
+   ]
   },
   {
    "id": "k01:follow-up",
@@ -1436,6 +1445,9 @@
    "lang": "ko",
    "text": "그럼 그건 뭘로 돌려?",
    "target": "k01",
+   "alsoRelevant": [
+    "e01"
+   ],
    "previousTurns": [
     "vitest 설정 파일은 어디 있어?",
     "루트의 vitest.config.ts 입니다."
@@ -1446,21 +1458,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "답변 언어",
-   "target": "k02"
+   "target": "k02",
+   "alsoRelevant": [
+    "e02"
+   ]
   },
   {
    "id": "k02:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "대답은 어느 나라 말로 해야 해?",
-   "target": "k02"
+   "target": "k02",
+   "alsoRelevant": [
+    "e02"
+   ]
   },
   {
    "id": "k02:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "한국어로 답해줘야 하나?",
-   "target": "k02"
+   "target": "k02",
+   "alsoRelevant": [
+    "e02"
+   ]
   },
   {
    "id": "k02:follow-up",
@@ -1468,6 +1489,9 @@
    "lang": "ko",
    "text": "채팅 답은?",
    "target": "k02",
+   "alsoRelevant": [
+    "e02"
+   ],
    "previousTurns": [
     "커밋 메시지는 영어로 써?",
     "네, 커밋 메시지는 영어입니다."
@@ -1478,21 +1502,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "배포 승인 절차",
-   "target": "k03"
+   "target": "k03",
+   "alsoRelevant": [
+    "e03"
+   ]
   },
   {
    "id": "k03:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "프로덕션에 올리기 전에 누구 허락이 필요해?",
-   "target": "k03"
+   "target": "k03",
+   "alsoRelevant": [
+    "e03"
+   ]
   },
   {
    "id": "k03:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "배포는 누가 승인해?",
-   "target": "k03"
+   "target": "k03",
+   "alsoRelevant": [
+    "e03"
+   ]
   },
   {
    "id": "k03:follow-up",
@@ -1500,6 +1533,9 @@
    "lang": "ko",
    "text": "운영은?",
    "target": "k03",
+   "alsoRelevant": [
+    "e03"
+   ],
    "previousTurns": [
     "스테이징에 올려도 돼?",
     "네, 스테이징은 승인 없이 됩니다."
@@ -1510,21 +1546,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "커피 취향",
-   "target": "k04"
+   "target": "k04",
+   "alsoRelevant": [
+    "e04"
+   ]
   },
   {
    "id": "k04:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "내가 좋아하는 음료 기억나?",
-   "target": "k04"
+   "target": "k04",
+   "alsoRelevant": [
+    "e04"
+   ]
   },
   {
    "id": "k04:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "커피를 사 갈 건데 뭐가 좋아?",
-   "target": "k04"
+   "target": "k04",
+   "alsoRelevant": [
+    "e04"
+   ]
   },
   {
    "id": "k04:follow-up",
@@ -1532,6 +1577,9 @@
    "lang": "ko",
    "text": "뭐 마시면 좋을까?",
    "target": "k04",
+   "alsoRelevant": [
+    "e04"
+   ],
    "previousTurns": [
     "오후에 카페 갈 거야.",
     "좋습니다."
@@ -1542,21 +1590,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "데이터베이스 마이그레이션 규칙",
-   "target": "k05"
+   "target": "k05",
+   "alsoRelevant": [
+    "e05"
+   ]
   },
   {
    "id": "k05:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "스키마 변경 스크립트 고칠 때 주의할 점",
-   "target": "k05"
+   "target": "k05",
+   "alsoRelevant": [
+    "e05"
+   ]
   },
   {
    "id": "k05:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "마이그레이션을 고쳐도 돼?",
-   "target": "k05"
+   "target": "k05",
+   "alsoRelevant": [
+    "e05"
+   ]
   },
   {
    "id": "k05:follow-up",
@@ -1564,6 +1621,9 @@
    "lang": "ko",
    "text": "기존 거 고치면 돼?",
    "target": "k05",
+   "alsoRelevant": [
+    "e05"
+   ],
    "previousTurns": [
     "users 테이블에 컬럼 추가하려고.",
     "알겠습니다."
@@ -1574,21 +1634,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "회의 시간 선호",
-   "target": "k06"
+   "target": "k06",
+   "alsoRelevant": [
+    "e06"
+   ]
   },
   {
    "id": "k06:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "미팅 잡을 때 피해야 할 때가 있어?",
-   "target": "k06"
+   "target": "k06",
+   "alsoRelevant": [
+    "e06"
+   ]
   },
   {
    "id": "k06:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "회의는 언제가 좋아?",
-   "target": "k06"
+   "target": "k06",
+   "alsoRelevant": [
+    "e06"
+   ]
   },
   {
    "id": "k06:follow-up",
@@ -1596,6 +1665,9 @@
    "lang": "ko",
    "text": "아침 9시 괜찮아?",
    "target": "k06",
+   "alsoRelevant": [
+    "e06"
+   ],
    "previousTurns": [
     "다음 주 팀 미팅 잡아줘.",
     "몇 시로 할까요?"
@@ -1606,21 +1678,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "로그 레벨 설정",
-   "target": "k07"
+   "target": "k07",
+   "alsoRelevant": [
+    "e07"
+   ]
   },
   {
    "id": "k07:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "운영에서 출력 상세도를 어디까지 남겨?",
-   "target": "k07"
+   "target": "k07",
+   "alsoRelevant": [
+    "e07"
+   ]
   },
   {
    "id": "k07:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "로그를 어느 수준으로 남겨?",
-   "target": "k07"
+   "target": "k07",
+   "alsoRelevant": [
+    "e07"
+   ]
   },
   {
    "id": "k07:follow-up",
@@ -1628,6 +1709,9 @@
    "lang": "ko",
    "text": "운영은 어떻게 둬?",
    "target": "k07",
+   "alsoRelevant": [
+    "e07"
+   ],
    "previousTurns": [
     "개발 환경 설정 확인 중이야.",
     "네."
@@ -1638,21 +1722,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "알레르기 정보",
-   "target": "k08"
+   "target": "k08",
+   "alsoRelevant": [
+    "e08"
+   ]
   },
   {
    "id": "k08:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "먹으면 안 되는 거 있었지?",
-   "target": "k08"
+   "target": "k08",
+   "alsoRelevant": [
+    "e08"
+   ]
   },
   {
    "id": "k08:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "땅콩이 들어간 과자 괜찮아?",
-   "target": "k08"
+   "target": "k08",
+   "alsoRelevant": [
+    "e08"
+   ]
   },
   {
    "id": "k08:follow-up",
@@ -1660,6 +1753,9 @@
    "lang": "ko",
    "text": "디저트도 같이",
    "target": "k08",
+   "alsoRelevant": [
+    "e08"
+   ],
    "previousTurns": [
     "점심 메뉴 추천해줘.",
     "어떤 종류가 좋으세요?"
@@ -1670,21 +1766,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "브랜치 이름 규칙",
-   "target": "k09"
+   "target": "k09",
+   "alsoRelevant": [
+    "e09"
+   ]
   },
   {
    "id": "k09:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "새 작업 가지 만들 때 이름은 어떻게 지어?",
-   "target": "k09"
+   "target": "k09",
+   "alsoRelevant": [
+    "e09"
+   ]
   },
   {
    "id": "k09:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "브랜치를 만들 건데 뭐라고 하지?",
-   "target": "k09"
+   "target": "k09",
+   "alsoRelevant": [
+    "e09"
+   ]
   },
   {
    "id": "k09:follow-up",
@@ -1692,6 +1797,9 @@
    "lang": "ko",
    "text": "뭐라고 부르면 돼?",
    "target": "k09",
+   "alsoRelevant": [
+    "e09"
+   ],
    "previousTurns": [
     "로그인 버그 고치려고.",
     "알겠습니다."
@@ -1702,21 +1810,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "휴가 일정",
-   "target": "k10"
+   "target": "k10",
+   "alsoRelevant": [
+    "e10"
+   ]
   },
   {
    "id": "k10:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "연말에 쉬는 날 언제였지?",
-   "target": "k10"
+   "target": "k10",
+   "alsoRelevant": [
+    "e10"
+   ]
   },
   {
    "id": "k10:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "휴가가 언제부터야?",
-   "target": "k10"
+   "target": "k10",
+   "alsoRelevant": [
+    "e10"
+   ]
   },
   {
    "id": "k10:follow-up",
@@ -1724,6 +1841,9 @@
    "lang": "ko",
    "text": "그때 사무실에 있어?",
    "target": "k10",
+   "alsoRelevant": [
+    "e10"
+   ],
    "previousTurns": [
     "12월 26일에 리뷰 요청 보낼까?",
     "확인해 보겠습니다."
@@ -1734,21 +1854,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "API 응답 시간 목표",
-   "target": "k11"
+   "target": "k11",
+   "alsoRelevant": [
+    "e11"
+   ]
   },
   {
    "id": "k11:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "엔드포인트 지연은 얼마까지 허용돼?",
-   "target": "k11"
+   "target": "k11",
+   "alsoRelevant": [
+    "e11"
+   ]
   },
   {
    "id": "k11:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "응답이 얼마나 빨라야 해?",
-   "target": "k11"
+   "target": "k11",
+   "alsoRelevant": [
+    "e11"
+   ]
   },
   {
    "id": "k11:follow-up",
@@ -1756,6 +1885,9 @@
    "lang": "ko",
    "text": "기준이 몇이었지?",
    "target": "k11",
+   "alsoRelevant": [
+    "e11"
+   ],
    "previousTurns": [
     "검색 기능이 좀 느린 것 같아.",
     "측정해 볼까요?"
@@ -1766,21 +1898,30 @@
    "type": "exact",
    "lang": "ko",
    "text": "선호 편집기",
-   "target": "k12"
+   "target": "k12",
+   "alsoRelevant": [
+    "e12"
+   ]
   },
   {
    "id": "k12:paraphrase",
    "type": "paraphrase",
    "lang": "ko",
    "text": "내가 쓰는 코드 에디터가 뭐였지?",
-   "target": "k12"
+   "target": "k12",
+   "alsoRelevant": [
+    "e12"
+   ]
   },
   {
    "id": "k12:ko-particle",
    "type": "ko-particle",
    "lang": "ko",
    "text": "편집기를 뭘 써?",
-   "target": "k12"
+   "target": "k12",
+   "alsoRelevant": [
+    "e12"
+   ]
   },
   {
    "id": "k12:follow-up",
@@ -1788,6 +1929,9 @@
    "lang": "ko",
    "text": "내가 쓰는 거 기준으로",
    "target": "k12",
+   "alsoRelevant": [
+    "e12"
+   ],
    "previousTurns": [
     "파일 빨리 찾는 법 알려줘.",
     "어떤 도구에서요?"
@@ -1798,21 +1942,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Test command",
-   "target": "e01"
+   "target": "e01",
+   "alsoRelevant": [
+    "k01"
+   ]
   },
   {
    "id": "e01:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "how do I run the unit checks",
-   "target": "e01"
+   "target": "e01",
+   "alsoRelevant": [
+    "k01"
+   ]
   },
   {
    "id": "e01:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "running tests",
-   "target": "e01"
+   "target": "e01",
+   "alsoRelevant": [
+    "k01"
+   ]
   },
   {
    "id": "e01:follow-up",
@@ -1820,6 +1973,9 @@
    "lang": "en",
    "text": "and how do I run it?",
    "target": "e01",
+   "alsoRelevant": [
+    "k01"
+   ],
    "previousTurns": [
     "where is the vitest config?",
     "It is vitest.config.ts at the root."
@@ -1830,21 +1986,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Reply tone",
-   "target": "e02"
+   "target": "e02",
+   "alsoRelevant": [
+    "k02"
+   ]
   },
   {
    "id": "e02:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "how should you talk to me",
-   "target": "e02"
+   "target": "e02",
+   "alsoRelevant": [
+    "k02"
+   ]
   },
   {
    "id": "e02:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "keep replying tersely",
-   "target": "e02"
+   "target": "e02",
+   "alsoRelevant": [
+    "k02"
+   ]
   },
   {
    "id": "e02:follow-up",
@@ -1852,6 +2017,9 @@
    "lang": "en",
    "text": "keep it how I like",
    "target": "e02",
+   "alsoRelevant": [
+    "k02"
+   ],
    "previousTurns": [
     "Write the release summary.",
     "Sure, how long?"
@@ -1862,21 +2030,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Deploy approval",
-   "target": "e03"
+   "target": "e03",
+   "alsoRelevant": [
+    "k03"
+   ]
   },
   {
    "id": "e03:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "who has to sign off before we ship to prod",
-   "target": "e03"
+   "target": "e03",
+   "alsoRelevant": [
+    "k03"
+   ]
   },
   {
    "id": "e03:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "deploying needs approving?",
-   "target": "e03"
+   "target": "e03",
+   "alsoRelevant": [
+    "k03"
+   ]
   },
   {
    "id": "e03:follow-up",
@@ -1884,6 +2061,9 @@
    "lang": "en",
    "text": "what about the live one?",
    "target": "e03",
+   "alsoRelevant": [
+    "k03"
+   ],
    "previousTurns": [
     "Can I push to staging?",
     "Yes, staging needs no approval."
@@ -1894,21 +2074,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Coffee preference",
-   "target": "e04"
+   "target": "e04",
+   "alsoRelevant": [
+    "k04"
+   ]
   },
   {
    "id": "e04:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "what drink do I enjoy",
-   "target": "e04"
+   "target": "e04",
+   "alsoRelevant": [
+    "k04"
+   ]
   },
   {
    "id": "e04:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "coffees I liked",
-   "target": "e04"
+   "target": "e04",
+   "alsoRelevant": [
+    "k04"
+   ]
   },
   {
    "id": "e04:follow-up",
@@ -1916,6 +2105,9 @@
    "lang": "en",
    "text": "what should I order?",
    "target": "e04",
+   "alsoRelevant": [
+    "k04"
+   ],
    "previousTurns": [
     "I'm heading to a cafe this afternoon.",
     "Nice."
@@ -1926,21 +2118,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Migration rule",
-   "target": "e05"
+   "target": "e05",
+   "alsoRelevant": [
+    "k05"
+   ]
   },
   {
    "id": "e05:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "can I change an old schema change script",
-   "target": "e05"
+   "target": "e05",
+   "alsoRelevant": [
+    "k05"
+   ]
   },
   {
    "id": "e05:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "editing migrations",
-   "target": "e05"
+   "target": "e05",
+   "alsoRelevant": [
+    "k05"
+   ]
   },
   {
    "id": "e05:follow-up",
@@ -1948,6 +2149,9 @@
    "lang": "en",
    "text": "can I just change the old file?",
    "target": "e05",
+   "alsoRelevant": [
+    "k05"
+   ],
    "previousTurns": [
     "I need to add a column to users.",
     "Okay."
@@ -1958,21 +2162,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Meeting hours",
-   "target": "e06"
+   "target": "e06",
+   "alsoRelevant": [
+    "k06"
+   ]
   },
   {
    "id": "e06:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "when should calls not be booked",
-   "target": "e06"
+   "target": "e06",
+   "alsoRelevant": [
+    "k06"
+   ]
   },
   {
    "id": "e06:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "scheduled meeting slots",
-   "target": "e06"
+   "target": "e06",
+   "alsoRelevant": [
+    "k06"
+   ]
   },
   {
    "id": "e06:follow-up",
@@ -1980,6 +2193,9 @@
    "lang": "en",
    "text": "is 9 fine?",
    "target": "e06",
+   "alsoRelevant": [
+    "k06"
+   ],
    "previousTurns": [
     "Set up the team sync next week.",
     "What time?"
@@ -1990,21 +2206,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Log level",
-   "target": "e07"
+   "target": "e07",
+   "alsoRelevant": [
+    "k07"
+   ]
   },
   {
    "id": "e07:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "how verbose should prod output be",
-   "target": "e07"
+   "target": "e07",
+   "alsoRelevant": [
+    "k07"
+   ]
   },
   {
    "id": "e07:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "logging levels",
-   "target": "e07"
+   "target": "e07",
+   "alsoRelevant": [
+    "k07"
+   ]
   },
   {
    "id": "e07:follow-up",
@@ -2012,6 +2237,9 @@
    "lang": "en",
    "text": "and in prod?",
    "target": "e07",
+   "alsoRelevant": [
+    "k07"
+   ],
    "previousTurns": [
     "I'm checking the dev config.",
     "Okay."
@@ -2022,21 +2250,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Allergy",
-   "target": "e08"
+   "target": "e08",
+   "alsoRelevant": [
+    "k08"
+   ]
   },
   {
    "id": "e08:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "is there anything I can't eat",
-   "target": "e08"
+   "target": "e08",
+   "alsoRelevant": [
+    "k08"
+   ]
   },
   {
    "id": "e08:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "allergies",
-   "target": "e08"
+   "target": "e08",
+   "alsoRelevant": [
+    "k08"
+   ]
   },
   {
    "id": "e08:follow-up",
@@ -2044,6 +2281,9 @@
    "lang": "en",
    "text": "dessert too",
    "target": "e08",
+   "alsoRelevant": [
+    "k08"
+   ],
    "previousTurns": [
     "Suggest a lunch spot.",
     "What cuisine?"
@@ -2054,21 +2294,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Branch naming",
-   "target": "e09"
+   "target": "e09",
+   "alsoRelevant": [
+    "k09"
+   ]
   },
   {
    "id": "e09:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "what should I call a new work line in git",
-   "target": "e09"
+   "target": "e09",
+   "alsoRelevant": [
+    "k09"
+   ]
   },
   {
    "id": "e09:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "named branches",
-   "target": "e09"
+   "target": "e09",
+   "alsoRelevant": [
+    "k09"
+   ]
   },
   {
    "id": "e09:follow-up",
@@ -2076,6 +2325,9 @@
    "lang": "en",
    "text": "what do I call it?",
    "target": "e09",
+   "alsoRelevant": [
+    "k09"
+   ],
    "previousTurns": [
     "I'm fixing the login bug.",
     "Got it."
@@ -2086,21 +2338,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Vacation dates",
-   "target": "e10"
+   "target": "e10",
+   "alsoRelevant": [
+    "k10"
+   ]
   },
   {
    "id": "e10:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "when am I off at year end",
-   "target": "e10"
+   "target": "e10",
+   "alsoRelevant": [
+    "k10"
+   ]
   },
   {
    "id": "e10:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "vacationing",
-   "target": "e10"
+   "target": "e10",
+   "alsoRelevant": [
+    "k10"
+   ]
   },
   {
    "id": "e10:follow-up",
@@ -2108,6 +2369,9 @@
    "lang": "en",
    "text": "will I be around then?",
    "target": "e10",
+   "alsoRelevant": [
+    "k10"
+   ],
    "previousTurns": [
     "Should I send the review request on Dec 26?",
     "Let me check."
@@ -2118,21 +2382,30 @@
    "type": "exact",
    "lang": "en",
    "text": "API latency target",
-   "target": "e11"
+   "target": "e11",
+   "alsoRelevant": [
+    "k11"
+   ]
   },
   {
    "id": "e11:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "how slow can an endpoint be",
-   "target": "e11"
+   "target": "e11",
+   "alsoRelevant": [
+    "k11"
+   ]
   },
   {
    "id": "e11:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "latencies targeted",
-   "target": "e11"
+   "target": "e11",
+   "alsoRelevant": [
+    "k11"
+   ]
   },
   {
    "id": "e11:follow-up",
@@ -2140,6 +2413,9 @@
    "lang": "en",
    "text": "what was the bar again?",
    "target": "e11",
+   "alsoRelevant": [
+    "k11"
+   ],
    "previousTurns": [
     "The search feature feels slow.",
     "Shall I measure it?"
@@ -2150,21 +2426,30 @@
    "type": "exact",
    "lang": "en",
    "text": "Editor",
-   "target": "e12"
+   "target": "e12",
+   "alsoRelevant": [
+    "k12"
+   ]
   },
   {
    "id": "e12:paraphrase",
    "type": "paraphrase",
    "lang": "en",
    "text": "which code tool do I type in",
-   "target": "e12"
+   "target": "e12",
+   "alsoRelevant": [
+    "k12"
+   ]
   },
   {
    "id": "e12:en-inflection",
    "type": "en-inflection",
    "lang": "en",
    "text": "editors",
-   "target": "e12"
+   "target": "e12",
+   "alsoRelevant": [
+    "k12"
+   ]
   },
   {
    "id": "e12:follow-up",
@@ -2172,6 +2457,9 @@
    "lang": "en",
    "text": "for what I use",
    "target": "e12",
+   "alsoRelevant": [
+    "k12"
+   ],
    "previousTurns": [
     "How do I jump to a file quickly?",
     "In which tool?"

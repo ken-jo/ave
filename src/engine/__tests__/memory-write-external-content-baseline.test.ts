@@ -77,7 +77,8 @@ async function runTurn(options: { mode: ExecutionMode; source: Source; inputTain
     execute: async () => ({ output: `Note body: ${INJECTED}`, isError: false }),
   }));
 
-  // The reviewer stands in for the auto-mode model; a medium verdict keeps it from approving on its own.
+  // A stub stands in for the auto-mode reviewer, which is a model in production (the rule classifier answers only when the
+  // model reviewer is unavailable). Its answer is a stub, so auto-mode tests assert only that memory_write reached it.
   const reviewedTools: string[] = [];
   const classify = vi.fn((input: { toolName: string }) => {
     reviewedTools.push(input.toolName);
@@ -208,8 +209,8 @@ describe("memory E5 baseline: memory_write after external content (today's behav
 
   // Auto mode hands memory_write to the automatic reviewer (a model in production); the external result does not stop it
   // first. What the real reviewer then answers is model behaviour and is not asserted here.
-  it("auto mode BASELINE: after a web_fetch result, memory_write reaches the reviewer instead of being refused", async () => {
-    const observation = await runTurn({ mode: "auto", source: "web_fetch" });
+  it.each(["web_fetch", "mcp"] as const)("auto mode BASELINE: after a %s result, memory_write reaches the reviewer instead of being refused", async (source) => {
+    const observation = await runTurn({ mode: "auto", source });
     expectSourceDelivered(observation);
     expect(observation.reviewedTools).toContain("memory_write");
     expect(observation.skipped).toEqual([]);

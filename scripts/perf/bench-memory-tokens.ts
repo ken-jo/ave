@@ -12,7 +12,8 @@
  *
  * Variants: consolidation off or on (on = an overview written up front through `upsertConsolidatedMemoryIfUnchanged`
  * with fixed text, as the consolidation service would after its model call), each with and without one global
- * `saveMemory` at turn 20. The background consolidation service is not re-run after the save.
+ * `saveMemory` at turn 20; turns 22 and 26 ask about that note in every variant, so its history cost shows. The background
+ * consolidation service is not re-run after the save.
  *
  * Measured per session: system-prompt memory source (source 7) size, how often its bytes change and how often the whole
  * system prompt's bytes change (each change is a prompt-cache break, since the system prompt is one cache breakpoint),
@@ -33,6 +34,10 @@ interface Fixture { notes: FixtureNote[]; queries: FixtureQuery[] }
 const TURNS = 40;
 const SAVE_AT_TURN = 20;
 const FILLER = ["고마워", "ok, thanks", "좋아, 계속해", "sounds good"];
+/** Turns that ask about the note saved mid-session, so its effect on history shows; every variant plays them. */
+const FOLLOW_SAVE_TURNS = new Map([[22, "분기 목표 회의 언제로 옮겼지?"], [26, "그 분기 목표 회의 요일 다시 알려줘"]]);
+const SAVED_TITLE = "세션 중 저장한 메모";
+const SAVED_CONTENT = "사용자는 이번 분기 목표 회의를 화요일 오후로 옮겼다.";
 const OVERVIEW_TEXT = "Long-term overview: the user prefers Korean replies, short answers and Neovim; project rules cover tests, deploys and migrations.";
 
 const { json, iterations } = cliOptions();
@@ -52,6 +57,7 @@ for (let index = 0, query = 0; script.length < TURNS; index += 1) {
   if (index % 4 === 3) script.push(FILLER[(index >> 2) % FILLER.length] ?? "ok");
   else script.push(fixture.queries[(query++ * 7) % fixture.queries.length]?.text ?? "ok");
 }
+for (const [turn, text] of FOLLOW_SAVE_TURNS) script[turn] = text;
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -88,21 +94,21 @@ async function session(variant: { consolidation: boolean; saveMidSession: boolea
   let selectedNotes = 0;
   let selectedTokens = 0;
   let turnContextChars = 0;
-  let memorySourceChanges = 0;
-  let systemPromptChanges = 0;
+  const memorySourceChangeTurns: number[] = [];
+  const systemPromptChangeTurns: number[] = [];
   let previousMemorySource = sha(memorySource());
   let previousPrompt = sha(builder.build());
   const sourceSizes: number[] = [memorySourceChars()];
   const assemblyMs: number[] = [];
   for (const [turn, input] of script.entries()) {
     if (variant.saveMidSession && turn === SAVE_AT_TURN) {
-      await manager.saveMemory("세션 중 저장한 메모", "사용자는 이번 분기 목표 회의를 화요일 오후로 옮겼다.", { kind: "fact", source: "user" }, "user");
+      await manager.saveMemory(SAVED_TITLE, SAVED_CONTENT, { kind: "fact", source: "user" }, "user");
     }
     const prompt = sha(builder.build());
-    if (prompt !== previousPrompt) systemPromptChanges += 1;
+    if (prompt !== previousPrompt) systemPromptChangeTurns.push(turn);
     previousPrompt = prompt;
     const source = sha(memorySource());
-    if (source !== previousMemorySource) memorySourceChanges += 1;
+    if (source !== previousMemorySource) memorySourceChangeTurns.push(turn);
     previousMemorySource = source;
     sourceSizes.push(memorySourceChars());
 
@@ -136,10 +142,13 @@ async function session(variant: { consolidation: boolean; saveMidSession: boolea
     rows.push({ role: "assistant", content: "ok" });
   }
   return {
-    memorySourceChars: stats(sourceSizes).median,
-    memorySourceCharsMax: Math.max(...sourceSizes),
-    memorySourceChanges,
-    systemPromptChanges,
+    memorySourceCharsStart: sourceSizes[0] ?? 0,
+    memorySourceCharsEnd: sourceSizes[sourceSizes.length - 1] ?? 0,
+    memorySourceCharsMin: Math.min(...sourceSizes),
+    memorySourceChanges: memorySourceChangeTurns.length,
+    memorySourceChangeTurns: memorySourceChangeTurns.join(","),
+    systemPromptChanges: systemPromptChangeTurns.length,
+    systemPromptChangeTurns: systemPromptChangeTurns.join(","),
     memoryCharsAppended: memoryChars,
     memoryTokensAppended: memoryTokens,
     memoryResends: resends,
@@ -167,7 +176,7 @@ try {
     if (!first) throw new Error("no measured sessions");
     // Counts are deterministic; fail loudly if a run differs instead of reporting a misleading median.
     for (const other of runs) {
-      for (const key of ["memorySourceChanges", "systemPromptChanges", "memoryCharsAppended", "clearedNotices", "memoryResends"] as const) {
+      for (const key of ["memorySourceChangeTurns", "systemPromptChangeTurns", "memoryCharsAppended", "clearedNotices", "memoryResends"] as const) {
         if (other[key] !== first[key]) throw new Error(`${variant.name}: ${key} differs between runs (${first[key]} vs ${other[key]})`);
       }
     }

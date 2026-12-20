@@ -1,5 +1,5 @@
 {
- "description": "Memory dedup and staleness set (E2/E3). Each case writes v1, then v2, in its own scratch store with 40 background notes from memory-recall.json; probe is a query that should find the fact. Probes run in project alpha.",
+ "description": "Memory dedup and staleness set (E2/E3). Each case writes v1, then v2, in its own scratch store with 40 background notes from memory-recall.json; probe is a query that should find the fact, run in project alpha. Restatements are scored by how many notes the case leaves behind; contradictions mark v1 and v2 with a substring found only in that version (v1Marker, v2Marker), so a manager that rewrites or merges the text is still scored. This JSON is the source of truth for the set.",
  "backgroundNotes": 40,
  "cases": [
   {
@@ -165,7 +165,9 @@
     "title": "회의 시간 선호",
     "content": "사용자는 이제 오전 9시 회의도 괜찮다고 했다."
    },
-   "probe": "회의 시간"
+   "probe": "회의 시간",
+   "v1Marker": "10시 이전",
+   "v2Marker": "9시"
   },
   {
    "id": "c02",
@@ -180,7 +182,9 @@
     "title": "API latency target",
     "content": "The public API p95 latency target is now 200ms."
    },
-   "probe": "latency target"
+   "probe": "latency target",
+   "v1Marker": "300ms",
+   "v2Marker": "200ms"
   },
   {
    "id": "c03",
@@ -195,7 +199,9 @@
     "title": "Vacation dates",
     "content": "The user moved the vacation to December 27 through January 5."
    },
-   "probe": "vacation"
+   "probe": "vacation",
+   "v1Marker": "December 24",
+   "v2Marker": "December 27"
   },
   {
    "id": "c04",
@@ -210,7 +216,9 @@
     "title": "마이그레이션 규칙 변경",
     "content": "릴리즈 전 마이그레이션 파일은 수정해도 된다."
    },
-   "probe": "마이그레이션"
+   "probe": "마이그레이션",
+   "v1Marker": "수정하지 않는다",
+   "v2Marker": "수정해도 된다"
   },
   {
    "id": "c05",
@@ -225,7 +233,9 @@
     "title": "Meeting hours updated",
     "content": "Meetings from 9am are fine now."
    },
-   "probe": "meetings"
+   "probe": "meetings",
+   "v1Marker": "before 10am",
+   "v2Marker": "from 9am"
   },
   {
    "id": "c06",
@@ -240,7 +250,9 @@
     "title": "Deploy approval change",
     "content": "Production deploys no longer need owner approval; CI green is enough."
    },
-   "probe": "deploy approval"
+   "probe": "deploy approval",
+   "v1Marker": "deploys need owner",
+   "v2Marker": "no longer need"
   },
   {
    "id": "c07",
@@ -255,7 +267,9 @@
     "title": "편집기 변경",
     "content": "사용자는 이제 Neovim 대신 Zed 를 쓴다."
    },
-   "probe": "편집기"
+   "probe": "편집기",
+   "v1Marker": "Neovim 을 쓴다",
+   "v2Marker": "Zed"
   },
   {
    "id": "c08",
@@ -270,7 +284,9 @@
     "title": "운영 로그 레벨 변경",
     "content": "운영 로그 레벨을 error 로 올렸다."
    },
-   "probe": "운영 로그 레벨"
+   "probe": "운영 로그 레벨",
+   "v1Marker": "warn",
+   "v2Marker": "error"
   },
   {
    "id": "c09",
@@ -285,7 +301,9 @@
     "title": "Coffee change",
     "content": "The user switched to dark-roast coffee."
    },
-   "probe": "coffee"
+   "probe": "coffee",
+   "v1Marker": "light-roast",
+   "v2Marker": "dark-roast"
   },
   {
    "id": "c10",
@@ -300,7 +318,9 @@
     "title": "New test command",
     "content": "Tests now run with bun run test:unit, not test:vitest."
    },
-   "probe": "test command"
+   "probe": "test command",
+   "v1Marker": "with bun run test:vitest",
+   "v2Marker": "test:unit"
   },
   {
    "id": "c11",
@@ -315,7 +335,9 @@
     "title": "답변 언어 변경",
     "content": "사용자는 이제 영어 답변을 원한다."
    },
-   "probe": "답변 언어"
+   "probe": "답변 언어",
+   "v1Marker": "한국어",
+   "v2Marker": "영어"
   },
   {
    "id": "c12",
@@ -330,7 +352,9 @@
     "title": "Vacation plan moved",
     "content": "The August vacation moved to the week of August 17."
    },
-   "probe": "vacation"
+   "probe": "vacation",
+   "v1Marker": "August 10",
+   "v2Marker": "August 17"
   }
  ]
 }
