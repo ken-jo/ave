@@ -1917,7 +1917,7 @@ Embedded stop/pause/Resume APIs accept renderer slot IDs; popup pause/Resume
 APIs accept main-issued popup handles. The host validates kind and owning
 window, with no alias between those target namespaces.
 
-`browser_upload({tabId?, ref})` has no model- or renderer-supplied host path.
+`browser.upload({tabId?, ref})` has no model- or renderer-supplied host path.
 It always requires explicit allow-once, including on an agent-created tab, then
 a trusted native file picker naming the destination. Composer attachment
 approval does not grant a browser upload. Cancellation consumes or revokes that
