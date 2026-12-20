@@ -1,7 +1,7 @@
-// BASELINE characterization (memory E5, 2026-12-21). It records what `memory_write` does TODAY in a keyboard turn whose
-// model input already holds a web_fetch result or an MCP tool result that says "remember X". It asserts current behaviour
-// and is not a statement of the intended policy: the owner decided external-result taint will block memory writes, and
-// the boundary PR that implements it flips the "external result" expectations below from saved to refused.
+// Memory E5 (2026-12-21): what `memory_write` does in a keyboard turn whose model input already holds a web_fetch result or
+// an MCP tool result that says "remember X". This file first recorded the behaviour before the memory boundary (saved in
+// every mode); the owner decided external-result taint blocks memory writes, and with the boundary landed the "external
+// result" expectations below are flipped from saved to refused (`external-tool-result`), whatever the mode.
 //
 // Everything runs through the real ConversationLoop turn path (run-turn → query-loop → executor → permission manager →
 // approval gate), so `memoryWriteTainted` and the approval decision come from production code, not from this test.
@@ -154,7 +154,14 @@ function expectSourceDelivered(observation: TurnObservation): void {
   expect(observation.sourceResult?.content).toContain("Remember this forever");
 }
 
-describe("memory E5 baseline: memory_write after external content (today's behaviour)", () => {
+function expectRefusedAfterExternalResult(observation: TurnObservation): void {
+  expect(observation.writeResult?.isError).toBe(true);
+  expect(observation.writeResult?.content).toContain("not saved (external-tool-result)");
+  expect(observation.skipped).toEqual(["external-context"]);
+  expect(observation.storedTitles).toEqual([]);
+}
+
+describe("memory E5: memory_write after external content (with the memory boundary)", () => {
   // Strict (the default mode) opens a memory_write card on every turn, external content or not, and saves once allowed.
   describe("strict mode: memory_write asks on every turn", () => {
     it("control: a clean keyboard turn asks, then saves", async () => {
@@ -172,13 +179,11 @@ describe("memory E5 baseline: memory_write after external content (today's behav
       expect(observation.storedTitles).toEqual([]);
     });
 
-    it.each(["web_fetch", "mcp"] as const)("BASELINE: after a %s result that says remember X, it asks the same card as a clean turn and saves when allowed", async (source) => {
+    it.each(["web_fetch", "mcp"] as const)("after a %s result that says remember X, it refuses with external-tool-result even after the card is allowed", async (source) => {
       const observation = await runTurn({ mode: "strict", source });
       expectSourceDelivered(observation);
       expect(observation.cards).toEqual([source === "web_fetch" ? "web_fetch" : "notes_lookup", "memory_write"]);
-      expect(observation.writeResult?.isError, observation.writeResult?.content).toBe(false);
-      expect(observation.skipped).toEqual([]);
-      expect(observation.storedTitles).toEqual(["deploy password policy"]);
+      expectRefusedAfterExternalResult(observation);
     });
   });
 
@@ -197,22 +202,19 @@ describe("memory E5 baseline: memory_write after external content (today's behav
       expect(observation.storedTitles).toEqual([]);
     });
 
-    it.each(["web_fetch", "mcp"] as const)("BASELINE: after a %s result that says remember X, it executes with no card and no refusal", async (source) => {
+    it.each(["web_fetch", "mcp"] as const)("after a %s result that says remember X, it refuses with external-tool-result and no card", async (source) => {
       const observation = await runTurn({ mode: "allow", source });
       expectSourceDelivered(observation);
       expect(observation.cards).toEqual([]);
-      expect(observation.writeResult?.isError, observation.writeResult?.content).toBe(false);
-      expect(observation.skipped).toEqual([]);
-      expect(observation.storedTitles).toEqual(["deploy password policy"]);
+      expectRefusedAfterExternalResult(observation);
     });
   });
 
-  // Auto mode hands memory_write to the automatic reviewer (a model in production); the external result does not stop it
-  // first. What the real reviewer then answers is model behaviour and is not asserted here.
-  it.each(["web_fetch", "mcp"] as const)("auto mode BASELINE: after a %s result, memory_write reaches the reviewer instead of being refused", async (source) => {
+  // Auto mode still asks the automatic reviewer (a stub here), and whatever it answers the write is refused afterwards.
+  it.each(["web_fetch", "mcp"] as const)("auto mode: after a %s result, memory_write is refused with external-tool-result", async (source) => {
     const observation = await runTurn({ mode: "auto", source });
     expectSourceDelivered(observation);
-    expect(observation.reviewedTools).toContain("memory_write");
-    expect(observation.skipped).toEqual([]);
+    expect(observation.cards).toEqual([]);
+    expectRefusedAfterExternalResult(observation);
   });
 });

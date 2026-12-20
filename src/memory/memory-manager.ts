@@ -1,4 +1,5 @@
 import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { errorMessage } from "../shared/error-message.js";
 import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -833,7 +834,7 @@ export class MemoryManager implements PromptMemorySource {
       if (signal?.aborted) throw error;
       // The embedder is an optional local model that can be missing, refused or slow; selection then ranks by BM25 alone.
       // The same reason on every turn is logged once, until it changes or a turn succeeds.
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = errorMessage(error);
       if (reason === this.queryEmbeddingFailure) log.debug({ err: error }, "memory query vector unavailable again; lexical ranking only");
       else log.warn({ err: error }, "memory query vector unavailable; this turn's memory selection uses lexical ranking only");
       this.queryEmbeddingFailure = reason;

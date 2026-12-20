@@ -7,6 +7,7 @@
  * Visibility is not decided here: the caller passes the same predicate it applies to notes read from disk, and re-checks
  * every selected note after reading it.
  */
+import { errorMessage } from "../../shared/error-message.js";
 import { createRequire } from "node:module";
 import { chmodSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -244,7 +245,7 @@ export class MemoryRetrievalIndex {
         return;
       }
       // The same failure on every turn (no model, no inference route) is logged once, until it changes or clears.
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = errorMessage(error);
       if (reason === this.backfillFailure) log.debug({ err: error }, "memory note embedding stopped again");
       else log.warn({ err: error }, "memory note embedding stopped; notes without a vector rank lexically until the next attempt");
       this.backfillFailure = reason;
