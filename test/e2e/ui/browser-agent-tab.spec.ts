@@ -281,17 +281,33 @@ test("docks the Browser guide above the page, clear of it, with the Library clos
       const overlapY = Math.min(card.y + card.height, pageBox.y + pageBox.height) - Math.max(card.y, pageBox.y);
       expect(overlapX <= 0 || overlapY <= 0).toBe(true);
       expect(pageBox.height).toBeGreaterThan(0);
-      // The native page itself, once its bounds catch up, fills the slot's columns and starts below the card. Both boxes are
-      // read again on each try, since layout may still be settling after a resize.
+      // The page surface itself, once its bounds catch up, fills the slot's columns and starts below the card. A native page
+      // is measured from its view; a user's tab is hosted as a <webview> in a fixed frame laid over the slot, measured as
+      // drawn (visible, clipped by its frame). Both boxes are read again on each try, since layout may settle after a resize.
       await expect.poll(async () => {
-        const [native, cardNow, slotNow] = await Promise.all([
-          presentedBrowserBounds(app, host, pageUrl), guide.boundingBox(), slot.boundingBox(),
+        const [cardNow, slotNow, slotTab, slotHost] = await Promise.all([
+          guide.boundingBox(), slot.boundingBox(), slot.getAttribute("data-tab-id"), slot.getAttribute("data-surface-host"),
         ]);
-        if (!native || !cardNow || !slotNow) return false;
+        if (!cardNow || !slotNow || !slotTab) return "no card or slot";
+        let surface: { x: number; y: number; width: number; height: number } | null;
+        if (slotHost === "native") {
+          surface = await presentedBrowserBounds(app, host, pageUrl);
+        } else {
+          surface = await page.evaluate((tabId) => {
+            const frame = [...document.querySelectorAll<HTMLElement>('[data-testid="web-surface-frame"]')]
+              .find((node) => node.dataset.tabId === tabId);
+            if (!frame || getComputedStyle(frame).visibility !== "visible"
+              || !frame.querySelector('webview[data-testid="chat-side-panel-browser-webview"]')) return null;
+            const { x, y, width, height } = frame.getBoundingClientRect();
+            return { x, y, width, height };
+          }, slotTab);
+        }
+        if (!surface || surface.height <= 0) return `${slotHost ?? "webview"} page not presented`;
         const near = (a: number, b: number) => Math.abs(a - b) <= 1;
-        return native.y >= cardNow.y + cardNow.height - 1 && near(native.y, slotNow.y)
-          && near(native.x, slotNow.x) && near(native.width, slotNow.width);
-      }).toBe(true);
+        return surface.y >= cardNow.y + cardNow.height - 1 && near(surface.y, slotNow.y)
+          && near(surface.x, slotNow.x) && near(surface.width, slotNow.width)
+          ? "clear" : `page ${JSON.stringify(surface)} vs card ${JSON.stringify(cardNow)} slot ${JSON.stringify(slotNow)}`;
+      }).toBe("clear");
     };
     await expectClearOfPage();
     await guide.getByTestId("surface-guide:next").click();
