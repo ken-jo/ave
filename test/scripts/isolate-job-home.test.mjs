@@ -43,7 +43,7 @@ describe("job home isolation", () => {
       "C:\\ave-ci-abc123\\home\\AppData\\Local", `C:\\ave-ci-abc123\\${JOB_RECEIPTS}`]);
     assert.deepEqual(jobDirectories({ AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "unknown" }), []);
     assert.equal(Object.keys(values).some(key => /^psmoduleanalysiscachepath$/iu.test(key)), false);
-    for (const key of ["PSModuleAnalysisCachePath", "psmoduleanalysiscachepath"]) {
+    for (const key of ["PSModuleAnalysisCachePath", "psmoduleanalysiscachepath", "PsModuleAnalysisCACHEPath"]) {
       for (const value of ["C:\\shared\\ModuleAnalysisCache", ""]) {
         const refused = mock.fn();
         await assert.rejects(isolationAssignments({ platform: "win32", runnerTemp: "D:\\a\\_temp", systemRoot: "C:\\Windows",
@@ -83,7 +83,10 @@ $modules = 'Test-Path', 'Join-Path', 'Get-Process', 'ConvertTo-Json', 'Get-FileH
       assert.equal(rebuilt.cache, result.cache);
     });
   it("keeps the PowerShell 7 analysis cache under the isolated profile, apart from the 5.1 file",
-    { skip: !POWERSHELL_7 && "PowerShell 7 is not on PATH" }, async t => {
+    // Hosted runners ship PowerShell 7, so CI fails here instead of skipping.
+    { skip: process.platform !== "win32" ? "Windows only"
+      : !POWERSHELL_7 && process.env.GITHUB_ACTIONS !== "true" && "PowerShell 7 is not on PATH" }, async t => {
+      assert.ok(POWERSHELL_7, "PowerShell 7 is not on PATH");
       const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "example-")));
       t.after(() => rmSync(parent, { recursive: true, force: true }));
       const values = await isolationAssignments({ platform: "win32", runnerTemp: tmpdir(), systemRoot: process.env.SystemRoot },
