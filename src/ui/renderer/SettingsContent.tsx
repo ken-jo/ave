@@ -190,6 +190,7 @@ export function SettingsContent({
     setPluginSettingsTarget(pluginTarget.pluginId);
     onPluginTargetApplied?.();
   }, [pluginTarget, onPluginTargetApplied]);
+  const clearPluginSettingsTarget = useCallback(() => setPluginSettingsTarget(null), []);
   const [marketplaceKind, setMarketplaceKind] = useState<PackageKind | null>(null);
   const [recentlyDeniedCount, setRecentlyDeniedCount] = useState(0);
 
@@ -720,7 +721,7 @@ export function SettingsContent({
           </TabsContent>
           <TabsContent data-settings-panel="diagnostics" forceMount={filterActive ? true : undefined} value="diagnostics" className={tabContentCls}><DiagnosticsTab /></TabsContent>
           <TabsContent data-settings-panel="mcp" forceMount={filterActive ? true : undefined} value="mcp" className={tabContentCls}><McpTab active={tab === "mcp"} onNavigate={handleTabValueChange} /></TabsContent>
-          <TabsContent data-settings-panel="plugin-config" forceMount={filterActive ? true : undefined} value="plugin-config" className={tabContentCls}><PluginConfigTab api={api} initialPluginId={pluginSettingsTarget} onNavigate={handleTabValueChange} /></TabsContent>
+          <TabsContent data-settings-panel="plugin-config" forceMount={filterActive ? true : undefined} value="plugin-config" className={tabContentCls}><PluginConfigTab api={api} initialPluginId={pluginSettingsTarget} onInitialPluginApplied={clearPluginSettingsTarget} onNavigate={handleTabValueChange} /></TabsContent>
           <TabsContent data-settings-panel="marketplace" forceMount={filterActive ? true : undefined} value="marketplace" className={tabContentCls}>
             <GuideCue lesson="marketplace-v1" shown={tab === "marketplace" && !filterActive} surfaceKey="marketplace" insideBlocker />
             <GitMarketplaceTab

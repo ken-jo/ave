@@ -154,7 +154,7 @@ describe("plugin settings target", () => {
     const { SettingsInlineView } = await import("../../src/ui/renderer/SettingsInlineView.js");
     const { TooltipProvider } = await import("../../src/components/ui/tooltip.js");
     const applied = vi.fn();
-    const { findByTestId, queryByTestId } = render(
+    const view = (target: { pluginId: string }) => (
       <ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>
         {withGettingStarted(
           <SettingsInlineView
@@ -162,14 +162,22 @@ describe("plugin settings target", () => {
             onSaved={() => {}}
             initialTab="plugin-config"
             onTabChange={() => {}}
-            pluginTarget={{ pluginId: "second-plugin" }}
+            pluginTarget={target}
             onPluginTargetApplied={applied}
           />,
         )}
-      </TooltipProvider></ThemeProvider>,
+      </TooltipProvider></ThemeProvider>
     );
+    const { findByTestId, queryByTestId, rerender } = render(view({ pluginId: "second-plugin" }));
     expect(await findByTestId("plugin-config:enabled-toggle:second-plugin")).toBeInTheDocument();
     expect(queryByTestId("plugin-config:enabled-toggle:first-plugin")).toBeNull();
     expect(applied).toHaveBeenCalledTimes(1);
+
+    // A second Review for the same plugin selects it again after the user moved to another one.
+    fireEvent.click(await findByTestId("plugin-config:row:first-plugin"));
+    expect(await findByTestId("plugin-config:enabled-toggle:first-plugin")).toBeInTheDocument();
+    rerender(view({ pluginId: "second-plugin" }));
+    expect(await findByTestId("plugin-config:enabled-toggle:second-plugin")).toBeInTheDocument();
+    expect(applied).toHaveBeenCalledTimes(2);
   });
 });
