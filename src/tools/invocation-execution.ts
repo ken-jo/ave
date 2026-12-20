@@ -800,6 +800,8 @@ export async function executeAuthorizedToolInvocation(
   const userStopSignal = context.browserCallerAbortSignal ?? abortSignal;
   const markBrowserCardAbort = (): void => { if (userStopSignal?.aborted) browserCardAborted = true; };
   const openBrowserCard = (opened: ApprovalRequestInput[], request: ApprovalRequestInput): void => {
+    // A call already stopped opens no card: its row is settled, and the card would only log a stray cancellation.
+    abortSignal?.throwIfAborted();
     if (openBrowserCards.size === 0) abortSignal?.addEventListener("abort", markBrowserCardAbort, { once: true });
     openBrowserCards.add(request);
     opened.push(request);

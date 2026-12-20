@@ -2007,6 +2007,34 @@ describe("browser tools", () => {
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
   });
 
+  // A Stop that lands before the site card opens settles the call; no card opens afterwards to be cancelled.
+  it.each(["direct", "scripted"] as const)("opens no site card after Stop lands before it (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    // The navigation's first destination check runs inside its site authorization, right before the site card.
+    let armed = true;
+    const check = h.manager.checkNetworkRules.bind(h.manager);
+    vi.spyOn(h.manager, "checkNetworkRules").mockImplementation(async (...args) => {
+      const rules = await check(...args);
+      if (armed) { armed = false; stop.abort(); }
+      return rules;
+    });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = capture.events.slice(before);
+    const rows = () => events.filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(stop.signal.aborted).toBe(true);
+    expect(events.filter((event) => event.event === "approval_requested" || event.event === "approval_cancelled")).toEqual([]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+  });
+
   it("defaults to an owned background tab when none is shown", async () => {
     const { run, page, agentTab, tabs } = harness();
     const agent = await agentTab("https://a.example/");
