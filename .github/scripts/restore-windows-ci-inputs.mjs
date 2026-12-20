@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsArgvEchoFixturePath,
-  windowsGitArchPath, windowsMxcKernelObjectsProbePath, windowsNativeTestFixturePath,
+  windowsGitArchPath, windowsJobRootProbeFixturePath, windowsJobRootProbePath, windowsMxcKernelObjectsProbePath,
+  windowsNativeTestFixturePath,
   windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath,
   windowsOwnerClaimPath, windowsOwnerFlowProbeFixturePath, windowsPathKindHoldFixturePath,
   windowsPathKindPath, windowsPathKindReceiptPath,
@@ -39,6 +40,8 @@ const helpers = [
   windowsNativeTestFixturePath(process.arch),
   windowsArgvEchoFixturePath(process.arch),
   windowsMxcKernelObjectsProbePath(process.arch),
+  windowsJobRootProbePath(process.arch),
+  windowsJobRootProbeFixturePath(process.arch),
 ];
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
   binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,

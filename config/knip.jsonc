@@ -147,7 +147,8 @@
     ".github/scripts/check-windows-workflow.d.mts",
     ".github/scripts/isolate-job-home.d.mts",
     ".github/scripts/python-archive-cache.d.mts",
-    ".github/scripts/python-download-mirror.d.mts"
+    ".github/scripts/python-download-mirror.d.mts",
+    "scripts/lib/windows-job-root-probe.d.mts"
   ],
   "ignoreDependencies": [
     // Invoked as a BINARY from an argv array the pre-push hook builds at runtime

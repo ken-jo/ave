@@ -405,7 +405,8 @@ function checkPreparationCache(job) {
     "ave-notification-cleanup.exe", "ave-notification-cleanup-fixture.exe",
     "ave-uninstall-dialog-observer-fixture.exe", "ave-owner-flow-probe-fixture.exe",
     "ave-uninstall-dialog-probe-fixture.exe",
-    "ave-native-test-fixture.exe", "ave-argv-echo-fixture.exe", "ave-mxc-kernel-objects-probe.exe"]) {
+    "ave-native-test-fixture.exe", "ave-argv-echo-fixture.exe", "ave-mxc-kernel-objects-probe.exe",
+    "ave-job-root-probe.exe", "ave-job-root-probe-fixture.exe"]) {
     if (!artifacts.includes(`ave/resources/windows-path-kind/x64/${name}`)) {
       throw new Error(`Windows native preparation must publish ${name} with the producing receipt`);
     }

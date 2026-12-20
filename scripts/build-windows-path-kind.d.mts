@@ -18,6 +18,18 @@ export interface WindowsUninstallDialogToolsBuild {
   uninstallDialogProbeSha256: string;
 }
 
+export interface WindowsJobRootProbeBuild {
+  probe: string;
+  receiptPath: string;
+  receiptSha256: string;
+  binarySha256: string;
+}
+
+export function buildWindowsPathKind(options: {
+  root?: string;
+  arch?: string;
+  jobRootProbe: true;
+}): WindowsJobRootProbeBuild;
 export function buildWindowsPathKind(options: {
   root?: string;
   arch?: string;
@@ -30,4 +42,5 @@ export function buildWindowsPathKind(options?: {
   outDir?: string;
   gitArch?: boolean;
   uninstallDialogTools?: false;
+  jobRootProbe?: false;
 }): WindowsPathKindBuild;

@@ -8,7 +8,8 @@ import { parseArgs } from "node:util";
 import {
   assertWindowsPathKindInputDigests, assertWindowsPathKindInvocation, assertWindowsPathKindLinkInputs,
   assertWindowsPathKindMachine, windowsArgvEchoFixturePath, windowsPathKindCompiler,
-  windowsGitArchPath, windowsMxcKernelObjectsProbePath, windowsNativeTestFixturePath,
+  windowsGitArchPath, windowsJobRootProbeDir, windowsJobRootProbeFixturePath, windowsJobRootProbePath,
+  windowsJobRootProbeReceiptPath, windowsMxcKernelObjectsProbePath, windowsNativeTestFixturePath,
   windowsNotificationCleanupFixturePath, windowsNotificationCleanupPath, windowsOwnerClaimFixturePath, windowsOwnerClaimPath,
   windowsOwnerFlowProbeFixturePath, windowsPathKindCrateFiles, windowsPathKindHoldFixturePath, windowsPathKindPath,
   windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindSourceDigest, windowsPathKindSystemEnvironment,
@@ -61,6 +62,22 @@ const TEST_FIXTURE_BINS = [
     file: "ave-mxc-kernel-objects-probe.exe",
     resourcePath: windowsMxcKernelObjectsProbePath,
   },
+  {
+    key: "jobRootProbe",
+    evidencePathKey: "jobRootProbe",
+    evidenceDigestKey: "jobRootProbeSha256",
+    name: "ave-job-root-probe",
+    file: "ave-job-root-probe.exe",
+    resourcePath: windowsJobRootProbePath,
+  },
+  {
+    key: "jobRootProbeFixture",
+    evidencePathKey: "jobRootProbeFixture",
+    evidenceDigestKey: "jobRootProbeFixtureSha256",
+    name: "ave-job-root-probe-fixture",
+    file: "ave-job-root-probe-fixture.exe",
+    resourcePath: windowsJobRootProbeFixturePath,
+  },
 ];
 
 function writeAtomicOutputs(outputs) {
@@ -79,9 +96,12 @@ function writeAtomicOutputs(outputs) {
  * `gitArch` builds the installer helpers: the Git architecture query and the notification cleanup helper.
  * `uninstallDialogTools` builds only the three disposable uninstall-dialog test tools and standalone receipt
  * under `build-evidence/uninstall-dialog-tools/<arch>/`.
+ * `jobRootProbe` builds only the CI job-root probe and its standalone receipt under `build-evidence/job-root-probe/<arch>/`,
+ * before the job is isolated.
  */
 export function buildWindowsPathKind({
   root = ROOT, arch = process.arch, fixture = false, outDir, gitArch = fixture && !outDir, uninstallDialogTools = false,
+  jobRootProbe = false,
 } = {}) {
   if (process.platform !== "win32") throw new Error("The Windows path helper requires a Windows build");
   const identity = windowsPathKindCompiler(root, arch);
@@ -131,6 +151,32 @@ export function buildWindowsPathKind({
         join(targetDir, identity.target, identity.profile, "deps", `${name.replaceAll("-", "_")}.exe`));
       return build;
     };
+    if (jobRootProbe) {
+      if (outDir || uninstallDialogTools) throw new Error("jobRootProbe cannot be combined with outDir or uninstallDialogTools");
+      const name = "ave-job-root-probe";
+      const probeBuild = cargo(name, ["--features", "fixture"]);
+      const probeBinary = readFileSync(output(name));
+      const audited = windowsPathKindReceipt(root, arch, probeBuild, probeBinary, name);
+      if (audited.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
+      assertWindowsPathKindInputDigests(identity.inputs);
+      const probeReceipt = {
+        identity,
+        targetDir,
+        jobRootProbe: { invocation: audited.invocation, sourceSha256: audited.sourceSha256, binarySha256: audited.binarySha256 },
+      };
+      const receiptText = `${JSON.stringify(probeReceipt)}\n`;
+      const probeDir = join(root, windowsJobRootProbeDir(arch));
+      const receiptPath = join(root, windowsJobRootProbeReceiptPath(arch));
+      const probe = join(probeDir, "ave-job-root-probe.exe");
+      mkdirSync(probeDir, { recursive: true });
+      writeAtomicOutputs([[probe, probeBinary], [receiptPath, receiptText]]);
+      return {
+        probe,
+        receiptPath,
+        receiptSha256: createHash("sha256").update(receiptText).digest("hex"),
+        binarySha256: audited.binarySha256,
+      };
+    }
     if (uninstallDialogTools) {
       if (outDir) throw new Error("uninstallDialogTools cannot be combined with outDir");
       const toolsDir = join(root, windowsUninstallDialogToolsDir(arch));
@@ -304,9 +350,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       fixture: { type: "boolean" },
       "git-arch": { type: "boolean" },
       "uninstall-dialog-tools": { type: "boolean" },
+      "job-root-probe": { type: "boolean" },
     },
   });
-  if (values["uninstall-dialog-tools"]) {
+  if (values["job-root-probe"]) {
+    const { receiptSha256, binarySha256 } = buildWindowsPathKind({ arch: values.arch, jobRootProbe: true });
+    if (process.env.GITHUB_OUTPUT) {
+      appendFileSync(process.env.GITHUB_OUTPUT, `receipt_sha256=${receiptSha256}\nbinary_sha256=${binarySha256}\n`);
+    }
+  } else if (values["uninstall-dialog-tools"]) {
     const { receiptSha256 } = buildWindowsPathKind({ arch: values.arch, uninstallDialogTools: true });
     if (process.env.GITHUB_OUTPUT) {
       appendFileSync(process.env.GITHUB_OUTPUT, `receipt_sha256=${receiptSha256}\n`);

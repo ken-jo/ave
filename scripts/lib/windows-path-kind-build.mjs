@@ -37,6 +37,12 @@ const TARGET_DLLS = new Map([
   ["ave-owner-flow-probe-fixture", new Set(["user32.dll"])],
   ["ave-uninstall-dialog-probe-fixture", new Set(["user32.dll"])],
 ]);
+// The CI job-root probes may import only these DLLs (Rust std's wait-on-address API set included), not all of SYSTEM_DLLS.
+const JOB_ROOT_PROBE_DLLS = new Set(["advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "kernel32.dll", "ntdll.dll"]);
+const TARGET_EXACT_DLLS = new Map([
+  ["ave-job-root-probe", JOB_ROOT_PROBE_DLLS],
+  ["ave-job-root-probe-fixture", JOB_ROOT_PROBE_DLLS],
+]);
 export const WINDOWS_PATH_KIND_PROFILE = "release";
 export const WINDOWS_PATH_KIND_PROFILE_SETTINGS = Object.freeze({
   "opt-level": 3,
@@ -249,6 +255,8 @@ const PATH_KIND_TARGETS = new Map([
   ["ave-native-test-fixture", "native-test-fixture.rs"],
   ["ave-argv-echo-fixture", "argv-echo-fixture.rs"],
   ["ave-mxc-kernel-objects-probe", "mxc-kernel-objects-probe.rs"],
+  ["ave-job-root-probe", "job-root-probe.rs"],
+  ["ave-job-root-probe-fixture", "job-root-probe-fixture.rs"],
 ]);
 const FIXTURE_TARGETS = new Set([
   "ave-path-pin-test",
@@ -261,6 +269,8 @@ const FIXTURE_TARGETS = new Set([
   "ave-native-test-fixture",
   "ave-argv-echo-fixture",
   "ave-mxc-kernel-objects-probe",
+  "ave-job-root-probe",
+  "ave-job-root-probe-fixture",
 ]);
 
 export function windowsPathKindCompilerCommand(identity, targetDir, metadata, name = "ave-path-kind") {
@@ -379,6 +389,23 @@ export function windowsMxcKernelObjectsProbePath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-mxc-kernel-objects-probe.exe");
 }
 
+export function windowsJobRootProbePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-job-root-probe.exe");
+}
+
+export function windowsJobRootProbeFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-job-root-probe-fixture.exe");
+}
+
+export function windowsJobRootProbeDir(arch) {
+  windowsPathKindTarget(arch);
+  return join("build-evidence", "job-root-probe", arch);
+}
+
+export function windowsJobRootProbeReceiptPath(arch) {
+  return join(windowsJobRootProbeDir(arch), "job-root-probe.build.json");
+}
+
 export function windowsUninstallDialogToolsDir(arch) {
   windowsPathKindTarget(arch);
   return join("build-evidence", "uninstall-dialog-tools", arch);
@@ -427,8 +454,9 @@ export function assertWindowsPathKindMachine(bytes, arch) {
   }
 }
 
-function assertSystemImports(bytes, name = "ave-path-kind") {
+export function assertSystemImports(bytes, name = "ave-path-kind") {
   const allowed = TARGET_DLLS.get(name) ?? new Set();
+  const exact = TARGET_EXACT_DLLS.get(name);
   const pe = bytes.readUInt32LE(60);
   const optional = pe + 24;
   const optionalSize = bytes.readUInt16LE(pe + 20);
@@ -471,7 +499,8 @@ function assertSystemImports(bytes, name = "ave-path-kind") {
       const end = name.indexOf(0);
       if (end <= 0) throw invalid();
       const dll = name.toString("latin1", 0, end);
-      if (!SYSTEM_DLLS.has(dll.toLowerCase()) && !allowed.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
+      const approved = exact ? exact.has(dll.toLowerCase()) : SYSTEM_DLLS.has(dll.toLowerCase()) || allowed.has(dll.toLowerCase());
+      if (!approved) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
     }
     if (offset + descriptorSize > size) throw invalid();
   }
@@ -501,7 +530,7 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
   const {
     ownerClaim, ownerClaimFixtureSha256, gitArch: query, notificationCleanup, notificationCleanupFixtureSha256,
     uninstallDialogObserver, ownerFlowProbe, uninstallDialogProbe,
-    nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe,
+    nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe, jobRootProbe, jobRootProbeFixture,
   } = JSON.parse(receiptBytes.toString("utf8"));
   if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
@@ -515,6 +544,8 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
     [nativeTestFixture, windowsNativeTestFixturePath(arch), "Windows native test fixture"],
     [argvEchoFixture, windowsArgvEchoFixturePath(arch), "Windows argv echo fixture"],
     [mxcKernelObjectsProbe, windowsMxcKernelObjectsProbePath(arch), "Windows MXC kernel objects probe"],
+    [jobRootProbe, windowsJobRootProbePath(arch), "Windows job-root probe"],
+    [jobRootProbeFixture, windowsJobRootProbeFixturePath(arch), "Windows job-root probe fixture"],
   ]) {
     if (!/^[0-9a-f]{64}$/u.test(entry?.binarySha256 ?? "")
       || sha256(readFileSync(join(root, path))) !== entry.binarySha256) {
@@ -620,6 +651,10 @@ export function verifyWindowsPathKindReceipt(root, arch, {
         mxcKernelObjectsProbeSha256: verifyTarget(receipt.mxcKernelObjectsProbe,
           windowsMxcKernelObjectsProbePath(arch), "ave-mxc-kernel-objects-probe",
           "Windows MXC kernel objects probe"),
+        jobRootProbeSha256: verifyTarget(receipt.jobRootProbe,
+          windowsJobRootProbePath(arch), "ave-job-root-probe", "Windows job-root probe"),
+        jobRootProbeFixtureSha256: verifyTarget(receipt.jobRootProbeFixture,
+          windowsJobRootProbeFixturePath(arch), "ave-job-root-probe-fixture", "Windows job-root probe fixture"),
       }
     : undefined;
   if (!gitArch) {
