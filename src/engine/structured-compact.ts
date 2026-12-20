@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { GenericMessage } from "./llm/types.js";
 import { userContentText } from "./llm/types.js";
-import { estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens } from "./auto-compact.js";
+import { estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, type WireEstimateRoute } from "./auto-compact.js";
 import { aveHome } from "../shared/ave-home.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -242,6 +242,8 @@ export interface CompactWithBoundaryArgs {
   sessionId: string;
 
   preflightTokens: number;
+  /** The chat route's vendor and image tokenizer, so every size this pass measures matches the request projection. */
+  wireRoute: WireEstimateRoute;
   /** The summarizer's input ceiling may be smaller than the chat model's trigger threshold. */
   summaryInputTokens?: number;
   abortSignal?: AbortSignal;
@@ -274,6 +276,7 @@ async function truncateOversizeMessages(
   messages: GenericMessage[],
   sessionId: string,
   compactNum: number,
+  wireRoute: WireEstimateRoute,
 ): Promise<{ messages: GenericMessage[]; truncatedCount: number; truncatedDir: string }> {
   const truncatedDir = path.join(aveHome(), "sessions", sessionId, "truncated");
   let truncatedCount = 0;
@@ -282,7 +285,7 @@ async function truncateOversizeMessages(
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    const msgTokens = estimateMessageTokensForWire(msg);
+    const msgTokens = estimateMessageTokensForWire(msg, wireRoute);
     if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS) {
       result.push(msg);
       continue;
@@ -359,13 +362,14 @@ async function dropOldestUntilUnderBudget(
   budget: number,
   sessionId: string,
   compactNum: number,
+  wireRoute: WireEstimateRoute,
   clipSingleton = false,
 ): Promise<{ messages: GenericMessage[]; droppedCount: number; clippedCount: number; truncatedDir: string }> {
   if (budget <= 0 || toCompact.length === 0) {
     return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
   }
   // Maintain a running token total to avoid quadratic serialization while compaction holds its lock.
-  const perMessageTokens = toCompact.map((message) => estimateMessageTokensForWire(message));
+  const perMessageTokens = toCompact.map((message) => estimateMessageTokensForWire(message, wireRoute));
   let currentTotal = perMessageTokens.reduce((a, b) => a + b, 0);
   if (currentTotal <= budget) {
     return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
@@ -383,7 +387,7 @@ async function dropOldestUntilUnderBudget(
   // A small recap route may have to leave runs out of the summary; the boundary still covers them, so none returns.
   surviving = surviving.filter((message) => {
     if (currentTotal <= budget || message.meta?.scheduleRunId === undefined) return true;
-    currentTotal -= estimateMessageTokensForWire(message);
+    currentTotal -= estimateMessageTokensForWire(message, wireRoute);
     return false;
   });
   const droppedCount = dropped.length;
@@ -392,7 +396,7 @@ async function dropOldestUntilUnderBudget(
   if (clipSingleton && currentTotal > budget && last) {
     dropped.push(last);
     // Leave room for the intact records and the archive marker.
-    const recordTokens = currentTotal - estimateMessageTokensForWire(last);
+    const recordTokens = currentTotal - estimateMessageTokensForWire(last, wireRoute);
     const maxChars = Math.max(0, Math.floor((budget - recordTokens - 64) * 3));
     const tail = maxChars > 0 ? extractMessageText(last).slice(-maxChars) : "";
     surviving[surviving.length - 1] = rebuildMessageWithText(last, `[earlier content archived]\n${tail}`);
@@ -417,6 +421,7 @@ export async function compactWithBoundary(
     compactNum,
     sessionId,
     preflightTokens,
+    wireRoute,
     abortSignal,
     focus,
     summaryInputTokens,
@@ -424,13 +429,14 @@ export async function compactWithBoundary(
   } = args;
 
   const { messages: workingMessages, truncatedCount, truncatedDir: perMessageTruncDir } =
-    await truncateOversizeMessages(messages, sessionId, compactNum);
+    await truncateOversizeMessages(messages, sessionId, compactNum, wireRoute);
 
   const split = splitForBoundary(
     workingMessages,
     preserveRecentTokens,
     preserveRecentTurns,
     preserveUnit,
+    wireRoute,
   );
   const { protectedPreserveCount } = split;
   let { toCompact, toPreserve } = split;
@@ -459,7 +465,7 @@ export async function compactWithBoundary(
 
   if (projected.length === 0) {
     if (truncatedCount > 0) {
-      const estimatedAfter = estimateMessagesTokens(workingMessages);
+      const estimatedAfter = estimateMessagesTokens(workingMessages, wireRoute);
       log.info(`compact: status=content_truncated truncated=${truncatedCount} estimatedAfter=${estimatedAfter} compactNum=${compactNum}`);
       return {
         status: CompressionStatus.CONTENT_TRUNCATED,
@@ -471,7 +477,7 @@ export async function compactWithBoundary(
         truncatedCount,
       };
     }
-    const noopEstimatedAfter = estimateMessagesTokens(messages);
+    const noopEstimatedAfter = estimateMessagesTokens(messages, wireRoute);
     log.info(`compact: status=noop estimatedAfter=${noopEstimatedAfter} compactNum=${compactNum}`);
     return {
       status: CompressionStatus.NOOP,
@@ -493,6 +499,7 @@ export async function compactWithBoundary(
     llmInputBudget,
     sessionId,
     compactNum,
+    wireRoute,
     summaryInputTokens !== undefined,
   );
   const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.scheduleRunId === undefined);
@@ -541,10 +548,10 @@ export async function compactWithBoundary(
   const boundaryContent = renderCompactSummaryMessage(compactNum, renderBoundaryAsPreamble(boundary));
   const stubEstimatedAfter = estimateMessagesTokens([
     { role: "user" as const, content: boundaryContent },
-  ]);
+  ], wireRoute);
   const stubFreedTokens = Math.max(
     0,
-    estimateMessagesTokens(finalToCompact) - stubEstimatedAfter,
+    estimateMessagesTokens(finalToCompact, wireRoute) - stubEstimatedAfter,
   );
   const stubRemovedMessages = finalToCompact.length + reverseBudgetResult.droppedCount;
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
@@ -582,7 +589,7 @@ export async function compactWithBoundary(
   // as its prefix, so it no longer matches the conversation it would be replayed
   // in. Text and tool calls stay; only an open tool round keeps its reasoning.
   let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve)];
-  let estimatedAfter = estimateMessagesTokens(newHistory);
+  let estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
 
   // If summarized history still exceeds budget, archive an older preserve slice while protecting recent turns.
   const forcedDropCap = Math.max(0, toPreserve.length - protectedPreserveCount);
@@ -602,7 +609,7 @@ export async function compactWithBoundary(
         "forced-drop",
       );
       newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve)];
-      estimatedAfter = estimateMessagesTokens(newHistory);
+      estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;
       const forcedRemoved = finalToCompact.length + reverseBudgetResult.droppedCount + dropCount;
@@ -674,7 +681,8 @@ function splitForBoundary(
   messages: GenericMessage[],
   preserveRecentTokens: number,
   preserveRecentTurns = DEFAULT_PRESERVE_RECENT_TURNS,
-  preserveUnit: PreserveUnit = "user-turns",
+  preserveUnit: PreserveUnit,
+  wireRoute: WireEstimateRoute,
 ): { toCompact: GenericMessage[]; toPreserve: GenericMessage[]; protectedPreserveCount: number } {
   if (messages.length === 0) {
     return { toCompact: [], toPreserve: [], protectedPreserveCount: 0 };
@@ -691,7 +699,7 @@ function splitForBoundary(
   let preservedTokens = 0;
   if (preserveRecentTokens > 0) {
     for (let i = messages.length - 1; i >= 0; i--) {
-      const msgTokens = estimateMessageTokensForWire(messages[i]);
+      const msgTokens = estimateMessageTokensForWire(messages[i], wireRoute);
       if (preservedTokens + msgTokens > preserveRecentTokens) break;
       preservedTokens += msgTokens;
       preserveStart = i;

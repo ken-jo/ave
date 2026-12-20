@@ -18,6 +18,7 @@ import {
   getModelPreflightThresholdSource,
   getModelUsableContext,
   type PreflightThresholdSource,
+  type WireEstimateRoute,
 } from "../auto-compact.js";
 import { t } from "../../i18n/index.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
@@ -152,6 +153,11 @@ function hasPendingCodexProfileFallback(
   return activeChatRuntime?.kind === "subscription"
     && activeChatRuntime.provider === "codex"
     && activeChatRuntime.model !== subscriptionRuntime.model;
+}
+
+/** The vendor and image tokenizer the request projection counts with, so compaction's own size checks agree with it. */
+function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBudget, "imageTokenRoute">): WireEstimateRoute {
+  return { ...(self.provider ? { vendor: self.provider.vendor } : {}), imageRoute: budget.imageTokenRoute };
 }
 
 /** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
@@ -346,7 +352,9 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
           removedMessageCount: 0,
         };
       }
-      const { preflight } = contextBudgetForCurrentRuntime(self);
+      const runtimeBudget = contextBudgetForCurrentRuntime(self);
+      const { preflight } = runtimeBudget;
+      const wireRoute = wireEstimateRoute(self, runtimeBudget);
       const preserveRecentTokens = Math.max(1_000, Math.floor(preflight * 0.4));
       const messagesBefore = self.history.getMessages();
       const scope = self.resolveToolScope("");
@@ -376,6 +384,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         compactNum,
         sessionId,
         preflightTokens: preflight,
+        wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
         abortSignal,
         ...(callbacks?.focus !== undefined ? { focus: callbacks.focus } : {}),
@@ -677,7 +686,9 @@ export async function runPreflightGuard(
       return false;
     }
 
-    const { preflight, identity, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry } = contextBudgetForCurrentRuntime(self);
+    const runtimeBudget = contextBudgetForCurrentRuntime(self);
+    const { preflight, identity, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry } = runtimeBudget;
+    const wireRoute = wireEstimateRoute(self, runtimeBudget);
     if (!forceRecover && !forceRateLimit && preflight <= 0) {
       tracePreflightGuard(self, "skipped", "invalid-preflight-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity,
@@ -736,7 +747,7 @@ export async function runPreflightGuard(
           : Math.max(1_000, Math.floor(preflight * 0.4));
       const latestMessage = messagesBefore.at(-1);
       const currentUserPreserveTokens = latestMessage?.role === "user"
-        ? Math.max(1, estimateMessagesTokens([latestMessage]))
+        ? Math.max(1, estimateMessagesTokens([latestMessage], wireRoute))
         : 0;
       // Preserve the just-entered question verbatim even during forced recovery.
       const preserveRecentTokens = Math.max(basePreserveRecentTokens, currentUserPreserveTokens);
@@ -760,6 +771,7 @@ export async function runPreflightGuard(
         compactNum: self.compactNum + 1,
         sessionId,
         preflightTokens: preflight,
+        wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
         ...(abortSignal !== undefined && { abortSignal }),
       });
