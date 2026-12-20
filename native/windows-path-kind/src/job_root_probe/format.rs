@@ -103,6 +103,13 @@ pub(crate) fn file_time_text(value: i64) -> Option<String> {
     ))
 }
 
+/// True for the round-trip shape `file_time_text` writes: `YYYY-MM-DDTHH:MM:SS.fffffffZ`.
+pub(crate) fn is_round_trip_time(text: &str) -> bool {
+    let shape = b"dddd-dd-ddTdd:dd:dd.dddddddZ";
+    text.len() == shape.len()
+        && text.bytes().zip(shape.iter()).all(|(byte, &want)| if want == b'd' { byte.is_ascii_digit() } else { byte == want })
+}
+
 // Howard Hinnant's days-to-civil conversion for the proleptic Gregorian calendar.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;

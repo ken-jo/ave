@@ -1,6 +1,6 @@
 //! Process references: image, command-line operands and current directory.
 
-use super::format::{file_time_text, json_optional, json_text, limit_process_path};
+use super::format::{file_time_text, is_round_trip_time, json_optional, json_text, limit_process_path};
 use super::win32::*;
 use super::{EvidenceWriter, OUTPUT_LIMIT, PROCESS_MATCH_RESERVE, ProbeHooks, RESULT_LIMIT, Root, STATUS_RESERVE};
 use crate::windows::{GetFullPathNameW, Handle, OpenProcess, ascii, c_wide, last_error};
@@ -413,19 +413,21 @@ pub(crate) fn find_job_processes<P: ProcessProvider, H: ProbeHooks>(
                 continue;
             }
             let image = limit_process_path(reference.image.as_deref()).or_else(|| limit_process_path(Some(&row.exe_name)));
-            let created = provider.read_created(pid);
-            record(
-                writer,
-                &mut scan,
-                format!(
-                    "{{\"kind\":\"process\",\"pid\":{pid},\"reason\":{},\"unresolvedParentPid\":{},\"image\":{},\"created\":{}}}",
-                    json_text(reason),
-                    row.parent_pid,
-                    json_optional(image.as_deref()),
-                    json_optional(created.as_deref()),
-                ),
-                false,
+            let mut line = format!(
+                "{{\"kind\":\"process\",\"pid\":{pid},\"reason\":{},\"unresolvedParentPid\":{},\"image\":{}",
+                json_text(reason),
+                row.parent_pid,
+                json_optional(image.as_deref()),
             );
+            // An unconvertible creation time leaves the field off, so the report marks the match metadata unavailable.
+            match provider.read_created(pid) {
+                Some(created) if !is_round_trip_time(&created) => {
+                    scan.failure = Some("process match metadata unavailable".to_owned());
+                }
+                created => line.push_str(&format!(",\"created\":{}", json_optional(created.as_deref()))),
+            }
+            line.push('}');
+            record(writer, &mut scan, line, false);
         }
         if !failures.is_empty() {
             record(

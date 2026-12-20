@@ -50,6 +50,10 @@ fn file_times_use_round_trip_utc_text() {
     assert_eq!(file_time_text(0).as_deref(), Some("1601-01-01T00:00:00.0000000Z"));
     assert_eq!(file_time_text(133_000_000_000_000_001).as_deref(), Some("2022-06-18T04:26:40.0000001Z"));
     assert_eq!(file_time_text(-1), None);
+    assert!(is_round_trip_time(&file_time_text(133_000_000_000_000_001).unwrap()));
+    for text in ["invalid timestamp", "2022-06-18T04:26:40.000000Z", "2022-06-18T04:26:40.0000001", "2022-06-18 04:26:40.0000001Z"] {
+        assert!(!is_round_trip_time(text), "{text}");
+    }
 }
 
 #[test]
