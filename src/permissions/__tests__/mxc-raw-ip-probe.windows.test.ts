@@ -30,7 +30,8 @@ const cases = {
 const [name, ...args] = process.argv.slice(2);
 if (args.length !== 1 || args[0] !== "--mxc-token-capabilities") process.exit(99);
 if (name === "stalled") {
-  setTimeout(() => process.exit(0), 2000);
+  // A list it would print only after the deadline: read in time, it would be structural evidence.
+  setTimeout(() => process.stdout.write("[]\\n"), 1000);
 } else {
   const [stdout, stderr, code] = cases[name];
   process.stdout.write(stdout);
@@ -82,7 +83,7 @@ describe.runIf(process.platform === "win32")("MXC start-probe capability SIDs in
     };
     const id = /'AVE_MXC_RAW_IP ([a-f0-9]{32}) '/.exec(script)?.[1] ?? "";
     const harness = [
-      "$ErrorActionPreference = 'Stop'", `$probeBudget = ${budgetMs}`, "$probeClock = [Diagnostics.Stopwatch]::StartNew()",
+      "$ErrorActionPreference = 'Stop'", "$ProgressPreference = 'SilentlyContinue'", `$probeBudget = ${budgetMs}`, "$probeClock = [Diagnostics.Stopwatch]::StartNew()",
       "$control = $true", "$t4 = 10013", "$t6 = 10051", "$tl = 10013", "$udp = 'refused-local'", functions,
       own(/^\s*\$capabilitySids = \$null\s*$/u), own(/^\s*if \(\$t6 -eq 10051 -or \$t6 -eq 10065\)/u),
       own(/^\s*\$evidence = \[ordered\]@\{/u), own(/^\s*\[Console\]::WriteLine\('AVE_MXC_RAW_IP /u),

@@ -58,15 +58,15 @@ it.runIf(process.platform === "win32" && /^(x64|arm64)$/u.test(process.arch))(
 
 it("verifies the start-probe helper as one ordinary pinned file and never throws", () => {
   expect(verifyMxcProbeBootstrap(helper, digest)).toMatchObject({ kind: "verified", path: helper, sha256: digest });
-  expect(verifyMxcProbeBootstrap(helper, "0".repeat(64))).toEqual({ kind: "absent" });
+  expect(verifyMxcProbeBootstrap(helper, "0".repeat(64))).toEqual({ kind: "unverified", path: helper });
   expect(verifyMxcProbeBootstrap(join(root, "missing.exe"), digest)).toEqual({ kind: "absent" });
-  expect(verifyMxcProbeBootstrap(root, digest)).toEqual({ kind: "absent" });
+  expect(verifyMxcProbeBootstrap(root, digest)).toEqual({ kind: "unverified", path: root });
 });
 
 it.runIf(process.platform !== "win32")("refuses a symbolic link to the pinned helper", () => {
   const link = join(root, "link.exe");
   symlinkSync(helper, link);
-  expect(verifyMxcProbeBootstrap(link, digest)).toEqual({ kind: "absent" });
+  expect(verifyMxcProbeBootstrap(link, digest)).toEqual({ kind: "unverified", path: link });
 });
 
 it("resolves no start-probe helper without a bundle pin", () => {
@@ -89,7 +89,7 @@ it("reports a replaced or touched start-probe helper as no longer intact", () =>
   expect(again?.intact()).toBe(false);
 });
 
-it("withholds the start-probe grant when the protected read floor covers either spelling", () => {
+it("withholds the start-probe grant when the protected read floor covers either spelling or cannot be checked", () => {
   const verified = verifyMxcProbeBootstrap(helper, digest);
   const floorRoot = join(root, "protected");
   const covering = (path: string) => protectedReadDenyCovering(path, [floorRoot, root]);
@@ -98,5 +98,7 @@ it("withholds the start-probe grant when the protected read floor covers either 
   expect(mxcStartProbeHelper(verified, canonicalOnly, () => join(floorRoot, "ave-job.exe"))).toBeUndefined();
   expect(mxcStartProbeHelper(verified, canonicalOnly, () => { throw new Error("unresolvable"); })).toBeUndefined();
   expect(mxcStartProbeHelper(verified, canonicalOnly)?.path).toBe(helper);
+  expect(mxcStartProbeHelper(verified, () => { throw new Error("floor unreadable"); })).toBeUndefined();
   expect(mxcStartProbeHelper({ kind: "absent" }, () => undefined)).toBeUndefined();
+  expect(mxcStartProbeHelper({ kind: "unverified", path: helper }, () => undefined)).toBeUndefined();
 });

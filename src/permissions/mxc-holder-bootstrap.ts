@@ -29,6 +29,7 @@ export function resolveMxcHolderBootstrap(): { path: string; sha256: string } {
 
 export type MxcProbeBootstrap =
   | { readonly kind: "absent" }
+  | { readonly kind: "unverified"; readonly path: string }
   | { readonly kind: "verified"; readonly path: string; readonly sha256: string; readonly identity: string };
 
 /** The pinned ave-job.exe the start-probe container may read, and whether it is still that file with those bytes. */
@@ -45,15 +46,17 @@ function ordinaryFileIdentity(path: string): string | undefined {
   return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
 }
 
-/** One ordinary file whose bytes match `sha256` and whose identity held across the read; anything else is absent. */
+/** One ordinary file whose bytes match `sha256` and whose identity held across the read. A missing file is absent;
+ * anything else there (a link, a directory, other bytes, a change during the read, a failed read) is unverified. */
 export function verifyMxcProbeBootstrap(path: string, sha256: string): MxcProbeBootstrap {
   try {
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return ABSENT;
     const identity = ordinaryFileIdentity(path);
     if (identity === undefined || createHash("sha256").update(readFileSync(path)).digest("hex") !== sha256
-      || ordinaryFileIdentity(path) !== identity) return ABSENT;
+      || ordinaryFileIdentity(path) !== identity) return { kind: "unverified", path };
     return { kind: "verified", path, sha256, identity };
   } catch {
-    return ABSENT;
+    return { kind: "unverified", path };
   }
 }
 
@@ -65,7 +68,8 @@ export function resolveOptionalMxcProbeBootstrap(): MxcProbeBootstrap {
   return verifyMxcProbeBootstrap(winPath.join(resolveMxcNativeResources(), "windows-job", process.arch, "ave-job.exe"), sha256);
 }
 
-/** The single-file read grant for the start probe, withheld when a protected read deny covers either spelling. */
+/** The single-file read grant for the start probe, withheld when a protected read deny covers either spelling or the
+ * check itself fails. */
 export function mxcStartProbeHelper(
   bootstrap: MxcProbeBootstrap, covering: (path: string) => string | undefined,
   realpath: (path: string) => string = realpathSync.native,
@@ -77,7 +81,11 @@ export function mxcStartProbeHelper(
   } catch {
     return undefined;
   }
-  if (covering(bootstrap.path) !== undefined || covering(canonical) !== undefined) return undefined;
+  try {
+    if (covering(bootstrap.path) !== undefined || covering(canonical) !== undefined) return undefined;
+  } catch {
+    return undefined;
+  }
   const { path, sha256, identity } = bootstrap;
   return {
     path,

@@ -2194,8 +2194,9 @@ export async function detectHostMxcPrerequisites(expectedLauncherIdentity?: stri
 async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | undefined> {
   const [{ mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap }, { getProtectedReadDenyFloor, protectedReadDenyCovering }] =
     await Promise.all([import("./mxc-holder-bootstrap.js"), import("./os-sandbox.js")]);
-  const floor = getProtectedReadDenyFloor();
-  return mxcStartProbeHelper(resolveOptionalMxcProbeBootstrap(), path => protectedReadDenyCovering(path, floor));
+  const bootstrap = resolveOptionalMxcProbeBootstrap();
+  if (bootstrap.kind === "unverified") log.warn("MXC start-probe helper is not the pinned ave-job.exe; capability SIDs not used");
+  return mxcStartProbeHelper(bootstrap, path => protectedReadDenyCovering(path, getProtectedReadDenyFloor()));
 }
 
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
