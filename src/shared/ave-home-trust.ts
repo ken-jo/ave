@@ -855,8 +855,10 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     // config/ was committed before the manifest existed, so it keeps "approve all" (D1, still gated on clean evidence and every
     // row approvable). Bytes that are present but do not parse are damage: those items are reviewed one by one.
     const corrupt = bytes !== undefined;
-    manifest = inputs.length === 0 ? { version: 1, state: "fresh", entries: {} }
-      : { version: 1, state: "bootstrapped:false", ...(corrupt ? { oneByOne: true as const } : {}), entries: {} };
+    // Damaged bytes also close the one-shot memory note re-admission: the note entries they held are gone, and history must not
+    // re-vouch for notes a damaged manifest can no longer speak for (owner decision 2026-12-21).
+    manifest = inputs.length === 0 ? { version: 1, state: "fresh", ...(corrupt ? { memoryNotesReadmitted: true as const } : {}), entries: {} }
+      : { version: 1, state: "bootstrapped:false", ...(corrupt ? { oneByOne: true as const, memoryNotesReadmitted: true as const } : {}), entries: {} };
     changed = true;
   }
   const byKey = new Map(inputs.map((input) => [input.key, input]));

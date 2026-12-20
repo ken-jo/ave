@@ -1656,8 +1656,11 @@ first attended turn after this existed re-admits, once, each held-out managed
 note whose newest change-history row is not a deletion, has no failed or
 unreadable row, and names the same body digest, masked title and scope; the
 manifest then records `memoryNotesReadmitted` and the history is never an
-admission source again. Id-less legacy notes and generated overviews have no
-such row and stay held out. Known limit: `history.jsonl` is not itself a trust
+admission source again. A history read that fails leaves the window open for
+the next attended turn. Damaged manifest bytes start with the window closed;
+an absent manifest (a home from before the manifest) starts with it open. Id-less legacy notes, generated overviews and
+notes whose rows predate the change history (added 2026-11-04) or were rotated
+out of it have no such row and stay held out; there is no approve path for them. Known limit: `history.jsonl` is not itself a trust
 input, so between the upgrade and that first attended turn a writer who can add
 a note can also add a matching row. Side-chat and sub-agent stores live in
 their own namespaces and are not under the manifest, as their indexes are not.
@@ -1665,8 +1668,8 @@ their own namespaces and are not under the manifest, as their indexes are not.
 Memory writes after external content (owner decision 2026-12-21). A turn that
 called an MCP or plugin tool, a builtin that reaches a model-chosen URL (web
 search, web fetch, the browser tools), a builtin surfacing MCP server data, or
-a builtin that declares an external-content result (`terminal_read`,
-`skill_read`, `agent_spawn`, `agent_send`, `agent_status`) carries the memory
+a builtin that declares an external-content result (`terminal_run`,
+`terminal_read`, `skill_read`, `agent_spawn`, `agent_send`, `agent_status`) carries the memory
 taint `external-tool-result` for the rest of the turn, as Codex
 `memories.disable_on_external_context` does. A tool the registry does not know
 counts as external. `memory_write` and `memory_delete` refuse with that reason
@@ -1675,7 +1678,11 @@ skipped. `/remember` runs as a command turn that calls no tools, so it never
 carries this taint. The taint narrows memory only: the turn's permission trust
 origin and skill-memory evidence do not change. The taint is per turn, as the
 owner decision states, so external content an earlier turn left in the
-conversation does not block a later turn.
+conversation does not block a later turn; a turn that resumes an interrupted
+turn continues it and inherits the taint when the interrupted part called such
+a tool. Any call taints, refused and failed ones included. Local builtins
+(`read_file`, `grep_files`, the sandboxed shell, including a `curl` it runs)
+do not; their output keeps the existing project-file rules.
 
 A memory learned in a conversation records where it came from: the session id
 and, when one exists, the id of the user message that opened the turn. It

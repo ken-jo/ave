@@ -203,11 +203,12 @@ export class MemoryHistory {
     await this.tail.catch(() => undefined);
     const state = await this.readState();
     let raw = "";
-    let unreadable = state.invalid;
+    const unreadable = state.invalid;
     try {
       raw = await readFile(this.path, "utf-8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") unreadable = true;
+      // A read that fails for a reason other than absence may pass; the caller must not treat it as "nothing vouched".
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`memory history unreadable: ${(err as Error).message}`);
     }
     const newest = new Map<string, MemoryHistoryRow>();
     const broken = new Set<string>();

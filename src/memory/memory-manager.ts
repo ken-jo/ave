@@ -1068,7 +1068,8 @@ export class MemoryManager implements PromptMemorySource {
           throw new Error("deleteMemory: memory does not belong to the selected scope");
         }
         deletedId = entry.id;
-        priorContent = snapshot.content;
+        // A held-out note's bytes are not handed back for undo: restoring them would record them as written by Ave.
+        priorContent = this.isHeldOutNote(path, snapshot.content) ? null : snapshot.content;
         deletedEntry = entry;
       }
       // Deleting removes the text the history kept; if that cannot be done the memory stays and the delete fails.
