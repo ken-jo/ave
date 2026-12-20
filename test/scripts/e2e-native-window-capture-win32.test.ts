@@ -8,6 +8,7 @@ import {
   buildWindowsWindowCapture, WINDOWS_WINDOW_CAPTURE_TEST_WINDOW, windowsWindowCaptureCargoArgs, windowsWindowCaptureOutput,
 } from "../../scripts/build-windows-window-capture.mjs";
 import { win32CapturePixel } from "../e2e/ui/native-window-capture-win32-geometry.js";
+import { type FakeCargoCall, fakeCargo } from "./fixtures/fake-cargo.js";
 import { writeTimedFile } from "./fixtures/timed-file.js";
 
 const roots: string[] = [];
@@ -31,23 +32,6 @@ function fixtureRoot(built?: Date): string {
   return root;
 }
 
-interface Call { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }
-
-function fakeCargo(calls: Call[]) {
-  return ((_command: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
-    calls.push({ args, env: options.env });
-    if (args[0] === "build") {
-      const targetDir = args[args.indexOf("--target-dir") + 1] ?? "";
-      for (const bin of args.flatMap((arg, index) => args[index - 1] === "--bin" ? [arg] : [])) {
-        const output = join(targetDir, "x86_64-pc-windows-msvc", "release", `${bin}.exe`);
-        mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, "exe");
-      }
-    }
-    return { status: 0, error: undefined };
-  }) as never;
-}
-
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -67,7 +51,7 @@ describe("Windows native capture geometry", () => {
 describe("Windows window capture helper build", () => {
   it("builds with the pinned toolchain, locked and offline, into the checkout cache", () => {
     const root = fixtureRoot();
-    const calls: Call[] = [];
+    const calls: FakeCargoCall[] = [];
     const build = buildWindowsWindowCapture({ root, arch: "x64", platform: "win32", spawn: fakeCargo(calls), log: () => {}, env: { PATH: "p", CARGO_TARGET_DIR: "elsewhere" } });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.args).toEqual(windowsWindowCaptureCargoArgs(join(root, "native/windows-window-capture/Cargo.toml"), join(root, ".cache/windows-window-capture/target"), "x64"));
@@ -79,14 +63,14 @@ describe("Windows window capture helper build", () => {
 
   it("fetches exactly the locked crates first only when asked, and builds the test window only for test builds", () => {
     const root = fixtureRoot();
-    const calls: Call[] = [];
+    const calls: FakeCargoCall[] = [];
     buildWindowsWindowCapture({ root, arch: "x64", platform: "win32", fetch: true, testBuilds: true, spawn: fakeCargo(calls), log: () => {}, env: {} });
     expect(calls.map(call => call.args.slice(0, 2))).toEqual([["fetch", "--locked"], ["build", "--locked"]]);
     expect(calls[1]?.args.slice(-4)).toEqual(["--features", "fixture", "--bin", WINDOWS_WINDOW_CAPTURE_TEST_WINDOW]);
   });
 
   it("skips an up-to-date helper and rebuilds one older than its sources", () => {
-    const calls: Call[] = [];
+    const calls: FakeCargoCall[] = [];
     buildWindowsWindowCapture({ root: fixtureRoot(NEW), arch: "x64", platform: "win32", ifStale: true, testBuilds: true, spawn: fakeCargo(calls), log: () => {}, env: {} });
     expect(calls).toHaveLength(0);
     const stale = fixtureRoot(NEW);
@@ -96,7 +80,7 @@ describe("Windows window capture helper build", () => {
   });
 
   it("does nothing on another platform when stale-checking and refuses an explicit build there", () => {
-    const calls: Call[] = [];
+    const calls: FakeCargoCall[] = [];
     expect(buildWindowsWindowCapture({ root: fixtureRoot(), platform: "darwin", ifStale: true, spawn: fakeCargo(calls) })).toBeNull();
     expect(() => buildWindowsWindowCapture({ root: fixtureRoot(), platform: "linux", spawn: fakeCargo(calls) })).toThrow(/Windows only/u);
     expect(calls).toHaveLength(0);
