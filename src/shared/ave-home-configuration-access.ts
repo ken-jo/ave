@@ -189,14 +189,45 @@ interface WindowsReadBoundary {
 
 const windowsReadCertificates = new Map<string, WindowsReadBoundary>();
 
-function configurationEntryExists(path: string): boolean {
+function configurationEntryExists(path: string, pinned?: { row?: WindowsPathFacts }): boolean {
   if (process.platform === "win32") {
     const row = withWindowsDesktopPathFacts(() => pinWindowsPaths([path]))[0]!;
     if (!admitWindowsReparse(row, "evidence")) throw new Error("Configuration path is a link or is unverified");
+    if (pinned !== undefined) pinned.row = row;
     return row.exists === true;
   }
   try { lstatSync(path); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+}
+
+const FILETIME_UNIX_EPOCH = 116444736000000000n;
+
+/** A directory's identity and ChangeTime in Node's lstat terms; ChangeTime moves whenever an entry is created, renamed or removed in it. */
+function directoryStamp(dev: bigint, ino: bigint, ctimeNs: bigint): string {
+  return `${dev}:${ino}:${ctimeNs}`;
+}
+
+/** The stamp of the parent directory a pinned absent row was verified in; undefined unless that parent is a pinned, identified directory. */
+function pinnedParentStamp(row: WindowsPathFacts): string | undefined {
+  const parent = row.ancestors.at(-1);
+  if (row.exists !== false || parent?.exists !== true || !parent.directory || parent.reparseTag !== 0 || (parent.attributes & 0x400) !== 0
+    || parent.volumeSerialNumber === null || parent.fileIndex === null || parent.changeTime === null
+    || BigInt(parent.fileIndex) === 0n || BigInt(parent.changeTime) === 0n) return undefined;
+  return directoryStamp(BigInt(parent.volumeSerialNumber), BigInt(parent.fileIndex), (BigInt(parent.changeTime) - FILETIME_UNIX_EPOCH) * 100n);
+}
+
+/**
+ * The current stamp of the directory holding a configuration file, from lstat alone, to compare with the stamp an absent read
+ * returned. Undefined off Windows or when the directory cannot be stamped.
+ */
+export function configurationParentStamp(path: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const stat = lstatSync(dirname(resolveConfigurationFile(path)), { bigint: true });
+    return stat.isDirectory() && !stat.isSymbolicLink() ? directoryStamp(stat.dev, stat.ino, stat.ctimeNs) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function windowsBoundarySnapshot(boundary: Pick<WindowsReadBoundary, "protectedDirectory">, rows: readonly WindowsPathFacts[]): { identity: string; cacheable: boolean } {
@@ -435,14 +466,26 @@ function readOpenedFile(path: string, seen: { present: boolean }): Buffer | unde
  * trust design); only `readAveHomeRestrictionSource` may look at those bytes.
  */
 export function readAveHomeConfigurationFile(path: string): Buffer | undefined {
+  return readAveHomeConfigurationFileOrAbsence(path).bytes;
+}
+
+/**
+ * As `readAveHomeConfigurationFile`. A file outside every home that both pins proved absent also reports `absentIn`, the stamp of
+ * the pinned parent directory; while `configurationParentStamp` still returns it, no entry has been created there since.
+ */
+export function readAveHomeConfigurationFileOrAbsence(path: string): { bytes: Buffer; absentIn?: never } | { bytes: undefined; absentIn?: string } {
   const home = configurationHomeForFile(path);
   try {
-    if (home !== undefined && isAveHomeConfigurationAuthorityAbsent(home)) return undefined;
+    if (home !== undefined && isAveHomeConfigurationAuthorityAbsent(home)) return { bytes: undefined };
   } catch (error) {
     if (error instanceof AveHomeConfigurationUntrustedError) throw error;
     throw new AveHomeConfigurationUntrustedError(path, (error as Error).message);
   }
-  return readConfigurationBytes(path, home);
+  const absence: { row?: WindowsPathFacts } = {};
+  const bytes = readConfigurationBytes(path, home, absence);
+  if (bytes !== undefined) return { bytes };
+  // A home's absence also rests on probes of other paths, which the parent stamp does not cover.
+  return { bytes: undefined, absentIn: home === undefined && absence.row !== undefined ? pinnedParentStamp(absence.row) : undefined };
 }
 
 /**
@@ -460,13 +503,14 @@ export function readAveHomeRestrictionSource(path: string): Buffer | undefined {
   }
 }
 
-function readConfigurationBytes(path: string, home: string | undefined): Buffer | undefined {
+function readConfigurationBytes(path: string, home: string | undefined, absence?: { row?: WindowsPathFacts }): Buffer | undefined {
   const seen = { present: false };
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       const target = resolveConfigurationFile(path);
       const hasCertificate = process.platform === "win32" && [...windowsReadCertificates.values()].some(boundary => homeKey(boundary.path) === homeKey(target));
-      const present = hasCertificate || configurationEntryExists(target);
+      if (absence !== undefined) absence.row = undefined;
+      const present = hasCertificate || configurationEntryExists(target, absence);
       seen.present ||= present && !hasCertificate;
       const bytes = present ? readOpenedFile(target, seen) : undefined;
       if (bytes !== undefined) return bytes;

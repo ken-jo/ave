@@ -5,6 +5,7 @@ useConfigurationOwner();
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const reads = vi.hoisted(() => ({ count: 0 }));
+const pins = vi.hoisted(() => ({ count: 0, fail: false }));
 vi.mock("../../shared/ave-home-configuration-access.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../shared/ave-home-configuration-access.js")>();
   return {
@@ -13,10 +14,25 @@ vi.mock("../../shared/ave-home-configuration-access.js", async (importOriginal) 
       reads.count += 1;
       return actual.readAveHomeConfigurationFile(path);
     },
+    readAveHomeConfigurationFileOrAbsence: (path: string) => {
+      reads.count += 1;
+      return actual.readAveHomeConfigurationFileOrAbsence(path);
+    },
+  };
+});
+vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/windows-path-facts.js")>();
+  return {
+    ...actual,
+    pinWindowsPaths: (...args: Parameters<typeof actual.pinWindowsPaths>) => {
+      pins.count += 1;
+      if (pins.fail) throw new Error("pin failed");
+      return actual.pinWindowsPaths(...args);
+    },
   };
 });
 
-const { mkdtempSync } = await import("node:fs");
+const { mkdirSync, mkdtempSync, renameSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { cleanupTmpDir } = await import("../../__tests__/support/tmp-dir-teardown.js");
@@ -40,6 +56,8 @@ describe("SecretDocumentStore committed-document reads", () => {
     root = mkdtempSync(join(tmpdir(), "ave-secret-read-cache-"));
     path = join(root, "ave-secrets.json");
     reads.count = 0;
+    pins.count = 0;
+    pins.fail = false;
   });
 
   afterEach(async () => {
@@ -94,5 +112,88 @@ describe("SecretDocumentStore committed-document reads", () => {
     await store.set("alpha", "fresh-value");
     expect(await store.has("alpha")).toBe(true);
     expect(await store.get("alpha")).toBe("fresh-value");
+  });
+});
+
+describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absent reads", () => {
+  let root: string;
+  let path: string;
+  const cleanup: string[] = [];
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "ave-secret-absent-"));
+    path = join(root, "ave-secrets.json");
+    cleanup.push(root);
+    reads.count = 0;
+    pins.count = 0;
+    pins.fail = false;
+  });
+
+  afterEach(async () => {
+    pins.fail = false;
+    for (const directory of cleanup.splice(0)) await cleanupTmpDir(directory);
+  });
+
+  it("pins an absent document in one read, then serves repeated get/has without pinning", async () => {
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    for (let index = 0; index < 51; index++) {
+      if (index % 2 === 0) expect(await store.get(`key-${index}`)).toBeNull();
+      else expect(await store.has(`key-${index}`)).toBe(false);
+    }
+    expect(reads.count).toBe(1);
+    // One full read: the reader's two existence probes of the same path.
+    expect(pins.count).toBe(2);
+  });
+
+  it("re-pins once the parent directory is replaced", async () => {
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    expect(await store.get("alpha")).toBeNull();
+    const pinned = pins.count;
+    const moved = `${root}-moved`;
+    renameSync(root, moved);
+    cleanup.push(moved);
+    mkdirSync(root);
+    expect(await store.get("alpha")).toBeNull();
+    expect(reads.count).toBe(2);
+    expect(pins.count).toBeGreaterThan(pinned);
+  });
+
+  it("re-pins once an entry is created beside the document", async () => {
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    expect(await store.get("alpha")).toBeNull();
+    writeFileSync(join(root, "sibling.txt"), "x");
+    expect(await store.get("alpha")).toBeNull();
+    expect(reads.count).toBe(2);
+  });
+
+  it("reads the document the app writes after a cached absence", async () => {
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    const other = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    expect(await store.get("alpha")).toBeNull();
+    expect(await other.get("beta")).toBeNull();
+    await store.set("alpha", "fixture-value");
+    expect(await store.get("alpha")).toBe("fixture-value");
+    await other.set("beta", "other-value");
+    expect(await store.has("beta")).toBe(true);
+    expect(await store.get("beta")).toBe("other-value");
+  });
+
+  it("never serves a failed pin as absent", async () => {
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    pins.fail = true;
+    await expect(store.get("alpha")).rejects.toThrow();
+    pins.fail = false;
+    const before = pins.count;
+    expect(await store.get("alpha")).toBeNull();
+    expect(pins.count).toBeGreaterThan(before);
+
+    writeFileSync(join(root, "sibling.txt"), "x");
+    pins.fail = true;
+    await expect(store.get("alpha")).rejects.toThrow();
+    await expect(store.has("alpha")).rejects.toThrow();
+    pins.fail = false;
+    const healed = pins.count;
+    expect(await store.get("alpha")).toBeNull();
+    expect(pins.count).toBeGreaterThan(healed);
   });
 });
