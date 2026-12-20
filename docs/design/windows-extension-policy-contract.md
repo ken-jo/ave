@@ -434,7 +434,14 @@ application data (see [Runtime root](#runtime-root)). Each holder gets an exact
 grant for its own staging tree. On 2026-12-05, the owner approved one exact
 read-only file grant for the byte-pinned `ave-job.exe` bootstrap through
 ranked admission, subject to hard denies. The main bundle pins the
-SHA-256 for `windows-job/<arch>/ave-job.exe`. Requests carry zero ancestor enumeration grants,
+SHA-256 for `windows-job/<arch>/ave-job.exe`. The MXC start probe is not a
+holder: LEAD decision D-L5 (2026-12-20) gives its measuring container alone the
+same exact read-only file grant, so it can run
+`ave-job.exe --mxc-token-capabilities`. The host checks the file's identity and
+pin before and after the spawn, and withholds the grant when the protected read
+floor covers the lexical or canonical path. Agent shells, holders and other job
+containers get no new grant. Any directory grant or unpinned fallback for the
+probe needs the owner. Requests carry zero ancestor enumeration grants,
 including for the staging parent and the ancestors of plugin data and payload
 roots. Requested grants cannot declare their own ownership. Admission
 rejects grants at or above plugin, cache and private HOME/temp namespace roots,

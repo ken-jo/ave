@@ -15,6 +15,7 @@ const helper = resolve(`resources/windows-job/${process.arch}/ave-job.exe`);
 const failureHelper = resolve(`resources/windows-job/${process.arch}/ave-job-failure.exe`);
 const queryFailureHelper = resolve(`resources/windows-job/${process.arch}/ave-job-query-failure.exe`);
 const policyReaderHelper = resolve(`resources/windows-job/${process.arch}/ave-job-policy-reader-test.exe`);
+const tokenCapabilitiesFixture = resolve(`resources/windows-job/${process.arch}/ave-job-token-capabilities-fixture.exe`);
 const pathKindHelper = resolve(`resources/windows-path-kind/${process.arch}/ave-path-kind.exe`);
 const directory = mkdtempSync(join(tmpdir(), "ave job test "));
 const fixture = join(directory, "child fixture.cjs");
@@ -61,6 +62,43 @@ function track(child) {
   active.push({ child, closed: new Promise(resolve => child.once('close', resolve)) });
 }
 try {
+  const runDirect = async (binary, args) => {
+    const child = spawn(binary, args, { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    track(child);
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    const [code] = await deadline(once(child, 'close'));
+    return { code, stdout, stderr };
+  };
+  // A standard token never reaches the capabilities query, with or without extra arguments.
+  for (const args of [['--mxc-token-capabilities'], ['--mxc-token-capabilities', 'extra']]) {
+    assert.deepEqual(await runDirect(helper, args), { code: 125, stdout: '', stderr: '' }, args.join(' '));
+  }
+  assert.ok(existsSync(tokenCapabilitiesFixture), 'Run build-windows-job.mjs --token-capabilities-fixture before this suite');
+  assert.deepEqual(await runDirect(tokenCapabilitiesFixture, []), { code: 0, stderr: '', stdout: [
+    'empty []',
+    'one ["S-1-15-3-1"]',
+    'many ["S-1-15-3-1","S-1-15-3-3","S-1-15-3-1024-1-2-3-4-5-6-7"]',
+    'null-sid ERR',
+    'invalid-sid ERR',
+    'short ERR',
+    'truncated ERR',
+    'count-overflow ERR',
+    'route token argc=2 appcontainer=1 token-capabilities',
+    'route token argc=2 appcontainer=0 refused-125',
+    'route token argc=2 appcontainer=failed refused-125',
+    'route token argc=2 appcontainer=2 refused-125',
+    'route token argc=1 appcontainer=1 refused-125',
+    'route token argc=3 appcontainer=1 refused-125',
+    'route other argc=2 appcontainer=1 refused-126',
+    'route other argc=4 appcontainer=1 refused-126',
+    'route other argc=4 appcontainer=failed refused-126',
+    'route other argc=4 appcontainer=0 host',
+    '',
+  ].join('\n') });
+  console.log('PASS token capabilities refuse a standard token and parse synthetic TOKEN_GROUPS');
+
   const startExtension = (args) => {
     const child = spawn(helper, ['--extension-stdio-v2', process.execPath, '-e', ...args],
       { cwd: directory, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true });

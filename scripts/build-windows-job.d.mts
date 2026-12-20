@@ -13,4 +13,5 @@ export function buildWindowsJob(options?: {
   failureFixture?: boolean;
   queryFailureFixture?: boolean;
   policyReaderFixture?: boolean;
+  tokenCapabilitiesFixture?: boolean;
 }): WindowsJobBuildResult;

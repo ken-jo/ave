@@ -73,6 +73,16 @@ same open file handle refers to the file backing the child’s image section.
 A mismatch or failed identity check terminates the child with exit code 125
 and reports `ERROR_FILE_INVALID` (1006) in the `AVEMXC01` startup record.
 
+Only the holder and `--mxc-token-capabilities` run under an AppContainer token.
+Every host mode exits 126 there, before arguments are read. The token mode
+accepts exactly that one argument. It prints the token's capability SIDs as a
+compact JSON array, such as `["S-1-15-3-3"]`, then a newline, and exits 0. With
+extra arguments, a token that is not an AppContainer, or any failure, it exits
+125 with no output. The MXC start probe uses it. The unshipped
+`ave-job-token-capabilities-fixture.exe` runs the same `TOKEN_GROUPS` parser over
+synthetic buffers and prints the routing table, so CI checks both on x64 and
+ARM64.
+
 Call `spawnWindowsJobProcess` with an absolute executable path already selected
 by the shell resolver. Keep its stdin open until disposal; never expose that pipe
 as command input. The helper forwards the original command-line tail without

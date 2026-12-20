@@ -40,6 +40,7 @@ describe("Windows job launcher build audit", () => {
     assert.deepEqual(features("ave-job-failure"), ["fixture-invalid-job"]);
     assert.deepEqual(features("ave-job-query-failure"), ["fixture-unqueryable-job"]);
     assert.deepEqual(features("ave-job-policy-reader-test"), ["fixture-policy-reader"]);
+    assert.deepEqual(features("ave-job-token-capabilities-fixture"), ["fixture-token-capabilities"]);
     const product = windowsJobCompilerCommand(identity, targetDir, metadata);
     assert.ok(product.includes(" src\\main.rs "));
     assert.ok(product.includes(' --out-dir "C:\\build dir\\target\\x86_64-pc-windows-msvc\\release\\deps" '));
@@ -150,7 +151,7 @@ describe("Windows job launcher receipt", { skip: process.platform !== "win32" },
     const verified = verifyWindowsJobReceipt(root, arch, { fixtures: true, expectedReceiptSha256: digests.receiptSha256 });
     assert.equal(verified.sha256, digests.jobSha256);
     assert.equal(verified.sourceSha256, windowsJobSourceDigest(root));
-    assert.deepEqual(Object.keys(verified).sort(), ["failure", "policyReader", "queryFailure", "sha256", "sourceSha256"]);
+    assert.deepEqual(Object.keys(verified).sort(), ["failure", "policyReader", "queryFailure", "sha256", "sourceSha256", "tokenCapabilities"]);
     assert.deepEqual(Object.keys(verifyWindowsJobReceipt(root, arch, { uploadedFixtures: true })).sort(),
       ["policyReader", "queryFailure", "sha256", "sourceSha256"]);
     assertWindowsJobArtifactDigests(root, arch, digests);

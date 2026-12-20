@@ -17,7 +17,9 @@ import {
 function nativeFiles(arch) {
   // The path helper and its hold fixture come from the current preparation build.
   return [
-    ...["ave-job", "ave-job-failure", "ave-job-query-failure", "ave-job-policy-reader-test"].map(name => `resources/windows-job/${arch}/${name}.exe`),
+    ...[
+      "ave-job", "ave-job-failure", "ave-job-query-failure", "ave-job-policy-reader-test", "ave-job-token-capabilities-fixture",
+    ].map(name => `resources/windows-job/${arch}/${name}.exe`),
     windowsJobBuildReceiptPath(arch).replaceAll("\\", "/"),
   ];
 }

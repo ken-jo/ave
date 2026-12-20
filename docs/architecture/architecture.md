@@ -4407,7 +4407,17 @@ in its directory.
   refusal, IPv6 refusal evidence, no TCP response on the LAN target, and no UDP
   arrival. A local IPv6 `10013` is measured evidence. For IPv6 no-route codes
   `10051` or `10065`, a successful read of the container token with all three
-  network capability SIDs absent is structural evidence. Card E(ii),
+  network capability SIDs absent is structural evidence. The script reads the
+  token by running the pinned `ave-job.exe --mxc-token-capabilities`, which
+  prints the capability SIDs as a JSON array. The measuring container gets an
+  exact read-only grant to that one file (LEAD decision D-L5). No other probe
+  request, agent shell or holder gets it. The host withholds the grant when the
+  protected read floor covers the lexical or canonical path, and rechecks the
+  file's identity and pin right before and after the spawn. A missing, withheld
+  or changed helper reports no SIDs. So do a non-zero exit, any stderr output,
+  output that is not an array of non-empty strings, or a missed deadline. With
+  no SIDs the evidence is never structural on its own. The helper exits 125 with
+  no output unless it runs with exactly that argument under an AppContainer token. Card E(ii),
   “proxy-mode evidence accepted” (owner decision 2026-11-28), also accepts
   these no-route codes as structural evidence even with `S-1-15-3-3` present
   when the host lookup confirms no IPv6 route to the T6 target. In the same

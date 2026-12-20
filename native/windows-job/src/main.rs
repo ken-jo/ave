@@ -5,6 +5,7 @@ mod launcher;
 mod mxc_holder;
 #[cfg(feature = "fixture-policy-reader")]
 mod policy_fixture;
+mod token;
 mod win32;
 #[cfg(test)]
 mod tests;

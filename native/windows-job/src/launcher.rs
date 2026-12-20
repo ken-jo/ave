@@ -2,6 +2,7 @@
 
 use crate::cmdline::{self, absolute_path, equals, skip_argument};
 use crate::mxc_holder;
+use crate::token::{self, Route};
 #[cfg(feature = "fixture-policy-reader")]
 use crate::policy_fixture;
 use crate::win32::{self, Handle};
@@ -444,24 +445,17 @@ pub fn main() -> ! {
         panic_state::MODE.store(panic_state::HOLDER, Ordering::SeqCst);
         win32::exit_process(mxc_holder::run());
     }
-    // Only the holder bootstrap may run with a container token. Gate host dispatch
-    // before interpreting arguments, accepting inherited handles, or opening paths.
-    let mut is_app_container = 0u32;
-    let mut returned = 0u32;
-    // SAFETY: TokenIsAppContainer returns one DWORD for the pseudo token.
-    if unsafe {
-        win32::GetTokenInformation(
-            win32::CURRENT_PROCESS_TOKEN,
-            win32::TOKEN_IS_APP_CONTAINER,
-            (&raw mut is_app_container).cast(),
-            4,
-            &mut returned,
-        )
-    } == 0
-        || returned != 4
-        || is_app_container != 0
-    {
-        win32::exit_process(HOST_MODE_REFUSED);
+    // Only the holder bootstrap and the capabilities query may run with a container token.
+    // Route before interpreting arguments, accepting inherited handles, or opening paths.
+    let token_flag = flag(1, "--mxc-token-capabilities");
+    if token_flag {
+        panic_state::MODE.store(panic_state::SILENT, Ordering::SeqCst);
+    }
+    match token::route(token_flag, argc, token::token_dword(win32::TOKEN_IS_APP_CONTAINER)) {
+        Route::TokenCapabilities => win32::exit_process(token::run()),
+        Route::Refused => win32::exit_process(token::REFUSED),
+        Route::HostRefused => win32::exit_process(HOST_MODE_REFUSED),
+        Route::Host => {}
     }
     #[cfg(feature = "fixture-policy-reader")]
     if argc == 3 && equals(&argv[1], "--test-policy-reader") {
