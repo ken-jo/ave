@@ -7,7 +7,7 @@ import { captureOverlay, clickExposedAction, nativePageHole, openPagePoint, scro
 import { inspectBrowserTarget } from "./browser-native-target.js";
 import { captureNativeWindow, prepareNativeWindowCapture } from "./native-window-capture.js";
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`native page remains interactive under a genuine plugin notice at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {
