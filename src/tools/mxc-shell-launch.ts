@@ -483,10 +483,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     proxyPort: listener.port,
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
-      const assertStillValid = (): void => {
+      const assertStillValid = (): void => pathFacts(() => {
         assertDispatch(true);
         assertSpawnDirectory?.();
-      };
+      });
       if (claim === undefined) withLocalityDecision(assertStillValid);
       else withLocalityDecision(() => {
         assertGitPathsCurrent();

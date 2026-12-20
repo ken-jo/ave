@@ -725,7 +725,7 @@ describe("prepareMxcShellLaunch", () => {
     const read = String.raw`C:\work\reading`;
     type PolicyOptions = Parameters<typeof policyPipe.openMxcPolicyPipe>[2];
     // Every pin the launch makes, in order, and whether it ran inside the warm session.
-    const launchPins = async (holdPathFactsSession: boolean, afterPrepare?: () => void, assertCommand?: () => void) => {
+    const launchPins = async (holdPathFactsSession: boolean, afterPrepare?: () => void, assertCommand?: () => void, assertSpawnDirectory?: () => void) => {
       relay();
       let policy: PolicyOptions;
       const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation(async (_bytes, _pipe, options) => {
@@ -755,7 +755,7 @@ describe("prepareMxcShellLaunch", () => {
         expect(launch.argv[1]).toBe("--config");
         expect(policy).toBeTypeOf("object");
         afterPrepare?.();
-        const activation = outcome(() => launch.activate());
+        const activation = outcome(() => launch.activate(assertSpawnDirectory));
         const release = outcome(() => typeof policy === "object" ? policy.assertBeforeRelease?.() : undefined);
         return { pins, activation, release, accepting: h.openRelay.mock.calls[0]?.[1].acceptsConnections() };
       } finally {
@@ -789,6 +789,18 @@ describe("prepareMxcShellLaunch", () => {
       const held = await launchPins(true, undefined, assertCommand);
       const commandPins = cold.pins.filter(pin => pin.paths.includes(command)).length;
       expect(commandPins).toBeGreaterThan(1);
+      expect(held.pins.map(pin => pin.paths)).toEqual(cold.pins.map(pin => pin.paths));
+      expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
+      expect([held.activation, held.release]).toEqual([cold.activation, cold.release]);
+    });
+
+    it.runIf(process.platform === "win32")("runs the shell's spawn-directory check at activation inside the session, in the same order", async () => {
+      const spawnDirectory = String.raw`C:\work\spawn`;
+      onDrive(spawnDirectory);
+      const assertSpawnDirectory = () => { windowsPathFacts.pinWindowsPaths([spawnDirectory]); };
+      const cold = await launchPins(false, undefined, undefined, assertSpawnDirectory);
+      const held = await launchPins(true, undefined, undefined, assertSpawnDirectory);
+      expect(cold.pins.filter(pin => pin.paths.includes(spawnDirectory))).toHaveLength(1);
       expect(held.pins.map(pin => pin.paths)).toEqual(cold.pins.map(pin => pin.paths));
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
       expect([held.activation, held.release]).toEqual([cold.activation, cold.release]);

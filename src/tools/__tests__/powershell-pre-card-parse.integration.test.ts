@@ -16,6 +16,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
+import * as cwdIdentity from "../../permissions/shell-working-directory-identity.js";
 import { stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { _setPreCardParseBudgetForTest, findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
@@ -192,16 +193,22 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     const project = join(base, "project");
     mkdirSync(project);
     const plan = await containerPlan(testContext.skip);
+    // Every working-directory check the parse makes, warm or cold.
+    const directoryChecks = vi.spyOn(cwdIdentity, "matchesShellWorkingDirectoryIdentity");
     const coldFrom = helperUse.oneShots;
     const cold = await parseAll(project, plan);
     const coldRuns = helperUse.oneShots - coldFrom;
+    const coldChecks = directoryChecks.mock.calls.length;
     expect(cold.every(ast => ast !== null)).toBe(true);
+    expect(coldRuns).toBeGreaterThan(0);
+    expect(coldChecks).toBeGreaterThan(0);
     const sessionsFrom = helperUse.sessions.length;
     await enable();
     const warmFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
-    // Each parse builds its seal once and verifies it at activation: at least two observations of two batches each.
-    expect(helperUse.oneShots - warmFrom).toBeLessThanOrEqual(coldRuns - 4 * CONTAINER_ROWS.length);
+    expect(directoryChecks.mock.calls.length - coldChecks).toBe(coldChecks);
+    // Seal, dispatch and working-directory checks all ran in the session: no one-shot helper run is left.
+    expect(helperUse.oneShots - warmFrom).toBe(0);
     // One session helper serves all four parses.
     expect(helperUse.sessions.length - sessionsFrom).toBe(1);
   });
@@ -224,6 +231,22 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     expect(helperUse.sessions.length).toBeGreaterThan(0);
   });
 
+  it("parses exactly as without the session when its helper dies before a working-directory check", TIMEOUT, async (testContext) => {
+    const project = join(base, "project");
+    mkdirSync(project);
+    const plan = await containerPlan(testContext.skip);
+    const cold = await parseAll(project, plan);
+    await enable();
+    let killed = 0;
+    const matches = cwdIdentity.matchesShellWorkingDirectoryIdentity;
+    vi.spyOn(cwdIdentity, "matchesShellWorkingDirectoryIdentity").mockImplementation((...args) => {
+      killed += killSessionHelpers(helper);
+      return matches(...args);
+    });
+    expect(await parseAll(project, plan)).toEqual(cold);
+    expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
+  });
+
   it("observes a directory replaced between two checks in one warm session", async () => {
     await enable();
     const directory = join(base, "current");
@@ -236,6 +259,20 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     expect(helperUse.oneShots).toBe(oneShotsFrom);
     expect(first?.fileId).toBeDefined();
     expect(second?.fileId).not.toBe(first?.fileId);
+  });
+
+  // Last in the file: a stopped runtime session stays closed for the rest of the process.
+  it("refuses to parse once the session is closed, where the cold parse succeeds", TIMEOUT, async (testContext) => {
+    const project = join(base, "project");
+    mkdirSync(project);
+    const plan = await containerPlan(testContext.skip);
+    const cold = await parsePowerShellAstBeforeCard(CONTAINER_ROWS[3], project, plan, "pre-card");
+    expect(cold?.ast).toBeDefined();
+    await enable();
+    await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+    const oneShotsFrom = helperUse.oneShots;
+    expect(await parsePowerShellAstBeforeCard(CONTAINER_ROWS[3], project, plan, "pre-card")).toBeUndefined();
+    expect(helperUse.oneShots).toBe(oneShotsFrom);
   });
 });
 
