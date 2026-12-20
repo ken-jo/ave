@@ -4,6 +4,7 @@ import { ConversationHistory } from "../conversation-history.js";
 import { MAX_SKILL_READ_RESULT_CHARS } from "../../main/skill-overlay.js";
 import type { GenericMessage } from "../llm/types.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
+import { estimateTokens } from "../../shared/token-estimate.js";
 import { MAX_TOOL_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 
 const SMALL_CONTENT = "ok\nfine";
@@ -14,7 +15,7 @@ const OVERSIZE_CONTENT = Array.from({ length: 150 }, (_, i) => `row ${i}: ${"x".
 // These cases pin marking at the floor, the cap of the smallest window.
 function floorHistory(): ConversationHistory {
   const h = new ConversationHistory();
-  h.setToolResultTokenCap(MIN_TOOL_RESULT_TOKENS);
+  h.setToolResultCaps({ perResult: MIN_TOOL_RESULT_TOKENS, perRound: MIN_TOOL_RESULT_TOKENS });
   return h;
 }
 
@@ -190,80 +191,142 @@ describe("ConversationHistory — per-model tool_result cap", () => {
   type ToolRow = Extract<GenericMessage, { role: "tool_result" }>;
   const toolRow = (h: ConversationHistory, id: string) =>
     h.getMessages().find((m) => m.role === "tool_result" && m.toolUseId === id) as ToolRow;
+  const setCap = (h: ConversationHistory, perResult: number, perRound = Math.max(perResult, 200_000)) =>
+    h.setToolResultCaps({ perResult, perRound });
+  const callRound = (h: ConversationHistory, ids: string[]) =>
+    h.append({ role: "assistant", content: "", toolCalls: ids.map((id) => ({ id, name: "read_file", input: {} })) });
+  const result = (h: ConversationHistory, id: string, content: string) =>
+    h.appendToolResult({ role: "tool_result", toolUseId: id, toolName: "read_file", content });
 
   it("uses the floor until a model round sets its own cap", () => {
     const h = new ConversationHistory();
-    expect(h.getToolResultTokenCap()).toBe(MIN_TOOL_RESULT_TOKENS);
+    expect(h.getToolResultCaps()).toEqual({ perResult: MIN_TOOL_RESULT_TOKENS, perRound: MIN_TOOL_RESULT_TOKENS });
     h.append({ role: "tool_result", toolUseId: "t1", toolName: "read_file", content: MID_CONTENT });
     expect(toolRow(h, "t1").meta?.truncated).toBeDefined();
   });
 
-  it.each([undefined, "image-placeholder", "metadata-only"] as const)(
-    "an in-place restore (%s) after the cap drops changes no row already appended",
-    (declared) => {
-      const h = new ConversationHistory();
-      h.setToolResultTokenCap(MAX_TOOL_RESULT_TOKENS);
-      h.append({ role: "assistant", content: "", toolCalls: [{ id: "t1", name: "read_file", input: {} }] });
-      h.appendToolResult({ role: "tool_result", toolUseId: "t1", toolName: "read_file", content: MID_CONTENT });
-      const before = prepareMarkedToolResultsForWire([...h.getMessages()]);
-      // A model switch or a reported window lowers the cap; compaction, hooks and image eviction restore in place.
-      h.setToolResultTokenCap(5_120);
-      h.restore([...h.getMessages()], declared);
-      expect(toolRow(h, "t1").meta?.truncated).toBeUndefined();
-      expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(before);
-      // A result appended after the drop is capped at the new cap.
-      h.append({ role: "assistant", content: "", toolCalls: [{ id: "t2", name: "read_file", input: {} }] });
-      h.appendToolResult({ role: "tool_result", toolUseId: "t2", toolName: "read_file", content: MID_CONTENT });
-      expect(toolRow(h, "t2").meta?.truncated).toBeDefined();
-    },
-  );
-
-  it("a resumed session keeps the marks and the whole rows the appending round chose", () => {
-    const h = new ConversationHistory();
-    h.setToolResultTokenCap(5_120);
-    h.append({ role: "assistant", content: "", toolCalls: [{ id: "t1", name: "read_file", input: {} }, { id: "t2", name: "read_file", input: {} }] });
-    h.appendToolResult({ role: "tool_result", toolUseId: "t1", toolName: "read_file", content: MID_CONTENT });
-    h.setToolResultTokenCap(MAX_TOOL_RESULT_TOKENS);
-    h.appendToolResult({ role: "tool_result", toolUseId: "t2", toolName: "read_file", content: MID_CONTENT });
-    expect(toolRow(h, "t1").meta?.truncated).toBeDefined();
-    expect(toolRow(h, "t2").meta?.truncated).toBeUndefined();
-    // A fresh loop restores before its first round sets a cap.
-    const resumed = new ConversationHistory();
-    resumed.restore(h.getMessages());
-    expect(toolRow(resumed, "t1").meta?.truncated).toBeDefined();
-    expect(toolRow(resumed, "t2").meta?.truncated).toBeUndefined();
-  });
-
   it("keeps a result under a large window's cap whole and marks it under a small window's cap", () => {
     const big = new ConversationHistory();
-    big.setToolResultTokenCap(MAX_TOOL_RESULT_TOKENS);
-    big.append({ role: "tool_result", toolUseId: "t1", toolName: "read_file", content: MID_CONTENT });
+    setCap(big, MAX_TOOL_RESULT_TOKENS);
+    result(big, "t1", MID_CONTENT);
     expect(toolRow(big, "t1").meta?.truncated).toBeUndefined();
 
     const small = new ConversationHistory();
-    small.setToolResultTokenCap(5_120);
-    small.append({ role: "tool_result", toolUseId: "t1", toolName: "read_file", content: MID_CONTENT });
+    setCap(small, 5_120);
+    result(small, "t1", MID_CONTENT);
     expect(toolRow(small, "t1").meta?.truncated?.originalLines).toBe(600);
   });
 
   it("restores the same marks under the same cap, so a reload sends the same rows", () => {
     const h = new ConversationHistory();
-    h.setToolResultTokenCap(5_120);
-    h.append({ role: "assistant", content: "", toolCalls: [{ id: "t1", name: "read_file", input: {} }, { id: "t2", name: "read_file", input: {} }] });
-    h.appendToolResult({ role: "tool_result", toolUseId: "t1", toolName: "read_file", content: MID_CONTENT });
-    h.appendToolResult({ role: "tool_result", toolUseId: "t2", toolName: "read_file", content: SMALL_CONTENT });
+    setCap(h, 5_120);
+    callRound(h, ["t1", "t2"]);
+    result(h, "t1", MID_CONTENT);
+    result(h, "t2", SMALL_CONTENT);
     const h2 = new ConversationHistory();
-    h2.setToolResultTokenCap(5_120);
+    setCap(h2, 5_120);
     h2.restore(h.getMessages());
     expect(toolRow(h2, "t1").meta?.truncated?.originalBytes).toBe(toolRow(h, "t1").meta?.truncated?.originalBytes);
     expect(toolRow(h2, "t2").meta?.truncated).toBeUndefined();
   });
 
-  it("refuses a cap outside the floor and ceiling", () => {
+  it("a resumed session on the same window sends the rows it sent before", () => {
+    const h = new ConversationHistory();
+    setCap(h, MAX_TOOL_RESULT_TOKENS);
+    callRound(h, ["t1"]);
+    result(h, "t1", MID_CONTENT);
+    const before = prepareMarkedToolResultsForWire([...h.getMessages()]);
+    // A fresh loop restores before its first round sets the window's cap.
+    const resumed = new ConversationHistory();
+    resumed.restore(h.getMessages());
+    setCap(resumed, MAX_TOOL_RESULT_TOKENS);
+    expect(toolRow(resumed, "t1").meta?.truncated).toBeUndefined();
+    expect(prepareMarkedToolResultsForWire([...resumed.getMessages()])).toEqual(before);
+  });
+
+  it("a switch to a smaller window marks held rows over the new cap once; switching back un-marks nothing", () => {
+    const h = new ConversationHistory();
+    setCap(h, MAX_TOOL_RESULT_TOKENS);
+    callRound(h, ["t1", "t2"]);
+    result(h, "t1", MID_CONTENT);
+    result(h, "t2", SMALL_CONTENT);
+    expect(toolRow(h, "t1").meta?.truncated).toBeUndefined();
+
+    setCap(h, 5_120);
+    expect(toolRow(h, "t1").meta?.truncated?.originalLines).toBe(600);
+    expect(toolRow(h, "t2").meta?.truncated).toBeUndefined();
+    const afterShrink = prepareMarkedToolResultsForWire([...h.getMessages()]);
+    for (const row of afterShrink) {
+      if (row.role === "tool_result") expect(estimateTokens(row.content)).toBeLessThanOrEqual(5_120);
+    }
+    // Append-only resumes: the same cap again, and an in-place restore under it, change nothing.
+    setCap(h, 5_120);
+    h.restore([...h.getMessages()], "metadata-only");
+    expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(afterShrink);
+
+    setCap(h, MAX_TOOL_RESULT_TOKENS);
+    expect(toolRow(h, "t1").meta?.truncated).toBeDefined();
+    expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(afterShrink);
+  });
+
+  it.each([undefined, "image-placeholder", "metadata-only"] as const)(
+    "an in-place restore (%s) under the same cap changes no row already appended",
+    (declared) => {
+      const h = new ConversationHistory();
+      setCap(h, MAX_TOOL_RESULT_TOKENS);
+      callRound(h, ["t1"]);
+      result(h, "t1", MID_CONTENT);
+      const before = prepareMarkedToolResultsForWire([...h.getMessages()]);
+      h.restore([...h.getMessages()], declared);
+      expect(toolRow(h, "t1").meta?.truncated).toBeUndefined();
+      expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(before);
+      // The next turn on the same window does not re-measure.
+      setCap(h, MAX_TOOL_RESULT_TOKENS);
+      expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(before);
+    },
+  );
+
+  it("stubs a round's largest results until the round fits its budget, whatever order they finished in", () => {
+    const sizes = { a: 8_000, b: 3_000, c: 9_000, d: 1_000 };
+    const content = (tokens: number) => "y".repeat(tokens * 4);
+    const stubbedFor = (order: Array<keyof typeof sizes>) => {
+      const h = new ConversationHistory();
+      setCap(h, 10_000, 12_000);
+      callRound(h, ["a", "b", "c", "d"]);
+      for (const id of order) result(h, id, content(sizes[id]));
+      const stubbed = h.enforceToolResultRoundBudget(["a", "b", "c", "d"]).sort();
+      const wire = prepareMarkedToolResultsForWire([...h.getMessages()]);
+      const roundTokens = wire.filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
+      expect(roundTokens).toBeLessThanOrEqual(12_000);
+      return stubbed;
+    };
+    // 21K over a 12K budget: the 9K and the 8K results become stubs; the 3K and the 1K stay whole.
+    expect(stubbedFor(["a", "b", "c", "d"])).toEqual(["a", "c"]);
+    expect(stubbedFor(["d", "c", "b", "a"])).toEqual(["a", "c"]);
+  });
+
+  it("leaves a round within its budget alone and never stubs a result under the floor", () => {
+    const h = new ConversationHistory();
+    setCap(h, 10_000, 12_000);
+    callRound(h, ["a", "b"]);
+    result(h, "a", "y".repeat(6_000 * 4));
+    result(h, "b", "y".repeat(5_000 * 4));
+    expect(h.enforceToolResultRoundBudget(["a", "b"])).toEqual([]);
+
+    const floor = new ConversationHistory();
+    setCap(floor, MIN_TOOL_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS);
+    callRound(floor, ["a", "b"]);
+    result(floor, "a", "y".repeat(1_900 * 4));
+    result(floor, "b", "y".repeat(1_900 * 4));
+    expect(floor.enforceToolResultRoundBudget(["a", "b"])).toEqual([]);
+  });
+
+  it("refuses limits outside the floor and ceiling", () => {
     const h = new ConversationHistory();
     for (const bad of [0, MIN_TOOL_RESULT_TOKENS - 1, MAX_TOOL_RESULT_TOKENS + 1, 1.5]) {
-      expect(() => h.setToolResultTokenCap(bad)).toThrow(/tool result cap must be an integer/);
+      expect(() => h.setToolResultCaps({ perResult: bad, perRound: 200_000 })).toThrow(/tool result cap must be an integer/);
     }
-    expect(h.getToolResultTokenCap()).toBe(MIN_TOOL_RESULT_TOKENS);
+    expect(() => h.setToolResultCaps({ perResult: 5_000, perRound: 4_999 })).toThrow(/round budget/);
+    expect(h.getToolResultCaps().perResult).toBe(MIN_TOOL_RESULT_TOKENS);
   });
 });

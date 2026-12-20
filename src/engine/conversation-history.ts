@@ -2,7 +2,15 @@ import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.
 
 import type { GenericMessage } from "./llm/types.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
-import { assertToolResultTokenCap, MAX_TOOL_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import {
+  assertToolResultCaps,
+  MAX_TOOL_RESULT_TOKENS,
+  MIN_TOOL_RESULT_TOKENS,
+  TOOL_RESULT_STUB_TOKENS,
+  trimOversizedToolResult,
+  type ToolResultCaps,
+} from "../shared/tool-result-trim.js";
+import { estimateTokens } from "../shared/token-estimate.js";
 import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
 import { normalizeLocalUserContentParts } from "../main/subscription-attachment-input.js";
 import { createHash } from "node:crypto";
@@ -55,21 +63,67 @@ export class ConversationHistory {
   private readonly maxMessages: number;
   private userQuoteSessionId: string | undefined;
   private userQuoteEvidence = new WeakMap<GenericMessage, { text: string; bare: string; messageId: string; revoked: boolean }>();
-  /** Token cap applied when a tool result is appended. The floor until a model round sets its window's cap. */
-  private toolResultTokenCap = MIN_TOOL_RESULT_TOKENS;
+  /** Limits applied when a tool result is appended. The floor until a model round sets its window's limits. */
+  private toolResultCaps: ToolResultCaps = { perResult: MIN_TOOL_RESULT_TOKENS, perRound: MIN_TOOL_RESULT_TOKENS };
+  /** The largest an unmarked tool result held here may be: the largest cap applied at append, or the ceiling for rows a
+   * restore brought in. A smaller new cap than this is a shrink, and only a shrink re-measures held rows. */
+  private unmarkedToolResultBound = MIN_TOOL_RESULT_TOKENS;
 
   constructor(options?: ConversationHistoryOptions) {
     // Default history is unbounded; token compaction owns context reduction.
     this.maxMessages = normalizeMaxMessages(options?.maxMessages);
   }
 
-  /** Set by each model round from its route's window before any result of that round enters; rows already held keep their mark. */
-  setToolResultTokenCap(capTokens: number): void {
-    this.toolResultTokenCap = assertToolResultTokenCap(capTokens);
+  /**
+   * Set by each model round from its route's window before any result of that round enters.
+   * A cap at or above the held rows' bound changes no row, so the request prefix stays append-only. A smaller cap (a
+   * switch to a smaller window) marks every held unmarked result over it: one cache break at that turn, after which
+   * every request fits the new window and append-only resumes.
+   */
+  setToolResultCaps(caps: ToolResultCaps): void {
+    this.toolResultCaps = assertToolResultCaps(caps);
+    if (caps.perResult >= this.unmarkedToolResultBound) return;
+    for (const row of this.messages) {
+      if (row.role !== "tool_result" || !toolResultIsMarkable(row)) continue;
+      const trimmed = trimOversizedToolResult(row.content, caps.perResult);
+      if (trimmed.truncated !== undefined) this.updateRowMeta(row, { truncated: trimmed.truncated });
+    }
+    this.unmarkedToolResultBound = caps.perResult;
   }
 
-  getToolResultTokenCap(): number {
-    return this.toolResultTokenCap;
+  getToolResultCaps(): ToolResultCaps {
+    return this.toolResultCaps;
+  }
+
+  /**
+   * Hold one round's results to the round budget before the next request carries them. Over budget, the largest
+   * results are stubbed (still recoverable by toolUseId) until the round fits; ties go to the later call. The choice
+   * depends only on the results, not on the order they finished, and these rows have not been sent yet, so the request
+   * prefix stays append-only. Only results over the floor are stubbed: a restore keeps those marks.
+   */
+  enforceToolResultRoundBudget(toolUseIds: readonly string[]): string[] {
+    const ids = new Set(toolUseIds);
+    const rows = this.messages.filter(
+      (row): row is Extract<GenericMessage, { role: "tool_result" }> => row.role === "tool_result" && ids.has(row.toolUseId),
+    );
+    const cost = (row: Extract<GenericMessage, { role: "tool_result" }>): number =>
+      toolResultIsStubbed(row) ? TOOL_RESULT_STUB_TOKENS : estimateTokens(row.content);
+    let total = rows.reduce((sum, row) => sum + cost(row), 0);
+    const stubbed: string[] = [];
+    if (total <= this.toolResultCaps.perRound) return stubbed;
+    const candidates = rows
+      .map((row, order) => ({ row, order, tokens: estimateTokens(row.content) }))
+      .filter(({ row, tokens }) => toolResultIsMarkable(row) && tokens > MIN_TOOL_RESULT_TOKENS)
+      .sort((a, b) => b.tokens - a.tokens || b.order - a.order);
+    for (const { row, tokens } of candidates) {
+      if (total <= this.toolResultCaps.perRound) break;
+      const trimmed = trimOversizedToolResult(row.content, MIN_TOOL_RESULT_TOKENS);
+      if (trimmed.truncated === undefined) continue;
+      this.updateRowMeta(row, { truncated: trimmed.truncated });
+      total -= tokens - TOOL_RESULT_STUB_TOKENS;
+      stubbed.push(row.toolUseId);
+    }
+    return stubbed;
   }
 
   append(message: GenericMessage, provenance?: HistoryAppendProvenance): StoredMessage {
@@ -102,7 +156,10 @@ export class ConversationHistory {
         typeof userText.sessionId !== "string" || !userText.sessionId.trim() || typeof userText.text !== "string")) {
       throw new Error("User quotation evidence requires a native user row, session and original text");
     }
-    const stored = stampMessageId(stampCreatedAt(stampImageShown(applyToolResultCap(message, { capTokens: this.toolResultTokenCap }))));
+    const stored = stampMessageId(stampCreatedAt(stampImageShown(applyToolResultCap(message, { capTokens: this.toolResultCaps.perResult }))));
+    if (stored.role === "tool_result") {
+      this.unmarkedToolResultBound = Math.max(this.unmarkedToolResultBound, this.toolResultCaps.perResult);
+    }
     const next = [...this.messages];
     next.splice(index, 0, stored);
     this.commit(next, { via: "append", row: stored, provenance });
@@ -290,6 +347,8 @@ export class ConversationHistory {
       }
     }
     this.commit(normalizeToolPairInvariant(capped).messages, { via: "transform", ...(declared ? { declared } : {}) });
+    // Restored rows were capped elsewhere (a reload, a summary); only the ceiling bounds them.
+    this.unmarkedToolResultBound = MAX_TOOL_RESULT_TOKENS;
     this.trim();
   }
 
@@ -533,4 +592,16 @@ export function normalizeToolPairInvariant(
     removedMessages,
     removedToolCalls,
   };
+}
+
+/** Whether the wire sends a tool result as a stub (marked, compacted, artifact-backed, or already a persisted stub). */
+function toolResultIsStubbed(row: Extract<GenericMessage, { role: "tool_result" }>): boolean {
+  const meta = row.meta;
+  return meta !== undefined && (meta.truncated !== undefined || meta.compactedAt !== undefined
+    || meta.outputArtifact !== undefined || meta.outputArtifactUnavailable === true || meta.serializedStub === true);
+}
+
+/** A tool result the host may still mark: sent whole and not a host-bounded skill read, which is never clipped. */
+function toolResultIsMarkable(row: Extract<GenericMessage, { role: "tool_result" }>): boolean {
+  return !toolResultIsStubbed(row) && !isBoundedSkillReadResult(row);
 }

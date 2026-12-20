@@ -101,7 +101,8 @@ import { TableDocumentError } from "./table-document-error.js";
 import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
 import { RENAME_FILE_LOCK_CODES, transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
-import { assertToolResultTokenCap, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
+import { estimateTokens } from "../shared/token-estimate.js";
 import {
   applyPatchChunks,
   parsePatchEnvelope,
@@ -515,7 +516,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     ctx.fileTargetSeal?.verify();
     const shown = fitReadWindow(
       displayHostPath(target), input.offset, window.lines, whole.lineCount,
-      assertToolResultTokenCap(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),
+      toolOutputTokenBudget(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),
     );
     const sessionId = sessionIdOf(ctx);
     if (sessionId !== undefined) {
@@ -583,9 +584,10 @@ function fitReadWindow(
   offset: number,
   lines: readonly string[],
   totalLines: number,
-  capTokens: number,
+  // The cap less the room kept for host notes appended after the tool returns.
+  outputTokens: number,
 ): { output: string; lineCount: number; linesCut: number } {
-  const over = (text: string): boolean => trimOversizedToolResult(text, capTokens).truncated !== undefined;
+  const over = (text: string): boolean => estimateTokens(text) > outputTokens;
   const linesCutIn = (count: number, maxChars: number): number =>
     lines.slice(0, count).filter((line) => line.length > maxChars).length;
   const full = renderNumberedRead(path, offset, lines, totalLines, null);

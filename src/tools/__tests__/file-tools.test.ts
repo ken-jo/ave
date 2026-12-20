@@ -459,7 +459,7 @@ describe("file native tools", () => {
     expect(Number(paged.metadata?.lineCount)).toBeLessThan(400);
 
     const history = new ConversationHistory();
-    history.setToolResultTokenCap(cap);
+    history.setToolResultCaps({ perResult: cap, perRound: cap });
     history.append({ role: "assistant", content: "", toolCalls: [{ id: "t-read", name: "read_file", input: { path: "big.ts" } }] });
     history.appendToolResult({ role: "tool_result", toolUseId: "t-read", toolName: "read_file", content: result.output });
     const row = history.getMessages()[1] as Extract<GenericMessage, { role: "tool_result" }>;
@@ -494,6 +494,18 @@ describe("file native tools", () => {
       expect(trimAt(result.output, cap).truncated).toBeUndefined();
       expect(result.metadata).toMatchObject({ truncated: true, totalLines: 1_500 });
       expect(Number(result.metadata?.lineCount)).toBeLessThan(1_500);
+    }
+  });
+
+  it("read_file leaves room under the cap for a hook note the host appends, so the read is not stubbed", async () => {
+    sourceFile("huge.ts", 5_000);
+    for (const cap of [MAX_TOOL_RESULT_TOKENS, capForWindow(32_000), MIN_TOOL_RESULT_TOKENS]) {
+      const result = await new ReadFileTool().execute({ path: "huge.ts", limit: 5_000 }, cappedCtx(cap));
+      expect(result.metadata).toMatchObject({ truncated: true });
+      // The same shape invocation-execution appends after a tool returns.
+      const withNote = `${result.output}\n\n[Hook Feedback]\n${"check the lint output before editing. ".repeat(4)}` +
+        `\n\n[Pre-Hook Note]\n${"this file is generated; edit the source instead. ".repeat(3)}`;
+      expect(trimAt(withNote, cap).truncated).toBeUndefined();
     }
   });
 

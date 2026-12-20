@@ -4,9 +4,14 @@ import {
   HARD_BYTES_CEILING,
   MAX_TOOL_RESULT_TOKENS,
   MIN_TOOL_RESULT_TOKENS,
+  TOOL_RESULT_STUB_TOKENS,
+  toolOutputTokenBudget,
+  toolResultCaps,
   toolResultTokenCap,
   trimOversizedToolResult as trimAt,
 } from "../tool-result-trim.js";
+import { buildToolResultTruncatedStub } from "../tool-result-stub.js";
+import { estimateTokens } from "../token-estimate.js";
 import { getPreflightThreshold, getUsableContext } from "../context-budget.js";
 
 // The pre-existing cases pin the threshold behaviour at the smallest cap, which the history uses before a round sets one.
@@ -99,5 +104,36 @@ describe("toolResultTokenCap: one source, scaled to the model's window", () => {
       expect(() => assertToolResultTokenCap(bad)).toThrow(/tool result cap must be an integer/);
       expect(() => trimAt("x", bad)).toThrow(/tool result cap must be an integer/);
     }
+  });
+});
+
+describe("toolResultCaps: the round budget comes from the same room", () => {
+  const capsFor = (window: number) =>
+    toolResultCaps({ usableContext: getUsableContext(window), preflight: getPreflightThreshold(window) });
+
+  it("gives a round the room above the compaction threshold, never less than one result's cap", () => {
+    for (const window of [1_000_000, 200_000, 128_000, 32_000, 8_000]) {
+      const caps = capsFor(window);
+      expect(caps.perResult).toBe(capForWindow(window));
+      expect(caps.perRound).toBeGreaterThanOrEqual(caps.perResult);
+      const room = getUsableContext(window) - getPreflightThreshold(window);
+      expect(caps.perRound).toBe(Math.max(room, MIN_TOOL_RESULT_TOKENS));
+    }
+    expect(capsFor(200_000)).toEqual({ perResult: 25_000, perRound: 32_000 });
+  });
+
+  it("prices a stubbed result at no less than the heaviest stub the wire builds", () => {
+    const stub = buildToolResultTruncatedStub(
+      "toolu_1", "read_file", { originalLines: 1, originalTokens: 99_999, originalBytes: 300_000, trimmedAt: new Date(0).toISOString() },
+      "가".repeat(300_000),
+    );
+    expect(estimateTokens(stub)).toBeLessThanOrEqual(TOOL_RESULT_STUB_TOKENS);
+    expect(TOOL_RESULT_STUB_TOKENS).toBeLessThan(MIN_TOOL_RESULT_TOKENS);
+  });
+
+  it("leaves a tenth of the cap for host notes appended after a tool returns", () => {
+    expect(toolOutputTokenBudget(MAX_TOOL_RESULT_TOKENS)).toBe(22_500);
+    expect(toolOutputTokenBudget(MIN_TOOL_RESULT_TOKENS)).toBe(1_800);
+    expect(() => toolOutputTokenBudget(MIN_TOOL_RESULT_TOKENS - 1)).toThrow(/tool result cap must be an integer/);
   });
 });

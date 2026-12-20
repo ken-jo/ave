@@ -1,6 +1,7 @@
 /** Measure and mark oversized results without changing in-memory content; wire serialization bounds previews and session saves use stubs plus artifacts. */
 
 import { estimateTokens } from "./token-estimate.js";
+import { TOOL_RESULT_WIRE_MAX_CHARS } from "./bounded-tool-output.js";
 
 /**
  * The single source for how large one tool result may be.
@@ -27,11 +28,49 @@ export interface ToolResultBudget {
   readonly preflight: number;
 }
 
+/** One round's limits: what one result may hold, and what all of a round's results may hold together. */
+export interface ToolResultCaps {
+  readonly perResult: number;
+  readonly perRound: number;
+}
+
+/** The room a round's results may fill: between the compaction threshold and the usable window. */
+function roundRoom(budget: ToolResultBudget): number {
+  const room = Math.floor(budget.usableContext - budget.preflight);
+  return Number.isFinite(room) ? room : 0;
+}
+
 /** One result may fill the room between the compaction threshold and the usable window, within the floor and ceiling. */
 export function toolResultTokenCap(budget: ToolResultBudget): number {
-  const room = Math.floor(budget.usableContext - budget.preflight);
-  if (!Number.isFinite(room) || room < MIN_TOOL_RESULT_TOKENS) return MIN_TOOL_RESULT_TOKENS;
+  const room = roundRoom(budget);
+  if (room < MIN_TOOL_RESULT_TOKENS) return MIN_TOOL_RESULT_TOKENS;
   return Math.min(room, MAX_TOOL_RESULT_TOKENS);
+}
+
+/**
+ * Both limits from the one room. All of a round's results together fill at most the room too (never less than the
+ * floor), so a round that starts under the compaction threshold cannot push the next request past the usable window
+ * however many calls it makes. The history stubs a round's largest results until they fit.
+ */
+export function toolResultCaps(budget: ToolResultBudget): ToolResultCaps {
+  return {
+    perResult: toolResultTokenCap(budget),
+    perRound: Math.max(roundRoom(budget), MIN_TOOL_RESULT_TOKENS),
+  };
+}
+
+/**
+ * What a stubbed result costs on the wire, at most: the stub is bounded to `TOOL_RESULT_WIRE_MAX_CHARS`, and dense
+ * Hangul is the heaviest text `estimateTokens` weighs.
+ */
+export const TOOL_RESULT_STUB_TOKENS = Math.ceil((TOOL_RESULT_WIRE_MAX_CHARS * 1.3) / 4) + 1;
+
+/**
+ * Room a fitted result leaves under its cap for what the host appends after the tool returns (hook feedback, a
+ * pre-hook note), so those notes do not push a read just over the cap and get it stubbed whole.
+ */
+export function toolOutputTokenBudget(capTokens: number): number {
+  return assertToolResultTokenCap(capTokens) - Math.floor(capTokens / 10);
 }
 
 /** A cap must come from {@link toolResultTokenCap} or one of the bounds; anything else is a caller bug. */
@@ -42,6 +81,15 @@ export function assertToolResultTokenCap(capTokens: number): number {
     );
   }
   return capTokens;
+}
+
+/** Limits must come from {@link toolResultCaps}: a valid per-result cap and a round budget at least that large. */
+export function assertToolResultCaps(caps: ToolResultCaps): ToolResultCaps {
+  assertToolResultTokenCap(caps.perResult);
+  if (!Number.isSafeInteger(caps.perRound) || caps.perRound < caps.perResult) {
+    throw new Error(`tool result round budget must be an integer of at least the per-result cap, got ${caps.perRound}`);
+  }
+  return caps;
 }
 
 /** Undefined truncated means no metadata marking is needed. */

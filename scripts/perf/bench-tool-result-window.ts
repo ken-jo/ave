@@ -12,6 +12,7 @@ import { performance } from "node:perf_hooks";
 import { ReadFileTool } from "../../src/tools/file-tools.js";
 import * as trim from "../../src/shared/tool-result-trim.js";
 import { getPreflightThreshold, getUsableContext } from "../../src/shared/context-budget.js";
+import { estimateTokens } from "../../src/shared/token-estimate.js";
 
 const SIZES = [500, 1_500, 5_000] as const;
 // A 200K window (Claude-sized), the 128K fallback for unknown models, and a small 32K local model.
@@ -72,6 +73,42 @@ async function readWhole(dir: string, file: string, totalLines: number, cap: num
   return { rounds, bytes, ms: performance.now() - start, overCap };
 }
 
+// A fixed read-heavy session: the model reads SESSION_FILES distinct 1,500-line files whole, one read per round, and
+// every request carries the system prompt plus every result so far. Counts the requests until the history first
+// reaches the compaction threshold, and the input tokens sent over those requests (what a provider bills or caches).
+const SESSION_FILES = 8;
+const SESSION_SYSTEM_TOKENS = 8_000;
+
+async function readHeavySession(dir: string, window: number) {
+  const cap = capFor(window);
+  const preflight = getPreflightThreshold(window);
+  let history = SESSION_SYSTEM_TOKENS;
+  let requests = 0;
+  let resentInputTokens = 0;
+  let firstCompactionRequest: number | null = null;
+  const send = () => {
+    requests += 1;
+    if (firstCompactionRequest === null && history >= preflight) firstCompactionRequest = requests;
+    if (firstCompactionRequest === null) resentInputTokens += history;
+  };
+  for (let f = 0; f < SESSION_FILES; f += 1) {
+    const file = `session-${f}.ts`;
+    const lines = sourceLines(1_500 + f);
+    writeFileSync(join(dir, file), `${lines.join("\n")}\n`);
+    const ctx = { cwd: dir, extraAllowedDirectories: [] as string[], metadata: { sessionId: `bench-session-${window}` }, toolResultTokenCap: cap };
+    let offset = 0;
+    while (offset < lines.length) {
+      send();
+      const result = await new ReadFileTool().execute({ path: file, offset }, ctx);
+      if (result.isError) throw new Error(`read_file failed: ${result.output}`);
+      history += estimateTokens(result.output);
+      offset += Number(result.metadata?.lineCount);
+    }
+  }
+  send();
+  return { window, capTokens: cap, requests, firstCompactionRequest, resentInputTokens };
+}
+
 function quantile(values: number[], q: number): number {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)];
@@ -103,13 +140,20 @@ try {
       });
     }
   }
-  const report = { bench: "tool-result-window", seed: SEED, warmup: WARMUP, iterations: ITERATIONS, rows };
+  const sessions = [];
+  for (const window of WINDOWS) sessions.push(await readHeavySession(dir, window));
+  const report = { bench: "tool-result-window", seed: SEED, warmup: WARMUP, iterations: ITERATIONS, rows, sessions };
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     for (const row of rows) {
       console.log(`window ${row.window} cap ${row.capTokens}: ${row.lines} lines: ${row.rounds} rounds, ${row.resultBytes} bytes, over-cap ${row.overCapResults}, ` +
         `wall median ${row.wallMsMedian} ms (p90 ${row.wallMsP90} ms)`);
+    }
+    for (const session of sessions) {
+      console.log(`session window ${session.window}: ${session.requests} requests to read ${SESSION_FILES} files; ` +
+        `compaction before request ${session.firstCompactionRequest ?? "none"}; ` +
+        `${session.resentInputTokens} input tokens sent before it`);
     }
   }
 } finally {

@@ -30,10 +30,6 @@ vi.mock("../structured-compact.js", () => ({
 import { compactWithBoundary } from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
-import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { getPreflightThreshold, getUsableContext } from "../../shared/context-budget.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
-import { toolResultTokenCap } from "../../shared/tool-result-trim.js";
 
 beforeEach(() => {
   vi.mocked(compactWithBoundary).mockClear();
@@ -1028,69 +1024,5 @@ describe("round-loop token preflight — a turn that grows its own context", () 
     ).length;
     expect(attempts).toBeGreaterThan(0);
     expect(held).toBeGreaterThan(0);
-  });
-});
-
-describe("per-result cap on a small window — several cap-sized results in one round", () => {
-  const WINDOW = 32_000;
-  const PARALLEL = 6;
-
-  class ParallelProbeProvider implements LLMProvider {
-    readonly vendor = "openai" as const;
-    readonly requests: StreamTurnParams[] = [];
-    async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
-      this.requests.push(input);
-      if (this.requests.length === 1) {
-        for (let i = 0; i < PARALLEL; i += 1) yield { type: "tool_call", id: `tu-${i}`, name: "probe", input: { n: i } };
-        yield { type: "message_complete", stopReason: "tool_use" };
-        return;
-      }
-      yield { type: "text_delta", text: "done" };
-      yield { type: "message_complete", stopReason: "end_turn" };
-    }
-  }
-
-  afterEach(() => { vi.mocked(compactWithBoundary).mockReset(); });
-
-  it("compacts before the next request, so no request carries more than the usable window", async () => {
-    const usable = getUsableContext(WINDOW);
-    const cap = toolResultTokenCap({ usableContext: usable, preflight: getPreflightThreshold(WINDOW) });
-    // Each result sits just under the window's cap, so none is stubbed; together they pass the usable window.
-    const resultChars = (cap - 50) * 4;
-    expect(PARALLEL * estimateTokens("R".repeat(resultChars))).toBeGreaterThan(usable);
-    const llm = fakeLlmSettings({ provider: "openai", model: "gpt-4o" });
-    llm.vendors.openai.contextWindow = WINDOW;
-    const sessionId = "0d6f3c55-7e0b-4d8f-9a51-3c0f1b2e4a77";
-    const provider = new ParallelProbeProvider();
-    const loop = new ConversationLoop(makeDeps({
-      settingsService: {
-        get: (key: string) => key === "chat" ? { systemPrompt: "", autoCompact: true } : key === "llm" ? llm : {},
-        getAll: () => ({}), patch: vi.fn(), getSecret: () => null, setSecret: vi.fn(), deleteSecret: vi.fn(),
-      } as unknown as ReturnType<typeof makeDeps>["settingsService"],
-      memoryManager: makeMemoryManager([], sessionId),
-      memoryReviewer: makeMemoryReviewer(),
-      toolRegistry: makeProbeRegistry(resultChars) as unknown as ReturnType<typeof makeDeps>["toolRegistry"],
-      permissionManager: new PermissionManager(),
-    }));
-    await loop.resetAndResume(sessionId);
-    (loop as unknown as { provider: LLMProvider }).provider = provider;
-    const requestsWhenCompacted: number[] = [];
-    const resultsSeenByCompaction: GenericMessage[] = [];
-    vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => {
-      requestsWhenCompacted.push(provider.requests.length);
-      resultsSeenByCompaction.push(...loop.getHistory().getMessages().filter((m) => m.role === "tool_result"));
-      return makeSyntheticCompactResult(messages);
-    });
-
-    await loop.runTurn("probe in parallel", undefined, undefined, { ...userKeyboardTurn() });
-
-    expect(loop.getHistory().getToolResultTokenCap()).toBe(cap);
-    // The results held when compaction ran had reached the history whole, under the window's cap.
-    expect(resultsSeenByCompaction.length).toBeGreaterThan(0);
-    expect(resultsSeenByCompaction.every((m) => m.meta?.truncated === undefined)).toBe(true);
-    // The compaction ran after the first request and before the second.
-    expect(requestsWhenCompacted).toContain(1);
-    expect(provider.requests).toHaveLength(2);
-    expect(estimateMessagesTokens(provider.requests[1]?.messages ?? [])).toBeLessThanOrEqual(usable);
   });
 });
