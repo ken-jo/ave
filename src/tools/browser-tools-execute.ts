@@ -229,6 +229,35 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
   };
 }
 
+/** Dialog watch over every tab a browser_execute run touches; the first dialog noted aborts the run. */
+function watchRunDialogs(windowId: number): {
+  readonly signal: AbortSignal;
+  watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
+  opened(): { type: string; message: string } | undefined;
+  stop(): void;
+} {
+  const abort = new AbortController();
+  const stops = new Map<number, () => void>();
+  let opened: { type: string; message: string } | undefined;
+  return {
+    signal: abort.signal,
+    watch(tab) {
+      const guestId = tab?.windowId === windowId ? tab.guest?.id : undefined;
+      if (guestId === undefined || stops.has(guestId) || abort.signal.aborted) return;
+      stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
+        if (opened) return;
+        opened = dialog;
+        abort.abort(new DialogOpenError(dialog.type, dialog.message));
+      }));
+    },
+    opened: () => opened,
+    stop() {
+      for (const stop of stops.values()) stop();
+      stops.clear();
+    },
+  };
+}
+
 function signalOptions(ctx: ToolExecutionContext): { signal?: AbortSignal } {
   return ctx.abortSignal ? { signal: ctx.abortSignal } : {};
 }
@@ -1298,7 +1327,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.execute]: async (input, ctx) => {
       if (ctx.headless) return markHostRefusal(failure("browser tools cannot run in a headless session"));
       const sessionId = toolSessionId(ctx);
-      if (!policy.windowOf(sessionId)) return failure(NO_WINDOW);
+      const scope = policy.windowOf(sessionId);
+      if (!scope) return failure(NO_WINDOW);
       if (typeof input.code !== "string" || input.code.trim().length === 0 || input.code.length > 32_768) {
         return failure("code must be a non-empty string of at most 32768 characters");
       }
@@ -1308,26 +1338,30 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       const runBrowserCodeCall = ctx.runBrowserCodeCall;
       const { BrowserCodeHostRefusalError, runBrowserCodeInChild } = await import("../main/browser/browser-code-sandbox-process.js");
       const captures = new BrowserCodeCaptures();
+      // A page dialog during the run stops the whole script: later calls would act on a page the model has not seen.
+      const dialogs = watchRunDialogs(scope.windowId);
+      let completedCalls = 0;
       try {
         const outcome = await runBrowserCodeInChild({
           code: input.code,
-          ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
+          signal: ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, dialogs.signal]) : dialogs.signal,
           executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs,
           dispatch: async (method, args, callSignal) => {
             const targetTool = BROWSER_CODE_METHODS[method];
             if (!targetTool) {
               return { ok: false, error: `Unknown browser method ${method}` };
             }
+            dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
             const invoke = () => runBrowserCodeCall(targetTool, args, callSignal);
             const metadata = (inner: Awaited<ReturnType<typeof invoke>>) => {
               if (inner.hostRefused) {
                 captures.refuse();
                 return { ok: false, error: inner.content || "Browser action refused by host", hostRefused: true } as const;
               }
-              return {
-                ok: true,
-                result: parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image)),
-              } as const;
+              const result = parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image));
+              if (typeof result.header?.tabId === "string") dialogs.watch(deps.tabs.liveTabInWindow(result.header.tabId, scope.windowId));
+              completedCalls++;
+              return { ok: true, result } as const;
             };
             return targetTool === BROWSER_TOOL.screenshot
               ? captures.run(callSignal, invoke, metadata)
@@ -1351,10 +1385,24 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         };
       } catch (err) {
         if (browserApprovalErrorOf(err)) throw err;
+        const dialog = dialogs.opened();
+        if (dialog) {
+          return {
+            output: fenceBrowserContent({
+              done: BROWSER_TOOL.execute,
+              completedCalls,
+              dialog,
+              error: `page opened a ${dialog.type} dialog (${JSON.stringify(dialog.message)}); stopped the script after ${completedCalls} browser calls. Read the page with browser.readText or browser.snapshot before continuing.`,
+            }),
+            isError: true,
+          };
+        }
         if (err instanceof BrowserCodeHostRefusalError) {
           return markHostRefusal(failure(err.message));
         }
         return failure(errorMessage(err));
+      } finally {
+        dialogs.stop();
       }
     },
 

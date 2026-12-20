@@ -3419,6 +3419,27 @@ describe("browser tools", () => {
       expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot", "click", "readText"]);
     });
 
+    it.skipIf(process.platform === "win32")("stops the whole script when a page dialog opens mid-run, even inside try/catch", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      h.page.actions.click = async (target) => {
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+      };
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          try { await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); } catch {}
+          await browser.type({ tabId: ${JSON.stringify(tab.handle)}, ref: "e2", text: "never-runs" });
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(true);
+      expectBrowserFence(result.output);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, completedCalls: 1, dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
     it.skipIf(process.platform === "win32")("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
       // PreToolUse hook denying inner click halts script even inside try/catch.
       const hHook = harness({ mode: "allow" });
