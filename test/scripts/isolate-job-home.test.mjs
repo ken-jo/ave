@@ -37,22 +37,23 @@ describe("job home isolation", () => {
     ]);
   });
   it("resolves built-in cmdlets from $PSHOME before any other module and keeps an absolute analysis cache",
-    { skip: process.platform !== "win32" }, async () => {
+    { skip: process.platform !== "win32" }, async t => {
+      const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "example-")));
+      t.after(() => rmSync(parent, { recursive: true, force: true }));
       const systemRoot = process.env.SystemRoot;
       const { PSModulePath, PSModuleAnalysisCachePath } = await isolationAssignments(
-        { platform: "win32", runnerTemp: tmpdir(), systemRoot }, () => `${win32.parse(systemRoot).root}ave-ci-abc123`,
-        mock.fn(), () => "1:2:3");
+        { platform: "win32", runnerTemp: tmpdir(), systemRoot }, () => join(parent, "ave-ci-abc123"), mock.fn(), () => "1:2:3");
       const script = `
 $cache = [psobject].Assembly.GetType('System.Management.Automation.AnalysisCacheData').GetField('cacheStoreLocation', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
 $modules = 'Test-Path', 'Join-Path', 'Get-Process', 'ConvertTo-Json', 'Get-FileHash', 'Get-Acl' | ForEach-Object { (Get-Command $_).Module.Path }
 [Console]::Out.Write((@{ path = $env:PSModulePath; cache = $cache; modules = @($modules) } | ConvertTo-Json -Compress))`;
-      const { PSModulePath: _ambient, ...env } = process.env;
       const result = JSON.parse(execFileSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", script],
-        { encoding: "utf8", windowsHide: true, env: { ...env, PSModulePath, PSModuleAnalysisCachePath } }));
+        { encoding: "utf8", windowsHide: true, env: { ...windowsPowerShellEnv(process.env), PSModulePath, PSModuleAnalysisCachePath } }));
       // 5.1 left the path as given: no Program Files entry was inserted ahead of $PSHOME.
       assert.equal(result.path, PSModulePath);
       assert.equal(result.cache, PSModuleAnalysisCachePath);
       assert.ok(win32.isAbsolute(result.cache));
+      assert.ok(result.cache.startsWith(`${join(parent, "ave-ci-abc123", "home")}\\`), result.cache);
       const builtIn = PSModulePath.split(";")[0].toLowerCase();
       for (const base of result.modules) assert.ok(base.toLowerCase().startsWith(`${builtIn}\\`), base);
     });
