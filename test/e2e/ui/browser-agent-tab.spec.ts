@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
-import { openUserBrowserTab } from "./browser-review-fixture.js";
+import { openUserBrowserTab, startReviewSite, typeAddress } from "./browser-review-fixture.js";
 import { browserCall } from "./browser-execute-call.js";
 import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
 
@@ -111,22 +111,13 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     await expect(addressRow.getByTestId("browser-reload")).toBeEnabled();
     await expect(addressRow.getByTestId("chat-side-panel-browser-go")).toBeVisible();
     expect(await browserTargetId(ctx.app, url)).toBe(guestId);
-    // The shipping preload/IPC/native guest must agree with the visible chrome.
-    const guide = ctx.page.getByTestId("surface-guide").and(ctx.page.locator('[data-guide-lesson="browser-tab-v1"]'));
-    await expect(guide).toBeVisible();
-    await expect(guide).toHaveAttribute("data-guide-target", "browser-address");
+    // The shipping preload/IPC/native guest must agree with the visible chrome. The Browser guide never opens on its own on a
+    // tab an agent owns: docked in the chrome, it would move the page under the agent's next action.
+    await expect(ctx.page.getByTestId("surface-guide")).toHaveCount(0);
     const toolsToggle = ctx.page.getByTestId("browser-workspace-toggle");
     await toolsToggle.click();
     const workspace = ctx.page.getByTestId("browser-workspace-panel");
     await expect(workspace).toBeVisible();
-    await expect(guide).toHaveAttribute("data-guide-target", "browser-address");
-    await guide.getByTestId("surface-guide:next").click();
-    await expect(guide).toHaveAttribute("data-guide-target", "browser-tools");
-    await addressRow.getByTestId("chat-side-panel-browser-address").click();
-    await expect(guide).toBeVisible();
-    const guideScreenshot = test.info().outputPath("browser-surface-guide.png");
-    await ctx.page.screenshot({ path: guideScreenshot });
-    await test.info().attach("browser-surface-guide.png", { path: guideScreenshot, contentType: "image/png" });
     await workspace.getByRole("button", { name: /^(Bookmark|북마크)$/ }).click();
     await expect.poll(() => ctx!.page.evaluate(async () => {
       const state = await window.aveApi.browserWorkspace!.getState();
@@ -258,5 +249,45 @@ test("keeps the Browser guide reachable when the Library fills the pane", async 
     await expect(list.getByRole("listitem")).toHaveCount(60);
   } finally {
     await teardownSeededElectron(ctx, { terminate: true });
+  }
+});
+
+test("docks the Browser guide above the page, clear of it, with the Library closed", async () => {
+  const site = await startReviewSite();
+  const ctx = await launchSeededElectron({
+    settings: buildLlmSettings(),
+    sessionTitle: "Browser guide dock fixture",
+    historyRows: [{ role: "user", content: "Browser guide dock fixture", createdAt: Date.now() }],
+  });
+  try {
+    const { app, page } = ctx;
+    await setWindowSize(app, 900, 800, page);
+    await openUserBrowserTab(page);
+    await typeAddress(page, site.base);
+    const guide = page.getByTestId("surface-guide").and(page.locator('[data-guide-lesson="browser-tab-v1"]'));
+    const slot = page.locator('[data-testid="web-surface-slot"]:visible');
+    const expectClearOfPage = async () => {
+      await expect(guide).toBeVisible();
+      await expect(page.getByTestId("browser-workspace-panel")).toHaveCount(0);
+      const card = await guide.boundingBox();
+      const pageBox = await slot.boundingBox();
+      if (!card || !pageBox) throw new Error("Browser guide or page slot has no box");
+      expect(card.y + card.height).toBeLessThanOrEqual(pageBox.y);
+      const overlapX = Math.min(card.x + card.width, pageBox.x + pageBox.width) - Math.max(card.x, pageBox.x);
+      const overlapY = Math.min(card.y + card.height, pageBox.y + pageBox.height) - Math.max(card.y, pageBox.y);
+      expect(overlapX <= 0 || overlapY <= 0).toBe(true);
+      expect(pageBox.height).toBeGreaterThan(0);
+    };
+    await expectClearOfPage();
+    await guide.getByTestId("surface-guide:next").click();
+    await expectClearOfPage();
+    await setWindowSize(app, 360, 600, page);
+    await expectClearOfPage();
+    await page.screenshot({ path: test.info().outputPath("browser-guide-docked.png") });
+    await guide.getByTestId("surface-guide:close").click();
+    await expect(guide).toHaveCount(0);
+  } finally {
+    await teardownSeededElectron(ctx, { terminate: true });
+    site.server.close();
   }
 });
