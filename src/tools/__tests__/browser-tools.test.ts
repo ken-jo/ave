@@ -2160,6 +2160,25 @@ describe("browser tools", () => {
     expect((await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" })).isError).toBe(false);
   });
 
+  // A browser_execute call that clicks a tab the user took over gets the same answer the action gives on its own: it waits for
+  // Resume (bounded by the hand-back wait), and without one it reports the pause as an ordinary error the script can read,
+  // never a host refusal that would stop the run.
+  it.each(["strict", "allow"] as const)("refuses a browser_execute click on a paused tab like the action itself (%s)", async (mode) => {
+    const { run, page, agentTab, tabs } = harness({ mode });
+    const agent = await agentTab("https://a.example/");
+    expect((await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.snapshot, { tabId: agent.handle, interactive: true }))).isError).toBe(false);
+    expect((await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" }))).isError).toBe(false);
+    tabs.userInput(agent.guest.id);
+    const waitForResume = vi.spyOn(tabs, "waitForResume").mockResolvedValue(false);
+    const direct = await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" });
+    const scripted = await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" }));
+    expect(waitForResume).toHaveBeenCalledTimes(2);
+    expect(direct).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining("browser control is paused") });
+    expect(scripted).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining("browser control is paused") });
+    expect(page.calls.filter((call) => call.action === "click")).toHaveLength(1);
+    expect(tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+  });
+
   it("requires a fresh snapshot before each kind of page input", async () => {
     const { run, page, agentTab, tabs } = harness();
     const { handle: tabId, guest } = await agentTab("https://a.example/form");
