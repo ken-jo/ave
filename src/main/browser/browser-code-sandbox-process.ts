@@ -409,7 +409,7 @@ async function spawnCodeSandboxChild(
 /**
  * Without an admissible offline holder, the interpreter still runs outside main: a plain child of the same runtime with
  * the same Node permission flags (reads only its bundle, no code generation from strings) and the safe child environment,
- * but no OS confinement. The run reports `none` so the result and transcript disclose it. Each call it makes still goes
+ * but no OS confinement. The run reports `none` so the result, transcript and log disclose it. Each call it makes still goes
  * through the standalone permission pipeline.
  */
 function spawnUnconfinedCodeChild(

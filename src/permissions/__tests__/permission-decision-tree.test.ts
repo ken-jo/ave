@@ -40,12 +40,12 @@ it("records both unattended decisions and retains every other table row", () => 
   expect(agentBrowser).toContain("routes every `browser.*` call through the standalone tool pipeline");
   // Owner decision 2026-12-20: per-action browser operations are host API calls, and a host without the offline holder runs the interpreter unconfined, disclosed.
   expect(agentBrowser).toContain("per-action browser operations are not model tools but host API calls from `browser_execute`, each classified and approved exactly as before");
-  expect(agentBrowser).toContain("without an offline holder it runs unconfined in a separate process and the result and transcript disclose it");
+  expect(agentBrowser).toContain("without an offline holder it runs unconfined in a separate process and the result, transcript and log disclose it");
   expect(agentBrowser).not.toContain("code sandbox unavailable");
-  expect(tree).toContain("Per-action browser operations are not model tools. They are host API calls made from browser_execute, and each is classified and approved exactly as before. On hosts without the offline holder, the interpreter runs unconfined in a separate process, and the result and transcript disclose it.");
+  expect(tree).toContain("Per-action browser operations are not model tools. They are host API calls made from browser_execute, and each is classified and approved exactly as before. On hosts without the offline holder, the interpreter runs unconfined in a separate process, and the result, transcript and log disclose it.");
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("956e8520e93de19f1fe78ef2cfc93bb66a4cd73717aa5395a5dfb3669ccbf0f3");
+    .toBe("c700ee45b6645443430403b3126b03ade16f5251de27abb8e1eeec047a816a90");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });

@@ -2306,7 +2306,7 @@ limits browser_execute's calls to those actions and refuses any other; a scope
 that names browser_execute alone reaches every action. A refused call or a page
 dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
-unconfined in a separate process, and the result and transcript disclose it.
+unconfined in a separate process, and the result, transcript and log disclose it.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and
