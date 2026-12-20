@@ -114,10 +114,17 @@ import {
   forgetFileRead,
   hashAndCountLines,
   lookupFileRead,
+  lookupShownRead,
   recordFileRead,
+  recordReadPointer,
+  recordShownRead,
   sha256Hex,
+  unchangedReadPointer,
   workloadFileReadKey,
+  type ShownReadRecord,
 } from "./file-read-state.js";
+import { toolResultReaderFrom, type ToolResultChunkReader } from "./tool-result-chunk.js";
+import { toolResultContentReachesWire } from "../engine/wire-serialize.js";
 import type {
   BrokeredWorkloadCapability,
   WorkloadToolCorrelationAuthority,
@@ -523,6 +530,8 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       toolOutputTokenBudget(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),
     );
     const sessionId = sessionIdOf(ctx);
+    let unchangedSince: ShownReadRecord | undefined;
+    const toolUseId = ctx.metadata?.toolUseId;
     if (sessionId !== undefined) {
       const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);
       ctx.fileTargetSeal?.verify();
@@ -531,6 +540,32 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
         size: whole.size,
         sha256: whole.sha256,
       });
+      const shownRead: ShownReadRecord | undefined = typeof toolUseId === "string" ? {
+        sha256: whole.sha256,
+        offset: input.offset ?? 0,
+        limit: input.limit,
+        toolUseId,
+        outputSha256: sha256Hex(shown.output),
+        outputLength: shown.output.length,
+      } : undefined;
+      unchangedSince = shownRead && stillShown(lookupShownRead(sessionId, key), shownRead, toolResultReaderFrom(ctx.metadata));
+      if (shownRead && !unchangedSince) recordShownRead(sessionId, key, shownRead);
+      // The loop marks the row it appends for this result as a pointer to that earlier result.
+      if (unchangedSince && typeof toolUseId === "string") recordReadPointer(sessionId, toolUseId, unchangedSince.toolUseId);
+    }
+    if (unchangedSince) {
+      const first = (input.offset ?? 0) + 1;
+      return {
+        output: unchangedReadPointer(displayHostPath(target), unchangedSince.toolUseId, first, first + shown.lineCount - 1, whole.lineCount),
+        isError: false,
+        metadata: {
+          path: target,
+          truncated: window.truncated || shown.lineCount < window.lines.length,
+          lineCount: shown.lineCount,
+          totalLines: whole.lineCount,
+          unchangedSince: unchangedSince.toolUseId,
+        },
+      };
     }
     return {
       output: shown.output,
@@ -544,6 +579,25 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       },
     };
   }
+}
+
+/** The earlier result names the same bytes and window, and the loop still holds it, sending exactly what it showed: then the
+ * model already has this text. Any gap in that proof (no lookup, the row gone, rewritten or stubbed on the wire) means it may
+ * not, and the caller sends the text again. */
+function stillShown(
+  earlier: ShownReadRecord | undefined,
+  now: ShownReadRecord,
+  reader: ToolResultChunkReader | null,
+): ShownReadRecord | undefined {
+  if (!earlier || !reader || earlier.toolUseId === now.toolUseId) return undefined;
+  if (earlier.sha256 !== now.sha256 || earlier.offset !== now.offset || earlier.limit !== now.limit) return undefined;
+  if (earlier.outputSha256 !== now.outputSha256 || earlier.outputLength !== now.outputLength) return undefined;
+  const row = reader(earlier.toolUseId);
+  if (row?.toolName !== "read_file" || row.isError === true || !toolResultContentReachesWire(row.meta)) return undefined;
+  // The loop may append a directory-instruction block after the tool's own text.
+  const tail = row.content.slice(earlier.outputLength);
+  if (tail !== "" && !tail.startsWith("\n\n")) return undefined;
+  return sha256Hex(row.content.slice(0, earlier.outputLength)) === earlier.outputSha256 ? earlier : undefined;
 }
 
 const LINE_NUMBER_WIDTH = 6;

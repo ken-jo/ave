@@ -49,7 +49,8 @@ export interface StreamCollectParams {
 
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
-  onRequestStarted?: () => void;
+  /** Called with the exact request handed to the provider, just before it is sent. */
+  onRequestStarted?: (request: StreamTurnParams) => void;
   onRequestControls?: StreamTurnParams["onRequestControls"];
 }
 
@@ -134,8 +135,7 @@ export async function collectRoundStream(
   const wireMessages = prepareMarkedToolResultsForWire(messages);
 
   try {
-    params.onRequestStarted?.();
-    for await (const event of provider.streamTurn({
+    const request: StreamTurnParams = {
       model,
       systemPrompt,
       messages: wireMessages,
@@ -162,7 +162,9 @@ export async function collectRoundStream(
       ...(params.functionId === undefined ? {} : { functionId: params.functionId }),
       ...(params.usageContext === undefined ? {} : { usageContext: params.usageContext }),
       abortSignal,
-    }) as AsyncIterable<StreamEvent>) {
+    };
+    params.onRequestStarted?.(request);
+    for await (const event of provider.streamTurn(request) as AsyncIterable<StreamEvent>) {
       if (abortSignal?.aborted) return { kind: "interrupted", text };
       switch (event.type) {
         case "reasoning_delta":

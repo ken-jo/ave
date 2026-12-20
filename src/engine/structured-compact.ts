@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { errorMessage } from "../shared/error-message.js";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { GenericMessage } from "./llm/types.js";
@@ -221,9 +222,47 @@ export interface CompactRecapReviewer {
     options?: {
       systemPrompt?: string;
       signal?: AbortSignal;
+      /** Send the summary request after this cached prefix (CompactionCachedPrefix.request) instead of on its own. */
+      cachedPrefix?: unknown;
     },
   ): Promise<string>;
 }
+
+/**
+ * The last chat request, offered as the summary request's cached prefix: the summary request repeats it byte for byte, so
+ * the provider serves it from its prompt cache, and appends only the summary instruction and a digest of the rows the
+ * prefix does not carry. The caller offers one only when the prefix can really hit the cache (same provider, model and
+ * cache key, within the cache lifetime, and every row it carried unchanged).
+ */
+export interface CompactionCachedPrefix {
+  /** Keys of the summary-input rows the prefix carries: `id:<messageId>` or `run:<scheduleRunId>`. */
+  coveredKeys: ReadonlySet<string>;
+  /** Input tokens of the prefix request, and the most the route takes; a summary request that would not fit is not sent. */
+  prefixTokens: number;
+  maxInputTokens: number;
+  /** Opaque here: handed back to the reviewer, which sends it. */
+  request: unknown;
+}
+
+/** How the summary request covered the rows it summarizes: each row once, from the cached prefix or from the digest. */
+interface CompactSummaryInput {
+  mode: "cached-prefix" | "digest";
+  /** Summary-input rows the cached prefix carried verbatim (none in digest mode). */
+  prefixRows: GenericMessage[];
+  /** Summary-input rows sent as clipped digest lines. */
+  digestRows: GenericMessage[];
+}
+
+/** A summary-input row's key, matched against CompactionCachedPrefix.coveredKeys. */
+export function summaryInputKey(row: GenericMessage): string | undefined {
+  if (row.meta?.scheduleRunId !== undefined) return `run:${row.meta.scheduleRunId}`;
+  return typeof row.meta?.messageId === "string" ? `id:${row.meta.messageId}` : undefined;
+}
+
+// Room left for the reviewer's own instructions, which wrap the summary prompt in the cached-prefix request.
+const CACHED_PREFIX_REVIEWER_MARGIN_TOKENS = 400;
+// How much of the first verbatim row the instruction quotes to mark where the summarized part ends.
+const CACHED_PREFIX_BOUNDARY_QUOTE_CHARS = 160;
 
 export interface CompactWithBoundaryArgs {
   messages: GenericMessage[];
@@ -252,6 +291,11 @@ export interface CompactWithBoundaryArgs {
   /** How many of the newest schedule runs stay verbatim; every older run is summarized wherever it sits. Default
    * {@link SCHEDULE_RUNS_KEPT_VERBATIM}; force-recover passes 0. */
   keepRecentScheduleRuns?: number;
+  /** When offered, the summary request follows the cached prefix; otherwise, or if that request fails, it is the digest alone. */
+  cachedPrefix?: CompactionCachedPrefix;
+  /** Whether the chat route binds replayed thinking to everything before it (adaptive or unknown; see
+   * claudeThinkingIsAdaptive). Decides whether the open tool round keeps its thinking (withoutReplayedReasoning). */
+  prefixCheckedThinking: boolean;
 }
 
 /** The newest schedule runs compaction keeps verbatim: the size of the window the request used to show. */
@@ -270,6 +314,8 @@ export interface CompactWithBoundaryResult {
   truncatedDir?: string;
 
   truncatedCount: number;
+  /** Set when a summary was written: how its request covered the summarized rows. */
+  summaryInput?: CompactSummaryInput;
 }
 
 async function truncateOversizeMessages(
@@ -426,6 +472,8 @@ export async function compactWithBoundary(
     focus,
     summaryInputTokens,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
+    cachedPrefix,
+    prefixCheckedThinking,
   } = args;
 
   const { messages: workingMessages, truncatedCount, truncatedDir: perMessageTruncDir } =
@@ -489,41 +537,84 @@ export async function compactWithBoundary(
     };
   }
 
-  // Archive excess combined input before summary generation, even when each message fits individually.
+  let summary: ParsedCompactSummary | null = null;
+  let lastRawText = "";
+  let summaryInput: CompactSummaryInput | undefined;
+  // The cached-prefix request first: the rows the prefix carries are read from the cache, the rest as digest lines.
+  const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve)) : undefined;
+  if (cachedPrefix && prefixPlan) {
+    const conversationText = renderConversation(prefixPlan.digestRows);
+    const instruction = prefixPlan.boundaryQuote === undefined
+      ? t("be_structuredCompact.cachedPrefixInstruction")
+      : t("be_structuredCompact.cachedPrefixInstructionWithBoundary", { boundary: prefixPlan.boundaryQuote });
+    const promptTokens = estimateTokens(instruction) + estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) + estimateTokens(conversationText)
+      + estimateTokens(focus ?? "") + CACHED_PREFIX_REVIEWER_MARGIN_TOKENS;
+    if (cachedPrefix.prefixTokens + promptTokens <= cachedPrefix.maxInputTokens) {
+      try {
+        const text = await callSummaryLLM({
+          memoryReviewer,
+          conversationText,
+          compactNum,
+          abortSignal,
+          ...(focus !== undefined ? { focus } : {}),
+          cachedPrefix: { instruction, request: cachedPrefix.request },
+        });
+        lastRawText = text;
+        const parsed = parseSummary(text);
+        // Only a summary with every section counts; anything else (no text, a tool call) falls back to the digest.
+        if (parsed.raw === undefined) {
+          summary = parsed;
+          summaryInput = { mode: "cached-prefix", prefixRows: prefixPlan.prefixRows, digestRows: prefixPlan.digestRows };
+        } else {
+          log.warn("compact: cached-prefix summary did not parse; sending the digest alone");
+        }
+      } catch (error) {
+        if (abortSignal?.aborted) throw error;
+        log.warn(`compact: cached-prefix summary failed (${errorMessage(error)}); sending the digest alone`);
+      }
+    }
+  }
+
+  // Archive excess combined input before summary generation, even when each message fits individually. A summary written
+  // on the cached prefix read every row there, so nothing is archived for it.
   const summaryBudget = summaryInputTokens !== undefined && summaryInputTokens > 0
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
   const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
-  const reverseBudgetResult = await dropOldestUntilUnderBudget(
-    projected,
-    llmInputBudget,
-    sessionId,
-    compactNum,
-    wireRoute,
-    summaryInputTokens !== undefined,
-  );
+  const reverseBudgetResult = summary
+    ? { messages: projected, droppedCount: 0, clippedCount: 0, truncatedDir: "" }
+    : await dropOldestUntilUnderBudget(
+      projected,
+      llmInputBudget,
+      sessionId,
+      compactNum,
+      wireRoute,
+      summaryInputTokens !== undefined,
+    );
   const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.scheduleRunId === undefined);
   const reverseBudgetDir = reverseBudgetResult.truncatedDir;
   const totalTruncatedCount = truncatedCount + reverseBudgetResult.droppedCount + reverseBudgetResult.clippedCount;
 
-  const conversationText = renderConversation(reverseBudgetResult.messages);
-  let summary: ParsedCompactSummary | null = null;
-  let lastRawText = "";
-  for (let attempt = 0; attempt <= MAX_PARSE_RETRY; attempt++) {
-    const text = await callSummaryLLM({
-      memoryReviewer,
-      conversationText,
-      compactNum,
-      abortSignal,
-      ...(focus !== undefined ? { focus } : {}),
-      ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
-    });
-    lastRawText = text;
-    const parsed = parseSummary(text);
-    if (!parsed.raw) {
-      summary = parsed;
-      break;
+  if (!summary) {
+    const conversationText = renderConversation(reverseBudgetResult.messages);
+    lastRawText = "";
+    for (let attempt = 0; attempt <= MAX_PARSE_RETRY; attempt++) {
+      const text = await callSummaryLLM({
+        memoryReviewer,
+        conversationText,
+        compactNum,
+        abortSignal,
+        ...(focus !== undefined ? { focus } : {}),
+        ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
+      });
+      lastRawText = text;
+      const parsed = parseSummary(text);
+      if (!parsed.raw) {
+        summary = parsed;
+        break;
+      }
     }
+    summaryInput = { mode: "digest", prefixRows: [], digestRows: reverseBudgetResult.messages };
   }
   if (!summary) {
     summary = { templateVersion: 1, sections: {}, raw: lastRawText };
@@ -587,8 +678,8 @@ export async function compactWithBoundary(
   };
   // Signed reasoning on retained rows was produced with the pre-summary history
   // as its prefix, so it no longer matches the conversation it would be replayed
-  // in. Text and tool calls stay; only an open tool round keeps its reasoning.
-  let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve)];
+  // in. Text and tool calls stay; only an open tool round on an extended-thinking route keeps its reasoning.
+  let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve, prefixCheckedThinking)];
   let estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
 
   // If summarized history still exceeds budget, archive an older preserve slice while protecting recent turns.
@@ -608,7 +699,7 @@ export async function compactWithBoundary(
         compactNum,
         "forced-drop",
       );
-      newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve)];
+      newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve, prefixCheckedThinking)];
       estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;
@@ -622,6 +713,7 @@ export async function compactWithBoundary(
         estimatedAfter,
         truncatedCount: finalTruncCount,
         ...(finalTruncDir !== "" ? { truncatedDir: finalTruncDir } : {}),
+        summaryInput,
       };
     }
     log.warn(`compact: forced-drop skipped to preserve last ${preserveRecentTurns} turn(s) and latest user message (estimatedAfter=${estimatedAfter} preflight=${preflightTokens} compactNum=${compactNum})`);
@@ -638,7 +730,34 @@ export async function compactWithBoundary(
     estimatedAfter,
     truncatedCount: totalTruncatedCount,
     ...(summarizedTruncDir !== "" ? { truncatedDir: summarizedTruncDir } : {}),
+    summaryInput,
   };
+}
+
+/**
+ * Split the summary-input rows between the cached prefix and the digest: a row the prefix carries is read there, every
+ * other row becomes a digest line, so each is covered once. When the prefix also carries rows that stay verbatim (the
+ * preserved tail), the instruction quotes the first of them as the point where the summarized part ends. A prefix that
+ * carries none of the summary-input rows is no help, so the plan is empty.
+ */
+function planCachedPrefixSummary(
+  cachedPrefix: CompactionCachedPrefix,
+  projected: GenericMessage[],
+  preservedProjected: GenericMessage[],
+): { prefixRows: GenericMessage[]; digestRows: GenericMessage[]; boundaryQuote?: string } | undefined {
+  const covered = (row: GenericMessage) => {
+    const key = summaryInputKey(row);
+    return key !== undefined && cachedPrefix.coveredKeys.has(key);
+  };
+  const prefixRows = projected.filter(covered);
+  if (prefixRows.length === 0) return undefined;
+  const digestRows = projected.filter((row) => !covered(row));
+  const firstVerbatim = preservedProjected.find(covered);
+  if (firstVerbatim === undefined) return { prefixRows, digestRows };
+  const text = firstVerbatim.role === "user" ? userContentText(firstVerbatim.content) : firstVerbatim.content;
+  const boundaryQuote = text.replace(/\s+/g, " ").trim().slice(0, CACHED_PREFIX_BOUNDARY_QUOTE_CHARS);
+  // A verbatim row with no text to quote leaves the boundary unmarkable, so the digest alone is sent.
+  return boundaryQuote.length > 0 ? { prefixRows, digestRows, boundaryQuote } : undefined;
 }
 
 /** Metadata keeps display text unwrapped; model-facing boundary rows add the context fence. */
@@ -843,6 +962,8 @@ async function callSummaryLLM(args: {
   abortSignal?: AbortSignal;
   focus?: string;
   summaryInputTokens?: number;
+  /** Prefix the prompt with this instruction and send it after the cached prefix (see CompactionCachedPrefix). */
+  cachedPrefix?: { instruction: string; request: unknown };
 }): Promise<string> {
   const isoTime = new Date().toISOString();
   const templateValues: Record<string, string> = {
@@ -855,16 +976,17 @@ async function callSummaryLLM(args: {
     (_match, key) => templateValues[key] ?? _match,
   );
   const focus = args.focus?.trim().slice(0, MAX_COMPACT_FOCUS_CHARS);
+  const prompt = args.cachedPrefix ? `${args.cachedPrefix.instruction}\n\n${templatePrompt}` : templatePrompt;
   const filledPrompt = focus
     ? [
-        templatePrompt,
+        prompt,
         "",
         t("be_structuredCompact.summaryFocusInstruction"),
         "<compact-focus>",
         neutralizeFenceClose(focus, "compact-focus"),
         "</compact-focus>",
       ].join("\n")
-    : templatePrompt;
+    : prompt;
 
   if (args.summaryInputTokens !== undefined && estimateTokens(filledPrompt) > args.summaryInputTokens * 0.9) {
     throw new Error("Compaction model input exceeds its context budget");
@@ -872,6 +994,7 @@ async function callSummaryLLM(args: {
   return (await args.memoryReviewer.review("recap", filledPrompt, {
     systemPrompt: t("be_structuredCompact.callSummarySystemPrompt"),
     ...(args.abortSignal !== undefined && { signal: args.abortSignal }),
+    ...(args.cachedPrefix !== undefined && { cachedPrefix: args.cachedPrefix.request }),
   })).trim();
 }
 
@@ -916,10 +1039,20 @@ function makeToolLedger(messages: GenericMessage[], k: number): ToolCallSummary[
   return entries.slice(-k);
 }
 
-/** Strip signed reasoning from retained assistant rows, except the tool round still open at the tail.
- * The round stays open while no sent assistant row follows it: mid-turn guidance or a stored re-prompt may sit
- * after its results, and an empty or reasoning-only row is never sent once its reasoning is stripped. */
-function withoutReplayedReasoning(rows: GenericMessage[]): GenericMessage[] {
+/** Strip signed reasoning from retained assistant rows. The summary replaced everything before them, so every block's
+ * prefix changed. A prefix-checked route (adaptive thinking, or unknown) would fail such a block, and adaptive thinking
+ * needs no block at the start of a turn, so it keeps none. An extended-thinking route checks no prefix but needs the last
+ * assistant turn to open with thinking, so it keeps the tool round still open at the tail. The round stays open while no
+ * sent assistant row follows it: mid-turn guidance or a stored re-prompt may sit after its results, and an empty or
+ * reasoning-only row is never sent once its reasoning is stripped. */
+function withoutReplayedReasoning(rows: GenericMessage[], prefixCheckedThinking: boolean): GenericMessage[] {
+  if (prefixCheckedThinking) {
+    return rows.map((row) => {
+      if (row.role !== "assistant" || row.thinkingBlocks === undefined) return row;
+      const { thinkingBlocks: _signedReasoning, ...rest } = row;
+      return rest;
+    });
+  }
   const lastAssistantIndex = rows.findLastIndex((row) =>
     row.role === "assistant" && assistantRowReachesWire({ ...row, thinkingBlocks: undefined }));
   const lastAssistant = rows[lastAssistantIndex];

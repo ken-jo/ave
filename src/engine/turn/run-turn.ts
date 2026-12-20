@@ -633,18 +633,16 @@ async function runTurnInSpan(
 
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
     if (self.provider && !self.deps.disableSessionPersistence) {
-      await self.runPreflightGuard(
-        self.createRequestProjectionContext(
-          scope,
-          options?.originSource ?? null,
-          options?.rolePrompt,
-          initialToolSchemas,
-          effectiveSessionId,
-          input,
-        ),
-        turnSignal,
-        callbacks,
+      const projectionContext = self.createRequestProjectionContext(
+        scope,
+        options?.originSource ?? null,
+        options?.rolePrompt,
+        initialToolSchemas,
+        effectiveSessionId,
+        input,
       );
+      self.clearAgedToolResultsAtTurnStart(projectionContext, callbacksForLoop);
+      await self.runPreflightGuard(projectionContext, turnSignal, callbacks);
     }
 
     const systemPrompt = self.buildSystemPromptForScope(
