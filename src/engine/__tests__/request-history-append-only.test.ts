@@ -4,7 +4,7 @@
 // sequence with cache markers removed: markers are not content and move every request, and the SDK may join adjacent user
 // rows into one provider message. The only allowed breaks are compaction and the turn boundary after a request that carried an
 // image; the test asserts that every other pair holds.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +57,8 @@ class RecordingProvider implements LLMProvider {
   readonly requests: Recorded[] = [];
   /** The call class and usage-record context each request named. */
   readonly usage: Array<Pick<StreamTurnParams, "functionId" | "usageContext">> = [];
+  /** The cache lifetimes each request asked for. */
+  readonly cacheTtls: Array<StreamTurnParams["promptCacheTtl"]> = [];
   /** How many compactions had run when each request was sent. */
   readonly compactionsBefore: number[] = [];
   /** A `"fail"` entry receives the request, then fails it the way a dropped connection does. */
@@ -67,6 +69,7 @@ class RecordingProvider implements LLMProvider {
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
     this.usage.push(structuredClone({ functionId: input.functionId, usageContext: input.usageContext }));
+    this.cacheTtls.push(input.promptCacheTtl);
     this.compactionsBefore.push(vi.mocked(compactWithBoundary).mock.calls.length);
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
@@ -109,10 +112,10 @@ function registry(): ToolRegistry {
   return tools;
 }
 
-function settings(autoCompact = true) {
+function settings(autoCompact = true, promptCacheExtendedTtl = false) {
   return {
     get: (key: string) => {
-      if (key === "chat") return { systemPrompt: "", autoCompact, progressNudgeRounds: 2 };
+      if (key === "chat") return { systemPrompt: "", autoCompact, progressNudgeRounds: 2, promptCacheExtendedTtl };
       if (key === "llm") return fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-5" });
       return {};
     },
@@ -124,10 +127,21 @@ function settings(autoCompact = true) {
   };
 }
 
-function makeLoop(repository: SessionRepository, provider: RecordingProvider, autoCompact = true): ConversationLoop {
+interface LoopOptions {
+  /** Host state the builder reads, so a test can change it between turns. */
+  host?: { agentsMd?: () => string; memoryIndex?: () => string; pane?: () => string; app?: () => string };
+  promptCacheExtendedTtl?: boolean;
+  headless?: boolean;
+  approvalSurface?: "unavailable";
+}
+
+function makeLoop(repository: SessionRepository, provider: RecordingProvider, autoCompact = true, options: LoopOptions = {}): ConversationLoop {
+  const { host = {} } = options;
   const memory = {
     ...makePromptMemorySource({
       selectRelevantMemories: (query: string) => ({ entries: [], context: `note ranked for: ${query}`, usedTokens: 0 }),
+      ...(host.agentsMd ? { getAgentsMd: host.agentsMd } : {}),
+      ...(host.memoryIndex ? { getPromptMemoryIndex: host.memoryIndex } : {}),
     }),
     sessions: repository,
     getMemoryIndex: () => "",
@@ -135,15 +149,28 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider, au
     listMemoryEntries: () => [],
     getMemoryContext: () => "",
   };
-  const builder = new SystemPromptBuilder({ memoryManager: memory as never, toolRegistry: registry() });
+  const tools = registry();
+  if (host.pane) {
+    tools.register(createDynamicTool({
+      name: "browser_execute", description: "Run a browser script.", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+  }
+  const builder = new SystemPromptBuilder({
+    memoryManager: memory as never, toolRegistry: tools,
+    ...(host.pane ? { getBrowserPaneGuidance: host.pane } : {}),
+    ...(host.app ? { getAppModelContext: host.app } : {}),
+  });
   const loop = new ConversationLoop(makeConversationLoopDeps({
-    settingsService: settings(autoCompact) as never,
+    settingsService: settings(autoCompact, options.promptCacheExtendedTtl) as never,
     systemPromptBuilder: builder,
     memoryManager: memory as never,
     memoryReviewer: makeConversationLoopMemoryReviewer(),
-    toolRegistry: registry(),
+    toolRegistry: tools,
     permissionManager: new PermissionManager(),
     skillMemory: { trackTurn: () => undefined, recallForCurrentTurn: () => skillRecall } as never,
+    ...(options.headless ? { headless: true } : {}),
+    ...(options.approvalSurface ? { approvalSurface: options.approvalSurface } : {}),
   }));
   (loop as unknown as { provider: LLMProvider }).provider = provider;
   return loop;
@@ -213,6 +240,33 @@ describe("request history is append-only", () => {
     delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
     vi.mocked(compactWithBoundary).mockReset();
     await cleanupTmpDir(dir);
+  });
+
+  it("writes the turn context again after a compaction inside the turn summarizes the row that carried it", async () => {
+    const provider = new RecordingProvider();
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, true, { host: {
+      app: () => '<mcp-app-context trust="untrusted-app-data">\nslot: passing\n</mcp-app-context>',
+    } });
+    await loop.resetAndResume(SESSION_ID);
+    provider.script.push(answer("noted"));
+    await loop.runTurn("watch the slot", undefined, undefined, { ...userKeyboardTurn() });
+    // A threshold the next turn's opening request stays under and its large tool result passes, so only the in-turn guard compacts.
+    const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(projected + 400);
+    const first = provider.requests.length;
+    provider.script.push(toolCall("toolu_probe", "probe"), toolCall("toolu_small", "small"), answer("done"));
+    await loop.runTurn("check it again", undefined, undefined, { ...userKeyboardTurn() });
+
+    const compactions = provider.compactionsBefore.slice(first);
+    expect(compactions).toEqual([0, 1, 1]);
+    const messages = (index: number) => JSON.stringify(provider.requests[index]?.messages);
+    // The app context was written once, in the first turn, and the summary replaced that row.
+    expect(messages(first)).toContain("slot: passing");
+    expect(messages(first + 1)).not.toContain("watch the slot");
+    // It reaches every request after the compaction all the same, written once.
+    const count = (index: number) => messages(index).split("slot: passing").length - 1;
+    expect(count(first + 1)).toBe(1);
+    expect(count(first + 2)).toBe(1);
   });
 
   it.each(["claude", "openai-compatible"] as const)(
@@ -376,7 +430,7 @@ describe("request history is append-only", () => {
     // The rows are fresh, but no request reported cache use: nothing is known to be cached, so the lapsed rule applies
     // from half the threshold.
     process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(Math.floor(projected * 1.6));
-    expect(loop.lastPromptCacheWriteAt).toBeUndefined();
+    expect(loop.promptCacheWarmUntil).toBeUndefined();
     await runTurn("read the module again");
     expect(decisions.filter((event) => event.kind === "tool_result.clear")).toHaveLength(1);
   });
@@ -613,4 +667,117 @@ describe("request history is append-only", () => {
       expect(breaks).toEqual([]);
     },
   );
+});
+
+describe("the system prompt is frozen per conversation, and the cache lifetime follows the turn", () => {
+  let dir: string;
+  beforeEach(() => {
+    forbidAmbientFetch();
+    dir = mkdtempSync(join(tmpdir(), "ave-frozen-prefix-"));
+    skillRecall = "";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T10:00:00+09:00"));
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    await cleanupTmpDir(dir);
+  });
+
+  it("keeps the system prompt byte-identical across a pane flip, a memory save and an app update; each request extends the last", async () => {
+    const state = { pane: "", index: "- a.md: first note", app: "slot: passing" };
+    const provider = new RecordingProvider();
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, { host: {
+      pane: () => state.pane,
+      memoryIndex: () => state.index,
+      app: () => `<mcp-app-context trust="untrusted-app-data">\n${state.app}\n</mcp-app-context>`,
+    } });
+    await loop.resetAndResume(SESSION_ID);
+    const turn = async (text: string) => {
+      provider.script.push(toolCall(`toolu_small_${provider.requests.length}`, "small"), answer("done"));
+      await loop.runTurn(text, undefined, undefined, { ...userKeyboardTurn() });
+    };
+    await turn("first");
+    state.pane = "This chat is bound to browser tab tab-7.";
+    await turn("second");
+    state.index = "- a.md: first note\n- b.md: saved last turn";
+    await turn("third");
+    state.app = "slot: 3 checks failing";
+    await turn("fourth");
+
+    const systems = new Set(provider.requests.map((request) => request.systemPrompt));
+    expect(systems.size).toBe(1);
+    const [system] = [...systems];
+    for (const text of ["tab-7", "b.md", "3 checks failing", "first note"]) expect(system).not.toContain(text);
+    // The changes reached the model in the turn that followed each one, through turn context.
+    const userText = (index: number) => JSON.stringify(provider.requests[index]?.messages.at(-1));
+    expect(userText(2)).toContain("tab-7");
+    expect(userText(4)).toContain("b.md: saved last turn");
+    expect(userText(6)).toContain("slot: 3 checks failing");
+    expect(userText(6)).not.toContain("tab-7");
+    const wire = await Promise.all(provider.requests.map((request) => wireBlocks("claude", request)));
+    const breaks = wire.slice(1).flatMap((next, n) => (firstBreak(wire[n] ?? [], next) >= 0 ? [n + 1] : []));
+    expect(breaks).toEqual([]);
+  });
+
+  it("stops replaying signed thinking when a resident change (AGENTS.md) changes the system prompt between turns", async () => {
+    let agents = "# Agents\nfirst rules";
+    const provider = new RecordingProvider();
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, { host: { agentsMd: () => agents } });
+    await loop.resetAndResume(SESSION_ID);
+    const thinking = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    const decisions: TurnDecisionEvent[] = [];
+    provider.script.push(thinking(toolCall("toolu_a", "small"), "a"), thinking(answer("one"), "a-answer"));
+    await loop.runTurn("first", undefined, undefined, { ...userKeyboardTurn() });
+    provider.script.push(answer("two"));
+    await loop.runTurn("second", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+    const sendsThinking = (index: number) => provider.requests[index]?.messages.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0);
+    // Same system prompt: the thinking is replayed.
+    expect(sendsThinking(2)).toBe(true);
+    expect(decisions.some((event) => event.kind === "system_prompt.changed")).toBe(false);
+
+    agents = "# Agents\nedited rules";
+    provider.script.push(answer("three"));
+    await loop.runTurn("third", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+    expect(provider.requests[3]?.systemPrompt).not.toBe(provider.requests[2]?.systemPrompt);
+    expect(sendsThinking(3)).toBe(false);
+    const replayed = provider.requests[2]?.messages.filter((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0).length;
+    expect(replayed).toBeGreaterThan(0);
+    expect(decisions.filter((event) => event.kind === "system_prompt.changed")).toEqual([
+      expect.objectContaining({ branch: "turn-start", data: { withheldThinking: replayed } }),
+    ]);
+  });
+
+  it("asks an interactive turn for the one-hour cache on every request, and keeps the prefix warm for the hour", async () => {
+    const provider = new RecordingProvider();
+    provider.reportCache = true;
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, { promptCacheExtendedTtl: true });
+    await loop.resetAndResume(SESSION_ID);
+    const startedAt = Date.now();
+    provider.script.push(toolCall("toolu_small", "small"), answer("done"));
+    await loop.runTurn("first", undefined, undefined, { ...userKeyboardTurn() });
+    expect(provider.cacheTtls).toEqual(["1h", "1h"]);
+    expect(loop.promptCacheWarmUntil).toBe(startedAt + 60 * 60 * 1000);
+  });
+
+  it.each([
+    ["the setting is off", { promptCacheExtendedTtl: false }],
+    ["the run is headless", { promptCacheExtendedTtl: true, headless: true }],
+    ["no one can approve", { promptCacheExtendedTtl: true, approvalSurface: "unavailable" }],
+    ["the turn runs under --exec", { promptCacheExtendedTtl: true, argv: ["--exec"] }],
+  ] as const)("keeps the default five minutes when %s", async (_label, { argv, ...options }: LoopOptions & { argv?: readonly string[] }) => {
+    const originalArgv = process.argv;
+    if (argv) process.argv = [...originalArgv, ...argv];
+    onTestFinished(() => { process.argv = originalArgv; });
+    const provider = new RecordingProvider();
+    provider.reportCache = true;
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, options);
+    await loop.resetAndResume(SESSION_ID);
+    const startedAt = Date.now();
+    provider.script.push(toolCall("toolu_small", "small"), answer("done"));
+    await loop.runTurn("first", undefined, undefined, { ...userKeyboardTurn() });
+    expect(provider.cacheTtls).toEqual([undefined, undefined]);
+    expect(loop.promptCacheWarmUntil).toBe(startedAt + 5 * 60 * 1000);
+  });
 });

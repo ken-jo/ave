@@ -483,7 +483,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       );
       let messages: ModelMessage[];
       if (markCacheBreakpoints) {
-        messages = withCachedConversationPrefix(toModelMessages(requestMessages));
+        messages = withCachedConversationPrefix(toModelMessages(requestMessages), params.promptCacheTtl);
       } else {
         messages = toModelMessages(requestMessages);
       }
@@ -493,7 +493,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         ? remapToolSchemasForOpenAIResponses(toolSchemas)
         : toolSchemas;
       const builtTools = buildTools(sentToolSchemas);
-      const tools = markCacheBreakpoints ? withCachedToolList(builtTools) : builtTools;
+      const tools = markCacheBreakpoints ? withCachedToolList(builtTools, params.promptCacheTtl) : builtTools;
       const hasTools = Boolean(tools && Object.keys(tools).length > 0);
 
       // The model's own ceiling bounds every request, whoever asked. A chat
@@ -759,7 +759,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           // through this top-level option.
           // An empty block cannot carry a breakpoint; the provider rejects it.
           instructions: markCacheBreakpoints && !useOpenAIResponsesAliases && sentSystemPrompt.length > 0
-            ? cachedSystemPrompt(sentSystemPrompt)
+            ? cachedSystemPrompt(sentSystemPrompt, params.promptCacheTtl)
             : sentSystemPrompt,
           messages,
           ...(tools ? { tools } : {}),

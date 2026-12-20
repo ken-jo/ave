@@ -40,7 +40,9 @@ import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js"
 import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { PROMPT_CACHE_LIFETIME_MS } from "../auto-compact.js";
+import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
+
+const PROMPT_CACHE_LIFETIME_MS = promptCacheLifetimeMs(undefined);
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { buildProvider } from "../turn/provider.js";
@@ -273,7 +275,7 @@ describe("compaction summary request on the cached prefix", () => {
     await runTurn("Check the probe, pass 7.", turnCallbacks, undefined, { ...userKeyboardTurn() });
     expect(turnCallbacks.onFallback).toHaveBeenCalledTimes(1);
     // The cache clock keeps the primary's last send, not the round the fallback model served a minute later.
-    expect(loop.lastPromptCacheWriteAt).toBe(Date.now() - 60_000);
+    expect(loop.promptCacheWarmUntil).toBe(Date.now() - 60_000 + PROMPT_CACHE_LIFETIME_MS);
     provider.compacting = true;
     expect((await loop.manualCompact()).compacted).toBe(true);
     expect(provider.summaries).toHaveLength(0);

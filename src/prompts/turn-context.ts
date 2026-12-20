@@ -1,6 +1,9 @@
 // Turn context is written once into history and repeated unchanged, so each turn emits only what changed.
 // The diff follows Codex CLI's world-state rendering: an item is sent when its value differs from the
 // latest copy still in history, and nothing is sent when nothing changed.
+// Host context that can change between turns lives here rather than in the system prompt, so the system block (and with
+// it every cached byte of history) stays the same for the whole conversation.
+import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
 
 /** One turn-context item. `perTurn` items describe this turn's input and are sent whenever present. */
 export interface TurnContextItem {
@@ -14,6 +17,17 @@ const CLEARED_TEXT: Readonly<Record<string, string>> = {
   title: "The session has no title now.",
   memory: "No saved memory notes are relevant to this turn; earlier notes may not apply.",
   hostShell: "The earlier note that commands run on the host no longer applies.",
+  role: "The role preset selected earlier is no longer selected; stop applying it.",
+  skills: "No skills are listed for this conversation now; the earlier skills catalog no longer applies.",
+  mcpServerGuidance: "The earlier MCP server guidance no longer applies; those servers are not connected now.",
+  appContext: "The earlier MCP app context no longer applies.",
+  browserPane: "The earlier browser pane note no longer applies.",
+  toolCatalog: "The earlier list of tools that are not loaded no longer applies.",
+  pluginCatalog: "The earlier list of requestable plugins no longer applies.",
+  preferences: "The earlier user preferences no longer apply.",
+  memoryIndex: "The earlier memory index no longer applies.",
+  memoryOverview: "The earlier long-term memory overview no longer applies.",
+  indexedKnowledge: "The earlier indexed knowledge no longer applies.",
 };
 
 export interface RenderedTurnContext {
@@ -37,7 +51,8 @@ export function renderTurnContext(
   for (const item of items) {
     present.add(item.key);
     if (!item.perTurn && baseline[item.key] === item.text) continue;
-    lines.push(item.text);
+    // Item text carries untrusted data (memory, app context, server guidance); it must not close the block early.
+    lines.push(neutralizeFenceClose(item.text, "turn-context"));
     if (!item.perTurn) emitted[item.key] = item.text;
   }
   for (const [key, value] of Object.entries(baseline)) {

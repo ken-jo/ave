@@ -139,12 +139,8 @@ describe("ConversationLoop queryLoop", () => {
     expect(setOriginSource).not.toHaveBeenCalled();
     expect(setActiveSessionId).toHaveBeenNthCalledWith(1, expect.any(String));
     expect(setActiveSessionId).toHaveBeenLastCalledWith(null);
-    expect(setActiveRolePrompt).toHaveBeenNthCalledWith(1, {
-      id: "reviewer",
-      name: "Reviewer",
-      systemPromptAdd: "Review carefully.",
-    });
-    expect(setActiveRolePrompt).toHaveBeenLastCalledWith(null);
+    // The role preset is turn context: building the system prompt never sets it on the shared builder.
+    expect(setActiveRolePrompt).not.toHaveBeenCalled();
   });
   it("routes subscription turns through the ordinary prompt, history, and tool schemas", async () => {
     const secret = "subscription-turn-secret";

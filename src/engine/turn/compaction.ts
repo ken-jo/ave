@@ -27,11 +27,11 @@ import {
   getModelPreflightThreshold,
   getModelPreflightThresholdSource,
   getModelUsableContext,
-  PROMPT_CACHE_LIFETIME_MS,
   type PreflightThresholdSource,
   type WireEstimateRoute,
 } from "../auto-compact.js";
 import { t } from "../../i18n/index.js";
+import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import { createLogger } from "../../lib/logger.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../shared/model-host-policy.js";
@@ -334,7 +334,7 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
   const budget = contextBudgetForCurrentRuntime(self);
   if (request.identity !== budget.identity || request.params.promptCacheKey !== self.sessionId) return undefined;
-  if (Date.now() - request.sentAt > PROMPT_CACHE_LIFETIME_MS) return undefined;
+  if (Date.now() - request.sentAt > promptCacheLifetimeMs(request.params.promptCacheTtl)) return undefined;
   if (!self.history.holdsUnchanged(request.heldRows)) return undefined;
   const prefixTokens = self.projectProviderRequestInput({
     systemPrompt: request.params.systemPrompt,
@@ -713,7 +713,7 @@ export function clearAgedToolResultsAtTurnStart(
     preflight,
     armedAbove: self.toolResultClearArmedAbove,
     // No request with reported cache use since the session started or resumed: nothing is known to be cached.
-    cacheLapsed: self.lastPromptCacheWriteAt === undefined || Date.now() - self.lastPromptCacheWriteAt > PROMPT_CACHE_LIFETIME_MS,
+    cacheLapsed: self.promptCacheWarmUntil === undefined || Date.now() > self.promptCacheWarmUntil,
   });
   self.toolResultClearArmedAbove = pass.armedAbove;
   if (pass.cleared === 0) return;

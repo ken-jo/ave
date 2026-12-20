@@ -21,7 +21,8 @@ export type FenceTag =
   | "mcp-resource"
   | "web-content"
   | "terminal-output"
-  | "browser-content";
+  | "browser-content"
+  | "turn-context";
 
 /** Preserve JSON values while removing literal tag delimiters from the envelope body. */
 export function escapeJsonForFence(json: string): string {

@@ -5,7 +5,8 @@ import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
 import { hostContextBaseline, projectHostParts, turnContextBaseline, withPendingHostParts } from "./turn/host-parts.js";
-import { projectWithheldImages, PROMPT_CACHE_LIFETIME_MS } from "./auto-compact.js";
+import { projectWithheldImages } from "./auto-compact.js";
+import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
@@ -92,6 +93,7 @@ import type {
   RequestProjectionContext,
   PreflightGuardOptions,
   ToolScope,
+  TurnContextRequest,
   ToolExposureMetrics,
   ProviderRequestDiagnostics,
   WorkspaceRootRevocationOptions,
@@ -255,8 +257,13 @@ export class ConversationLoop {
    * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
   lastCachedChatRequest: CachedChatRequest | undefined;
   private cachedChatRequestExpiry: ReturnType<typeof setTimeout> | undefined;
-  /** When the last request the provider reported prompt-cache use for was sent: the cache lifetime counts from it. */
-  lastPromptCacheWriteAt: number | undefined;
+  /** Until when a cached conversation prefix is known to stay readable: the latest send time plus older-message-breakpoint
+   * lifetime among the requests the provider reported prompt-cache use for. Kept as the latest such end, so a request
+   * sent without the one-hour lifetime cannot shorten what an earlier one wrote. */
+  promptCacheWarmUntil: number | undefined;
+  /** The system prompt the last chat request of this conversation was sent with. A turn whose system prompt differs (a
+   * resident change: AGENTS.md, locale, tool scope) changes the prefix every replayed thinking block is bound to. */
+  lastSentSystemPrompt: string | undefined;
   /** The route and reasoning control the last chat request was sent with (see claudeThinkingIsAdaptive). */
   lastRequestReasoning: { identity: string; kind: import("./llm/reasoning-plan.js").ReasoningPlan["kind"] | undefined } | undefined;
   /** Prompt-cache use the provider reported for the last cached-prefix summary request. */
@@ -621,7 +628,7 @@ export class ConversationLoop {
     const expiry = setTimeout(() => {
       if (this.lastCachedChatRequest === request) this.lastCachedChatRequest = undefined;
       this.cachedChatRequestExpiry = undefined;
-    }, PROMPT_CACHE_LIFETIME_MS);
+    }, promptCacheLifetimeMs(request.params.promptCacheTtl));
     expiry.unref?.();
     this.cachedChatRequestExpiry = expiry;
   }
@@ -654,19 +661,18 @@ export class ConversationLoop {
     return resolveVendorName(this.provider);
   }
 
+  /** The system prompt for a turn. Every section is resident for the conversation (apart from the tool scope, which the tools
+   * array follows too), so two turns build the same bytes; what changes between turns goes in turnContextItems. */
   buildSystemPromptForScope(
     scope: ToolScope,
-    rolePrompt?: ActiveRolePrompt,
     appContextSessionId = this.sessionId,
   ): string {
     this.deps.systemPromptBuilder.setToolScope?.(scope);
     this.deps.systemPromptBuilder.setActiveSessionId?.(appContextSessionId);
-    this.deps.systemPromptBuilder.setActiveRolePrompt?.(rolePrompt ?? null);
     try {
       return this.deps.systemPromptBuilder.build();
     } finally {
       this.deps.systemPromptBuilder.setActiveSessionId?.(null);
-      this.deps.systemPromptBuilder.setActiveRolePrompt?.(null);
     }
   }
 
@@ -680,16 +686,21 @@ export class ConversationLoop {
     return estimateRequestInputProjection({ ...input, messages, imageTokenRoute }, this.provider ?? undefined);
   }
 
-  /** The turn-context items for this conversation; the turn writes the ones that changed into history (see host-parts). */
-  turnContextItems(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
-    const items = this.deps.systemPromptBuilder.turnContextItems?.(memoryQuery, originSource, memoryUse) ?? [];
+  /** The turn-context items for this conversation, rendered for the scope, role preset and session the turn sends with;
+   * the turn writes the ones that changed into history (see host-parts). */
+  turnContextItems(view: TurnContextRequest, memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+    const items = this.deps.systemPromptBuilder.turnContextItems?.({
+      toolScope: view.scope,
+      sessionId: view.sessionId,
+      rolePrompt: view.rolePrompt ?? null,
+    }, memoryQuery, originSource, memoryUse) ?? [];
     if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
     return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
   }
 
   /** The turn-context block this turn would write, measured against the copies still in history. */
-  pendingTurnContext(memoryQuery: string, originSource: string | null): string | undefined {
-    return renderTurnContext(this.turnContextItems(memoryQuery, originSource), turnContextBaseline(hostContextBaseline(this.history.getMessages()))).text;
+  pendingTurnContext(view: TurnContextRequest, memoryQuery: string, originSource: string | null): string | undefined {
+    return renderTurnContext(this.turnContextItems(view, memoryQuery, originSource), turnContextBaseline(hostContextBaseline(this.history.getMessages()))).text;
   }
 
   /** The rows a request carries. `hostParts: false` leaves out host text, for the compaction summary's input. */
@@ -727,12 +738,8 @@ export class ConversationLoop {
     appContextSessionId = this.sessionId,
     memoryQuery = "",
   ): RequestProjectionContext {
-    const buildSystemPrompt = () => this.buildSystemPromptForScope(
-      scope,
-      rolePrompt,
-      appContextSessionId,
-    );
-    const turnContext = this.pendingTurnContext(memoryQuery, originSource);
+    const buildSystemPrompt = () => this.buildSystemPromptForScope(scope, appContextSessionId);
+    const turnContext = this.pendingTurnContext({ scope, rolePrompt, sessionId: appContextSessionId }, memoryQuery, originSource);
     return {
       systemPrompt: buildSystemPrompt(),
       toolSchemas,

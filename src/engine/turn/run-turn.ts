@@ -662,11 +662,7 @@ async function runTurnInSpan(
         log.warn({ err: error }, "memory note re-admission failed; notes Ave cannot vouch for stay held out");
       }
     }
-    const systemPrompt = self.buildSystemPromptForScope(
-      scope,
-      options?.rolePrompt,
-      effectiveSessionId,
-    );
+    const systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
     self.tracer.step("PROMPT_ASSEMBLE", {
       promptLen: systemPrompt.length,
       activePlugins: scope.activePluginIds.size,

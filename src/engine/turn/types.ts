@@ -80,6 +80,8 @@ export type TurnDecisionKind =
   | "image.placeholder"
   // At a turn boundary, older large tool results become a stub that names them, in one batch.
   | "tool_result.clear"
+  // At a turn boundary, the system prompt differs from the one the last request carried (a resident change).
+  | "system_prompt.changed"
   // In-turn preflight invokes summary compaction.
   | "compact.auto"
   | "early_exit";
@@ -379,6 +381,13 @@ export interface PreflightGuardOptions {
   forceReason?: "rate-limit" | "image-count";
   // Mid-turn preservation counts assistant tool rounds; user-turn floors would prevent active-turn reduction.
   intraTurn?: boolean;
+}
+
+/** The scope, role preset and session a turn's context is rendered for: the same ones the turn sends with. */
+export interface TurnContextRequest {
+  scope: ToolScope;
+  rolePrompt: ActiveRolePrompt | undefined;
+  sessionId: string;
 }
 
 export interface ToolScope {

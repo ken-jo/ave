@@ -1,4 +1,3 @@
-import { PROMPT_CACHE_TTL_MS } from "./llm/vercel/prompt-cache.js";
 import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
@@ -199,9 +198,6 @@ export const TOOL_RESULT_CLEAR_MIN_TOKENS = 400;
 /** With the provider cache still warm, the clear waits until the turn-start guard would otherwise compact, which breaks
  * the whole prefix and replaces the history with a summary. */
 const TOOL_RESULT_CLEAR_WARM_START = 1;
-/** The provider prompt cache lifetime, the one the request's cache breakpoints ask for (see prompt-cache.ts). An idle gap
- * longer than this means the next request re-reads its whole prefix uncached, whatever the clear does. */
-export const PROMPT_CACHE_LIFETIME_MS = PROMPT_CACHE_TTL_MS;
 /** A batch must free this share of the request, or it is not worth breaking the cached prefix for. */
 const TOOL_RESULT_CLEAR_MIN_GAIN = 0.1;
 /** After a pass, the request must grow by this share of the preflight threshold before the next one, as compaction re-arms. */

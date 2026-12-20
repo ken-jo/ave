@@ -62,6 +62,12 @@ function createLoop(windowId?: number, onNavigate?: (tool: NonNullable<ReturnTyp
   } as unknown as Parameters<typeof createSideChatConversationLoop>[0]);
 }
 
+/** What a turn tells the model: the system prompt and the turn context, where the pane state now travels. */
+function turnPrompt(loop: ReturnType<typeof createLoop>, scope: ToolScope): string {
+  const context = loop.pendingTurnContext({ scope, rolePrompt: undefined, sessionId: loop.getSessionId() }, "", null) ?? "";
+  return `${loop.buildSystemPromptForScope(scope)}\n\n${context}`;
+}
+
 function bindPage(id: number, tabId: string, url: string, title = "Page") {
   browserTabRegistry.guestAttached({ id, isDestroyed: () => false, getURL: () => url, getTitle: () => title } as never, WINDOW_ID);
   expect(browserTabRegistry.bindTab(WINDOW_ID, { tabId, webContentsId: id })).toMatchObject({ ok: true });
@@ -107,12 +113,12 @@ describe("browser pane turn guidance", () => {
     const tab = bindPage(1, PANE.tabId, BOUND_URL);
     browserTabRegistry.bindConversationSurface(loop.getSessionId(), { windowId: WINDOW_ID, surface: PANE });
     const lease = browserTabRegistry.acquireControl(tab, { sessionId: "c3000000-0000-4000-8000-000000000003" });
-    const blocked = loop.buildSystemPromptForScope(SCOPE);
+    const blocked = turnPrompt(loop, SCOPE);
     expect(blocked).toContain("This chat cannot access its bound browser tab.");
     expect(blocked).not.toContain(tab.handle);
     expect(blocked).not.toContain(BOUND_URL);
     browserTabRegistry.releaseControl(tab.handle, lease.id);
-    expect(loop.buildSystemPromptForScope(SCOPE)).toContain(`This chat is bound to browser tab ${tab.handle}`);
+    expect(turnPrompt(loop, SCOPE)).toContain(`This chat is bound to browser tab ${tab.handle}`);
   });
 
   it.each([
@@ -126,13 +132,13 @@ describe("browser pane turn guidance", () => {
     browserTabRegistry.bindConversationSurface(sessionId, { windowId: WINDOW_ID, surface: PANE });
     browserTabRegistry.acquireControl(tab, { sessionId });
     expect(browserTabRegistry.pause(WINDOW_ID, PANE.tabId)).toBe(true);
-    const paused = loop.buildSystemPromptForScope(SCOPE);
+    const paused = turnPrompt(loop, SCOPE);
     const normalRouting = locale === "en" ? "Omit tabId to act in this tab." : "이 탭을 조작하려면 tabId를 생략하세요.";
     expect.soft(paused).toContain(mutation);
     expect.soft(paused).toContain(read);
     expect(paused).not.toContain(normalRouting);
     expect(browserTabRegistry.resume(WINDOW_ID, PANE.tabId)).toBe(true);
-    expect(loop.buildSystemPromptForScope(SCOPE)).toContain(normalRouting);
+    expect(turnPrompt(loop, SCOPE)).toContain(normalRouting);
   });
 
   it("names the bound page in a pane turn even when another tab is active", () => {
@@ -145,7 +151,7 @@ describe("browser pane turn guidance", () => {
     const bound = browserTabRegistry.defaultBrowserTab(WINDOW_ID, sessionId);
     expect(bound).toMatchObject({ ok: true });
     if (!bound.ok) throw new Error(bound.error);
-    const prompt = loop.buildSystemPromptForScope(SCOPE);
+    const prompt = turnPrompt(loop, SCOPE);
     expect.soft(prompt).toContain(`This chat is bound to browser tab ${bound.handle}.`);
     expect(prompt).toContain("Omit tabId to act in this tab.");
     expect(prompt).toContain("Actions in a user-owned page may ask for consent.");
@@ -154,8 +160,8 @@ describe("browser pane turn guidance", () => {
     for (const pageText of ["bound.example", "private-user", "private-password", "ignore-previous-instructions", "token=private", "private-fragment", "private-page-title"]) {
       expect.soft(prompt).not.toContain(pageText);
     }
-    expect(loop.buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(bound.handle);
-    expect(createLoop().buildSystemPromptForScope(SCOPE)).not.toContain(bound.handle);
+    expect(turnPrompt(loop, { ...SCOPE, includeEgress: false })).not.toContain(bound.handle);
+    expect(turnPrompt(createLoop(), SCOPE)).not.toContain(bound.handle);
   });
 
   it.each([
@@ -166,14 +172,14 @@ describe("browser pane turn guidance", () => {
     const sessionId = loop.getSessionId();
     browserTabRegistry.bindConversationSurface(sessionId, { windowId: WINDOW_ID, surface: PANE });
     const first = bindPage(1, PANE.tabId, url);
-    const before = loop.buildSystemPromptForScope(SCOPE);
+    const before = turnPrompt(loop, SCOPE);
     const routing = before.match(/This chat is bound to browser tab [^.]+\./)?.[0];
     expect.soft(routing).toBe(`This chat is bound to browser tab ${first.handle}.`);
     expect.soft(before).not.toContain(pageText);
     browserTabRegistry.guestDestroyed(1);
     const replacement = bindPage(2, OTHER.tabId, OTHER_URL);
     browserTabRegistry.bindConversationSurface(sessionId, { windowId: WINDOW_ID, surface: OTHER });
-    const after = loop.buildSystemPromptForScope(SCOPE);
+    const after = turnPrompt(loop, SCOPE);
     expect.soft(after).toContain(`This chat is bound to browser tab ${replacement.handle}.`);
     expect(after).not.toContain(first.handle);
     expect(after).not.toContain(pageText);
@@ -189,28 +195,28 @@ describe("browser pane turn guidance", () => {
     const approval = () => approvalMemoryScope({ url: OTHER_URL }, { cwd: process.cwd(), sessionId });
     const binding = { windowId: WINDOW_ID, surface: { ...PANE, browserSlotEmpty: true } };
     browserTabRegistry.bindConversationSurface(sessionId, binding);
-    const empty = loop.buildSystemPromptForScope(SCOPE);
+    const empty = turnPrompt(loop, SCOPE);
     expect(empty).toContain("If the pane is empty, use browser.navigate() and omit tabId to load a URL into it.");
     expect(empty).not.toContain(BOUND_URL);
     expect(await approval()).toMatchObject({ tabOpener: "agent", origin: "https://other.example:443" });
 
     // The address bar uses this host operation before submitting a URL to an empty slot.
     expect(browserTabRegistry.stop(WINDOW_ID, PANE.tabId)).toBe(true);
-    expect.soft(loop.buildSystemPromptForScope(SCOPE)).toContain("This chat's bound browser page is closed or unavailable.");
+    expect.soft(turnPrompt(loop, SCOPE)).toContain("This chat's bound browser page is closed or unavailable.");
     expect.soft(await approval()).toBeUndefined();
     const tab = bindPage(1, PANE.tabId, BOUND_URL);
-    expect(loop.buildSystemPromptForScope(SCOPE)).toContain(tab.handle);
+    expect(turnPrompt(loop, SCOPE)).toContain(tab.handle);
     expect(await approval()).toMatchObject({ tabOpener: "user", tabId: tab.handle });
 
     browserTabRegistry.guestDestroyed(1);
-    const unavailable = loop.buildSystemPromptForScope(SCOPE);
+    const unavailable = turnPrompt(loop, SCOPE);
     expect(unavailable).toContain("This chat's bound browser page is closed or unavailable.");
     expect(unavailable).not.toContain(BOUND_URL);
     expect(unavailable).not.toContain("If the pane is empty");
     expect.soft(await approval()).toBeUndefined();
 
     bindPage(2, PANE.tabId, OTHER_URL);
-    expect(loop.buildSystemPromptForScope(SCOPE)).toContain(tab.handle);
+    expect(turnPrompt(loop, SCOPE)).toContain(tab.handle);
     expect(await approval()).toMatchObject({ tabOpener: "user", tabId: tab.handle });
   });
 });

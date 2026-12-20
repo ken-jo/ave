@@ -227,6 +227,39 @@ describe("prompt cache key", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["the extended lifetime", "1h", ["1h", "1h", "1h", "5m"]],
+    ["no extended lifetime", undefined, ["5m", "5m", "5m", "5m"]],
+  ] as const)("asks for the cache lifetime of %s, never a 1h entry after a 5m one", async (_label, promptCacheTtl, expected) => {
+    const body = await sentBody("claude", "claude-haiku-4-5", promptCacheTtl ? { promptCacheTtl } : {});
+    // In the provider's order: tools, system, then messages.
+    const marks: Array<{ type: string; ttl?: string }> = [];
+    const collect = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const child of value) collect(child);
+        return;
+      }
+      if (value === null || typeof value !== "object") return;
+      const mark = (value as { cache_control?: { type: string; ttl?: string } }).cache_control;
+      if (mark) marks.push(mark);
+      for (const [key, child] of Object.entries(value)) if (key !== "cache_control") collect(child);
+    };
+    collect(body.tools);
+    collect(body.system);
+    collect(body.messages);
+    expect(marks.map((mark) => mark.ttl ?? "5m")).toEqual(expected);
+    // The default lifetime is sent as before, without a ttl field.
+    for (const mark of marks) expect(mark).toEqual(mark.ttl === undefined ? { type: "ephemeral" } : { type: "ephemeral", ttl: "1h" });
+    const firstShort = marks.findIndex((mark) => mark.ttl === undefined);
+    expect(firstShort < 0 || marks.slice(firstShort).every((mark) => mark.ttl === undefined)).toBe(true);
+  });
+
+  it("sends no lifetime to the openai slot, which caches without breakpoints", async () => {
+    const body = await sentBody("openai", "gpt-4o", { promptCacheTtl: "1h" });
+    expect(countBreakpoints(body)).toBe(0);
+    expect(JSON.stringify(body)).not.toContain('"ttl"');
+  });
+
   it("sends the conversation key and no breakpoints on the openai slot", async () => {
     const body = await sentBody("openai", "gpt-4o");
     expect(body.prompt_cache_key).toBe("session-fixture");
