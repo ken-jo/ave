@@ -13,7 +13,7 @@ import { createLogger } from "../lib/logger.js";
 import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { isRecord, hasOnlyKeys } from "../shared/is-record.js";
-import { configurationParentStamp, readAveHomeConfigurationFile, readAveHomeConfigurationFileOrAbsence, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
+import { configurationAncestryStamp, readAveHomeConfigurationFile, readAveHomeConfigurationFileOrAbsence, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 
 const DOCUMENT_VERSION = 1;
 const MAX_SECRET_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -346,8 +346,8 @@ export class SecretDocumentStore {
   // The parsed committed document as stored: encrypted entries stay ciphertext and no decrypted value is kept. A
   // `plain-development` entry is plaintext in the file itself, and the packaged policy refuses those.
   private cachedState?: { stamp: string; state: StoredState; compatible: boolean };
-  // Where the document was last pinned absent: reused only while its parent is that same directory, unchanged since the pin.
-  private cachedAbsence?: { path: string; parent: string };
+  // Where the document was last pinned absent: reused only while every ancestor is the same non-link directory and the parent is unchanged since the pin.
+  private cachedAbsence?: { path: string; chain: string };
 
   constructor(options: SecretDocumentStoreOptions) {
     this.originalPath = resolve(options.path);
@@ -559,15 +559,15 @@ export class SecretDocumentStore {
 
   private readAbsentCandidate(): StoredState {
     const path = this.path;
-    const parent = configurationParentStamp(path);
-    if (parent !== undefined && this.cachedAbsence?.path === path && this.cachedAbsence.parent === parent) {
+    const chain = configurationAncestryStamp(path);
+    if (chain !== undefined && this.cachedAbsence?.path === path && this.cachedAbsence.chain === chain) {
       return { kind: "absent", document: emptyDocument(), raw: null };
     }
     this.cachedAbsence = undefined;
     const read = readAveHomeConfigurationFileOrAbsence(path);
     if (read.bytes !== undefined) return parseStoredState(new TextDecoder("utf8", { fatal: true }).decode(read.bytes), false);
-    if (read.absentIn !== undefined && read.absentIn === configurationParentStamp(path) && this.committedStamp() === "missing") {
-      this.cachedAbsence = { path, parent: read.absentIn };
+    if (read.absentIn !== undefined && read.absentIn === configurationAncestryStamp(path) && this.committedStamp() === "missing") {
+      this.cachedAbsence = { path, chain: read.absentIn };
     }
     return { kind: "absent", document: emptyDocument(), raw: null };
   }

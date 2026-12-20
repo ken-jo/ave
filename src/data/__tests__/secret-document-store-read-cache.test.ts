@@ -32,7 +32,7 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
   };
 });
 
-const { mkdirSync, mkdtempSync, renameSync, writeFileSync } = await import("node:fs");
+const { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { cleanupTmpDir } = await import("../../__tests__/support/tmp-dir-teardown.js");
@@ -167,6 +167,20 @@ describe.runIf(process.platform === "win32")("SecretDocumentStore verified-absen
     expect(await store.get("alpha")).toBeNull();
     expect(reads.count).toBe(2);
     expect(pins.count).toBeGreaterThan(pinned);
+  });
+
+  it("refuses, as an uncached read does, once an ancestor above the parent becomes a junction", async () => {
+    const nested = join(root, "outer", "inner", "ave-secrets.json");
+    mkdirSync(join(root, "outer", "inner"), { recursive: true });
+    const store = new SecretDocumentStore({ path: nested, policy: "packaged", encryption: encryption() });
+    expect(await store.get("alpha")).toBeNull();
+    expect(await store.get("alpha")).toBeNull();
+    expect(reads.count).toBe(1);
+    renameSync(join(root, "outer"), join(root, "outer-real"));
+    symlinkSync(join(root, "outer-real"), join(root, "outer"), "junction");
+    const fresh = new SecretDocumentStore({ path: nested, policy: "packaged", encryption: encryption() });
+    await expect(fresh.get("alpha")).rejects.toThrow();
+    await expect(store.get("alpha")).rejects.toThrow();
   });
 
   it("re-pins once an entry is created beside the document", async () => {

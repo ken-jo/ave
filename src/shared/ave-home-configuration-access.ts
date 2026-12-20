@@ -202,29 +202,44 @@ function configurationEntryExists(path: string, pinned?: { row?: WindowsPathFact
 
 const FILETIME_UNIX_EPOCH = 116444736000000000n;
 
-/** A directory's identity and ChangeTime in Node's lstat terms; ChangeTime moves whenever an entry is created, renamed or removed in it. */
-function directoryStamp(dev: bigint, ino: bigint, ctimeNs: bigint): string {
-  return `${dev}:${ino}:${ctimeNs}`;
+/**
+ * The identity of every directory from the volume root down to the parent, in Node's lstat terms, plus the parent's ChangeTime,
+ * which moves whenever an entry is created, renamed or removed in it. Replacing any ancestor, including with a link, changes it.
+ */
+function directoryChainStamp(chain: readonly { dev: bigint; ino: bigint }[], parentCtimeNs: bigint): string {
+  return `${chain.map(entry => `${entry.dev}:${entry.ino}`).join("/")}@${parentCtimeNs}`;
 }
 
-/** The stamp of the parent directory a pinned absent row was verified in; undefined unless that parent is a pinned, identified directory. */
+/** The chain stamp a pinned absent row was verified under; undefined unless every pinned ancestor is an identified, non-reparse directory. */
 function pinnedParentStamp(row: WindowsPathFacts): string | undefined {
   const parent = row.ancestors.at(-1);
-  if (row.exists !== false || parent?.exists !== true || !parent.directory || parent.reparseTag !== 0 || (parent.attributes & 0x400) !== 0
-    || parent.volumeSerialNumber === null || parent.fileIndex === null || parent.changeTime === null
-    || BigInt(parent.fileIndex) === 0n || BigInt(parent.changeTime) === 0n) return undefined;
-  return directoryStamp(BigInt(parent.volumeSerialNumber), BigInt(parent.fileIndex), (BigInt(parent.changeTime) - FILETIME_UNIX_EPOCH) * 100n);
+  if (row.exists !== false || parent === undefined || parent.changeTime === null || BigInt(parent.changeTime) === 0n) return undefined;
+  const chain: { dev: bigint; ino: bigint }[] = [];
+  for (const ancestor of row.ancestors) {
+    if (ancestor.exists !== true || !ancestor.directory || ancestor.reparseTag !== 0 || (ancestor.attributes & 0x400) !== 0
+      || ancestor.volumeSerialNumber === null || ancestor.fileIndex === null || BigInt(ancestor.fileIndex) === 0n) return undefined;
+    chain.push({ dev: BigInt(ancestor.volumeSerialNumber), ino: BigInt(ancestor.fileIndex) });
+  }
+  return directoryChainStamp(chain, (BigInt(parent.changeTime) - FILETIME_UNIX_EPOCH) * 100n);
 }
 
 /**
- * The current stamp of the directory holding a configuration file, from lstat alone, to compare with the stamp an absent read
- * returned. Undefined off Windows or when the directory cannot be stamped.
+ * The current chain stamp of the directories holding a configuration file, from lstat alone, to compare with the stamp an absent
+ * read returned. Undefined off Windows or when any ancestor is a link or cannot be stamped.
  */
-export function configurationParentStamp(path: string): string | undefined {
+export function configurationAncestryStamp(path: string): string | undefined {
   if (process.platform !== "win32") return undefined;
   try {
-    const stat = lstatSync(dirname(resolveConfigurationFile(path)), { bigint: true });
-    return stat.isDirectory() && !stat.isSymbolicLink() ? directoryStamp(stat.dev, stat.ino, stat.ctimeNs) : undefined;
+    const chain: { dev: bigint; ino: bigint }[] = [];
+    let parentCtimeNs: bigint | undefined;
+    for (let directory = dirname(resolveConfigurationFile(path)); ; directory = dirname(directory)) {
+      const stat = lstatSync(directory, { bigint: true });
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return undefined;
+      chain.unshift({ dev: stat.dev, ino: stat.ino });
+      parentCtimeNs ??= stat.ctimeNs;
+      if (dirname(directory) === directory) break;
+    }
+    return parentCtimeNs === undefined ? undefined : directoryChainStamp(chain, parentCtimeNs);
   } catch {
     return undefined;
   }
@@ -471,7 +486,8 @@ export function readAveHomeConfigurationFile(path: string): Buffer | undefined {
 
 /**
  * As `readAveHomeConfigurationFile`. A file outside every home that both pins proved absent also reports `absentIn`, the stamp of
- * the pinned parent directory; while `configurationParentStamp` still returns it, no entry has been created there since.
+ * its pinned directory chain; while `configurationAncestryStamp` still returns it, no ancestor was replaced and no entry was created
+ * beside the file.
  */
 export function readAveHomeConfigurationFileOrAbsence(path: string): { bytes: Buffer; absentIn?: never } | { bytes: undefined; absentIn?: string } {
   const home = configurationHomeForFile(path);
