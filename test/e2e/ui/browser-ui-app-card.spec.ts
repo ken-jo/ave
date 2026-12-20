@@ -5,6 +5,7 @@ import { UI_COMPOSITION_NOTICE_TOOL, UI_COMPOSITION_TOOL, seedUiCompositionApp }
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { captureOverlay, clickExposedAction, nativePageHole, openPagePoint, scrollExposedPage, typeExposedEditor } from "./browser-ui-overlay-fixtures.js";
 import { inspectBrowserTarget } from "./browser-native-target.js";
+import { pointerPositionTolerance, windowDisplayScale } from "./electron-display-scale.js";
 import { captureNativeWindow, prepareNativeWindowCapture } from "./native-window-capture.js";
 
 if (process.platform === "darwin" || process.platform === "win32") {
@@ -132,7 +133,9 @@ if (process.platform === "darwin" || process.platform === "win32") {
         await page.mouse.down();
         await page.mouse.move(dragStart.x + desiredX - positioned.x, dragStart.y, { steps: 8 });
         await page.mouse.up();
-        await expect.poll(async () => (await pip.boundingBox())?.x).toBe(desiredX);
+        // Chromium rounds pointer positions to physical pixels at a fractional device scale; integer scales stay exact.
+        const tolerance = pointerPositionTolerance(await windowDisplayScale(app, fixture.host.windowId));
+        await expect.poll(async () => Math.abs(((await pip.boundingBox())?.x ?? Number.NaN) - desiredX)).toBeLessThanOrEqual(tolerance);
         expect(await fixture.readPage()).toMatchObject({ heldMoves: 0, unsolicitedUps: 0 });
         await captureOverlay(fixture, pip, testInfo, `app-pip-${width}`, { overlap: true });
         await fixture.composer.fill("Overlay draft 한국어");

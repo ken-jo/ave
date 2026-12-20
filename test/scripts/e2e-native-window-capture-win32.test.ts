@@ -8,6 +8,7 @@ import {
   buildWindowsWindowCapture, WINDOWS_WINDOW_CAPTURE_TEST_WINDOW, windowsWindowCaptureCargoArgs, windowsWindowCaptureOutput,
 } from "../../scripts/build-windows-window-capture.mjs";
 import type { ElectronApplication } from "playwright";
+import { pointerPositionTolerance } from "../e2e/ui/electron-display-scale.js";
 import { electronMainPid } from "../e2e/ui/electron-main-pid.js";
 import { assertWin32CaptureMatchesBounds, win32CapturePixel } from "../e2e/ui/native-window-capture-win32-geometry.js";
 import { type FakeCargoCall, fakeCargo } from "./fixtures/fake-cargo.js";
@@ -67,6 +68,15 @@ describe("Electron main process id", () => {
   it("refuses a pid that is not a positive integer", async () => {
     const app = { evaluate: async () => 0 } as unknown as ElectronApplication;
     await expect(electronMainPid(app)).rejects.toThrow("Electron main process id is invalid: 0");
+  });
+});
+
+describe("Pointer position tolerance", () => {
+  it("is exact at integer device scales and half a physical pixel at fractional ones", () => {
+    expect(pointerPositionTolerance(1)).toBe(0);
+    expect(pointerPositionTolerance(2)).toBe(0);
+    expect(pointerPositionTolerance(1.25)).toBe(0.4);
+    expect(pointerPositionTolerance(1.11)).toBeCloseTo(0.4505, 4);
   });
 });
 
