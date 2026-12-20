@@ -27,15 +27,29 @@ export function resolveMxcHolderBootstrap(): { path: string; sha256: string } {
   return { path, sha256 };
 }
 
+/** Why a file at the helper path is not the pinned helper. A closed set: no file content is ever reported. */
+type MxcProbeHelperFault = "not an ordinary file" | "digest mismatch" | "changed while read" | "unreadable";
+/** Why a granted helper no longer holds. */
+export type MxcProbeHelperChange = MxcProbeHelperFault | "missing" | "identity changed";
+
 export type MxcProbeBootstrap =
   | { readonly kind: "absent" }
-  | { readonly kind: "unverified"; readonly path: string }
+  | { readonly kind: "unverified"; readonly path: string; readonly reason: MxcProbeHelperFault }
   | { readonly kind: "verified"; readonly path: string; readonly sha256: string; readonly identity: string };
 
-/** The pinned ave-job.exe the start-probe container may read, and whether it is still that file with those bytes. */
+/** The pinned ave-job.exe the start-probe container may read. `check` reports why it is no longer that file with
+ * those bytes, or undefined while it is. */
 export interface MxcStartProbeHelper {
   readonly path: string;
-  readonly intact: () => boolean;
+  readonly check: () => MxcProbeHelperChange | undefined;
+}
+
+/** The warnings for a helper that is withheld: they name the path and the reason, never what the file holds. */
+export function mxcProbeHelperWarning(path: string, reason: MxcProbeHelperChange,
+  stage: "resolve" | "before-spawn" | "after-spawn"): string {
+  const when = stage === "resolve" ? "is not the pinned ave-job.exe"
+    : `changed ${stage === "before-spawn" ? "before" : "after"} the spawn`;
+  return `MXC start-probe helper ${path} ${when} (${reason}); capability SIDs not used`;
 }
 
 const ABSENT: MxcProbeBootstrap = Object.freeze({ kind: "absent" });
@@ -49,14 +63,16 @@ function ordinaryFileIdentity(path: string): string | undefined {
 /** One ordinary file whose bytes match `sha256` and whose identity held across the read. A missing file is absent;
  * anything else there (a link, a directory, other bytes, a change during the read, a failed read) is unverified. */
 export function verifyMxcProbeBootstrap(path: string, sha256: string): MxcProbeBootstrap {
+  const unverified = (reason: MxcProbeHelperFault): MxcProbeBootstrap => ({ kind: "unverified", path, reason });
   try {
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return ABSENT;
     const identity = ordinaryFileIdentity(path);
-    if (identity === undefined || createHash("sha256").update(readFileSync(path)).digest("hex") !== sha256
-      || ordinaryFileIdentity(path) !== identity) return { kind: "unverified", path };
+    if (identity === undefined) return unverified("not an ordinary file");
+    if (createHash("sha256").update(readFileSync(path)).digest("hex") !== sha256) return unverified("digest mismatch");
+    if (ordinaryFileIdentity(path) !== identity) return unverified("changed while read");
     return { kind: "verified", path, sha256, identity };
   } catch {
-    return { kind: "unverified", path };
+    return unverified("unreadable");
   }
 }
 
@@ -89,9 +105,11 @@ export function mxcStartProbeHelper(
   const { path, sha256, identity } = bootstrap;
   return {
     path,
-    intact: () => {
+    check: () => {
       const current = verifyMxcProbeBootstrap(path, sha256);
-      return current.kind === "verified" && current.identity === identity;
+      if (current.kind === "absent") return "missing";
+      if (current.kind === "unverified") return current.reason;
+      return current.identity === identity ? undefined : "identity changed";
     },
   };
 }

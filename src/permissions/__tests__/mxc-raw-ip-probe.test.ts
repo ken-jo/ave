@@ -541,7 +541,7 @@ describe("start-probe ave-job.exe capability helper (D-L5)", () => {
         expect(await requestProxyRefusal(proxyUrl, controlHost)).toBe(403);
         return { code: 0, stdout: evidenceFrame(id, { ...REFUSED, t6: 10051, capabilitySids: [], udp: "unmeasured" }), stderr: "" };
       }),
-      ...(intact === undefined ? {} : { probeHelper: { path: HELPER, intact: () => checks.shift() ?? false } }),
+      ...(intact === undefined ? {} : { probeHelper: { path: HELPER, check: () => (checks.shift() ?? false) ? undefined : "identity changed" as const } }),
     }, openInvocationProxyListener);
     if (result.state !== "available" || result.rawIpProbe === undefined) throw new Error("Missing raw IP verdict");
     return { verdict: result.rawIpProbe, requests, remainingChecks: checks.length };
@@ -578,7 +578,7 @@ describe("start-probe ave-job.exe capability helper (D-L5)", () => {
       return { code: 0, stdout: "", stderr: "" };
     };
     const deps = {
-      ...makeDeps(run), sha256: async () => pinnedWxcExecSha256("x64") ?? "", probeHelper: { path: HELPER, intact: () => true },
+      ...makeDeps(run), sha256: async () => pinnedWxcExecSha256("x64") ?? "", probeHelper: { path: HELPER, check: () => undefined },
     };
     await probeMxcPowerShellStart(deps, async () => { throw new Error("No listener"); });
     await detectMxcPrerequisites(deps);

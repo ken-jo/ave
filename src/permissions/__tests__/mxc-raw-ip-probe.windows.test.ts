@@ -60,7 +60,7 @@ describe.runIf(process.platform === "win32")("MXC start-probe capability SIDs in
     await probeMxcPowerShellStart({
       platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: null,
       probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
-      ...(helper === undefined ? {} : { probeHelper: { path: helper, intact: () => true } }),
+      ...(helper === undefined ? {} : { probeHelper: { path: helper, check: () => undefined } }),
       run: async (_file, args) => {
         if (args[0] === "--config-base64") {
           const request = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));

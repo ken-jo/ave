@@ -36,7 +36,7 @@ it.each([
       platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild,
       probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows",
       exists: () => true, sha256: async () => "",
-      probeHelper: { path: "C:\\example\\resources\\windows-job\\x64\\ave-job.exe", intact: () => true },
+      probeHelper: { path: "C:\\example\\resources\\windows-job\\x64\\ave-job.exe", check: () => undefined },
       run: async (_file, args) => {
         if (args[0] !== "--config-base64") return { code: 0, stdout: "192.0.2.2:49152", stderr: "" };
         const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
@@ -119,30 +119,90 @@ it("logs one UDP reachability warning after a matching arrival and a failed star
   }
 });
 
-it("warns once when the start-probe helper changes after the spawn", async () => {
-  vi.mocked(openMxcRawIpUdpListener).mockResolvedValue(undefined);
+const HELPER = "C:\\example\\resources\\windows-job\\x64\\ave-job.exe";
+type HelperCheck = "missing" | "digest mismatch" | "identity changed" | undefined;
+
+// One measured start probe in proxy mode whose container reports `capabilitySids` after a T6 no-route result.
+async function helperProbe(input: {
+  readonly capabilitySids: readonly string[] | null; readonly checks?: readonly HelperCheck[];
+  readonly routes: readonly string[]; readonly tl: number | string; readonly udpArrival: string;
+}) {
+  vi.mocked(openMxcRawIpUdpListener).mockResolvedValue({
+    address: "192.0.2.2", port: 49154, observe: async () => input.udpArrival as "absent", close: async () => {},
+  });
+  const checks = [...(input.checks ?? [])];
+  let onRefused: ((destination: string, reason: string) => void) | undefined;
+  const result = await probeMxcPowerShellStart({
+    platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: "10.0.26300",
+    probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
+    ...(input.checks === undefined ? {} : { probeHelper: { path: HELPER, check: () => checks.shift() } }),
+    run: async (_file, args) => {
+      if (args[0] !== "--config-base64") {
+        return { code: 0, stdout: `AVE_MXC_IPV6_ROUTES ${JSON.stringify(input.routes)}\r\n192.0.2.2:49152`, stderr: "" };
+      }
+      const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
+      const script = readMxcRawIpProbeScript(request.process.commandLine);
+      const prefix = /'(AVE_MXC_RAW_IP [a-f0-9]{32} )'/.exec(script)?.[1];
+      const controlHost = /Invoke-Tcp '127\.0\.0\.1' \d+ '(127\.[\d.]+)'/.exec(script)?.[1];
+      if (!prefix || !controlHost) throw new Error("Missing probe inputs");
+      onRefused?.(controlHost, "loopback destination");
+      const evidence = { control: true, t4: 10013, t6: 10051, tl: input.tl, capabilitySids: input.capabilitySids, udp: "sent" };
+      return { code: 0, stdout: `${prefix}${JSON.stringify(evidence)}\r\n`, stderr: "" };
+    },
+  }, async (options) => {
+    onRefused = options.onRefused;
+    return { port: 49153, url: "http://127.0.0.1:49153", close: async () => {} };
+  });
+  if (result.state !== "available" || result.rawIpProbe === undefined) throw new Error("Missing raw IP verdict");
+  return result.rawIpProbe;
+}
+
+// `held`: a held helper read an empty list (the structural branch). `unread`: the token read failed, as on main when the
+// Reflection.Emit read failed; only Card E(ii) can then supply structural evidence.
+const HOSTS = [
+  { label: "a host route to T6", routes: ["::/0"], tl: 10013, udpArrival: "absent",
+    held: { rawIp: "blocked", reason: "blocked", evidenceKind: "structural" }, unread: { rawIp: "unknown", reason: "ipv6-unmeasured" } },
+  { label: "no host route (Card E(ii) holds)", routes: [], tl: 10013, udpArrival: "absent",
+    held: { rawIp: "blocked", reason: "blocked", evidenceKind: "structural" }, unread: { rawIp: "blocked", reason: "blocked", evidenceKind: "structural" } },
+  { label: "no host route but no TL refusal", routes: [], tl: "other", udpArrival: "absent",
+    held: { rawIp: "blocked", reason: "blocked", evidenceKind: "structural" }, unread: { rawIp: "unknown", reason: "ipv6-unmeasured" } },
+  { label: "no host route and no UDP observation", routes: [], tl: 10013, udpArrival: "unmeasured",
+    held: { rawIp: "unknown", reason: "udp-unmeasured" }, unread: { rawIp: "unknown", reason: "udp-unmeasured" } },
+] as const;
+
+it.each(HOSTS)("decides a held empty list and a failed token read apart only by Card E(ii) ($label)", async ({ held, unread, ...host }) => {
+  expect(await helperProbe({ ...host, capabilitySids: [], checks: [undefined, undefined] })).toMatchObject(held);
+  expect(await helperProbe({ ...host, capabilitySids: null })).toMatchObject(unread);
+});
+
+it.each(HOSTS.flatMap(host => ([
+  ["a digest mismatch before the spawn", ["digest mismatch"]],
+  ["an identity change after the spawn", [undefined, "identity changed"]],
+  ["a helper missing at the spawn", ["missing"]],
+  ["no resolved helper", undefined],
+] as const).map(([change, checks]) => ({ ...host, change, checks }))))(
+  "decides $change exactly as a failed token read with $label",
+  async ({ change: _change, checks, held: _held, unread, ...host }) => {
+    const failedTokenRead = await helperProbe({ ...host, capabilitySids: null });
+    const withheld = await helperProbe({ ...host, capabilitySids: [], ...(checks === undefined ? {} : { checks }) });
+    expect(withheld).toEqual(failedTokenRead);
+    expect(withheld).toMatchObject(unread);
+  },
+);
+
+it.each([
+  ["before", ["digest mismatch"], `MXC start-probe helper ${HELPER} changed before the spawn (digest mismatch); capability SIDs not used`],
+  ["after", [undefined, "identity changed"], `MXC start-probe helper ${HELPER} changed after the spawn (identity changed); capability SIDs not used`],
+] as const)("warns once, by path and reason, when the start-probe helper changes %s the spawn", async (_stage, checks, warning) => {
   const dir = await mkdtemp(join(tmpdir(), "mxc-probe-log-"));
   try {
     const sink = initFileLogSink({ dir });
     if (!sink) throw new Error("Missing file log sink");
-    const checks = [true, false];
-    const result = await probeMxcPowerShellStart({
-      platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: "10.0.26300",
-      probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
-      probeHelper: { path: "C:\\example\\resources\\windows-job\\x64\\ave-job.exe", intact: () => checks.shift() ?? false },
-      run: async (_file, args) => {
-        if (args[0] !== "--config-base64") return { code: 0, stdout: "", stderr: "" };
-        const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
-        const prefix = /'(AVE_MXC_RAW_IP [a-f0-9]{32} )'/.exec(readMxcRawIpProbeScript(request.process.commandLine))?.[1];
-        if (!prefix) throw new Error("Missing probe inputs");
-        const evidence = { control: true, t4: 10013, t6: 10051, tl: "other", capabilitySids: [], udp: "unmeasured" };
-        return { code: 0, stdout: `${prefix}${JSON.stringify(evidence)}\r\n`, stderr: "" };
-      },
-    }, async () => ({ port: 49153, url: "http://127.0.0.1:49153", close: async () => {} }));
-    expect(result).toMatchObject({ state: "available", rawIpProbe: { rawIp: "unknown" } });
+    const verdict = await helperProbe({ capabilitySids: [], checks, routes: ["::/0"], tl: 10013, udpArrival: "absent" });
+    expect(verdict).toMatchObject({ rawIp: "unknown", reason: "ipv6-unmeasured" });
     await vi.waitFor(async () => {
       const messages = (await readFile(sink.currentFile, "utf8")).trim().split("\n").map(line => JSON.parse(line).msg);
-      expect(messages).toEqual(["MXC start-probe helper changed or was withheld; capability SIDs not used", "MXC raw IP startup measurement"]);
+      expect(messages).toEqual([warning, "MXC raw IP startup measurement"]);
     });
   } finally {
     closeFileLogSink();

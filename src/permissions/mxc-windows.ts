@@ -44,7 +44,7 @@ import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
 import { openMxcRawIpUdpListener, type MxcRawIpUdpArrival, type MxcRawIpUdpSend } from "./mxc-raw-ip-udp.js";
 import { createLogger } from "../lib/logger.js";
 import type { openInvocationProxyListener } from "./egress-invocation-listener.js";
-import type { MxcStartProbeHelper } from "./mxc-holder-bootstrap.js";
+import { mxcProbeHelperWarning, type MxcStartProbeHelper } from "./mxc-holder-bootstrap.js";
 
 // The stable MXC configuration schema version every request is written in. The launcher is `@microsoft/mxc-sdk` 1.1.0's, pinned by scripts/fetch-mxc.mjs.
 const MXC_CONFIG_SCHEMA_VERSION = "1.0.0";
@@ -765,7 +765,10 @@ export async function probeMxcPowerShellStart(
           const startBudget = deadline - Date.now();
           // The helper is checked against its pin right before the spawn and again after it; a changed file
           // withholds the capability evidence rather than trusting part of it.
-          const helper = deps.probeHelper?.intact() === true ? deps.probeHelper.path : undefined;
+          const probeHelper = deps.probeHelper;
+          const before = probeHelper?.check();
+          if (probeHelper !== undefined && before !== undefined) log.warn(mxcProbeHelperWarning(probeHelper.path, before, "before-spawn"));
+          const helper = probeHelper !== undefined && before === undefined ? probeHelper.path : undefined;
           const script = buildMxcRawIpProbeScript(probeId, listener.port, controlHost, lan, udp, measurementDeadline, helper);
           try {
             result = await launch(buildRequest(script, listener.url, startBudget, helper), startBudget);
@@ -773,8 +776,9 @@ export async function probeMxcPowerShellStart(
             const started = result?.started;
             const parsed = started?.code === 0 && !expired()
               ? parseMxcRawIpProbeEvidence(started.stdout, probeId, started.stderr) : undefined;
-            const helperHeld = helper !== undefined && deps.probeHelper?.intact() === true;
-            if (deps.probeHelper !== undefined && !helperHeld) log.warn("MXC start-probe helper changed or was withheld; capability SIDs not used");
+            const after = helper === undefined ? undefined : probeHelper?.check();
+            if (helper !== undefined && after !== undefined) log.warn(mxcProbeHelperWarning(helper, after, "after-spawn"));
+            const helperHeld = helper !== undefined && after === undefined;
             const evidence = parsed === undefined || helperHeld ? parsed : { ...parsed, capabilitySids: null };
             const udpArrival = await udp?.observe(evidence?.udp ?? "unmeasured", MXC_RAW_IP_TARGET_TIMEOUT_MS) ?? "unmeasured";
             rawIpProbe = classifyMxcRawIpProbe(evidence, controlRefused, udpArrival, {
@@ -2195,7 +2199,7 @@ async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | u
   const [{ mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap }, { getProtectedReadDenyFloor, protectedReadDenyCovering }] =
     await Promise.all([import("./mxc-holder-bootstrap.js"), import("./os-sandbox.js")]);
   const bootstrap = resolveOptionalMxcProbeBootstrap();
-  if (bootstrap.kind === "unverified") log.warn("MXC start-probe helper is not the pinned ave-job.exe; capability SIDs not used");
+  if (bootstrap.kind === "unverified") log.warn(mxcProbeHelperWarning(bootstrap.path, bootstrap.reason, "resolve"));
   return mxcStartProbeHelper(bootstrap, path => protectedReadDenyCovering(path, getProtectedReadDenyFloor()));
 }
 
