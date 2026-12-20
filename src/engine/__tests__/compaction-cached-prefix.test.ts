@@ -1,6 +1,8 @@
 // Compaction's summary request repeats the last chat request as a cached prefix when that prefix can really hit the
 // provider's prompt cache, and otherwise sends today's digest alone. Requests are recorded from the real loop and replayed
-// through the real Claude adapter, so "repeats" is judged on the content blocks the provider receives.
+// through the real Claude adapter, so "repeats" is judged on the content blocks the provider receives. The chat provider
+// is always the production FallbackProvider (each turn wraps it with its own callbacks), and one case builds it through
+// buildProvider over the real Claude adapter.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +41,9 @@ import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { PROMPT_CACHE_LIFETIME_MS } from "../auto-compact.js";
+import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
+import { RetiredModelError } from "../llm/retired-model-error.js";
+import { buildProvider } from "../turn/provider.js";
 
 const SESSION_ID = "8b2e4f6a-1c3d-4e5f-9a7b-0c2d4e6f8a1b";
 const RESULT = "result line of a source file\n".repeat(60);
@@ -55,14 +60,21 @@ class RecordingProvider implements LLMProvider {
   compacting = false;
   reportCache = true;
   summaryReply: "summary" | "fail" | "empty" = "summary";
+  /** Chat requests to refuse as a retired model, so the fallback route answers them. */
+  retireNext = 0;
+  summaryUsage = { inputTokens: 300, outputTokens: 40, cacheReadTokens: 2_000, cacheWriteTokens: 300 };
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+    if (!this.compacting && this.retireNext > 0) {
+      this.retireNext -= 1;
+      throw new RetiredModelError(input.model);
+    }
     const recorded = structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools });
     if (this.compacting) {
       this.summaries.push(recorded);
       if (this.summaryReply === "fail") throw new Error("provider connection reset");
       if (this.summaryReply === "summary") yield { type: "text_delta", text: SUMMARY };
-      yield { type: "message_complete", stopReason: "end_turn" };
+      yield { type: "message_complete", stopReason: "end_turn", usage: this.summaryUsage };
       return;
     }
     this.chat.push(recorded);
@@ -110,7 +122,12 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider) {
     toolRegistry: registry(),
     permissionManager: new PermissionManager(),
   }));
-  (loop as unknown as { provider: LLMProvider }).provider = provider;
+  // The production chat provider: each turn wraps it with that turn's callbacks. Its one fallback route serves the same
+  // script, as a different model, when the primary refuses a request.
+  const fallbackRoute = { vendor: "claude" as const, streamTurn: (input: StreamTurnParams) => provider.streamTurn(input) };
+  (loop as unknown as { provider: LLMProvider }).provider = new FallbackProvider(
+    provider, [{ provider: "claude", model: "claude-fallback", midConversation: true }], () => "fallback-key", () => fallbackRoute,
+  );
   // The digest-only summarizer builds its own provider; record its prompt instead.
   const digest = vi.fn(async (_prompt: string) => SUMMARY);
   (loop as unknown as { generateCompactionText: typeof digest }).generateCompactionText = digest;
@@ -147,6 +164,8 @@ describe("compaction summary request on the cached prefix", () => {
   let repository: SessionRepository;
   let provider: RecordingProvider;
 
+  const turnCallbacks = { onModelAttempt: vi.fn(), onFallback: vi.fn(), onLlmStatus: vi.fn() };
+
   async function session(turns: number) {
     const made = makeLoop(repository, provider);
     await made.loop.resetAndResume(SESSION_ID);
@@ -155,10 +174,11 @@ describe("compaction summary request on the cached prefix", () => {
         { type: "text_delta", text: `Pass ${turn}: the probe shows ${turn + 1} handles.` },
         { type: "message_complete", stopReason: "end_turn" },
       ]);
-      await made.loop.runTurn(`Check the probe, pass ${turn}.`, undefined, undefined, { ...userKeyboardTurn() });
+      await made.loop.runTurn(`Check the probe, pass ${turn}.`, turnCallbacks, undefined, { ...userKeyboardTurn() });
       expect(provider.script).toEqual([]);
     }
     provider.compacting = true;
+    for (const callback of Object.values(turnCallbacks)) callback.mockClear();
     return made;
   }
 
@@ -215,6 +235,82 @@ describe("compaction summary request on the cached prefix", () => {
     const text = (row: { content: unknown }) => typeof row.content === "string" ? row.content : JSON.stringify(row.content);
     expect((input?.prefixRows ?? []).every((row: { content: unknown }) => sent.includes(JSON.stringify(text(row)).slice(1, -1)))).toBe(true);
     expect(input?.digestRows ?? []).toEqual([]);
+
+    // Sent on the primary route alone: the finished turn's callbacks never fire again, and the cache use the provider
+    // reported for the summary request is kept.
+    for (const callback of Object.values(turnCallbacks)) expect(callback).not.toHaveBeenCalled();
+    expect(loop.lastCompactionPrefixUsage).toEqual({ cacheReadTokens: 2_000, cacheWriteTokens: 300, inputTokens: 300 });
+  });
+
+  it("sends the digest alone when a fallback model answered the last chat request", async () => {
+    const { loop, digest } = await session(7);
+    provider.compacting = false;
+    // The last turn's final round is refused by the primary and served by the fallback route.
+    provider.script.push(toolCallRound("toolu_probe_7", "probe"), [
+      { type: "text_delta", text: "Pass 7: the probe shows 8 handles." },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]);
+    provider.retireNext = 0;
+    const runTurn = loop.runTurn.bind(loop);
+    let rounds = 0;
+    turnCallbacks.onModelAttempt.mockImplementation(() => {
+      rounds += 1;
+      // The second round (after the tool result) is the turn's last request.
+      if (rounds === 2) provider.retireNext = 1;
+    });
+    await runTurn("Check the probe, pass 7.", turnCallbacks, undefined, { ...userKeyboardTurn() });
+    expect(turnCallbacks.onFallback).toHaveBeenCalledTimes(1);
+    provider.compacting = true;
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect(provider.summaries).toHaveLength(0);
+    expect(digest).toHaveBeenCalledTimes(1);
+    turnCallbacks.onModelAttempt.mockReset();
+  });
+
+  it("sends the digest alone when the last request's open turn sent thinking a non-adaptive route may strip", async () => {
+    const made = makeLoop(repository, provider);
+    await made.loop.resetAndResume(SESSION_ID);
+    const withThinking = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    for (let turn = 0; turn < 8; turn++) {
+      provider.script.push(withThinking(toolCallRound(`toolu_probe_${turn}`, "probe"), `call-${turn}`), [
+        { type: "text_delta", text: `Pass ${turn}: the probe shows ${turn + 1} handles.` },
+        { type: "message_complete", stopReason: "end_turn" },
+      ]);
+      await made.loop.runTurn(`Check the probe, pass ${turn}.`, turnCallbacks, undefined, { ...userKeyboardTurn() });
+    }
+    // The last request ends with the tool result after a call that carried signed thinking.
+    expect(made.loop.lastCachedChatRequest?.appendKeepsThinking).toBe(false);
+    provider.compacting = true;
+    expect((await made.loop.manualCompact()).compacted).toBe(true);
+    expect(provider.summaries).toHaveLength(0);
+    expect(made.digest).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the kept request go once the cache lifetime ends", async () => {
+    const { loop } = await session(2);
+    const request = loop.lastCachedChatRequest;
+    expect(request).toBeDefined();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    loop.rememberCachedChatRequest(request);
+    vi.advanceTimersByTime(PROMPT_CACHE_LIFETIME_MS - 1);
+    expect(loop.lastCachedChatRequest).toBe(request);
+    vi.advanceTimersByTime(2);
+    expect(loop.lastCachedChatRequest).toBeUndefined();
+  });
+
+  it("sends the digest alone for a compaction forced by a rate limit", async () => {
+    const { loop, digest } = await session(8);
+    const guard = loop as unknown as { runPreflightGuard: (...args: unknown[]) => Promise<boolean> };
+    const projection = {
+      systemPrompt: "", toolSchemas: [],
+      estimateCurrent: () => (loop as unknown as { projectProviderRequestInput: (input: unknown) => unknown }).projectProviderRequestInput({
+        systemPrompt: "", messages: (loop as unknown as { history: { getMessages: () => unknown[] } }).history.getMessages(), toolSchemas: [],
+      }),
+    };
+    expect(await guard.runPreflightGuard(projection, undefined, undefined, { forceReason: "rate-limit" })).toBe(true);
+    expect(provider.summaries).toHaveLength(0);
+    expect(digest).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -255,5 +351,100 @@ describe("compaction summary request on the cached prefix", () => {
     expect(provider.summaries).toHaveLength(1);
     expect(digest).toHaveBeenCalledTimes(1);
     expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("digest");
+  });
+});
+
+describe("compaction summary request on the cached prefix, through buildProvider and the Claude adapter", () => {
+  let dir: string;
+  beforeEach(() => {
+    forbidAmbientFetch();
+    dir = mkdtempSync(join(tmpdir(), "ave-cached-prefix-built-"));
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "2000";
+  });
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
+    await cleanupTmpDir(dir);
+  });
+
+  function sse(events: readonly unknown[]): Response {
+    return new Response(events.map((event) => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+  const answer = (text: string, usage: Record<string, number>) => sse([
+    { type: "message_start", message: { id: "msg_fixture", type: "message", role: "assistant", model: "claude-sonnet-4-5", content: [], usage } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 20 } },
+    { type: "message_stop" },
+  ]);
+
+  it("replays the chat request the real provider sent, on its primary route, and records the summary's cache use", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const llmFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      const isSummary = JSON.stringify(body.messages).includes("Memory Reviewer");
+      return isSummary
+        ? answer(SUMMARY, { input_tokens: 300, cache_read_input_tokens: 5_000, cache_creation_input_tokens: 200 })
+        : answer(`Noted, pass ${bodies.length}. ${RESULT}`, { input_tokens: 400, cache_read_input_tokens: 1_000, cache_creation_input_tokens: 600 });
+    });
+    const memory = { ...makePromptMemorySource(), sessions: new SessionRepository({ aveDir: dir }), getMemoryIndex: () => "", getUserPreferences: () => "", listMemoryEntries: () => [], getMemoryContext: () => "" };
+    const settings = {
+      get: (key: string) => {
+        if (key === "chat") return { systemPrompt: "", autoCompact: false, progressNudgeRounds: 0 };
+        if (key === "llm") return fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-5" });
+        return {};
+      },
+      getAll: () => ({}), patch: vi.fn(), getSecret: (key: string) => key === "llm.apiKey.claude" ? "sk-ant-fixture" : null, setSecret: vi.fn(), deleteSecret: vi.fn(),
+    };
+    const deps = makeConversationLoopDeps({
+      settingsService: settings as never,
+      systemPromptBuilder: new SystemPromptBuilder({ memoryManager: memory as never, toolRegistry: registry() }),
+      memoryManager: memory as never,
+      memoryReviewer: new MemoryReviewerService({ resolveActiveChatOneShot: () => null }),
+      toolRegistry: registry(),
+      permissionManager: new PermissionManager(),
+    });
+    // The Claude route sends through the process fetch (selectProviderRuntimeFetch picks no transport for it).
+    vi.stubGlobal("fetch", llmFetch);
+    const loop = new ConversationLoop(deps);
+    const built = await buildProvider(deps);
+    expect(built).toBeInstanceOf(FallbackProvider);
+    (loop as unknown as { provider: LLMProvider }).provider = built as LLMProvider;
+    const digest = vi.fn(async (_prompt: string) => SUMMARY);
+    (loop as unknown as { generateCompactionText: typeof digest }).generateCompactionText = digest;
+    await loop.resetAndResume(SESSION_ID);
+    const onModelAttempt = vi.fn();
+    for (let turn = 0; turn < 8; turn++) {
+      await loop.runTurn(`Remember note ${turn}: ${RESULT}`, { onModelAttempt }, undefined, { ...userKeyboardTurn() });
+    }
+    const attempts = onModelAttempt.mock.calls.length;
+    const chatBodies = bodies.length;
+
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect(digest).not.toHaveBeenCalled();
+    expect(bodies).toHaveLength(chatBodies + 1);
+    expect(onModelAttempt).toHaveBeenCalledTimes(attempts);
+    const strip = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(strip);
+      if (value === null || typeof value !== "object") return value;
+      return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "cache_control").map(([key, v]) => [key, strip(v)]));
+    };
+    const chat = strip(bodies[chatBodies - 1]) as Record<string, unknown>;
+    const summary = strip(bodies[chatBodies]) as Record<string, unknown>;
+    // Content blocks in order: the adapter joins the appended user text to a final user message.
+    const blocks = (body: Record<string, unknown>) => (body.messages as Array<{ role: string; content: unknown }>).flatMap((message) =>
+      (Array.isArray(message.content) ? message.content : [{ type: "text", text: message.content }]).map((part) => ({ role: message.role, part })));
+    const chatBlocks = blocks(chat);
+    const summaryBlocks = blocks(summary);
+    // Same model, controls, system prompt and tools; every chat block repeated in order; one text block appended.
+    expect({ ...summary, messages: undefined }).toEqual({ ...chat, messages: undefined });
+    expect(summaryBlocks.slice(0, chatBlocks.length)).toEqual(chatBlocks);
+    expect(summaryBlocks).toHaveLength(chatBlocks.length + 1);
+    expect(JSON.stringify(summaryBlocks.at(-1))).toContain("Memory Reviewer");
+    expect(loop.lastCompactionPrefixUsage).toMatchObject({ cacheReadTokens: 5_000, cacheWriteTokens: 200 });
   });
 });

@@ -261,6 +261,12 @@ export class FallbackProvider implements LLMProvider {
     };
   }
 
+  /** The primary route alone: no fallback chain, retries or callbacks. A request that must reach exactly the model that
+   * answered an earlier one (compaction's cached prefix) uses it, and fails rather than switching model. */
+  primaryRoute(): LLMProvider {
+    return this.primary;
+  }
+
   projectRequestInput(
     input: ProviderRequestInputProjectionParams,
   ): ProviderRequestInputProjection | undefined {

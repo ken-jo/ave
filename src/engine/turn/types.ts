@@ -448,6 +448,9 @@ export interface ProviderRequestDiagnostics {
  * abort signal and control observer.
  */
 export interface CachedChatRequest {
+  /** The loop's chat provider when the request was sent; a rebuilt provider means a changed route. */
+  chatProvider: import("../llm/types.js").LLMProvider;
+  /** The route that answered, called directly: no turn callbacks, retries or fallback chain. */
   provider: import("../llm/types.js").LLMProvider;
   params: Omit<import("../llm/types.js").StreamTurnParams, "abortSignal" | "onRequestControls">;
   /** The route identity the request was sent on (contextBudgetForCurrentRuntime().identity). */
@@ -457,4 +460,12 @@ export interface CachedChatRequest {
   heldRows: import("../conversation-history.js").HeldRowsSnapshot;
   /** Summary-input keys of the rows the request carried: `id:<messageId>` and `run:<scheduleRunId>`. */
   coveredKeys: ReadonlySet<string>;
+  /**
+   * Appending a user message keeps the thinking this request sent in context, so the prefix still matches the cache. A
+   * Claude model that keeps only the turn in progress strips every earlier thinking block once a user message that is not
+   * a tool result follows, so when the request's open turn sent signed thinking the prefix would miss from that block on.
+   * Adaptive thinking runs only on models that keep all prior turns; any other Claude route with thinking in the open
+   * turn counts as not keeping it.
+   */
+  appendKeepsThinking: boolean;
 }

@@ -4,7 +4,7 @@ import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
 import { hostContextBaseline, projectHostParts, turnContextBaseline, withPendingHostParts } from "./turn/host-parts.js";
-import { projectWithheldImages } from "./auto-compact.js";
+import { projectWithheldImages, PROMPT_CACHE_LIFETIME_MS } from "./auto-compact.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
@@ -78,6 +78,7 @@ import { manualCompact, runPreflightGuard, applyBoundaryToSession, currentRouteR
 import { withholdToolResultImages } from "./llm/vendor-capabilities.js";
 import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
+import { createLogger } from "../lib/logger.js";
 import type { A2AAgentCausalContext } from "./a2a-agent-message-envelope.js";
 import type {
   CachedChatRequest,
@@ -93,6 +94,8 @@ import type {
   ProviderRequestDiagnostics,
   WorkspaceRootRevocationOptions,
 } from "./turn/types.js";
+
+const log = createLogger("ave");
 export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } from "./turn/types.js";
 
 export type { GuidanceDropReason } from "../shared/chat-origin.js";
@@ -246,8 +249,14 @@ export class ConversationLoop {
   compactNum: number = 0;
   /** The request size the next turn-boundary tool-result clear waits for (see clearAgedToolResults). */
   toolResultClearArmedAbove = 0;
-  /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). */
+  /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
+   * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
   lastCachedChatRequest: CachedChatRequest | undefined;
+  private cachedChatRequestExpiry: ReturnType<typeof setTimeout> | undefined;
+  /** When the last request the provider reported prompt-cache use for was sent: the cache lifetime counts from it. */
+  lastPromptCacheWriteAt: number | undefined;
+  /** Prompt-cache use the provider reported for the last cached-prefix summary request. */
+  lastCompactionPrefixUsage: { cacheReadTokens: number; cacheWriteTokens: number; inputTokens: number } | undefined;
 
   contextErrorPending: boolean = false;
 
@@ -595,6 +604,21 @@ export class ConversationLoop {
     return generateTextForRoute(route.provider, route.llmSettings, prompt, systemPrompt, abortSignal, options);
   }
 
+  /** Keep the request for compaction's cached prefix only while the cache it proves can still be read: it holds the
+   * whole wire request, images included, so it is dropped when the cache lifetime ends or the request stops counting. */
+  rememberCachedChatRequest(request: CachedChatRequest | undefined): void {
+    if (this.cachedChatRequestExpiry !== undefined) clearTimeout(this.cachedChatRequestExpiry);
+    this.cachedChatRequestExpiry = undefined;
+    this.lastCachedChatRequest = request;
+    if (request === undefined) return;
+    const expiry = setTimeout(() => {
+      if (this.lastCachedChatRequest === request) this.lastCachedChatRequest = undefined;
+      this.cachedChatRequestExpiry = undefined;
+    }, PROMPT_CACHE_LIFETIME_MS);
+    expiry.unref?.();
+    this.cachedChatRequestExpiry = expiry;
+  }
+
   /** Compaction's summary request sent after the last chat request as its cached prefix (see compactionCachedPrefix). The
    * reviewer's own instructions open the appended message, since the system prompt is the cached chat one. */
   async generateCompactionTextOnCachedPrefix(
@@ -607,6 +631,14 @@ export class ConversationLoop {
     const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
     return generateTextOnCachedPrefix(
       request.provider, this.deps.settingsService.get("llm"), request.params, userText, abortSignal, outputTokenLimit,
+      (usage) => {
+        // A replay that reads nothing from the cache paid for the whole prefix: make that visible.
+        const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+        const cacheWriteTokens = usage?.cacheWriteTokens ?? 0;
+        this.lastCompactionPrefixUsage = { cacheReadTokens, cacheWriteTokens, inputTokens: usage?.inputTokens ?? 0 };
+        this.tracer.step("COMPACTION_CACHED_PREFIX", { ...this.lastCompactionPrefixUsage, cold: cacheReadTokens === 0 });
+        if (cacheReadTokens === 0) log.warn(`compaction: cached-prefix summary read nothing from the prompt cache (write=${cacheWriteTokens})`);
+      },
     );
   }
 

@@ -129,7 +129,8 @@ function applyFreshSessionState(
   self.lastTurnToolNames = null;
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
-  self.lastCachedChatRequest = undefined;
+  self.rememberCachedChatRequest(undefined);
+  self.lastPromptCacheWriteAt = undefined;
   self.rateLimitRecoveryAttempted = false;
   // The next turn awaits the rebuild through whenProviderReady and reports a failure with providerBuildError.
   void self.resetSessionModelOverride().catch(() => undefined);
@@ -433,7 +434,8 @@ async function loadHeldSession(
     self.lastTurnToolNames = null;
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
-    self.lastCachedChatRequest = undefined;
+    self.rememberCachedChatRequest(undefined);
+    self.lastPromptCacheWriteAt = undefined;
     // Use maximum checkpoint number, not filtered array length, to prevent number reuse.
     self.compactNum = sessionMeta?.checkpoints?.reduce(
       (max, c) => Math.max(max, c.compactNum ?? 0),

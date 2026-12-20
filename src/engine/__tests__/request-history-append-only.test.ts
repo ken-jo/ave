@@ -58,6 +58,8 @@ class RecordingProvider implements LLMProvider {
   readonly compactionsBefore: number[] = [];
   /** A `"fail"` entry receives the request, then fails it the way a dropped connection does. */
   readonly script: Array<StreamEvent[] | "fail"> = [];
+  /** Report prompt-cache use on every answer, as a Claude route with caching does. */
+  reportCache = false;
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
@@ -65,7 +67,11 @@ class RecordingProvider implements LLMProvider {
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
     if (next === "fail") throw new Error("provider connection reset");
-    yield* next;
+    for (const event of next) {
+      yield this.reportCache && event.type === "message_complete"
+        ? { ...event, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50 } }
+        : event;
+    }
   }
 }
 
@@ -328,6 +334,7 @@ describe("request history is append-only", () => {
   it("with the provider cache warm, clears older results only where the turn-start guard would compact, and then does not compact", async () => {
     const repository = new SessionRepository({ aveDir: dir });
     const provider = new RecordingProvider();
+    provider.reportCache = true;
     const loop = makeLoop(repository, provider);
     await loop.resetAndResume(SESSION_ID);
     const decisions: TurnDecisionEvent[] = [];
@@ -348,6 +355,26 @@ describe("request history is append-only", () => {
     await runTurn("and once more");
     expect(decisions.filter((event) => event.kind === "tool_result.clear")).toHaveLength(1);
     expect(vi.mocked(compactWithBoundary)).not.toHaveBeenCalled();
+  });
+
+  it("counts the cache lifetime from the last request sent with reported cache use, not from the last row", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const decisions: TurnDecisionEvent[] = [];
+    const runTurn = async (text: string) => {
+      provider.script.push(toolCall(`toolu_medium_${provider.requests.length}`, "medium"), answer("read"));
+      await loop.runTurn(text, { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+    };
+    for (let turn = 0; turn < 8; turn++) await runTurn(`read the module, pass ${turn}`);
+    const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
+    // The rows are fresh, but no request reported cache use: nothing is known to be cached, so the lapsed rule applies
+    // from half the threshold.
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(Math.floor(projected * 1.6));
+    expect(loop.lastPromptCacheWriteAt).toBeUndefined();
+    await runTurn("read the module again");
+    expect(decisions.filter((event) => event.kind === "tool_result.clear")).toHaveLength(1);
   });
 
   it("stops replaying signed thinking after the row the turn-boundary image placeholder rewrites", async () => {

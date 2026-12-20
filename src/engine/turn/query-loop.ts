@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
+import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -92,6 +93,13 @@ import {
 } from "../../shared/authorization-required.js";
 
 const log = createLogger("ave");
+
+/** Whether the turn in progress (the rows after the last user message that is not a tool result) sends signed thinking. */
+function openTurnSendsThinking(rows: readonly GenericMessage[], vendor: LLMVendor): boolean {
+  const openTurn = rows.slice(rows.findLastIndex((row) => row.role === "user") + 1);
+  return openTurn.some((row) => row.role === "assistant" && row.meta?.replayedThinkingWithheld !== true
+    && selectAssistantWireThinkingBlocks(row.thinkingBlocks, vendor).length > 0);
+}
 // Parent turns are unbounded without maxRounds; child loops always receive a budget.
 const PARENT_UNLIMITED_ROUNDS = Number.MAX_SAFE_INTEGER;
 // Stop continuation at its cap, zero progress, or the assigned round budget, whichever comes first.
@@ -297,6 +305,8 @@ export async function queryLoop(
       finalToolSchemas: [...toolSchemas],
       promotedToolNames: [...new Set(promotedToolNamesForTurn)],
     });
+    // A fallback model answered the current round: its cache is not the one the chat route keeps.
+    let roundFellBack = false;
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
@@ -304,7 +314,10 @@ export async function queryLoop(
         }),
         onFallback: callbacks?.onFallback,
         onStatus: (status) => {
-          if (status.phase === "fallback") turnModelSettings = undefined;
+          if (status.phase === "fallback") {
+            turnModelSettings = undefined;
+            roundFellBack = true;
+          }
           if (
             !subscriptionUsageIsOpaque &&
             (status.phase === "attempt" || status.phase === "retry") &&
@@ -564,6 +577,8 @@ export async function queryLoop(
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
         if (firstChanged) withholdReplayedThinkingAfter(self.history, firstChanged);
+        // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
+        self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }
@@ -994,15 +1009,21 @@ export async function queryLoop(
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
             self.history.noteRequestSent(requestRows);
+            roundFellBack = false;
             // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
-            if (request.continuationPrefill !== true) {
+            if (request.continuationPrefill !== true && self.provider) {
               const { abortSignal: _signal, onRequestControls: _controls, ...params } = request;
               sentRequest = {
-                provider: turnProvider,
+                chatProvider: self.provider,
+                // Replayed on the primary route alone, so the finished turn's callbacks never fire again and no
+                // fallback model is tried.
+                provider: self.provider instanceof FallbackProvider ? self.provider.primaryRoute() : self.provider,
                 params,
                 identity: runtimeContextBudget.identity,
                 sentAt: Date.now(),
                 heldRows: self.history.snapshotHeldRows(requestRows),
+                appendKeepsThinking: requestModelSettings?.reasoning?.kind === "anthropic-adaptive"
+                  || !openTurnSendsThinking(requestRows, turnProvider.vendor),
                 coveredKeys: new Set(requestRows.flatMap(({ meta }) => [
                   ...(typeof meta?.messageId === "string" ? [`id:${meta.messageId}`] : []),
                   ...(meta?.scheduleRunId !== undefined ? [`run:${meta.scheduleRunId}`] : []),
@@ -1033,7 +1054,8 @@ export async function queryLoop(
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
-      self.lastCachedChatRequest = cacheReported ? sentRequest : undefined;
+      if (cacheReported && sentRequest) self.lastPromptCacheWriteAt = sentRequest.sentAt;
+      self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {

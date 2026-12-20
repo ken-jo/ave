@@ -1523,12 +1523,14 @@ cleared in one batch (`clearAgedToolResults`). This replaces the earlier rule
 that a result never changes after it enters history (owner decision
 2026-12-21). It runs only when automatic
 compaction is on, and only where the break it causes costs nothing or replaces
-a bigger one: after an idle gap longer than the provider cache lifetime
-(the TTL the request's cache breakpoints ask for, `PROMPT_CACHE_TTL_MS` in
-`prompt-cache.ts`: Anthropic's default 5 minutes, refreshed on each hit), when the next request
-is uncached anyway, once the measured request reaches half the preflight
+a bigger one: once the provider cache has lapsed, when the next request is
+uncached anyway, once the measured request reaches half the preflight
 threshold; or, with the cache warm, once it reaches the threshold itself, where
-the alternative is compaction now. A pass resets the calibrated context fill to
+the alternative is compaction now. The cache counts as lapsed when the last
+request the provider reported cache use for was sent longer ago than the cache
+lifetime (the TTL the request's cache breakpoints ask for, `PROMPT_CACHE_TTL_MS`
+in `prompt-cache.ts`: Anthropic's default 5 minutes, refreshed on each hit), or
+when no request since the session started or resumed reported any. A pass resets the calibrated context fill to
 the new projection, as compaction does, so the guard measures the cleared
 request; the next pass waits until the request grows by a quarter of the
 threshold. It takes results outside the three
@@ -1588,11 +1590,24 @@ telling it where the summarized part ends inside that prefix (the first row
 that stays verbatim, quoted), the summary template, and digest lines only for
 summarized rows the prefix did not carry, so each summarized row is read once.
 The text inside `<turn-context>` blocks is named host context. This applies only
-when the provider reported cache use for that request, compaction runs on the
-same provider, route and cache key (no separate compaction model, which can
-never share the chat cache), within the cache lifetime, every history row the
-request carried is still unchanged, forced recovery is not running, and the
-request fits the route. Otherwise, or when that request fails or its reply is
+when the provider reported cache use for that request and the primary route
+answered it (not a fallback model), compaction runs on the same chat provider,
+route and cache key (no separate compaction model, which can never share the
+chat cache), within the cache lifetime, every history row the request carried is
+still unchanged, neither forced recovery nor a rate-limit compaction is running
+(neither may spend a second large request), the request fits the route, and the
+appended message keeps the request's thinking in context. Claude models that
+keep only the turn in progress strip every earlier thinking block once a user
+message that is not a tool result follows, so the prefix would miss from the
+first thinking block of the request's open turn. Adaptive thinking runs only on
+models that keep all prior turns, so on any other Claude route a request whose
+open turn sent signed thinking uses the digest. The request is sent on the
+primary route alone, without the finished turn's callbacks, retries or fallback
+chain, and the cache use it reports is traced (`COMPACTION_CACHED_PREFIX`), with
+a warning when it read nothing from the cache. The loop keeps the recorded
+request only for the cache lifetime, and drops it at once when the turn-boundary
+image placeholder changes rows it carried, so its image bytes are not held
+longer than the cache that could use them. Otherwise, or when that request fails or its reply is
 not a full 12-section summary, the summary request is the digest alone, as
 above. Both go through the shared reviewer queue, where a summary runs ahead of
 queued background memory work.

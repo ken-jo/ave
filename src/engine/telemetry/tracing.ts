@@ -230,7 +230,8 @@ export type TraceStepName =
   | "LENGTH_CONTINUATION"   // Continue a truncated answer.
   | "REASONING_ONLY_CONTINUATION" // out-of-band — end_turn round with reasoning but no answer and no tool call -> re-prompt for the action the reasoning named
   | "PREFLIGHT_GUARD"       // out-of-band — runPreflightGuard decision: fired / skipped / not-reached, and why
-  | "COMPACTION_RESULT";    // out-of-band — outcome of an LLM compaction triggered by PREFLIGHT_GUARD: applied / noop / error
+  | "COMPACTION_RESULT"     // out-of-band — outcome of an LLM compaction triggered by PREFLIGHT_GUARD: applied / noop / error
+  | "COMPACTION_CACHED_PREFIX"; // out-of-band — prompt-cache use reported for a summary request sent on the chat's cached prefix
 
 export interface ConversationTracer {
   step(name: TraceStepName, meta?: Record<string, unknown>): void;

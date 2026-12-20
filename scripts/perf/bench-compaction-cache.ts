@@ -5,7 +5,8 @@
  *
  * Works unchanged on the base and the head. It drives the real ConversationLoop through a fixed scripted session (each turn
  * one tool round and an answer) with a recording provider whose chat rounds report prompt-cache use, then runs a manual
- * compaction, either right away ("warm") or after an idle gap past the cache lifetime ("cold"). A summary request the
+ * compaction, either right away ("warm", and "warm-thinking" with signed thinking on every model row) or after an idle gap
+ * past the cache lifetime ("cold"). The chat provider is the production FallbackProvider, wrapped per turn. A summary request the
  * loop sends through its own provider is recorded there; one it sends through the hidden one-shot summarizer
  * (`generateCompactionText`) is recorded by a stub in its place. Both are replayed through the real Claude API adapter.
  * When warm, the cached part is the longest run of wire blocks the summary request repeats from the last chat request,
@@ -39,6 +40,7 @@ const { fakeLlmSettings } = await import("../../src/shared/__tests__/fake-llm-se
 const { mintUserKeyboardIntent } = await import("../../src/shared/chat-origin.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
 const { SUMMARY_TEMPLATE_HEADERS_V1 } = await import("../../src/engine/structured-compact.js");
+const { FallbackProvider } = await import("../../src/engine/llm/vercel/fallback-chain.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type StreamTurnParams = import("../../src/engine/llm/types.js").StreamTurnParams;
 
@@ -160,7 +162,10 @@ async function wireBlocks(request: Recorded): Promise<string[]> {
 }
 
 type Shape = "tool-heavy" | "chat-only";
-type Cache = "warm" | "cold";
+// warm: compacted right after the last turn. warm-thinking: the same, with each tool call carrying signed thinking, on
+// the bench's claude-sonnet-4-5 route (numeric thinking, which may keep only the turn in progress). cold: compacted after
+// an idle gap past the cache lifetime.
+type Cache = "warm" | "warm-thinking" | "cold";
 interface Sample {
   ms: number; inputTokens: number; cacheReadTokens: number; uncachedTokens: number; summaryRequests: number;
   mode: string;
@@ -191,7 +196,8 @@ async function runOnce(shape: Shape, cache: Cache): Promise<Sample> {
     skillMemory: { trackTurn: () => undefined, recallForCurrentTurn: () => "" } as never,
     networkFetch: (async () => { throw new Error("no network in the bench"); }) as never,
   } as never);
-  (loop as unknown as { provider: unknown }).provider = provider;
+  // The production chat provider: each turn wraps it with that turn's callbacks.
+  (loop as unknown as { provider: unknown }).provider = new FallbackProvider(provider as never, [], () => "");
   // The hidden one-shot summarizer builds its own provider; record what it would send instead.
   (loop as unknown as { generateCompactionText: (prompt: string, systemPrompt?: string) => Promise<string> }).generateCompactionText =
     async (prompt, systemPrompt) => {
@@ -204,9 +210,15 @@ async function runOnce(shape: Shape, cache: Cache): Promise<Sample> {
     currentTurn = turn;
     const lastAnswer = shape === "tool-heavy" ? `Turn ${turn}: the probe shows ${turn * 3 + 1} handles in use.` : chatTurnText(turn, "assistant");
     if (shape === "tool-heavy") {
-      provider.script.push([{ type: "tool_call", id: `toolu_probe_${turn}`, name: "probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }]);
+      provider.script.push([{ type: "tool_call", id: `toolu_probe_${turn}`, name: "probe", input: {} }, {
+        type: "message_complete", stopReason: "tool_use",
+        ...(cache === "warm-thinking" ? { thinkingBlocks: [{ thinking: `Reading the probe for pass ${turn}.`, signature: `sig-${turn}` }] } : {}),
+      }]);
     }
-    provider.script.push([{ type: "text_delta", text: lastAnswer }, { type: "message_complete", stopReason: "end_turn" }]);
+    provider.script.push([{ type: "text_delta", text: lastAnswer }, {
+      type: "message_complete", stopReason: "end_turn",
+      ...(cache === "warm-thinking" ? { thinkingBlocks: [{ thinking: `Answering pass ${turn}.`, signature: `sig-answer-${turn}` }] } : {}),
+    }]);
     const intent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true });
     const text = shape === "tool-heavy" ? `Check the workspace probe, pass ${turn}.` : chatTurnText(turn, "user");
     await loop.runTurn(text, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
@@ -230,7 +242,7 @@ async function runOnce(shape: Shape, cache: Cache): Promise<Sample> {
   const previous = await wireBlocks(lastChat);
   const next = await wireBlocks(summary);
   let shared = 0;
-  if (cache === "warm") while (shared < previous.length && shared < next.length && previous[shared] === next[shared]) shared++;
+  if (cache !== "cold") while (shared < previous.length && shared < next.length && previous[shared] === next[shared]) shared++;
   const tokens = (blocks: string[]) => blocks.reduce((sum, block) => sum + estimateTokens(block), 0);
   const cacheReadTokens = tokens(next.slice(0, shared));
   const uncachedTokens = tokens(next.slice(shared));
@@ -273,7 +285,9 @@ async function measure(shape: Shape, cache: Cache) {
 
 try {
   const shapes = [];
-  for (const shape of ["tool-heavy", "chat-only"] as const) for (const cache of ["warm", "cold"] as const) shapes.push(await measure(shape, cache));
+  for (const shape of ["tool-heavy", "chat-only"] as const) {
+    for (const cache of ["warm", "warm-thinking", "cold"] as const) shapes.push(await measure(shape, cache));
+  }
   const report = { bench: "compaction-cache", iterations: ITERATIONS, shapes };
   if (process.argv.includes("--json")) console.log(JSON.stringify(report));
   else console.log(JSON.stringify(report, null, 2));

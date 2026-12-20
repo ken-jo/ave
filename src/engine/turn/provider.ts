@@ -1,6 +1,6 @@
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
-import type { LLMProvider, LLMVendor, ProviderConfig, StreamTurnParams } from "../llm/types.js";
+import type { LLMProvider, LLMVendor, ProviderConfig, StreamTurnParams, TokenUsage } from "../llm/types.js";
 import type { LLMSettings, SettingsService } from "../../data/settings-store.js";
 import {
   canUseLlmVendorWithoutApiKey,
@@ -299,12 +299,13 @@ export async function generateTextOnCachedPrefix(
   userText: string,
   abortSignal?: AbortSignal,
   textTokenLimit?: number,
+  onUsage?: (usage: TokenUsage | undefined) => void,
 ): Promise<string> {
   if (!providerMatchesActiveChatRuntime(provider, llm)) throw new Error("LLM provider not configured");
   return collectOneShotText(provider, {
     ...params,
     messages: [...params.messages, { role: "user", content: userText }],
-  }, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit));
+  }, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage);
 }
 
 async function collectOneShotText(
@@ -312,6 +313,7 @@ async function collectOneShotText(
   request: Omit<StreamTurnParams, "abortSignal">,
   abortSignal: AbortSignal | undefined,
   outputTokenLimit: number | undefined,
+  onUsage?: (usage: TokenUsage | undefined) => void,
 ): Promise<string> {
     if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     const outputLimitController = outputTokenLimit === undefined
@@ -343,7 +345,10 @@ async function collectOneShotText(
           }
         }
       }
-      if (ev.type === "message_complete") break;
+      if (ev.type === "message_complete") {
+        onUsage?.(ev.usage);
+        break;
+      }
       if (ev.type === "error") throw new Error(`LLM stream error: ${ev.error}`);
     }
     } catch (error) {

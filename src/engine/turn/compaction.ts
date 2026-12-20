@@ -298,18 +298,20 @@ function compactionReviewer(self: ConversationLoop): CompactRecapReviewer | unde
 
 /**
  * The last chat request, offered to compaction as a cached prefix only when it can really hit the provider's prompt cache:
- * the provider reported cache use for it, compaction runs on the same provider, route and cache key (no separate
- * compaction model, which can never share the chat cache), within the cache lifetime, and every history row it carried is
- * still held unchanged. Forced recovery follows a request the route refused as too large, so it never repeats one.
- * Otherwise there is none, and the summary request is today's digest alone.
+ * the provider reported cache use for it and the primary route answered it (not a fallback model), compaction runs on the
+ * same chat provider, route and cache key (no separate compaction model, which can never share the chat cache), within
+ * the cache lifetime, every history row it carried is still held unchanged, and appending a user message keeps its
+ * thinking in context (see CachedChatRequest.appendKeepsThinking). Forced recovery follows a request the route refused as
+ * too large, and a rate-limit compaction must not spend a second large request, so neither repeats one. Otherwise there is
+ * none, and the summary request is today's digest alone.
  */
 function withCachedPrefix(cachedPrefix: CompactionCachedPrefix | undefined): { cachedPrefix?: CompactionCachedPrefix } {
   return cachedPrefix === undefined ? {} : { cachedPrefix };
 }
 
-function compactionCachedPrefix(self: ConversationLoop, forceRecover = false): CompactionCachedPrefix | undefined {
+function compactionCachedPrefix(self: ConversationLoop, forced = false): CompactionCachedPrefix | undefined {
   const request = self.lastCachedChatRequest;
-  if (!request || forceRecover || !self.provider || request.provider !== self.provider) return undefined;
+  if (!request || forced || !self.provider || request.chatProvider !== self.provider || !request.appendKeepsThinking) return undefined;
   const llm = self.deps.settingsService.get("llm");
   const selection = compactionModelSelection(llm, self.deps.settingsService.get("marketplace").installedProviderPresets);
   if (selection.model || selection.unavailableLabel) return undefined;
@@ -674,7 +676,7 @@ function calibratedContextTokens(self: ConversationLoop, estimated: number): num
  * The turn-boundary tool-result clear (see clearAgedToolResults), run just before the turn-start preflight guard so a
  * pass that brings the request back under the threshold replaces a compaction. It is a context-management rewrite like
  * compaction, so it follows the same switches, and it reads the same pressure the guard does. The provider cache counts as
- * lapsed when the last model or tool row is older than its lifetime. After a pass the calibrated fill is reset to the new
+ * lapsed when the last request it reported cache use for was sent longer ago than its lifetime, or there is none. After a pass the calibrated fill is reset to the new
  * projection, as compaction does, so the guard does not compact on the last provider report from before the clear.
  */
 export function clearAgedToolResultsAtTurnStart(
@@ -686,12 +688,12 @@ export function clearAgedToolResultsAtTurnStart(
   const { preflight } = contextBudgetForCurrentRuntime(self);
   if (preflight <= 0) return;
   const estimated = projectionContext.estimateCurrent().totalTokens;
-  const lastActivity = self.history.getMessages().findLast((row) => row.role !== "user")?.meta?.createdAt;
   const pass = clearAgedToolResults(self.history, {
     requestTokens: Math.max(estimated, calibratedContextTokens(self, estimated)),
     preflight,
     armedAbove: self.toolResultClearArmedAbove,
-    cacheLapsed: typeof lastActivity === "number" && Date.now() - lastActivity > PROMPT_CACHE_LIFETIME_MS,
+    // No request with reported cache use since the session started or resumed: nothing is known to be cached.
+    cacheLapsed: self.lastPromptCacheWriteAt === undefined || Date.now() - self.lastPromptCacheWriteAt > PROMPT_CACHE_LIFETIME_MS,
   });
   self.toolResultClearArmedAbove = pass.armedAbove;
   if (pass.cleared === 0) return;
@@ -836,7 +838,7 @@ export async function runPreflightGuard(
         sessionId,
         preflightTokens: preflight,
         summaryInputTokens: compactionInputBudget(self, preflight),
-        ...withCachedPrefix(compactionCachedPrefix(self, forceRecover)),
+        ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         ...(abortSignal !== undefined && { abortSignal }),
       });
 
