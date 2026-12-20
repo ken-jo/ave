@@ -12,9 +12,11 @@ import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams,
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
+import { MIN_TOOL_RESULT_TOKENS, toolResultCaps, toolResultTokenCap } from "../../shared/tool-result-trim.js";
+import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { createWebFetchTool, fenceWebContent } from "../../tools/web-fetch.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { MAX_AGENT_SPAWNS_PER_ROUND } from "../../shared/subagent-policy.js";
+import { MAX_AGENT_SPAWNS_PER_ROUND, MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { SkillStore } from "../../main/skill-store.js";
@@ -23,7 +25,17 @@ import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import type { TurnCallbacks, TurnDecisionEvent } from "../turn/types.js";
-import { endTurnScript } from "./conversation-loop-test-helpers.js";
+import {
+  endTurnScript,
+  makeConversationLoopDeps,
+  makeConversationLoopMemoryManager,
+  makeConversationLoopMemoryReviewer,
+} from "./conversation-loop-test-helpers.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { getPreflightThreshold, getUsableContext } from "../../shared/context-budget.js";
+import { estimateTokens } from "../../shared/token-estimate.js";
+import { estimateMessagesTokens } from "../auto-compact.js";
+import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 
 type AssistantRoundStopReason =
@@ -1053,10 +1065,372 @@ describe("ConversationLoop queryLoop", () => {
     expect(JSON.stringify(assistantWithTools!.toolCalls)).not.toContain(truncated);
   });
 
+  it("gives the tool and the history the same result cap, derived from the route's window", async () => {
+    const toolRegistry = new ToolRegistry();
+    const seen: Array<number | undefined> = [];
+    toolRegistry.register(createDynamicTool({
+      name: "cap_probe",
+      description: "reports its result cap",
+      source: "builtin",
+      category: "read",
+      isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async (_input, ctx) => {
+        seen.push(ctx.toolResultTokenCap);
+        return { output: "ok", isError: false };
+      },
+    }));
+    const provider = new FakeProvider([
+      [{ type: "tool_call", id: "probe-1", name: "cap_probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, disableSessionPersistence: true }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    await loop.runTurn("probe the cap", undefined, undefined, { ...userKeyboardTurn() });
+
+    const expected = toolResultTokenCap(contextBudgetForCurrentRuntime(loop));
+    // The fixture's route has a real window, so the cap is above the floor a call without a round gets.
+    expect(expected).toBeGreaterThan(MIN_TOOL_RESULT_TOKENS);
+    expect(seen).toEqual([expected]);
+    expect(loop.getHistory().getToolResultCaps().perResult).toBe(expected);
+  });
+
+  it.each([32_000, 200_000])(
+    "a %i-token window completes a round of 8 parallel cap-sized reads with the real compactor and no request over the usable window",
+    async (window) => {
+      const PARALLEL = 8;
+      const usable = getUsableContext(window);
+      const caps = toolResultCaps({ usableContext: usable, preflight: getPreflightThreshold(window) });
+      // Each result sits just under the per-result cap, so alone none is stubbed; together they far pass the room.
+      const resultText = "R".repeat((caps.perResult - 50) * 4);
+      expect(MAX_TOOL_CALLS_PER_ROUND * estimateTokens(resultText)).toBeGreaterThan(caps.perRound);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "returns a cap-sized result", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { n: { type: "number" } } },
+        execute: async () => ({ output: resultText, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          if (requests.length === 1) {
+            for (let i = 0; i < PARALLEL; i += 1) yield { type: "tool_call", id: `read-${i}`, name: "probe", input: { n: i } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const llm = fakeLlmSettings({ provider: "openai", model: "gpt-4o" });
+      llm.vendors.openai.contextWindow = window;
+      const sessionId = "0d6f3c55-7e0b-4d8f-9a51-3c0f1b2e4a77";
+      const loop = new ConversationLoop(makeConversationLoopDeps({
+        settingsService: {
+          get: (key: string) => key === "chat" ? { systemPrompt: "", autoCompact: true } : key === "llm" ? llm : {},
+          getAll: () => ({}), patch: vi.fn(), getSecret: () => null, setSecret: vi.fn(), deleteSecret: vi.fn(),
+        } as never,
+        memoryManager: makeConversationLoopMemoryManager([], sessionId),
+        memoryReviewer: makeConversationLoopMemoryReviewer(),
+        toolRegistry: toolRegistry as never,
+        permissionManager: new PermissionManager(),
+      }));
+      await loop.resetAndResume(sessionId);
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const turn = await loop.runTurn("read them all", undefined, undefined, { ...userKeyboardTurn() });
+
+      expect(turn.text).toContain("done");
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(estimateMessagesTokens(request.messages) + estimateTokens(request.systemPrompt ?? "")).toBeLessThanOrEqual(usable);
+      }
+      // The round was held to its budget: some reads became recoverable stubs, the rest stayed whole.
+      const rows = loop.getHistory().getMessages().filter(
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+      );
+      // The host runs at most MAX_TOOL_CALLS_PER_ROUND of the 8 calls the model made.
+      expect(rows).toHaveLength(MAX_TOOL_CALLS_PER_ROUND);
+      const stubbed = rows.filter((m) => m.meta?.truncated !== undefined);
+      expect(stubbed.length).toBeGreaterThan(0);
+      const roundOnWire = prepareMarkedToolResultsForWire(rows)
+        .reduce((sum, m) => sum + (m.role === "tool_result" ? estimateTokens(m.content) : 0), 0);
+      expect(roundOnWire).toBeLessThanOrEqual(caps.perRound);
+      // On 200K one cap-sized read still fits whole beside the stubs; on 32K the round budget holds only stubs.
+      expect(rows.length - stubbed.length).toBe(window === 200_000 ? 1 : 0);
+      expect(JSON.stringify(requests[1]?.messages)).toContain("read_tool_result_chunk");
+    },
+  );
+
+  it.each([32_000, 200_000])(
+    "a %i-token window completes five rounds of two full-budget reads with the real compactor, every request under the usable window and every pair intact",
+    async (window) => {
+      const ROUNDS = 5;
+      const usable = getUsableContext(window);
+      const caps = toolResultCaps({ usableContext: usable, preflight: getPreflightThreshold(window) });
+      // Two reads that together fill the round budget, so the budget stubs neither.
+      const resultText = "R".repeat((Math.floor(caps.perRound / 2) - 1) * 4);
+      expect(2 * estimateTokens(resultText)).toBe(caps.perRound);
+      expect(estimateTokens(resultText)).toBeLessThanOrEqual(caps.perResult);
+      // Compaction protects the last five tool rounds, and five full rounds alone reach the usable window.
+      expect(ROUNDS * caps.perRound).toBeGreaterThanOrEqual(usable);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "returns a cap-sized result", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { n: { type: "number" } } },
+        execute: async () => ({ output: resultText, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          const round = requests.length;
+          if (round <= ROUNDS) {
+            yield { type: "tool_call", id: `r${round}-a`, name: "probe", input: { n: 2 * round } };
+            yield { type: "tool_call", id: `r${round}-b`, name: "probe", input: { n: 2 * round + 1 } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const loop = windowLoop(window, toolRegistry);
+      await loop.resetAndResume(WINDOW_LOOP_SESSION_ID);
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const turn = await loop.runTurn("read them round after round", undefined, undefined, { ...userKeyboardTurn() });
+
+      expect(turn.text).toContain("done");
+      expect(requests).toHaveLength(ROUNDS + 1);
+      for (const request of requests) {
+        expect(estimateMessagesTokens(request.messages) + estimateTokens(request.systemPrompt ?? "")).toBeLessThanOrEqual(usable);
+        // Every call the request carries has its result, and every result its call: stubbing never drops a row.
+        const calls = request.messages.flatMap((m) => m.role === "assistant" ? (m.toolCalls ?? []).map((c) => c.id) : []);
+        const results = request.messages.flatMap((m) => m.role === "tool_result" ? [m.toolUseId] : []);
+        expect(results.sort()).toEqual(calls.sort());
+      }
+      // All ten reads are still in the history; the ones over the budget are recoverable stubs, not removed rows.
+      const rows = loop.getHistory().getMessages().filter(
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+      );
+      expect(rows.map((m) => m.toolUseId).sort()).toEqual(
+        Array.from({ length: ROUNDS }, (_, i) => [`r${i + 1}-a`, `r${i + 1}-b`]).flat().sort(),
+      );
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain("read_tool_result_chunk");
+    },
+  );
+
+  it.each([32_000, 200_000])(
+    "after a %i-token turn whose protected rounds were stubbed to fit, the next turn's small round does not compact again",
+    async (window) => {
+      const ROUNDS = 5;
+      const usable = getUsableContext(window);
+      const preflight = getPreflightThreshold(window);
+      const caps = toolResultCaps({ usableContext: usable, preflight });
+      const fullRead = "R".repeat((Math.floor(caps.perRound / 2) - 1) * 4);
+      // A read of a twentieth of the threshold: it fits under the fit step's margin, not on top of a request just under
+      // the threshold.
+      const smallRead = "S".repeat(Math.floor(preflight / 20) * 4);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "returns a result", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { small: { type: "boolean" } } },
+        execute: async (input) => ({ output: (input as { small?: boolean }).small ? smallRead : fullRead, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      let step = 0;
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          step += 1;
+          if (step <= ROUNDS) {
+            yield { type: "tool_call", id: `r${step}-a`, name: "probe", input: {} };
+            yield { type: "tool_call", id: `r${step}-b`, name: "probe", input: {} };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          if (step === ROUNDS + 2) {
+            yield { type: "tool_call", id: "small", name: "probe", input: { small: true } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const loop = windowLoop(window, toolRegistry);
+      await loop.resetAndResume(WINDOW_LOOP_SESSION_ID);
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const firstTurnCompactions = vi.fn();
+      await loop.runTurn("read them round after round", { onCompactStarted: firstTurnCompactions }, undefined, {
+        ...userKeyboardTurn(),
+      });
+      // The fit step ran: the five protected rounds could not be summarized away.
+      expect(firstTurnCompactions).toHaveBeenCalled();
+      const stubbedAfterFirst = loop.getHistory().getMessages().filter((m) => m.role === "tool_result" && m.meta?.truncated);
+      expect(stubbedAfterFirst.length).toBeGreaterThan(0);
+
+      const secondTurnCompactions = vi.fn();
+      const second = await loop.runTurn("one more small file", { onCompactStarted: secondTurnCompactions }, undefined, {
+        ...userKeyboardTurn(),
+      });
+      expect(second.text).toContain("done");
+      expect(secondTurnCompactions).not.toHaveBeenCalled();
+      for (const request of requests) {
+        expect(estimateMessagesTokens(request.messages) + estimateTokens(request.systemPrompt ?? "")).toBeLessThanOrEqual(usable);
+      }
+    },
+  );
+
+  it("directory instructions on a result the round budget stubs reach the model whole on the next result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-round-budget-agents-"));
+    try {
+      const project = join(dir, "project");
+      mkdirSync(join(project, "pkg"), { recursive: true });
+      const MARKER = "PKG-RULE: run the package gate before commit";
+      // Longer than a stub's tail preview, as real instruction files are, so a stub cannot show their start.
+      writeFileSync(join(project, "pkg", "AGENTS.md"), `${MARKER}\n${"- keep this rule\n".repeat(400)}`);
+      // About 24K tokens each: whole under a 200K window's cap, so only the round budget can stub them.
+      const body = "P".repeat(24_000 * 4);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "reads a file", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { path: { type: "string" } } },
+        execute: async (input) => ({ output: (input as { path: string }).path.endsWith("small.ts") ? "small" : body, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          if (requests.length === 1) {
+            for (let i = 0; i < MAX_TOOL_CALLS_PER_ROUND; i += 1) {
+              yield { type: "tool_call", id: `read-${i}`, name: "probe", input: { path: `pkg/file-${i}.ts` } };
+            }
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          if (requests.length === 2) {
+            yield { type: "tool_call", id: "read-small", name: "probe", input: { path: "pkg/small.ts" } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const loop = windowLoop(200_000, toolRegistry);
+      loop.initializeConversation("main", { projectRoot: project, projectName: "project" });
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const turn = await loop.runTurn("read the package", undefined, undefined, { ...userKeyboardTurn() });
+
+      expect(turn.text).toContain("done");
+      expect(requests).toHaveLength(3);
+      const wholeOnWire = (request: Pick<StreamTurnParams, "messages">): string => JSON.stringify(
+        prepareMarkedToolResultsForWire(request.messages as GenericMessage[]).filter((m) => m.role === "tool_result"),
+      );
+      const rows = loop.getHistory().getMessages().filter(
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+      );
+      const roundRows = rows.filter((m) => m.toolUseId.startsWith("read-") && m.toolUseId !== "read-small");
+      // The first read carried the instructions, which made it the largest, so the round budget stubbed it.
+      const carrier = roundRows.find((m) => m.content.includes(MARKER));
+      expect(carrier?.meta?.truncated).toBeDefined();
+      expect(wholeOnWire(requests[1] as Pick<StreamTurnParams, "messages">)).not.toContain(MARKER);
+      // A stubbed row no longer counts as carrying them, so the next eligible result attaches them again, whole.
+      expect(carrier?.meta?.directoryInstructions).toBeUndefined();
+      const next = rows.find((m) => m.toolUseId === "read-small");
+      expect(next?.content).toContain(MARKER);
+      expect(next?.meta?.truncated).toBeUndefined();
+      expect(wholeOnWire(requests[2] as Pick<StreamTurnParams, "messages">)).toContain(MARKER);
+    } finally {
+      await cleanupTmpDir(dir);
+    }
+  });
+
+  it("a switch to a smaller window marks the oversized held results once, so the next request fits; switching back keeps the marks", async () => {
+    const toolRegistry = new ToolRegistry();
+    // About 24K tokens: whole under a 200K window's cap, far over a 32K window's.
+    const big = "B".repeat(24_000 * 4);
+    toolRegistry.register(createDynamicTool({
+      name: "probe", description: "returns a large result", source: "builtin", category: "read",
+      isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: big, isError: false }),
+    }));
+    toolRegistry.register(createReadToolResultChunkTool());
+    const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+    const script: StreamEvent[][] = [
+      [{ type: "tool_call", id: "big-1", name: "probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "read" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "text_delta", text: "small window" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "text_delta", text: "large again" }, { type: "message_complete", stopReason: "end_turn" }],
+    ];
+    const provider = {
+      vendor: "openai",
+      async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+        requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+        const next = script.shift();
+        if (!next) throw new Error("script exhausted");
+        yield* next;
+      },
+    } as LLMProvider;
+    let window = 200_000;
+    const llm = () => {
+      const settings = fakeLlmSettings({ provider: "openai", model: "gpt-4o" });
+      settings.vendors.openai.contextWindow = window;
+      return settings;
+    };
+    const sessionId = "6a2e9b1c-4f3d-4e8a-b0c7-2d5f8e1a9c34";
+    const loop = new ConversationLoop(makeConversationLoopDeps({
+      settingsService: {
+        get: (key: string) => key === "chat" ? { systemPrompt: "", autoCompact: true } : key === "llm" ? llm() : {},
+        getAll: () => ({}), patch: vi.fn(), getSecret: () => null, setSecret: vi.fn(), deleteSecret: vi.fn(),
+      } as never,
+      memoryManager: makeConversationLoopMemoryManager([], sessionId),
+      memoryReviewer: makeConversationLoopMemoryReviewer(),
+      toolRegistry: toolRegistry as never,
+      permissionManager: new PermissionManager(),
+    }));
+    await loop.resetAndResume(sessionId);
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    const row = () => loop.getHistory().getMessages().find(
+      (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result" && m.toolUseId === "big-1",
+    );
+    const requestTokens = (n: number) =>
+      estimateMessagesTokens(requests[n]?.messages ?? []) + estimateTokens(requests[n]?.systemPrompt ?? "");
+
+    await loop.runTurn("read the big file", undefined, undefined, { ...userKeyboardTurn() });
+    expect(row()?.meta?.truncated).toBeUndefined();
+    expect(requestTokens(1)).toBeGreaterThan(24_000);
+
+    window = 32_000;
+    await loop.runTurn("continue on the small model", undefined, undefined, { ...userKeyboardTurn() });
+    expect(row()?.meta?.truncated).toBeDefined();
+    expect(requestTokens(2)).toBeLessThanOrEqual(getUsableContext(32_000));
+
+    window = 200_000;
+    await loop.runTurn("back to the large model", undefined, undefined, { ...userKeyboardTurn() });
+    expect(row()?.meta?.truncated).toBeDefined();
+    // Switching back up un-marks nothing: the third request repeats the second as its prefix.
+    expect(JSON.stringify(requests[3]?.messages).startsWith(JSON.stringify(requests[2]?.messages).slice(0, -1))).toBe(true);
+  });
+
   it.each(["long_tool", "web_fetch"])("lets the model recover a %s result through the builtin chunk tool", async (toolName) => {
     const toolRegistry = new ToolRegistry();
+    // Over the 25,000-token ceiling, so any window's cap marks it.
     const body = Array.from(
-      { length: toolName === "web_fetch" ? 1_000 : 160 },
+      { length: 2_000 },
       (_, i) => `row-${i.toString().padStart(3, "0")}: ${"x".repeat(60)}`,
     ).join("\n");
     const url = "https://93.184.216.34/document";
@@ -2184,3 +2558,21 @@ describe("ConversationLoop progress notification", () => {
     expect(anyNudge).toBe(false);
   });
 });
+
+/** A loop on a route with the given window, auto-compaction on and the real memory reviewer, as a session would run. */
+function windowLoop(window: number, toolRegistry: ToolRegistry): ConversationLoop {
+  const llm = fakeLlmSettings({ provider: "openai", model: "gpt-4o" });
+  llm.vendors.openai.contextWindow = window;
+  return new ConversationLoop(makeConversationLoopDeps({
+    settingsService: {
+      get: (key: string) => key === "chat" ? { systemPrompt: "", autoCompact: true } : key === "llm" ? llm : {},
+      getAll: () => ({}), patch: vi.fn(), getSecret: () => null, setSecret: vi.fn(), deleteSecret: vi.fn(),
+    } as never,
+    memoryManager: makeConversationLoopMemoryManager([], WINDOW_LOOP_SESSION_ID),
+    memoryReviewer: makeConversationLoopMemoryReviewer(),
+    toolRegistry: toolRegistry as never,
+    permissionManager: new PermissionManager(),
+  }));
+}
+
+const WINDOW_LOOP_SESSION_ID = "0d6f3c55-7e0b-4d8f-9a51-3c0f1b2e4a77";
