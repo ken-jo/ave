@@ -33,9 +33,10 @@ export function useSettingsTab(api: AveApi): UseSettingsTabResult {
   // A ref, not state: this setter stands in for a `useState` setter at call sites whose dep arrays omit it, so its identity
   // must never change.
   const hydratedRef = useRef(false);
-  // The tab last stored or sent. Radix reports one click twice (mousedown, then focus under automatic activation), and
-  // reselecting the open tab reports it again: neither is a change to save.
-  const persistedRef = useRef<SettingsTab | undefined>(undefined);
+  // Radix reports one click twice (mousedown, then focus under automatic activation), and reselecting the open tab reports
+  // it again: neither is a change to save. A pick is compared with the tab in flight, else the tab main last confirmed stored.
+  const storedRef = useRef<SettingsTab | undefined>(undefined);
+  const pendingRef = useRef<{ request: number; tab: SettingsTab; repicked: boolean } | undefined>(undefined);
   const requestRef = useRef(0);
   const [restoresApplied, setRestoresApplied] = useState(0);
 
@@ -47,8 +48,8 @@ export function useSettingsTab(api: AveApi): UseSettingsTabResult {
         if (cancelled) return;
         const stored = settings?.system?.settingsTab;
         if (stored === undefined) return;
-        persistedRef.current = normalizeSettingsTab(stored);
-        setSettingsTabState(persistedRef.current);
+        storedRef.current = normalizeSettingsTab(stored);
+        setSettingsTabState(storedRef.current);
         setRestoresApplied((applied) => applied + 1);
       })
       .catch(() => {
@@ -62,20 +63,41 @@ export function useSettingsTab(api: AveApi): UseSettingsTabResult {
     };
   }, [api]);
 
+  // Another window, or a reset, can change the stored tab; a pick of the tab this window last stored is then a real change.
+  useEffect(() => {
+    if (typeof api.onSettingsUpdated !== "function") return;
+    return api.onSettingsUpdated((settings) => {
+      const stored = settings?.system?.settingsTab;
+      if (stored !== undefined) storedRef.current = normalizeSettingsTab(stored);
+    });
+  }, [api]);
+
   const setSettingsTab = useCallback(
     (tab: string) => {
       const normalized = normalizeSettingsTab(tab);
       setSettingsTabState(normalized);
       // Guard against persisting the seed back before the initial read resolves.
-      if (!hydratedRef.current || normalized === persistedRef.current) return;
-      persistedRef.current = normalized;
-      const request = ++requestRef.current;
-      const releaseFailedSave = () => {
-        if (requestRef.current === request) persistedRef.current = undefined;
+      if (!hydratedRef.current) return;
+      const pending = pendingRef.current;
+      if (pending !== undefined && normalized === pending.tab) {
+        pending.repicked = true;
+        return;
+      }
+      if (pending === undefined && normalized === storedRef.current) return;
+      const send = (target: SettingsTab) => {
+        const request = ++requestRef.current;
+        pendingRef.current = { request, tab: target, repicked: false };
+        const settle = (saved: boolean) => {
+          const current = pendingRef.current;
+          if (saved) storedRef.current = target;
+          if (current?.request !== request) return;
+          pendingRef.current = undefined;
+          // A pick absorbed while this save was in flight would have been sent on its own; send it now that the save failed.
+          if (!saved && current.repicked) send(target);
+        };
+        void api.updateSettings({ system: { settingsTab: target } }).then((result) => settle(!isIpcErrorResult(result)), () => settle(false));
       };
-      void api.updateSettings({ system: { settingsTab: normalized } }).then((result) => {
-        if (isIpcErrorResult(result)) releaseFailedSave();
-      }, releaseFailedSave);
+      send(normalized);
     },
     [api],
   );
