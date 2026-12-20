@@ -46,10 +46,11 @@ function fitLayer(
   base: string,
   layer: { relativePath: string; content: string; truncated: boolean },
   maxBytes: number,
+  capTokens: number,
 ): string | undefined {
   const fits = (block: string): boolean =>
     Buffer.byteLength(block, "utf-8") <= maxBytes
-    && trimOversizedToolResult(`${base}\n\n${block}`).truncated === undefined;
+    && trimOversizedToolResult(`${base}\n\n${block}`, capTokens).truncated === undefined;
   const whole = frame(layer.relativePath, layer.content, layer.truncated, false);
   if (fits(whole)) return whole;
   const lines = layer.content.split("\n");
@@ -77,8 +78,10 @@ export async function directoryInstructionsForToolResult(input: {
   stubbedOnWire: boolean;
   attached: Map<string, number>;
   gitIgnoreVerdicts?: GitIgnoreVerdicts;
+  /** The turn's result cap; the combined result must stay under it to reach the model whole. */
+  toolResultTokenCap: number;
 }): Promise<{ text: string; attached: AttachedDirectoryInstruction[] } | undefined> {
-  const { projectRoot, source, toolInput, isError, toolResultContent, stubbedOnWire, attached, gitIgnoreVerdicts } = input;
+  const { projectRoot, source, toolInput, isError, toolResultContent, stubbedOnWire, attached, gitIgnoreVerdicts, toolResultTokenCap } = input;
   if (!projectRoot || source !== "builtin" || isError || stubbedOnWire) return undefined;
   const path = toolInput && typeof toolInput === "object"
     ? (toolInput as Record<string, unknown>).path
@@ -91,7 +94,7 @@ export async function directoryInstructionsForToolResult(input: {
   const blocks: string[] = [];
   const records: AttachedDirectoryInstruction[] = [];
   for (const layer of layers) {
-    const block = fitLayer(combined, layer, DIRECTORY_INSTRUCTIONS_SESSION_MAX_BYTES - sessionBytes);
+    const block = fitLayer(combined, layer, DIRECTORY_INSTRUCTIONS_SESSION_MAX_BYTES - sessionBytes, toolResultTokenCap);
     // Stop at the first non-fitting layer to preserve root-first instruction order.
     if (block === undefined) break;
     const bytes = Buffer.byteLength(block, "utf-8");

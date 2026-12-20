@@ -9,7 +9,7 @@ import {
   TOOL_RESULT_WIRE_PREVIEW_CHARS,
 } from "./bounded-tool-output.js";
 import { estimateTokens } from "./token-estimate.js";
-import { MAX_TOOL_RESULT_TOKENS } from "./tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS } from "./tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "./tool-output-artifact.js";
 
 export interface ToolResultTruncatedInfo {
@@ -121,7 +121,7 @@ export function buildToolResultTruncatedStub(
       toolName: toolName ?? "",
       content: stub,
       isError: false,
-    })) > MAX_TOOL_RESULT_TOKENS &&
+    })) > MIN_TOOL_RESULT_TOKENS &&
     previewBudget > 0
   ) {
     previewBudget = Math.floor(previewBudget * 0.8);

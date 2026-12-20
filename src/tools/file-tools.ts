@@ -101,7 +101,8 @@ import { TableDocumentError } from "./table-document-error.js";
 import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
 import { RENAME_FILE_LOCK_CODES, transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
-import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
+import { estimateTokens } from "../shared/token-estimate.js";
 import {
   applyPatchChunks,
   parsePatchEnvelope,
@@ -517,7 +518,10 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       await handle.close();
     }
     ctx.fileTargetSeal?.verify();
-    const shown = fitReadWindow(displayHostPath(target), input.offset, window.lines, whole.lineCount);
+    const shown = fitReadWindow(
+      displayHostPath(target), input.offset, window.lines, whole.lineCount,
+      toolOutputTokenBudget(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),
+    );
     const sessionId = sessionIdOf(ctx);
     if (sessionId !== undefined) {
       const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);
@@ -584,11 +588,14 @@ function fitReadWindow(
   offset: number,
   lines: readonly string[],
   totalLines: number,
+  // The cap less the room kept for host notes appended after the tool returns.
+  outputTokens: number,
 ): { output: string; lineCount: number; linesCut: number } {
+  const over = (text: string): boolean => estimateTokens(text) > outputTokens;
   const linesCutIn = (count: number, maxChars: number): number =>
     lines.slice(0, count).filter((line) => line.length > maxChars).length;
   const full = renderNumberedRead(path, offset, lines, totalLines, null);
-  if (!trimOversizedToolResult(full).truncated) {
+  if (!over(full)) {
     return { output: full, lineCount: lines.length, linesCut: linesCutIn(lines.length, MAX_READ_LINE_CHARS) };
   }
   const continuation = (count: number): string | null =>
@@ -601,7 +608,7 @@ function fitReadWindow(
   let high = lines.length - 1;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (trimOversizedToolResult(render(mid)).truncated) high = mid - 1;
+    if (over(render(mid))) high = mid - 1;
     else low = mid;
   }
   if (low > 0) return { output: render(low), lineCount: low, linesCut: linesCutIn(low, MAX_READ_LINE_CHARS) };
@@ -609,7 +616,7 @@ function fitReadWindow(
   let most = MAX_READ_LINE_CHARS;
   while (fewest < most) {
     const mid = Math.ceil((fewest + most) / 2);
-    if (trimOversizedToolResult(render(1, mid)).truncated) most = mid - 1;
+    if (over(render(1, mid))) most = mid - 1;
     else fewest = mid;
   }
   return { output: render(1, Math.max(fewest, 1)), lineCount: 1, linesCut: 1 };
