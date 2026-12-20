@@ -2807,10 +2807,10 @@ Key boundaries:
   with the approvals, so later launches show no such card; a headless launch has
   no window and leaves it owed. If any enabled extension cannot be read, the
   card lists the rest but answering it does not count, so the next launch asks
-  again. Once that card is no longer owed, each window shows one passive notice
-  per launch for every enabled extension whose declared scope is still not
-  approved, with a Review link that opens its Review row; the notice approves
-  nothing.
+  again. Once that card is no longer owed, each window load shows one passive
+  notice for every enabled extension whose declared scope is still not
+  approved, with a Review link that opens its Review row (for an unpinned
+  source it asks for a reinstall instead); the notice approves nothing.
 
 ### Process plugin lifecycle
 
