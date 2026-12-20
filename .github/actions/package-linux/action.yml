@@ -13,6 +13,9 @@ inputs:
   dev-version:
     description: Package an unsigned dev build with this prerelease version.
     default: ''
+  launch-checks:
+    description: Run the one-shot packaged smoke and escape gate. Set to false to build and audit only, when the caller repeats those checks itself.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -27,8 +30,10 @@ runs:
       shell: bash
       env:
         ALLOW_CROSS_BUILD: ${{ inputs.allow-cross-build }}
+        LAUNCH_CHECKS: ${{ inputs.launch-checks }}
       run: |
         set -euo pipefail
+        case "$LAUNCH_CHECKS" in true|false) ;; *) echo "::error::launch-checks must be true or false (got $LAUNCH_CHECKS)"; exit 1 ;; esac
         tools=(fakeroot:fakeroot rpmbuild:rpm file:file dpkg-deb:dpkg rpm2cpio:rpm2cpio cpio:cpio unsquashfs:squashfs-tools python3:python3 make:make)
         host="$(uname -m)"
         if [ "$host" != x86_64 ] && [ "$ALLOW_CROSS_BUILD" != true ]; then
@@ -82,7 +87,7 @@ runs:
       shell: bash
       run: echo "::warning::Linux x64 installers built on ARM64 passed the architecture audit. Launch checks require an x64 host."
     - name: Run packaged smoke and escape gate
-      if: steps.host.outputs.arch == 'x86_64'
+      if: steps.host.outputs.arch == 'x86_64' && inputs.launch-checks == 'true'
       shell: bash
       run: |
         for check in smoke-packaged-app packaged-escape-gate; do
