@@ -1925,6 +1925,30 @@ describe("browser tools", () => {
     expect(h.manager.browserSites.allows(HOST_SESSION, "https://b.example/next")).toBe(false);
   });
 
+  // A card the person answered is closed: a Stop while the page loads keeps the admission's allow as the call's row.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop lands after the site card was answered (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const navigate = h.page.actions.navigate;
+    h.page.actions.navigate = async (target, url, origin) => {
+      await target.authorizeSite?.(url);
+      stop.abort();
+      return navigate(target, url, origin);
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+  });
+
   it("defaults to an owned background tab when none is shown", async () => {
     const { run, page, agentTab, tabs } = harness();
     const agent = await agentTab("https://a.example/");
