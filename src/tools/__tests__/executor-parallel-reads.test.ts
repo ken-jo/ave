@@ -24,6 +24,14 @@ import { userPermissionContext } from "./tool-context-fixture.js";
 import type { ToolResult } from "../executor.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { createRationaleHostRuntime } from "../../__tests__/support/rationale-host-runtime.js";
+import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
+import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
+import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
+import { createAgentSpawnTool } from "../agent-spawn.js";
+import { isParallelSafeInvocation } from "../parallel-segment.js";
+import type { ParallelSafetyContext } from "../base.js";
+import type { ToolCategory } from "../types.js";
 import type { HookRegistryEntry } from "../../hooks/hook-registry.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
@@ -422,6 +430,143 @@ describe("ToolExecutor parallel read-only calls", () => {
     expect(probe).toHaveBeenCalledWith(project);
     expect(peakInFlight(events)).toBe(1);
   }, 15000);
+});
+
+describe("ToolExecutor parallel segment stops like the ordered loop", () => {
+  function probe(name: string, category: ToolCategory, started: string[]): Tool {
+    return createDynamicTool({
+      name,
+      description: name,
+      source: "builtin",
+      category,
+      parallelSafe: true,
+      isReadOnly: () => category === "read",
+      jsonSchema: { type: "object", properties: { payload: { type: "string" } } },
+      execute: async () => {
+        started.push(name);
+        return { output: name, isError: false };
+      },
+    });
+  }
+
+  it("a rationale demand stops later members: they are neither decided nor run", async () => {
+    const { root, project } = workspace();
+    const started: string[] = [];
+    const registry = new ToolRegistry();
+    registry.register(probe("prefix_read", "read", started));
+    registry.register(probe("trigger_fetch", "network", started));
+    registry.register(probe("suffix_fetch", "network", started));
+    const permissions = new PermissionManager(join(root, "permissions-rationale.json"));
+    permissions.setMode("auto");
+    const classify = vi.fn(() => ({ level: "high" as const, reason: "requires rationale" }));
+    setReviewerForTest(permissions, {
+      classifier: { classify },
+      cache: new VerdictCache(join(root, "reviewer-cache.jsonl")),
+      recentlyDenied: makeRecentlyDeniedStore(join(root, "recently-denied.jsonl")),
+    });
+    const gate = { requestAndWait: vi.fn(async () => { throw new Error("no card may open before the rationale control"); }) };
+    const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate as never);
+    const { runtime } = createRationaleHostRuntime();
+
+    const outcome = await executor.executeConversationBatch(
+      [
+        { id: "prefix", name: "prefix_read", input: { payload: "a" } },
+        { id: "trigger", name: "trigger_fetch", input: { payload: "b" } },
+        { id: "suffix", name: "suffix_fetch", input: { payload: "c" } },
+      ],
+      {
+        executionCwd: project,
+        sessionId: "sess-par-rationale",
+        permissionContext: { trustOrigin: "llm-tool-arg", userIntent: "Perform the requested operation." },
+        rationaleRuntime: runtime,
+      },
+    );
+
+    expect(outcome.outcome).toBe("rationale-required");
+    if (outcome.outcome !== "rationale-required") return;
+    expect(outcome.completedResults.map((result) => result.tool_use_id)).toEqual(["prefix"]);
+    expect(outcome.control.triggeringBatchDisposition).toMatchObject({ triggeringToolUseId: "trigger" });
+    expect(started).toEqual(["prefix_read"]);
+    // Only the trigger reached the reviewer: the suffix's decision was never taken.
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(gate.requestAndWait).not.toHaveBeenCalled();
+  }, 15000);
+
+  it("a member that throws before its handler stops later members from starting", async () => {
+    const { project, manager } = workspace();
+    const started: string[] = [];
+    const registry = new ToolRegistry();
+    registry.register(probe("first_read", "read", started));
+    registry.register(probe("boom_read", "read", started));
+    registry.register(probe("last_read", "read", started));
+    const permissions = manager();
+    const decided: string[] = [];
+    const check = permissions.checkDetailed.bind(permissions);
+    vi.spyOn(permissions, "checkDetailed").mockImplementation((...args: Parameters<typeof check>) => {
+      decided.push(args[0]);
+      if (args[0] === "boom_read") throw new Error("internal contract violation");
+      return check(...args);
+    });
+    const executor = new ToolExecutor(registry, undefined, permissions);
+
+    await expect(executor.executeAll(
+      [
+        { id: "tu-0", name: "first_read", input: { payload: "a" } },
+        { id: "tu-1", name: "boom_read", input: { payload: "b" } },
+        { id: "tu-2", name: "last_read", input: { payload: "c" } },
+      ],
+      { sessionId: "sess-par-throw", executionCwd: project, permissionContext: userPermissionContext() },
+    )).rejects.toThrow("internal contract violation");
+    expect(started).not.toContain("last_read");
+    expect(decided).not.toContain("last_read");
+  }, 15000);
+});
+
+describe("agent_spawn parallel safety", () => {
+  const spawnTool = () => createAgentSpawnTool({ getRunner: () => undefined, emit: () => undefined });
+  const context = (metadata: Record<string, unknown>): ParallelSafetyContext => ({ metadata });
+
+  it("is parallel-safe only when the spawn runs in the background", () => {
+    const tool = spawnTool();
+    const background = { spawnDepth: 0, supportsA2AParentDelivery: true, approvalSurface: "interactive" };
+    expect(isParallelSafeInvocation(tool, context(background))).toBe(true);
+    // Foreground: the child runs inside the handler and its cards would open while a sibling decides.
+    expect(isParallelSafeInvocation(tool, context({ ...background, approvalSurface: "unavailable" }))).toBe(false);
+    expect(isParallelSafeInvocation(tool, context({ ...background, supportsA2AParentDelivery: false }))).toBe(false);
+    expect(isParallelSafeInvocation(tool, context({ ...background, spawnDepth: 1, stageSubAgents: true }))).toBe(false);
+  });
+
+  it("the executor judges with the metadata the handler will see", async () => {
+    const { project, manager } = workspace();
+    const seen: Readonly<Record<string, unknown>>[] = [];
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: "context_probe",
+      description: "context probe",
+      source: "builtin",
+      category: "read",
+      isReadOnly: () => true,
+      parallelSafe: ({ metadata }) => { seen.push(metadata); return false; },
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const uses = [{ id: "a", name: "context_probe", input: {} }, { id: "b", name: "context_probe", input: {} }];
+
+    await new ToolExecutor(registry, undefined, manager()).executeAll(uses, {
+      sessionId: "sess-ctx", executionCwd: project, supportsA2AParentDelivery: true, spawnDepth: 1, stageSubAgents: true,
+      permissionContext: userPermissionContext({ approvalSurface: "interactive" }),
+    });
+    // No approval gate: the invocation runs with an unavailable approval surface, so the judgment sees that too.
+    expect(seen[0]).toEqual({ spawnDepth: 1, stageSubAgents: true, supportsA2AParentDelivery: true, approvalSurface: "unavailable" });
+
+    seen.length = 0;
+    const gate = new ApprovalGate(makeMockWebContents() as never);
+    await new ToolExecutor(registry, undefined, manager(), undefined, gate).executeAll(uses, {
+      sessionId: "sess-ctx-2", executionCwd: project,
+      permissionContext: userPermissionContext({ approvalSurface: "interactive" }),
+    });
+    expect(seen[0]).toEqual({ spawnDepth: 0, supportsA2AParentDelivery: false, approvalSurface: "interactive" });
+  });
 });
 
 describe("ScriptHookManager.hasPostExecutionHooks", () => {

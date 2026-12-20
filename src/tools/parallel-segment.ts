@@ -15,7 +15,8 @@
 // can lag a sibling's decision, so a tool whose decision reads such state must not declare `parallelSafe`.
 // A hook that runs after a handler can open its own card after the turn has passed on, so the executor keeps a batch
 // ordered while any post-execution hook exists (ScriptHookManager.hasPostExecutionHooks).
-import type { Tool } from "./base.js";
+import type { ParallelSafetyContext, Tool } from "./base.js";
+import type { ExecuteOptions } from "./executor-contract.js";
 
 /** Most handlers of one segment that may be in flight at once. */
 export const MAX_PARALLEL_TOOL_INVOCATIONS = 6;
@@ -26,7 +27,8 @@ export interface OrderedDecisionTurn {
 }
 
 /**
- * Whether adjacent calls of this tool may join a concurrent segment: the tool's own declaration, `parallelSafe`.
+ * Whether adjacent calls of this tool may join a concurrent segment: the tool's own declaration, `parallelSafe`,
+ * which may depend on the batch's execution context (agent_spawn is parallel-safe only when it runs in the background).
  * Only a builtin can declare it, and it declares it only when its handler neither writes nor changes shared session
  * state nor opens a card of its own. A "read" category alone is not enough: several read-category builtins keep
  * session bookkeeping or change tool activation.
@@ -35,8 +37,24 @@ export interface OrderedDecisionTurn {
  * servers); concurrent handlers could then show two cards at once. Neither adapter copies `parallelSafe` from the
  * wire, and the source check below keeps it that way.
  */
-export function isParallelSafeInvocation(tool: Tool | undefined): boolean {
-  return tool?.source === "builtin" && tool.parallelSafe === true;
+export function isParallelSafeInvocation(tool: Tool | undefined, context: ParallelSafetyContext): boolean {
+  if (tool?.source !== "builtin") return false;
+  const declared = tool.parallelSafe;
+  return typeof declared === "function" ? declared(context) : declared === true;
+}
+
+/** The execution metadata a handler of this batch will see (invocation-execution builds the same fields; with no
+ * approval gate the invocation runs with an unavailable approval surface). */
+export function parallelSafetyContext(opts: ExecuteOptions, hasApprovalGate: boolean): ParallelSafetyContext {
+  const approvalSurface = hasApprovalGate ? opts.permissionContext?.approvalSurface : "unavailable";
+  return {
+    metadata: Object.freeze({
+      spawnDepth: opts.spawnDepth ?? 0,
+      ...(opts.stageSubAgents === true ? { stageSubAgents: true } : {}),
+      supportsA2AParentDelivery: opts.supportsA2AParentDelivery === true,
+      ...(approvalSurface ? { approvalSurface } : {}),
+    }),
+  };
 }
 
 /**

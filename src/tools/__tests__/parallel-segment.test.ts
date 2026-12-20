@@ -9,6 +9,7 @@ import {
   type OrderedDecisionTurn,
 } from "../parallel-segment.js";
 
+const CONTEXT = { metadata: {} };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 function readOnly(source: Tool["source"], extra: Partial<Parameters<typeof createDynamicTool>[0]> = {}): Tool {
@@ -27,19 +28,19 @@ function readOnly(source: Tool["source"], extra: Partial<Parameters<typeof creat
 
 describe("isParallelSafeInvocation", () => {
   it("follows the builtin's own declaration", () => {
-    expect(isParallelSafeInvocation(new ReadFileTool())).toBe(true);
-    expect(isParallelSafeInvocation(createWebFetchTool(fetch))).toBe(true);
-    expect(isParallelSafeInvocation(new WriteFileTool())).toBe(false);
+    expect(isParallelSafeInvocation(new ReadFileTool(), CONTEXT)).toBe(true);
+    expect(isParallelSafeInvocation(createWebFetchTool(fetch), CONTEXT)).toBe(true);
+    expect(isParallelSafeInvocation(new WriteFileTool(), CONTEXT)).toBe(false);
     // A read category alone does not opt in.
-    expect(isParallelSafeInvocation(readOnly("builtin"))).toBe(false);
-    expect(isParallelSafeInvocation(undefined)).toBe(false);
+    expect(isParallelSafeInvocation(readOnly("builtin"), CONTEXT)).toBe(false);
+    expect(isParallelSafeInvocation(undefined, CONTEXT)).toBe(false);
   });
 
   it("keeps plugin and MCP tools ordered even when they declare read-only or parallelSafe", () => {
-    expect(isParallelSafeInvocation(readOnly("plugin"))).toBe(false);
-    expect(isParallelSafeInvocation(readOnly("mcp", { category: "network" }))).toBe(false);
-    expect(isParallelSafeInvocation(readOnly("plugin", { parallelSafe: true }))).toBe(false);
-    expect(isParallelSafeInvocation(readOnly("mcp", { parallelSafe: true }))).toBe(false);
+    expect(isParallelSafeInvocation(readOnly("plugin"), CONTEXT)).toBe(false);
+    expect(isParallelSafeInvocation(readOnly("mcp", { category: "network" }), CONTEXT)).toBe(false);
+    expect(isParallelSafeInvocation(readOnly("plugin", { parallelSafe: true }), CONTEXT)).toBe(false);
+    expect(isParallelSafeInvocation(readOnly("mcp", { parallelSafe: true }), CONTEXT)).toBe(false);
   });
 });
 

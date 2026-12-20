@@ -425,7 +425,9 @@ abstract class FileTool<TSchema extends z.ZodTypeAny> extends ZodTool<TSchema> {
 
 export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
   readonly name = "read_file";
-  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  // No writes, no card of its own: adjacent reads may run concurrently. Its only session state is the read-staleness
+  // record (recordFileRead), which no permission decision reads; edit tools compare it with the file's current hash in
+  // their handlers, so the worst race between two reads of one file is a refusal that asks for a re-read.
   override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =

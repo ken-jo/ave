@@ -49,7 +49,7 @@ import {
 import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-generation.js";
 import type { PluginOperationIdentityProvider } from "./invocation-services.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
-import { isParallelSafeInvocation, runOrderedParallelSegment, type OrderedDecisionTurn } from "./parallel-segment.js";
+import { isParallelSafeInvocation, parallelSafetyContext, runOrderedParallelSegment, type OrderedDecisionTurn } from "./parallel-segment.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
 
 /**
@@ -614,7 +614,8 @@ export class ToolExecutor {
    * whole batch stays ordered and cards keep appearing one at a time in order.
    */
   private async parallelSafePredicate(toolUses: readonly ToolUseBlock[], opts: ExecuteOptions): Promise<(toolUse: ToolUseBlock) => boolean> {
-    const declared = (toolUse: ToolUseBlock) => isParallelSafeInvocation(this.toolRegistry.findByName(toolUse.name));
+    const context = parallelSafetyContext(opts, this.approvalGate !== undefined);
+    const declared = (toolUse: ToolUseBlock) => isParallelSafeInvocation(this.toolRegistry.findByName(toolUse.name), context);
     const ordered = () => false;
     if (toolUses.filter(declared).length < 2) return ordered;
     const cwd = opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd();
@@ -719,14 +720,12 @@ export class ToolExecutor {
     hostTerminalReapproval?: HostTerminalReapproval,
   ): Promise<InvocationResult<ToolResult | RationaleRequiredExecuteOneOutcome>> {
     // Taken synchronously before any await, so a replay or reapproval (new tool-use objects) never inherits it.
+    // The turn is released at handler entry; an invocation that ends without running its handler is released by the
+    // segment once its outcome is known, so the segment can stop on a rationale demand or a throw first.
     const decisionTurn = this.orderedDecisionTurns.get(toolUse);
     this.orderedDecisionTurns.delete(toolUse);
-    try {
-      return await this.invokeAdmitted(toolUse, groupId, displayOrder, opts, decisionTurn,
-        rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval);
-    } finally {
-      decisionTurn?.release();
-    }
+    return this.invokeAdmitted(toolUse, groupId, displayOrder, opts, decisionTurn,
+      rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval);
   }
 
   private async invokeAdmitted(
