@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, type Locator, type TestInfo } from "@playwright/test";
 import type { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { captureNativeWindow, sampleNativeWindow } from "./native-window-capture.js";
+import { SEEDED_SESSION_ID } from "./seeded-electron.js";
 
 export type UiLayerFixture = Awaited<ReturnType<typeof launchUiLayerFixture>>;
 export interface OverlayBounds { x: number; y: number; width: number; height: number }
@@ -11,11 +12,13 @@ const PAGE_COLOR = [180, 0, 200, 255];
 
 export const DENIAL_ID = "12345678-1234-1234-1234-123456789abc";
 
+/** One denial in the resumed chat: the composer counts only its own chat's denials. */
 export async function seedDenialHistory(aveHome: string) {
   const directory = join(aveHome, "permissions");
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   await fs.writeFile(join(directory, "recently-denied.json"), `${JSON.stringify([{
     id: DENIAL_ID, ts: new Date().toISOString(), toolName: "routine_schedule", source: "builtin", category: "write",
+    sessionId: SEEDED_SESSION_ID,
     inputSummary: JSON.stringify({ execution: "llm-session", payload: "Retained native page dialog fixture" }),
     reason: "The request needs a new approval.",
   }])}\n`, { mode: 0o600 });

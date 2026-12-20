@@ -28,6 +28,8 @@ const electronProcesses = new WeakMap<ElectronApplication, ReturnType<ElectronAp
 const closedElectronProcesses = new WeakSet<ReturnType<ElectronApplication["process"]>>();
 const electronCloseReceipts = new WeakMap<ElectronApplication, { closed: Promise<void>; isClosed(): boolean }>();
 export const REPO_ROOT = resolve(HERE, "../../..");
+/** The chat a seeded launch resumes unless `sessionId` is given. */
+export const SEEDED_SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
 export const MAIN_ENTRY = resolve(REPO_ROOT, "dist/src/main/main.js");
 
 type JsonObject = Record<string, unknown>;
@@ -279,7 +281,7 @@ export async function launchSeededElectron(opts: {
   owner?: SeededLaunchOwner;
   onLaunched?: (app: ElectronApplication) => void;
 }): Promise<SeededElectronContext> {
-  const sessionId = opts.sessionId ?? "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
+  const sessionId = opts.sessionId ?? SEEDED_SESSION_ID;
   const { owner } = opts;
   const userDataDir = mkdtempSync(
     resolve(tmpdir(), opts.userDataPrefix ?? "ave-seeded-e2e-user-data-"),
