@@ -19,7 +19,7 @@ import { useAutoTip, useFirstVisibleFrame, type AutoTipControls } from "../onboa
 import type { TourState } from "../../../shared/tour-contract.js";
 import type { GuideDestination } from "../onboarding/getting-started.js";
 import { listGuideCues, subscribeGuideCues, type GuideCueEntry } from "../onboarding/GuideCue.js";
-import { createEditingTracker, findGuideAnchor, windowAttended, type EditingTracker } from "../onboarding/guide-attention.js";
+import { createEditingTracker, findGuideAnchor, isGuideAnchorVisible, windowAttended, type EditingTracker } from "../onboarding/guide-attention.js";
 import {
   GUIDE_ANCHOR_ATTRIBUTE,
   GUIDE_DOCK_ATTRIBUTE,
@@ -38,10 +38,14 @@ const GUIDE_REPLAY_WAIT_MS = 5000;
 const COLLISION_PADDING = 8;
 const SIDE_OFFSET = 4;
 
-/** The chrome row a docked lesson's card is laid out in, inside the cue's surface. */
+/** The chrome row a docked lesson's card is laid out in: the first in the cue's surface whose chrome is on screen. */
 function findGuideDock(scope: ParentNode, lesson: SurfaceGuideId): HTMLElement | null {
   const dock = SURFACE_GUIDES[lesson].dock;
-  return dock ? scope.querySelector<HTMLElement>(`[${GUIDE_DOCK_ATTRIBUTE}="${dock}"]`) : null;
+  if (!dock) return null;
+  for (const element of scope.querySelectorAll<HTMLElement>(`[${GUIDE_DOCK_ATTRIBUTE}="${dock}"]`)) {
+    if (element.parentElement && isGuideAnchorVisible(element.parentElement)) return element;
+  }
+  return null;
 }
 
 /** The step's anchor on screen in `scope`; a docked lesson's step also needs its dock, or it has nowhere to go. */
@@ -432,7 +436,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
         if (dock) {
           return createPortal(
             <div ref={contentRef} {...card} data-side="bottom"
-              className="ave-float mx-2 mb-2 w-80 max-w-[calc(100%-1rem)] rounded-md border bg-popover text-popover-foreground shadow-e3">
+              className="ave-float mx-2 mb-2 max-h-[40vh] w-80 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-e3">
               {body}
             </div>, dock);
         }

@@ -9,7 +9,7 @@ import { GUIDE_ANCHOR_ATTRIBUTE, type GuideAnchorName } from "./surface-guides.j
 export const EDITING_QUIET_MS = 1500;
 
 /** On screen: attached, not inside a hidden, inert or aria-hidden subtree, and with a box. */
-function isGuideAnchorVisible(element: Element): boolean {
+export function isGuideAnchorVisible(element: Element): boolean {
   if (!element.isConnected) return false;
   if (element.closest("[hidden], [inert], [aria-hidden='true']")) return false;
   const rect = element.getBoundingClientRect();

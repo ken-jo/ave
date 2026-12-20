@@ -38,6 +38,7 @@ const isCard = (element: Element) => element.getAttribute("data-testid") === "su
 /** A column of fixed-height chrome rows above a page slot that takes what is left, as the browser panes lay out. */
 function heightOf(element: Element, pane: Box): number {
   if (isCard(element)) return CARD.height;
+  if (element.hasAttribute("hidden")) return 0;
   if (element.hasAttribute("data-test-page")) {
     const siblings = element.parentElement?.children ?? [];
     const above = [...siblings].filter((sibling) => sibling !== element).reduce((sum, sibling) => sum + heightOf(sibling, pane), 0);
@@ -95,10 +96,15 @@ function stubLayout(layout: Layout) {
   });
 }
 
-function BrowserPane({ index }: { index: number }) {
+function BrowserPane({ index, backgroundTab = false }: { index: number; backgroundTab?: boolean }) {
   return (
     <div data-test-pane={index} className="flex flex-col">
       <GuideCue lesson="browser-tab-v1" shown surfaceKey={`browser:${index}`} />
+      {backgroundTab ? (
+        <div hidden data-testid="background-tab">
+          <BrowserSurfaceTools api={{} as AveApi} tabId={`background-${index}`} onOpenUrl={vi.fn()} />
+        </div>
+      ) : null}
       <form data-test-address {...guideAnchor("browser-address")} />
       <BrowserSurfaceTools api={{} as AveApi} tabId={`tab-${index}`} onOpenUrl={vi.fn()} />
       <div data-test-page data-testid={`page-${index}`} />
@@ -122,18 +128,22 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+async function renderPanes(layout: Layout, backgroundTab = false) {
+  stubLayout(layout);
+  render(
+    <>
+      <main>{layout.panes.map((pane, index) => <BrowserPane key={pane.left} index={index} backgroundTab={backgroundTab} />)}</main>
+      <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} autoTip={autoTipControls()}
+        record={vi.fn()} onOpenDestination={vi.fn()} />
+    </>,
+  );
+  await flush();
+  await flush();
+}
+
 describe("Browser surface guide placement", () => {
   it.each(Object.entries(LAYOUTS))("stays clear of every page at %s", async (_name, layout) => {
-    stubLayout(layout);
-    render(
-      <>
-        <main>{layout.panes.map((pane, index) => <BrowserPane key={pane.left} index={index} />)}</main>
-        <SurfaceGuideHost tourState={DEFAULT_TOUR_STATE} autoReady replay={null} autoTip={autoTipControls()}
-          record={vi.fn()} onOpenDestination={vi.fn()} />
-      </>,
-    );
-    await flush();
-    await flush();
+    await renderPanes(layout);
     const card = screen.getByTestId("surface-guide");
     expect(card.getAttribute("data-guide-lesson")).toBe("browser-tab-v1");
     const placed = cardBox(card, layout);
@@ -145,5 +155,14 @@ describe("Browser surface guide placement", () => {
     expect(placed.left).toBeGreaterThanOrEqual(pane.left);
     expect(placed.right).toBeLessThanOrEqual(pane.right);
     expect(placed.top).toBeGreaterThanOrEqual(boxIn(screen.getAllByTestId("browser-control-toolbar")[0] ?? document.body, layout).bottom);
+  });
+
+  it("docks in the tab on screen, not in a background tab's chrome in the same surface", async () => {
+    const layout = LAYOUTS["900x800 pane"];
+    if (!layout) throw new Error("No 900x800 layout");
+    await renderPanes(layout, true);
+    const card = screen.getByTestId("surface-guide");
+    expect(card.closest("[data-guide-dock]")).not.toBeNull();
+    expect(screen.getByTestId("background-tab").contains(card)).toBe(false);
   });
 });
