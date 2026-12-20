@@ -1009,8 +1009,15 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.deepEqual(arm64.needs, ["build", "windows-native-preparation"]);
   assert.equal(arm64.if, "always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'");
 
-  const [, node, , isolate, install, rust, build, artifact, test, cleanup] = arm64.steps;
+  const [, node, , rust, probe, isolate, install, build, artifact, test, cleanup] = arm64.steps;
+  assert.equal(arm64.steps.length, 11);
   assert.equal(node.with.architecture, "arm64");
+  assert.equal(probe.id, "windows-job-root-probe-build");
+  assert.deepEqual(probe.run.trimEnd().split("\n"), [
+    "node scripts/build-windows-path-kind.mjs --arch arm64 --job-root-probe",
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+  ]);
+  for (const step of [isolate, cleanup]) assert.deepEqual(step.env, PROBE_BUILD_PINS);
   assert.equal(artifact.with.name, "windows-native-helpers");
   assert.equal(artifact.with.path, "ave/resources");
   assert.equal(isolate.run, "node ave/.github/scripts/isolate-job-home.mjs");
@@ -1088,6 +1095,85 @@ it("requires the arm64 result for selected runs, including docs-only main pushes
   }
 });
 
+const PROBE_BUILD_PINS = {
+  AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ghExpr("steps.windows-job-root-probe-build.outputs.receipt_sha256"),
+  AVE_CI_JOB_ROOT_PROBE_SHA256: ghExpr("steps.windows-job-root-probe-build.outputs.binary_sha256"),
+};
+const PROBE_PREPARATION_PINS = {
+  AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ghExpr("needs.windows-native-preparation.outputs.job_root_probe_receipt_sha256"),
+  AVE_CI_JOB_ROOT_PROBE_SHA256: ghExpr("needs.windows-native-preparation.outputs.job_root_probe_sha256"),
+};
+const PROBE_DOWNSTREAM_JOBS = ["windows-permission-tests", "windows-tier-tests", "windows-payload-packaging", "windows-script-tests", "windows-dev-boot"];
+const SETUP = "node ave/.github/scripts/isolate-job-home.mjs";
+// Aliased steps parse as shared objects; a change to one job copies its steps first.
+const ownSteps = (jobs, id) => (jobs[id].steps = structuredClone(jobs[id].steps));
+const moveStep = (steps, from, to) => steps.splice(to, 0, ...steps.splice(from, 1));
+
+it("builds or verifies the pinned job-root probe before every Windows job root", () => {
+  const { jobs } = parse(workflow);
+  const preparation = jobs["windows-native-preparation"];
+  assert.deepEqual({
+    receipt: preparation.outputs.job_root_probe_receipt_sha256, binary: preparation.outputs.job_root_probe_sha256,
+  }, { receipt: PROBE_BUILD_PINS.AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256, binary: PROBE_BUILD_PINS.AVE_CI_JOB_ROOT_PROBE_SHA256 });
+  const steps = preparation.steps;
+  const setup = steps.findIndex(step => step.run === SETUP);
+  assert.ok(steps.findIndex(step => step.run === "node .github/scripts/install-windows-path-kind-rust.mjs x64") < setup);
+  assert.ok(steps.findIndex(step => step.id === "windows-job-root-probe-build") < setup);
+  assert.deepEqual(steps[setup].env, PROBE_BUILD_PINS);
+  for (const id of PROBE_DOWNSTREAM_JOBS) {
+    const jobSteps = jobs[id].steps;
+    const home = jobSteps.findIndex(step => step.run === SETUP);
+    assert.equal(jobSteps[home - 2].with.name, "windows-job-root-probe", id);
+    assert.equal(jobSteps[home - 1].run, "node scripts/lib/windows-job-root-probe.mjs --verify", id);
+    for (const step of [jobSteps[home - 1], jobSteps[home], jobSteps.at(-1)]) assert.deepEqual(step.env, PROBE_PREPARATION_PINS, id);
+  }
+});
+
+for (const [name, change, expected] of [
+  ["a missing probe output", jobs => { delete jobs["windows-native-preparation"].outputs.job_root_probe_sha256; }, /must build the job-root probe/u],
+  ["a probe built after isolation", jobs => {
+    const steps = jobs["windows-native-preparation"].steps;
+    moveStep(steps, steps.findIndex(step => step.id === "windows-job-root-probe-build"), steps.findIndex(step => step.run === SETUP));
+  }, /must build the job-root probe/u],
+  ["an unpinned preparation setup", jobs => {
+    const steps = ownSteps(jobs, "windows-native-preparation");
+    steps.find(step => step.run === SETUP).env.AVE_CI_JOB_ROOT_PROBE_SHA256 = "";
+  }, /must build the job-root probe/u],
+  ["an unpinned preparation cleanup", jobs => {
+    const steps = ownSteps(jobs, "windows-native-preparation");
+    delete steps.find(step => step.run === `${SETUP} --cleanup`).env;
+  }, /must build the job-root probe/u],
+  ["a missing probe upload", jobs => {
+    const steps = jobs["windows-native-preparation"].steps;
+    steps.splice(steps.findIndex(step => step.name === "Upload the checked Windows job-root diagnostic probe"), 1);
+  }, /must build the job-root probe/u],
+  ...PROBE_DOWNSTREAM_JOBS.flatMap(id => [
+    [`${id} without the probe check`, jobs => {
+      const steps = ownSteps(jobs, id);
+      steps.splice(steps.findIndex(step => step.name === "Verify the Windows job-root diagnostic probe"), 1);
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+    [`${id} checking the probe after isolation`, jobs => {
+      const steps = ownSteps(jobs, id);
+      moveStep(steps, steps.findIndex(step => step.name === "Verify the Windows job-root diagnostic probe"), steps.findIndex(step => step.run === SETUP));
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+    [`${id} pinning setup to its own step`, jobs => {
+      ownSteps(jobs, id).find(step => step.run === SETUP).env = PROBE_BUILD_PINS;
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+    [`${id} cleanup without the pins`, jobs => {
+      delete ownSteps(jobs, id).at(-1).env.AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256;
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+  ]),
+  ["script tests without the probe pins", jobs => {
+    delete ownSteps(jobs, "windows-script-tests").find(step => step.name === "Run script tests").env.AVE_CI_JOB_ROOT_PROBE_SHA256;
+  }, /contained script tests must run the pinned job-root probe/u],
+]) {
+  it(`rejects ${name}`, () => {
+    const parsed = parse(workflow);
+    change(parsed.jobs);
+    assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), expected);
+  });
+}
+
 const x64PathKind = (jobs) => jobs["windows-native-preparation"].steps.find(step => step.name === "Verify Windows folder classification");
 
 it("caps the x64 path-kind step at 30 minutes", () => {
@@ -1111,6 +1197,12 @@ for (const [name, change, expected] of [
     jobs.build.outputs.windows_arm64_path_kind = jobs.build.outputs.platform_checks;
   }, /path-kind selection/u],
   ["an emulated runtime", jobs => { jobs[ARM64_JOB].steps[1].with.architecture = "x64"; }, /expected arm64 setup/u],
+  ["a probe built after isolation", jobs => { moveStep(jobs[ARM64_JOB].steps, 4, 5); }, /expected arm64 setup/u],
+  ["the toolchain installed after isolation", jobs => { moveStep(jobs[ARM64_JOB].steps, 3, 5); }, /expected arm64 setup/u],
+  ["an unpinned isolation", jobs => { delete jobs[ARM64_JOB].steps[5].env; }, /expected arm64 setup/u],
+  ["cleanup pinned to the preparation probe", jobs => {
+    jobs[ARM64_JOB].steps.at(-1).env = PROBE_PREPARATION_PINS;
+  }, /job-root cleanup/u],
   ["a test outside the launcher", jobs => {
     const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
     step.run = step.run.replace(`${WRAPPER} `, "");
