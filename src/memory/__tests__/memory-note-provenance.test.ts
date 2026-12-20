@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
 import { approveAveHomeTrustItems, getAveHomeTrustReview, isAveHomeMemoryNoteReadmissionDue } from "../../shared/ave-home-trust.js";
 import { MemoryManager } from "../memory-manager.js";
+import { trustedMemoryStore } from "./support/trusted-memory-store.js";
 import { ConversationLoop } from "../../engine/conversation-loop.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
@@ -25,14 +26,7 @@ function writeManifest(dir: string, manifest: object): void {
   writeFileSync(manifestPath(dir), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-/** A fresh home whose manifest is active, with the store's default documents approved, as after a first attended boot. */
-function trustedStore(): { dir: string; manager: MemoryManager } {
-  const dir = home();
-  expect(boot(dir).pending).toBe(false);
-  const manager = new MemoryManager({ aveDir: dir });
-  manager.load();
-  return { dir, manager };
-}
+const trustedStore = () => trustedMemoryStore({ home, boot });
 
 function titles(entries: ReadonlyArray<{ title: string }>): string[] {
   return entries.map((entry) => entry.title).sort();

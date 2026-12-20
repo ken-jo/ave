@@ -227,6 +227,19 @@ describe("managed rewrites apply only to what the model saw (review P1, P2, P3)"
     expect(store.listMemoryEntries().find((entry) => entry.id === coffee.entry.id)?.content).toContain("light roast coffee.");
   });
 
+  it("MERGE retires an absorbed note only while it still holds what the model saw", async () => {
+    const first = await save("Coffee", "The user likes light roast coffee.");
+    const second = await save("Coffee again", "Light roast coffee is preferred.");
+    const reviewer = reviewerAnswering("unused");
+    reviewer.review.mockImplementationOnce(async () => {
+      await store.updateMemoryById(second.entry.id ?? "", "Coffee again", "Light roast, and oat milk on weekdays.", { source: "user" }, "user");
+      return decision({ action: "MERGE", ids: [first.entry.id, second.entry.id], title: "Coffee", content: "The user likes light roast coffee." });
+    });
+    const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee roast", content: "Light roast coffee." }, { source: "user" }, "user");
+    expect(outcome).toMatchObject({ status: "saved", decision: { action: "MERGE" }, retired: [] });
+    expect(store.listMemoryEntries().find((entry) => entry.id === second.entry.id)?.content).toContain("oat milk");
+  });
+
   it("keeps a user-written note the user's when an automatic capture is folded into it", async () => {
     const coffee = await save("Coffee", "The user likes light roast coffee.");
     const reviewer = reviewerAnswering(decision({ action: "UPDATE", ids: [coffee.entry.id], title: "Coffee", content: "The user likes light roast coffee, no sugar." }));

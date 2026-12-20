@@ -156,6 +156,16 @@ describe("memory lifecycle pass", () => {
     expect(reopened.readLifecycleLastRun({ projectRoot: "/work/alpha" })).toBe(NOW.getTime());
   });
 
+  it("does not trust a recorded run in the future: the pass runs and rewrites the mark", async () => {
+    await save("A fact", "Alpha.");
+    await save("B fact", "Beta.");
+    store.recordLifecycleRun({}, NOW.getTime() + 24 * 60 * 60 * 1000);
+    const quiet = reviewer(() => answer());
+    await new MemoryLifecycleService({ memoryManager: store, memoryReviewer: quiet, now: () => NOW }).runOnIdle();
+    expect(quiet.review).toHaveBeenCalledTimes(1);
+    expect(store.readLifecycleLastRun({})).toBe(NOW.getTime());
+  });
+
   it("counts expiries against the per-pass cap and refuses an expiry closer than one day", async () => {
     const notes: Array<Awaited<ReturnType<typeof save>>> = [];
     for (let index = 0; index < 12; index += 1) notes.push(await save(`Fact ${index}`, `Fact number ${index}.`));

@@ -1091,6 +1091,8 @@ export class MemoryManager implements PromptMemorySource {
     options: ProjectScopedMemoryOptions,
     provenance: MemoryRetirementProvenance,
     actor: MemoryHistoryActor,
+    /** Set by the memory manager: retire only while the note still holds the text the model saw. */
+    managed?: ManagedMemoryRewrite,
   ): Promise<MemoryRetireResult> {
     const safeId = this.validateManagedMemoryId(id, "retireMemoryById");
     const reason = typeof provenance.reason === "string" ? provenance.reason.trim().slice(0, MAX_RETIREMENT_REASON_CHARS) : "";
@@ -1108,6 +1110,7 @@ export class MemoryManager implements PromptMemorySource {
         throw new Error("retireMemoryById: memory not found");
       }
       if (found.metadata.pinned) throw new Error("retireMemoryById: pinned memory");
+      if (managed && found.content !== managed.expectedContent) throw new Error("retireMemoryById: memory changed since the decision");
       const source = join(this.memoryDir, found.filename);
       const snapshot = readUtf8FileSnapshotIfPresent(source, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge) throw new Error("retireMemoryById: memory not found");

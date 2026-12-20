@@ -67,7 +67,8 @@ export class MemoryLifecycleService {
         const now = this.now().getTime();
         // The cadence is stored with the memories, so a restart does not start a fresh pass on every boot.
         const last = this.deps.memoryManager.readLifecycleLastRun(scope);
-        if (last !== undefined && now - last < (this.deps.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS)) continue;
+        // A mark in the future (a clock moved back, a hand-edited file) is not trusted: the pass runs and rewrites it.
+        if (last !== undefined && last <= now && now - last < (this.deps.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS)) continue;
         try {
           this.deps.memoryManager.recordLifecycleRun(scope, now);
         } catch (error) {

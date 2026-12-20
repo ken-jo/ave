@@ -162,9 +162,12 @@ export class ManagedMemoryWriter {
     const retire = async (ids: readonly string[], supersededBy: string): Promise<MemoryRetireResult[]> => {
       const retired: MemoryRetireResult[] = [];
       for (const id of ids) {
+        // Only a note that still holds what the model saw is retired; one edited meanwhile stays active.
+        const seen = related.find((entry) => entry.id?.toLowerCase() === id);
         try {
           retired.push(await this.deps.store.retireMemoryById(id, scope,
-            { reason: decision.reason, decidedBy: "memory-manager", supersededBy }, actor));
+            { reason: decision.reason, decidedBy: "memory-manager", supersededBy }, actor,
+            seen ? { expectedContent: seen.content } : undefined));
         } catch (error) {
           // The primary write already landed; a note that could not be retired simply stays active.
           log.warn("memory retirement after %s failed: %s", decision.action, (error as Error).message);

@@ -7,6 +7,7 @@ import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-tru
 import { MemoryManager, RetiredMemoryConflictError } from "../memory-manager.js";
 import { MemorySaveNotices } from "../memory-save-notices.js";
 import { readMemorySummaries } from "../memory-detail.js";
+import { trustedMemoryStore } from "./support/trusted-memory-store.js";
 
 const { home, boot, manifestKey } = registerAveHomeTrustFixture();
 
@@ -17,12 +18,7 @@ function openStore(dir: string): MemoryManager {
   return manager;
 }
 
-/** A fresh home whose manifest is active (settled at boot), with its store open. */
-function trustedStore(): { dir: string; manager: MemoryManager } {
-  const dir = home();
-  expect(boot(dir).pending).toBe(false);
-  return { dir, manager: openStore(dir) };
-}
+
 
 function manifestEntries(dir: string): Record<string, { current?: string }> {
   return (JSON.parse(readFileSync(join(dir, "config", ".ave-trust-manifest.json"), "utf8")) as { entries: Record<string, { current?: string }> }).entries;
@@ -33,7 +29,7 @@ const retire = (manager: MemoryManager, id: string | undefined) =>
 
 describe("retirement through note provenance", () => {
   it("records the retired copy's digest and drops the active note's entry", async () => {
-    const { dir, manager } = trustedStore();
+    const { dir, manager } = trustedMemoryStore({ home, boot });
     const office = await manager.saveMemory("Office", "The office is on the 3rd floor.", {}, "user");
     const { retiredFile } = await retire(manager, office.entry.id);
     const entries = manifestEntries(dir);
@@ -42,7 +38,7 @@ describe("retirement through note provenance", () => {
   });
 
   it("keeps a note admitted after an expiry is set (the write records its new digest)", async () => {
-    const { manager } = trustedStore();
+    const { manager } = trustedMemoryStore({ home, boot });
     const trip = await manager.saveMemory("Trip", "The user is in Busan this week.", {}, "user");
     await manager.setMemoryExpiresAt(trip.entry.id ?? "", "2099-01-01T00:00:00.000Z", {});
     expect(manager.listHeldOutMemoryNotes()).toEqual([]);
@@ -50,7 +46,7 @@ describe("retirement through note provenance", () => {
   });
 
   it("restores a retired memory with its id, text and history, and admits it", async () => {
-    const { dir, manager } = trustedStore();
+    const { dir, manager } = trustedMemoryStore({ home, boot });
     const office = await manager.saveMemory("Office", "The office is on the 3rd floor.", {}, "user");
     const { retiredFile } = await retire(manager, office.entry.id);
     expect(manager.listRetiredMemories({}).map((item) => item.title)).toEqual(["Office"]);
@@ -63,7 +59,7 @@ describe("retirement through note provenance", () => {
   });
 
   it("neither lists nor restores a retired copy edited outside Ave", async () => {
-    const { dir, manager } = trustedStore();
+    const { dir, manager } = trustedMemoryStore({ home, boot });
     const office = await manager.saveMemory("Office", "The office is on the 3rd floor.", {}, "user");
     const { retiredFile } = await retire(manager, office.entry.id);
     const path = join(dir, "memories", "retired", retiredFile);
@@ -73,7 +69,7 @@ describe("retirement through note provenance", () => {
   });
 
   it("refuses a restore whose title is in use again", async () => {
-    const { manager } = trustedStore();
+    const { manager } = trustedMemoryStore({ home, boot });
     const office = await manager.saveMemory("Office", "The office is on the 3rd floor.", {}, "user");
     const { retiredFile } = await retire(manager, office.entry.id);
     await manager.saveMemory("Office", "The office is on the 5th floor.", {}, "user");
@@ -81,7 +77,7 @@ describe("retirement through note provenance", () => {
   });
 
   it("does not re-admit a retired note's bytes put back outside Ave: its newest history row is the retirement", async () => {
-    const { dir, manager } = trustedStore();
+    const { dir, manager } = trustedMemoryStore({ home, boot });
     const office = await manager.saveMemory("Office", "The office is on the 3rd floor.", {}, "user");
     const path = join(dir, "memories", office.entry.filename);
     const bytes = readFileSync(path, "utf8");
@@ -98,7 +94,7 @@ describe("retirement through note provenance", () => {
   });
 
   it("lists retired memories in the panel summaries, scoped like the panel", async () => {
-    const { manager } = trustedStore();
+    const { manager } = trustedMemoryStore({ home, boot });
     const office = await manager.saveMemory("Office", "The office is on the 3rd floor.", {}, "user");
     const build = await manager.saveMemory("Build", "beta builds with make.", { projectRoot: "/work/beta" }, "user");
     await retire(manager, office.entry.id);
@@ -110,7 +106,7 @@ describe("retirement through note provenance", () => {
 
 describe("undo brings back what a managed save retired", () => {
   it("the notice names the retired memories and its undo restores them", async () => {
-    const { manager } = trustedStore();
+    const { manager } = trustedMemoryStore({ home, boot });
     const old = await manager.saveMemory("Vacation", "Vacation starts December 24.", {}, "user");
     const retired = await manager.retireMemoryById(old.entry.id ?? "", {}, { reason: "moved", decidedBy: "memory-manager" }, "assistant");
     const saved = await manager.saveMemory("Vacation moved", "Vacation starts December 27.", {}, "assistant");
