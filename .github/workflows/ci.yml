@@ -1878,6 +1878,12 @@ jobs:
       - *windows-download-mirror
       - *windows-restore-inputs
       - *windows-container-runtime
+      # A real capture of the helper's own window before any Ave launch: the preflight only proves the API exists, and a
+      # refused capture names its stage here in seconds instead of failing every browser UI case after its launch.
+      - name: Prove native capture on a plain window
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/native-window-capture-win32.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/proof
       - name: Build Windows development desktop
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1891,7 +1897,7 @@ jobs:
         timeout-minutes: 20
         env:
           AVE_E2E_OS_FOCUS: '0'
-        run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/native-window-capture-win32.spec.ts ui/browser-ui-app-card.spec.ts ui/browser-ui-chrome.spec.ts ui/browser-ui-decisions.spec.ts ui/browser-ui-interactions.spec.ts ui/browser-ui-layer.spec.ts ui/browser-ui-overlays.spec.ts ui/browser-ui-page-preview.spec.ts ui/browser-ui-system-alert.spec.ts ui/browser-ui-system-alert-prefix.spec.ts ui/browser-ui-toast.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/cases
+        run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/browser-ui-app-card.spec.ts ui/browser-ui-chrome.spec.ts ui/browser-ui-decisions.spec.ts ui/browser-ui-interactions.spec.ts ui/browser-ui-layer.spec.ts ui/browser-ui-overlays.spec.ts ui/browser-ui-page-preview.spec.ts ui/browser-ui-system-alert.spec.ts ui/browser-ui-system-alert-prefix.spec.ts ui/browser-ui-toast.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/cases
       # Playwright traces, failure screenshots and videos, the captured PNGs with their native state, and the preflight output.
       - name: Upload native capture evidence
         if: failure()

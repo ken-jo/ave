@@ -3,6 +3,8 @@
 //!   ave-window-capture --preflight
 //!   ave-window-capture <hwnd> <owner-pid> <dip-width> <dip-height> <out.png>
 //!
+//! A refused capture prints `{"error":"native-capture-failed:<stage>:<hresult>"}`, naming the call that failed.
+//!
 //! Pixels are physical. The JSON on stdout reports the captured frame, the client area and the window's DPI in the same
 //! physical screen space, so a caller can map a CSS point onto the image. The target is never activated; the
 //! foreground process is recorded before and after, and any activation of the owner during the capture is reported.
@@ -87,23 +89,42 @@ struct Bitmap {
     borderless: bool,
 }
 
-fn capture(hwnd: HWND) -> windows::core::Result<Option<Bitmap>> {
+/// The capture call that failed, so a refused capture names its stage and not only the HRESULT several calls share.
+struct Failure {
+    stage: &'static str,
+    error: windows::core::Error,
+}
+
+trait Stage<T> {
+    fn at(self, stage: &'static str) -> Result<T, Failure>;
+}
+
+impl<T> Stage<T> for windows::core::Result<T> {
+    fn at(self, stage: &'static str) -> Result<T, Failure> {
+        self.map_err(|error| Failure { stage, error })
+    }
+}
+
+fn capture(hwnd: HWND) -> Result<Option<Bitmap>, Failure> {
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
     unsafe {
         D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION,
-            Some(&mut device), None, Some(&mut context))?;
+            Some(&mut device), None, Some(&mut context)).at("d3d-device")?;
     }
     let (device, context) = (device.expect("D3D11 device"), context.expect("D3D11 context"));
-    let winrt_device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
-    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 1, item.Size()?)?;
-    let session = pool.CreateCaptureSession(&item)?;
+    let winrt_device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>().at("dxgi-device")?) }
+        .and_then(|device| device.cast()).at("winrt-device")?;
+    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().at("capture-interop")?;
+    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }.at("capture-item")?;
+    let size = item.Size().at("capture-item-size")?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 1, size)
+        .at(if size.Width <= 0 || size.Height <= 0 { "frame-pool-empty-item" } else { "frame-pool" })?;
+    let session = pool.CreateCaptureSession(&item).at("capture-session")?;
     // Both are optional OS features; a capture without them is still the window's own composited image.
     let _ = session.SetIsCursorCaptureEnabled(false);
     let borderless = session.SetIsBorderRequired(false).is_ok();
-    session.StartCapture()?;
+    session.StartCapture().at("start-capture")?;
     let started = Instant::now();
     let frame = loop {
         pump_messages();
@@ -116,12 +137,14 @@ fn capture(hwnd: HWND) -> windows::core::Result<Option<Bitmap>> {
         std::thread::sleep(Duration::from_millis(5));
     };
     let Some(frame) = frame else {
-        session.Close()?;
-        pool.Close()?;
+        session.Close().at("close")?;
+        pool.Close().at("close")?;
         return Ok(None);
     };
-    let content = frame.ContentSize()?;
-    let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
+    let content = frame.ContentSize().at("frame-content")?;
+    let texture: ID3D11Texture2D =
+        unsafe { frame.Surface().and_then(|surface| surface.cast::<IDirect3DDxgiInterfaceAccess>()).and_then(|access| access.GetInterface()) }
+            .at("frame-surface")?;
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { texture.GetDesc(&mut desc) };
     // The pool surface keeps the size it was created with; only the content rectangle is the window.
@@ -133,16 +156,16 @@ fn capture(hwnd: HWND) -> windows::core::Result<Option<Bitmap>> {
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..Default::default()
     };
     let mut staging: Option<ID3D11Texture2D> = None;
-    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
+    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging)) }.at(if width == 0 || height == 0 { "staging-empty-frame" } else { "staging" })?;
     let staging = staging.expect("staging texture");
     let region = D3D11_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 };
     unsafe { context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&region)) };
     drop(texture);
-    frame.Close()?;
-    session.Close()?;
-    pool.Close()?;
+    frame.Close().at("close")?;
+    session.Close().at("close")?;
+    pool.Close().at("close")?;
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.at("staging-map")?;
     let row = width as usize * 4;
     let mut pixels = vec![0u8; row * height as usize];
     for y in 0..height as usize {
@@ -223,7 +246,7 @@ fn main() {
     let bitmap = match capture(hwnd) {
         Ok(Some(bitmap)) => bitmap,
         Ok(None) => fail(5, "native-capture-no-frame"),
-        Err(error) => fail(5, &format!("native-capture-failed:{:#010x}", error.code().0)),
+        Err(Failure { stage, error }) => fail(5, &format!("native-capture-failed:{stage}:{:#010x}", error.code().0)),
     };
     let mut frame = RECT::default();
     let mut cloaked = 0u32;
