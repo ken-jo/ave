@@ -1894,6 +1894,19 @@ describe("browser tools", () => {
     expect(sendTabOp).not.toHaveBeenCalled();
   });
 
+  // A takeover ends the control lifetime the pending site card waits on; the call reports the pause, not a bare cancellation.
+  it.each(["direct", "scripted"] as const)("reports the pause when the user takes over an agent tab during its site approval (%s)", async (kind) => {
+    let takeOver: (() => void) | undefined;
+    const h = harness({ onCard: (card) => { if (card.browserSite) takeOver?.(); } });
+    const agent = await h.agentTab("https://a.example/");
+    takeOver = () => h.tabs.userInput(agent.guest.id);
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = await h.run(...(kind === "direct" ? [BROWSER_TOOL.navigate, input] as const : [BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input)] as const));
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("browser control is paused; ask the user to resume this tab") });
+    expect(h.tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+  });
+
   it("defaults to an owned background tab when none is shown", async () => {
     const { run, page, agentTab, tabs } = harness();
     const agent = await agentTab("https://a.example/");

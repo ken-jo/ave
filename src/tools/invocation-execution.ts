@@ -795,7 +795,12 @@ export async function executeAuthorizedToolInvocation(
       throw error;
     }
     const failure = approvalFailureOutcome(decision, tool.name);
-    if (failure !== null) throw new BrowserApprovalError(failure.content, failure.permission, isHostApprovalCancelledDecision(decision));
+    if (failure !== null) {
+      const cancelled = isHostApprovalCancelledDecision(decision);
+      // A card its control lifetime cancelled, such as by the user's takeover, reports why that lifetime ended.
+      const ended = cancelled && request.abortSignal?.aborted && !abortSignal?.aborted ? request.abortSignal.reason : undefined;
+      throw new BrowserApprovalError(ended instanceof Error ? ended.message : failure.content, failure.permission, cancelled);
+    }
     if (decision.choice.startsWith("deny")) {
       throw new BrowserApprovalError(t("be_executor.approvalDeniedByUser", { name: tool.name }),
         refusal("user denied approval request", answeredApprovalProvenance(decision)));
