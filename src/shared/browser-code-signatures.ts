@@ -85,7 +85,10 @@ export const BROWSER_CODE_SIGNATURES: Readonly<Record<BrowserCodeMethod, { reado
  * never the value, which can be page or user data.
  */
 export function browserCodeArgumentError(method: BrowserCodeMethod, received: unknown): string {
-  const kind = Array.isArray(received) ? "array" : typeof received === "object" ? "non-plain object" : typeof received;
+  const kind = received === null ? "null"
+    : Array.isArray(received) ? "array"
+    : typeof received === "object" ? "non-plain object"
+    : typeof received;
   const { signature, call } = BROWSER_CODE_SIGNATURES[method];
   return `browser.${method} takes one options object, got ${kind}. Signature: ${signature}. Example: ${call}`;
 }

@@ -8,6 +8,7 @@ import {
 } from "../browser-code-sandbox.js";
 import { BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
+import { browserCodeArgumentError } from "../../../shared/browser-code-signatures.js";
 
 function fakeDispatch(
   handler?: (method: string, args: Record<string, unknown>) => Promise<
@@ -25,6 +26,11 @@ function fakeDispatch(
 }
 
 describe("browser-code-sandbox AST interpreter", () => {
+  it("names null as null in the argument error, not as an object", () => {
+    // The interpreter reads a null argument as no options; the shared message must still name it if it is ever passed.
+    expect(browserCodeArgumentError("readText", null)).toContain("browser.readText takes one options object, got null.");
+  });
+
   it("names the exact signature and a correct call when a browser method gets no options object", async () => {
     const dispatched: string[] = [];
     const dispatch = fakeDispatch(async (method) => {
