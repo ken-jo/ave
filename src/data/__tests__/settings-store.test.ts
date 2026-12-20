@@ -3990,12 +3990,16 @@ describe("retired vendor profile migration", () => {
     writePlainSecrets(secretsPath, { "llm.apiKey.openai": "credential-marker" });
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
     const read = vi.spyOn(SecretDocumentStore.prototype, "get");
+    const readMany = vi.spyOn(SecretDocumentStore.prototype, "getMany");
     const encryptedRead = vi.spyOn(SecretDocumentStore.prototype, "getEncrypted");
     try {
       for (const key of ["llm.apiKey.openai", "llm.apiKey.claude", "llm.marketplaceProvider.example.apiKey"]) {
         expect(await service.getSecret(key)).toBeNull();
         expect(await service.getEncryptedSecret(key)).toBeNull();
       }
+      expect(await service.getSecrets(["llm.apiKey.openai", "llm.marketplaceProvider.example.apiKey"]))
+        .toEqual(new Map([["llm.apiKey.openai", null], ["llm.marketplaceProvider.example.apiKey", null]]));
+      expect(readMany).not.toHaveBeenCalled();
       expect(read).not.toHaveBeenCalled();
       expect(encryptedRead).not.toHaveBeenCalled();
       expect(await service.hasStoredSecret("llm.apiKey.openai")).toBe(true);
@@ -4005,8 +4009,11 @@ describe("retired vendor profile migration", () => {
       await service.patch({ llm: { provider: "openai" } });
       await service.getSecret("llm.apiKey.openai");
       expect(read).toHaveBeenCalledOnce();
+      expect(await service.getSecrets(["llm.apiKey.openai"])).toEqual(new Map([["llm.apiKey.openai", "credential-marker"]]));
+      expect(readMany).toHaveBeenCalledOnce();
     } finally {
       read.mockRestore();
+      readMany.mockRestore();
       encryptedRead.mockRestore();
     }
   });
