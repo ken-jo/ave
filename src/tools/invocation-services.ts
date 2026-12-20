@@ -51,6 +51,8 @@ export interface InvocationRunnerServices {
   readonly pluginGenerationAccessProvider: () => PluginRuntimeGenerationAccess | undefined;
   readonly pluginOperationIdentityProvider: PluginOperationIdentityProvider;
   readonly invocationTerminal: InvocationTerminal;
+  /** Set for a parallel segment member: ends its ordered decision turn right before its handler runs (see parallel-segment.ts). */
+  readonly releaseOrderedDecision?: () => void;
 }
 
 export function resolveEnforcedCategory(

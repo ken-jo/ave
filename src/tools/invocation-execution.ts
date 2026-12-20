@@ -1486,6 +1486,9 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
+                  // Every decision for this call, a late card at handler admission included, is final here; the next
+                  // member of a parallel segment may now take its decision while this handler runs.
+                  services.releaseOrderedDecision?.();
                   // A browser_execute inner call stopped after its approval (a page dialog) never acts; once past this point
                   // it is acting, and a dialog opening now lets it finish.
                   if (isBrowserActionTool(tool)) {

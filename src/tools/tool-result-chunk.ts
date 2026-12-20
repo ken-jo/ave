@@ -44,7 +44,9 @@ function parseBoundedInteger(
   return raw;
 }
 
-function getReader(metadata: Record<string, unknown>): ToolResultChunkReader | null {
+/** The loop's lookup of a tool result it still holds, when the execution context carries one. */
+export function toolResultReaderFrom(metadata: Record<string, unknown> | undefined): ToolResultChunkReader | null {
+  if (metadata === undefined) return null;
   const candidate = metadata[TOOL_RESULT_CHUNK_READER_METADATA_KEY];
   return typeof candidate === "function" ? candidate as ToolResultChunkReader : null;
 }
@@ -141,7 +143,7 @@ export function createReadToolResultChunkTool(): Tool {
         return unavailable(errorMessage(err));
       }
 
-      const reader = getReader(ctx.metadata);
+      const reader = toolResultReaderFrom(ctx.metadata);
       if (!reader) {
         return unavailable("tool result chunk reader is not available in this execution context");
       }

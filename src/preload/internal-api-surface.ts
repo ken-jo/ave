@@ -9,6 +9,7 @@ import type { AppRelaunchResult } from "../shared/app-relaunch.js";
 import type { DesktopShellTasksApi, ShellTask, ShellTaskAction, ShellTaskActionResult } from "../shared/shell-tasks.js";
 // The internal renderer API is intentionally assembled in one typed surface.
 import { ipcRenderer } from "electron";
+import { isE2eTestRuntime } from "../boot/dev-flags.js";
 import { appearanceApiSurface } from "./appearance-api-surface.js";
 import { hasActiveUserGesture } from "./user-activation.js";
 import { workBoardApiSurface } from "./work-board-api-surface.js";
@@ -1096,6 +1097,10 @@ export function buildInternalApiSurface() {
         | { ok: true; runtimeOverride: number | null; envOverride: number | null; effective: number; provider: string; model: string }
         | { ok: false; error: string }
       >,
+    // E2E runtime only, like its handler: the IPC round-trip bench (core-split design §7.1 M3).
+    ...(isE2eTestRuntime() ? {
+      perfNoop: async () => ipcRenderer.invoke(CHANNELS.dev.perfNoop) as Promise<{ ok: true } | { ok: false; error: string }>,
+    } : {}),
   },
   } satisfies Partial<AvePreloadApi>;
 }
