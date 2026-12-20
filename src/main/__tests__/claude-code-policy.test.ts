@@ -67,10 +67,10 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-executable.ts": {
     "node:fs": ["promises"],
-    "node:path": ["join"],
-    "./codex-executable-artifact.js": ["copyNativeExecutableFile", "discardCodexExecutableArtifact", "hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
-    "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory", "CodexLocationTrustInputs"],
+    "./codex-executable-artifact.js": ["hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
+    "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "CodexLocationTrustInputs"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
+    "./claude-code-runtime-copies.js": ["openClaudeCodeRuntimeCopy"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./user-cli-discovery.js": ["CliDiscoveryEnvironment"],
   },
@@ -88,7 +88,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "streamTurn": "158d7cfb5f45f10c9b3c3c9c8593b6150c650a962e5b89982f895f0c62025cc5"
   },
   "claude-code-executable.ts": {
-    "pinClaudeCodeExecutable": "16a71e85746f5a6e33d086638a947327418304903228c7f48aafb7fd3176fdd1"
+    "pinClaudeCodeExecutable": "5b26e06ee76a972cadf59aed3cbb6a141e477686253a8ba5cae11df780695781"
   }
 };
 
@@ -96,7 +96,7 @@ const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, rea
   "claude-code-subscription-client.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"], rm: ["probeHome"] },
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
-  "claude-code-executable.ts": { realpath: ["candidate"], rm: ["directory"] },
+  "claude-code-executable.ts": { realpath: ["candidate"] },
 };
 
 function wholeParentEnvironmentUse(node: ts.PropertyAccessExpression, file: string): boolean {

@@ -1,11 +1,11 @@
 import { execFile, spawn, type ChildProcess, type ExecException, type ExecFileOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, constants, mkdirSync, mkdtempSync, promises as fs, readFileSync,
-  readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Stats,
+  chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, promises as fs, readFileSync,
+  readdirSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as authenticity from "../claude-code-authenticity.js";
 import {
@@ -281,7 +281,8 @@ describe("subscription executable admission", () => {
     }
     await expect(proof.verify()).resolves.toBeUndefined();
     await proof.discard();
-    expect(readdirSync(runtime)).toEqual([]);
+    expect(readdirSync(runtime)).toEqual([`executable-${createHash("sha256").update(readFileSync(source)).digest("hex")}`]);
+    expect(readdirSync(dirname(proof.executable))).toEqual([basename(proof.executable)]);
   });
 
   it("refuses the next verification after installed bytes change despite matching path and metadata", async () => {
@@ -363,6 +364,168 @@ describe("subscription executable admission", () => {
       expect(probe).not.toHaveBeenCalled();
       expect(readdirSync(runtime)).toEqual([]);
     } finally { await client.stop(); }
+  });
+});
+
+describe("subscription runtime copies across starts", () => {
+  const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
+  const copies = (runtime: string): string[] => readdirSync(runtime).filter((name) => name.startsWith("executable-")).sort();
+  const inode = (path: string): bigint => statSync(path, { bigint: true }).ino;
+  const runtimeFile = process.platform === "win32" ? "runtime.exe" : "runtime";
+
+  function replaceSource(source: string, marker: number): void {
+    const bytes = nativeExecutableBytes();
+    bytes[bytes.length - 1] = marker;
+    chmodSync(source, 0o700);
+    writeFileSync(source, bytes);
+    chmodSync(source, 0o755);
+  }
+
+  // A copy as an earlier Ave process leaves it when it exits without releasing: a random staging name, a partial runtime file and its lease.
+  async function leftCopy(runtime: string, name: string, pid: number): Promise<string> {
+    const directory = await locations.createPrivateDirectory(join(runtime, name));
+    writeFileSync(join(directory, runtimeFile), nativeExecutableBytes().subarray(0, 1024));
+    writeFileSync(join(directory, `lease-${pid}`), "");
+    return directory;
+  }
+
+  async function exitedPid(): Promise<number> {
+    const [command, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/c", "exit 0"]] : ["/bin/sh", ["-c", ":"]];
+    const child = execFile(command, args as string[]);
+    await new Promise((resolve) => child.once("exit", resolve));
+    return child.pid!;
+  }
+
+  it("reuses the sealed copy when the source is unchanged and still authenticates it", async () => {
+    const f = await fixture();
+    const first = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    const firstInode = inode(first.executable);
+    await first.discard();
+    const open = vi.spyOn(fs, "open");
+    const second = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(second.executable).toBe(first.executable);
+      expect(inode(second.executable)).toBe(firstInode);
+      expect(open.mock.calls.some(([, flags]) => typeof flags === "number" && (flags & constants.O_CREAT) !== 0)).toBe(false);
+      expect(copies(f.runtime)).toEqual([`executable-${sha256(f.source)}`]);
+      expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenCalledTimes(2);
+      expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenLastCalledWith(second.executable, f.source, sha256(f.source),
+        f.discovery.platform, process.arch, RELEASE_FETCH);
+      await expect(second.verify()).resolves.toBeUndefined();
+    } finally { await second.discard(); }
+  });
+
+  it("replaces a tampered copy at the keyed name instead of authenticating it", async () => {
+    const f = await fixture();
+    const first = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    await first.discard();
+    utimesSync(first.executable, fixtureTimestamp, fixtureTimestamp);
+    changeBytesKeepingMetadata(first.executable);
+    const expected = sha256(f.source);
+    vi.mocked(authenticity.authenticateClaudeCodeExecutable).mockImplementation(async (copy) => {
+      expect(sha256(copy)).toBe(expected);
+    });
+    const second = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(second.executable).toBe(first.executable);
+      expect(sha256(second.executable)).toBe(expected);
+      expect(copies(f.runtime)).toEqual([`executable-${expected}`]);
+    } finally { await second.discard(); }
+  });
+
+  it("publishes exactly one copy for a changed source and removes the old one once no process holds it", async () => {
+    const f = await fixture();
+    const first = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    replaceSource(f.source, 1);
+    const second = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    expect(copies(f.runtime)).toEqual([basename(dirname(first.executable)), basename(dirname(second.executable))].sort());
+    await first.discard();
+    await second.discard();
+    replaceSource(f.source, 2);
+    const third = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(copies(f.runtime)).toEqual([`executable-${sha256(f.source)}`]);
+    } finally { await third.discard(); }
+  });
+
+  it("removes a copy an exited process left behind, including an interrupted staging copy", async () => {
+    const f = await fixture();
+    const left = await leftCopy(f.runtime, "executable-Ab12Cd", await exitedPid());
+    const proof = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(copies(f.runtime)).toEqual([`executable-${sha256(f.source)}`]);
+      expect(() => statSync(left)).toThrow();
+    } finally { await proof.discard(); }
+  });
+
+  it("keeps a copy another live process holds", async () => {
+    const f = await fixture();
+    const held = await leftCopy(f.runtime, "executable-Ab12Cd", process.ppid);
+    const proof = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(copies(f.runtime)).toEqual(["executable-Ab12Cd", `executable-${sha256(f.source)}`].sort());
+      expect(readdirSync(held).sort()).toEqual([`lease-${process.ppid}`, runtimeFile].sort());
+    } finally { await proof.discard(); }
+  });
+
+  it.skipIf(process.platform !== "win32")("keeps a copy with an open handle, sealed and in place, and removes it after the handle closes", async () => {
+    const f = await fixture();
+    const first = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    await first.discard();
+    const handle = await fs.open(first.executable, "r");
+    try {
+      replaceSource(f.source, 1);
+      const second = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+      await second.discard();
+      expect(copies(f.runtime)).toContain(basename(dirname(first.executable)));
+      expect(statSync(first.executable).mode & 0o222).toBe(0);
+    } finally { await handle.close(); }
+    replaceSource(f.source, 2);
+    const third = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(copies(f.runtime)).toEqual([`executable-${sha256(f.source)}`]);
+    } finally { await third.discard(); }
+  });
+
+  it("never follows a link or junction in the runtime root, even at the keyed name", async () => {
+    const f = await fixture();
+    const outside = join(f.root, "outside");
+    writeNativeExecutable(join(outside, runtimeFile));
+    writeFileSync(join(outside, `lease-${await exitedPid()}`), "");
+    const before = readdirSync(outside).sort();
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const links = [join(f.runtime, "executable-Lk12Ab"), join(f.runtime, `executable-${sha256(f.source)}`)];
+    for (const link of links) symlinkSync(outside, link, linkType);
+    const proof = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(dirname(proof.executable)).not.toBe(links[1]);
+      expect(readFileSync(proof.executable)).toEqual(readFileSync(f.source));
+      for (const link of links) expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readdirSync(outside).sort()).toEqual(before);
+    } finally {
+      await proof.discard();
+      for (const link of links) (process.platform === "win32" ? rmdirSync : unlinkSync)(link);
+    }
+  });
+
+  it("leaves entries that are not Ave runtime copies untouched", async () => {
+    const f = await fixture();
+    const pid = await exitedPid();
+    writeFileSync(join(f.runtime, ".claude.json"), "{}");
+    mkdirSync(join(f.runtime, "backups"));
+    writeFileSync(join(f.runtime, "executable-Fi1eAb"), "not a directory");
+    mkdirSync(join(f.runtime, "executable-notes"));
+    const extra = await leftCopy(f.runtime, "executable-Ex7raA", pid);
+    writeFileSync(join(extra, "notes.txt"), "user file");
+    const nested = await leftCopy(f.runtime, "executable-Ne5tdA", pid);
+    mkdirSync(join(nested, "data"));
+    const before = readdirSync(f.runtime).sort();
+    const proof = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(readdirSync(f.runtime).sort()).toEqual([...before, `executable-${sha256(f.source)}`].sort());
+      expect(readdirSync(extra).sort()).toEqual([`lease-${pid}`, "notes.txt", runtimeFile].sort());
+      expect(readdirSync(nested).sort()).toEqual(["data", `lease-${pid}`, runtimeFile].sort());
+    } finally { await proof.discard(); }
   });
 });
 
