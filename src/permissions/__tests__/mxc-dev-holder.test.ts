@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { contentHash } from "../../__tests__/support/content-hash.js";
 import type { WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import {
   _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, createMxcDevHolderFiles, MxcDevHolderRefusedError, parseMxcDevHolderPins,
@@ -12,15 +12,16 @@ import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, mxcHolderWorkloadCo
 
 const USER = "S-1-5-21-1-2-3-1001";
 const AUTHENTICATED_USERS = "S-1-5-11";
-const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const sha = contentHash;
 const allow = (sid: string, mask: number, flags = 0) => ({ type: 0, flags, mask, sid });
+const TRUSTED_ACES = [allow(USER, 0x1f01ff), allow("S-1-5-18", 0x1f01ff), allow("S-1-5-32-544", 0x1f01ff)];
 
 function facts(dacl: Partial<NonNullable<WindowsDaclFacts["dacl"]>> = {}): WindowsDaclFacts {
   return {
     exists: true, canonical: null, volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null, changeTime: null,
     attributes: 0x10, reparseTag: 0, directory: true, reparseTarget: null, ancestors: [], currentUserSid: USER, elevated: false,
     dacl: { identity: { volumeSerial: "1", fileId: "1" }, owner: USER, protected: false, nullDacl: false,
-      aces: [allow(USER, 0x1f01ff), allow("S-1-5-18", 0x1f01ff), allow("S-1-5-32-544", 0x1f01ff)], ...dacl },
+      aces: TRUSTED_ACES, ...dacl },
   };
 }
 
@@ -236,5 +237,27 @@ describe.runIf(process.platform === "win32")("held staged files", () => {
     } finally {
       for (const hold of held) hold.release();
     }
+  });
+});
+
+describe.runIf(process.platform === "win32")("the development hold mode", () => {
+  it("holds a staged image only with its pinned digest and trusted writers", async () => {
+    const { createRequire } = await import("node:module");
+    const { holdMxcSupervisorImage } = await import("../mxc-supervisor-image-hold.js");
+    const { MxcImagePathUnverifiedError, MxcInstallAclWeakError } = await import("../mxc-extension-errors.js");
+    const kernel = (createRequire(import.meta.url)("koffi") as typeof import("koffi")).load("kernel32.dll");
+    const staged = join(root, "staged");
+    const image = join(staged, "electron.exe");
+    mkdirSync(staged);
+    writeFileSync(image, "staged image");
+    const trustedWriters = new Set([USER, "S-1-5-18", "S-1-5-32-544"]);
+    const dacl = (aces = TRUSTED_ACES) => () => ({ owner: USER, nullDacl: false, aces });
+    const hold = (digest: string, readDacl = dacl()) => holdMxcSupervisorImage(kernel, `"${image}" --flag`, staged, readDacl,
+      staged.slice(0, 3), undefined, undefined, undefined, { imageSha256: digest, trustedWriters });
+    const held = hold(sha("staged image"));
+    expect(held.command).toMatch(/^"\\\\\.\\GLOBALROOT\\Device\\HarddiskVolume\d+\\.*electron\.exe" --flag$/u);
+    held.release();
+    expect(() => hold(sha("other bytes"))).toThrow(MxcImagePathUnverifiedError);
+    expect(() => hold(sha("staged image"), dacl([allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x2)]))).toThrow(MxcInstallAclWeakError);
   });
 });

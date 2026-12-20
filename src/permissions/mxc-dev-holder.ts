@@ -19,7 +19,7 @@ const log = createLogger("mxc-dev-holder");
 // The release payload check refuses any script carrying this (`assertNoMxcDevHolderPayload`); kept literal in each module.
 export const MXC_DEV_HOLDER_MARKER = "ave-mxc-dev-holder:v1";
 
-export const MXC_DEV_HOLDER_DIRECTORY = "mxc-dev-holder";
+const MXC_DEV_HOLDER_DIRECTORY = "mxc-dev-holder";
 const WINDOWS_SYSTEM_SID = "S-1-5-18";
 const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";
 // What lets a principal move or relabel a folder above the checkout: delete, delete-child, WRITE_DAC, WRITE_OWNER and the
@@ -44,7 +44,7 @@ export interface MxcDevHolderPins {
 
 /** A file held with read sharing only, so nobody can write, rename or delete it while held. Its digest is read through
  * this handle. */
-export interface MxcDevHeldFile { readonly digest: string; release(): void }
+interface MxcDevHeldFile { readonly digest: string; release(): void }
 
 export interface MxcDevHolderFiles {
   /** Undefined when nothing exists at `path`. A link, a directory or anything not an ordinary file refuses. */

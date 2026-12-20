@@ -70,7 +70,7 @@ describe("release payload check", () => {
   });
 
   // The same define guard and split build the main bundle uses: off drops the development module and its chunk.
-  it.each([false, true])("a split build with the define %s %s the development module", async (enabled) => {
+  it.each([false, true])("a split build with the define %s keeps the development module only when on", async (enabled) => {
     const source = join(root, "src");
     mkdirSync(source, { recursive: true });
     writeFileSync(join(source, "mxc-extension-supervisor.ts"), [
