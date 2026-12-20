@@ -41,7 +41,11 @@ const PIPE_PADDED_EMPTY_SCRIPT = `# ${"x".repeat(2000)}\n`;
 
 // Every path-facts helper request: a one-shot helper run, or a request answered by the warm session (which may itself
 // replay as a one-shot run; that run is part of the request, not a second one).
-const helperRuns = vi.hoisted(() => ({ runs: [] as Array<{ at: number; ms: number; spawned: boolean }>, sessionDepth: 0, sessionSpawned: false }));
+const helperRuns = vi.hoisted(() => ({
+  runs: [] as Array<{ at: number; ms: number; spawned: boolean; warm: boolean }>, sessionDepth: 0, sessionSpawned: false,
+  // Whole pinWindowsPaths calls from other modules: helper request plus the helper lock and image check around it.
+  pins: [] as Array<{ at: number; ms: number }>, pinDepth: 0,
+}));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const execFileSync = ((file: string, ...rest: unknown[]) => {
@@ -51,7 +55,7 @@ vi.mock("node:child_process", async (importOriginal) => {
     } finally {
       if (/ave-path-kind\.exe$/iu.test(file)) {
         if (helperRuns.sessionDepth > 0) helperRuns.sessionSpawned = true;
-        else helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: true });
+        else helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: true, warm: false });
       }
     }
   }) as typeof actual.execFileSync;
@@ -70,10 +74,26 @@ vi.mock("../../src/shared/windows-boot-path-facts.js", async (importOriginal) =>
       return result;
     } finally {
       helperRuns.sessionDepth -= 1;
-      if (answered || helperRuns.sessionSpawned) helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: helperRuns.sessionSpawned });
+      if (answered || helperRuns.sessionSpawned) {
+        helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: helperRuns.sessionSpawned, warm: !helperRuns.sessionSpawned });
+      }
     }
   };
   return { ...actual, readWindowsBootPathFacts };
+});
+vi.mock("../../src/shared/windows-path-facts.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/shared/windows-path-facts.js")>();
+  const pinWindowsPaths: typeof actual.pinWindowsPaths = (...args) => {
+    const started = performance.now();
+    helperRuns.pinDepth += 1;
+    try {
+      return actual.pinWindowsPaths(...args);
+    } finally {
+      helperRuns.pinDepth -= 1;
+      if (helperRuns.pinDepth === 0) helperRuns.pins.push({ at: started, ms: performance.now() - started });
+    }
+  };
+  return { ...actual, pinWindowsPaths };
 });
 // The warm path-facts worker is a built file beside the main bundle; under the source tree the bench builds it.
 const benchMain = vi.hoisted(() => ({ dir: undefined as string | undefined }));
@@ -188,7 +208,12 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     // Helper runs and their summed time for one call, up to `until` (performance.now() scale) when given.
     const helperCost = (since: number, until = Number.POSITIVE_INFINITY) => {
       const runs = helperRuns.runs.filter((run) => run.at >= since && run.at <= until);
-      return { count: runs.length, spawns: runs.filter((run) => run.spawned).length, ms: runs.reduce((sum, run) => sum + run.ms, 0) };
+      const warm = runs.filter((run) => run.warm);
+      const pins = helperRuns.pins.filter((pin) => pin.at >= since && pin.at <= until);
+      return {
+        count: runs.length, spawns: runs.filter((run) => run.spawned).length, ms: runs.reduce((sum, run) => sum + run.ms, 0),
+        warm: warm.length, warmMs: warm.reduce((sum, run) => sum + run.ms, 0), pinMs: pins.reduce((sum, pin) => sum + pin.ms, 0),
+      };
     };
     const stages: Record<string, BenchRow[]> = {};
     const stageSamples = (key: string, perCall: Array<Map<string, number>>): void => {
@@ -202,7 +227,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
 
     for (const [name, command] of Object.entries(COMMANDS)) {
       const perCall: Array<Map<string, number>> = [];
-      const helper: Array<{ count: number; spawns: number; ms: number }> = [];
+      const helper: Array<ReturnType<typeof helperCost>> = [];
       const seen = new Set<string>();
       const metric = `pre-card classify ms (${name})`;
       rows.push(row(metric, await sampled(async () => {
@@ -220,12 +245,15 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
       rows.push(row(`pre-card path-facts helper requests (${name})`, helper.slice(warmup).map((cost) => cost.count)));
       rows.push(row(`pre-card path-facts helper spawns (${name})`, helper.slice(warmup).map((cost) => cost.spawns)));
       rows.push(row(`pre-card path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
+      rows.push(row(`pre-card path-facts warm-session requests (${name})`, helper.slice(warmup).map((cost) => cost.warm)));
+      rows.push(row(`pre-card path-facts warm-session ms (${name})`, helper.slice(warmup).map((cost) => cost.warmMs)));
+      rows.push(row(`pre-card path-facts pin calls ms incl. helper lock and image check (${name})`, helper.slice(warmup).map((cost) => cost.pinMs)));
       stageSamples(`pre-card (${name})`, perCall.slice(warmup));
     }
 
     for (const [name, command] of Object.entries(COMMANDS)) {
       const perCall: Array<Map<string, number>> = [];
-      const helper: Array<{ count: number; spawns: number; ms: number }> = [];
+      const helper: Array<ReturnType<typeof helperCost>> = [];
       const seen = new Set<string>();
       const metric = `execute-time classify ms (${name})`;
       rows.push(row(metric, await sampled(async () => {
@@ -248,6 +276,9 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
       rows.push(row(`execute-time path-facts helper requests (${name})`, helper.slice(warmup).map((cost) => cost.count)));
       rows.push(row(`execute-time path-facts helper spawns (${name})`, helper.slice(warmup).map((cost) => cost.spawns)));
       rows.push(row(`execute-time path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
+      rows.push(row(`execute-time path-facts warm-session requests (${name})`, helper.slice(warmup).map((cost) => cost.warm)));
+      rows.push(row(`execute-time path-facts warm-session ms (${name})`, helper.slice(warmup).map((cost) => cost.warmMs)));
+      rows.push(row(`execute-time path-facts pin calls ms incl. helper lock and image check (${name})`, helper.slice(warmup).map((cost) => cost.pinMs)));
       stageSamples(`execute-time (${name})`, perCall.slice(warmup));
     }
 
