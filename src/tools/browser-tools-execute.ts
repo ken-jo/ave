@@ -223,6 +223,7 @@ function watchRunDialogs(windowId: number): {
       stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
         if (opened) return;
         opened = dialog;
+        // A call already acting (past approval, inside tool.execute) finishes on any page; every other in-flight call stops.
         for (const call of inFlight) {
           if (!call.acting) call.abort.abort(new DialogOpenError(dialog.type, dialog.message));
         }
