@@ -1,6 +1,7 @@
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
  * Only an opted-in workflow stage can expose agent_spawn inside a child loop. */
+import { BROWSER_CODE_METHODS } from "../shared/browser-tools.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { isStageReportFailureTool, STAGE_REPORT_FAILURE_TOOL, STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
 import type { ListSessionsOptions, RestoredSubAgentSession, SessionListEntry } from "../memory/session-repository.js";
@@ -140,6 +141,8 @@ const log = createLogger("ave");
 function maskSubAgentText(text: string): string {
   return maskSensitiveData(text).masked;
 }
+
+const BROWSER_ACTION_NAMES: ReadonlySet<string> = new Set(Object.values(BROWSER_CODE_METHODS));
 
 /** Tool scopes are explicit: parent-all minus the blocklist, nonempty exactly minus the blocklist, or deny-all.
  * Recovery reads remain scoped to the child history. agent_send is granted separately; resume never expands source authority from the current parent registry. */
@@ -2578,6 +2581,10 @@ export class SubAgentRunner {
       const agentSend = this.deps.toolRegistry.findByName("agent_send");
       if (agentSend) scopedRegistry.register({ ...agentSend, modelVisible: true });
     }
+    // Browser actions are not registry tools: an exactly-scope that names any of them (persisted legacy names included)
+    // limits browser_execute's inner calls to those actions instead of being dropped, so the scope never widens.
+    const scopedBrowserActions = allowlist?.filter((name) => BROWSER_ACTION_NAMES.has(name)) ?? [];
+    if (scopedBrowserActions.length > 0) scopedRegistry.limitBrowserActions(scopedBrowserActions);
     const scopedTools = scopedRegistry.listAll();
     const forcedActivePluginIds = new Set(
       allowlist || args.parentStage || envelope

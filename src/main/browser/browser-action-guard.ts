@@ -31,10 +31,10 @@ export interface CdpSession {
   onEvent(listener: (method: string, params: Record<string, unknown>) => void): () => void;
 }
 
-/** Thrown when a page modal dialog interrupts a running browser_batch sequence. */
+/** Thrown when a page modal dialog interrupts a running browser_execute script. */
 export class DialogOpenError extends BrowserActionError {
   constructor(readonly dialogType: string, readonly dialogMessage: string) {
-    super("dialog-open", `batch aborted: a ${dialogType} dialog opened (${dialogMessage.slice(0, 120)})`, true);
+    super("dialog-open", `script stopped: a ${dialogType} dialog opened (${dialogMessage.slice(0, 120)})`, true);
     this.name = "DialogOpenError";
   }
 }

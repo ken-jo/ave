@@ -1,0 +1,879 @@
+{
+  "agent/auto/browser_click/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "click"
+    ]
+  },
+  "agent/auto/browser_drag/{\"sourceRef\":\"e1\",\"targetRef\":\"e2\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "drag"
+    ]
+  },
+  "agent/auto/browser_eval/{\"expression\":\"document.title\"}": {
+    "isError": true,
+    "hostRefused": true,
+    "cards": [],
+    "actions": []
+  },
+  "agent/auto/browser_fetch/{\"url\":\"https://a.example/data\"}": {
+    "isError": true,
+    "hostRefused": true,
+    "cards": [],
+    "actions": []
+  },
+  "agent/auto/browser_hover/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "hover"
+    ]
+  },
+  "agent/auto/browser_navigate/{\"url\":\"https://a.example/next\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "agent/auto/browser_navigate/{\"url\":\"https://b.example/\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "agent/auto/browser_press_key/{\"key\":\"Enter\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "pressKey"
+    ]
+  },
+  "agent/auto/browser_read_text/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "readText"
+    ]
+  },
+  "agent/auto/browser_screenshot/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "screenshot"
+    ]
+  },
+  "agent/auto/browser_scroll/{\"ref\":\"e1\",\"direction\":\"down\",\"pixels\":100}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "scroll"
+    ]
+  },
+  "agent/auto/browser_select/{\"ref\":\"e3\",\"value\":\"a\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "select"
+    ]
+  },
+  "agent/auto/browser_snapshot/{\"interactive\":true}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "snapshot"
+    ]
+  },
+  "agent/auto/browser_tab_close/{}": {
+    "isError": true,
+    "hostRefused": false,
+    "cards": [],
+    "actions": []
+  },
+  "agent/auto/browser_tab_new/{\"url\":\"https://c.example/\"}": {
+    "isError": true,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_tab_new",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": []
+  },
+  "agent/auto/browser_tabs/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": []
+  },
+  "agent/auto/browser_type/{\"ref\":\"e2\",\"text\":\"hello\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "type"
+    ]
+  },
+  "agent/auto/browser_upload/{\"ref\":\"e4\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "upload"
+    ]
+  },
+  "agent/auto/browser_wait/{\"timeMs\":1}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "waitFor"
+    ]
+  },
+  "agent/strict/browser_click/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "click"
+    ]
+  },
+  "agent/strict/browser_drag/{\"sourceRef\":\"e1\",\"targetRef\":\"e2\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "drag"
+    ]
+  },
+  "agent/strict/browser_eval/{\"expression\":\"document.title\"}": {
+    "isError": true,
+    "hostRefused": true,
+    "cards": [],
+    "actions": []
+  },
+  "agent/strict/browser_fetch/{\"url\":\"https://a.example/data\"}": {
+    "isError": true,
+    "hostRefused": true,
+    "cards": [],
+    "actions": []
+  },
+  "agent/strict/browser_hover/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "hover"
+    ]
+  },
+  "agent/strict/browser_navigate/{\"url\":\"https://a.example/next\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "agent/strict/browser_navigate/{\"url\":\"https://b.example/\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "agent/strict/browser_press_key/{\"key\":\"Enter\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "pressKey"
+    ]
+  },
+  "agent/strict/browser_read_text/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "readText"
+    ]
+  },
+  "agent/strict/browser_screenshot/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "screenshot"
+    ]
+  },
+  "agent/strict/browser_scroll/{\"ref\":\"e1\",\"direction\":\"down\",\"pixels\":100}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "scroll"
+    ]
+  },
+  "agent/strict/browser_select/{\"ref\":\"e3\",\"value\":\"a\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "select"
+    ]
+  },
+  "agent/strict/browser_snapshot/{\"interactive\":true}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "snapshot"
+    ]
+  },
+  "agent/strict/browser_tab_close/{}": {
+    "isError": true,
+    "hostRefused": false,
+    "cards": [],
+    "actions": []
+  },
+  "agent/strict/browser_tab_new/{\"url\":\"https://c.example/\"}": {
+    "isError": true,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_tab_new",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": []
+  },
+  "agent/strict/browser_tabs/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": []
+  },
+  "agent/strict/browser_type/{\"ref\":\"e2\",\"text\":\"hello\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "type"
+    ]
+  },
+  "agent/strict/browser_upload/{\"ref\":\"e4\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_upload",
+        "reasonCode": null,
+        "site": false,
+        "surface": false
+      }
+    ],
+    "actions": [
+      "upload"
+    ]
+  },
+  "agent/strict/browser_wait/{\"timeMs\":1}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": [
+      "waitFor"
+    ]
+  },
+  "user/auto/browser_click/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_click",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "click"
+    ]
+  },
+  "user/auto/browser_drag/{\"sourceRef\":\"e1\",\"targetRef\":\"e2\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_drag",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "drag"
+    ]
+  },
+  "user/auto/browser_eval/{\"expression\":\"document.title\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_eval",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "evalPage"
+    ]
+  },
+  "user/auto/browser_fetch/{\"url\":\"https://a.example/data\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_fetch",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "fetchPage"
+    ]
+  },
+  "user/auto/browser_hover/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_hover",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "hover"
+    ]
+  },
+  "user/auto/browser_navigate/{\"url\":\"https://a.example/next\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "user/auto/browser_navigate/{\"url\":\"https://b.example/\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "user/auto/browser_press_key/{\"key\":\"Enter\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_press_key",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "pressKey"
+    ]
+  },
+  "user/auto/browser_read_text/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_read_text",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "readText"
+    ]
+  },
+  "user/auto/browser_screenshot/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_screenshot",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "screenshot"
+    ]
+  },
+  "user/auto/browser_scroll/{\"ref\":\"e1\",\"direction\":\"down\",\"pixels\":100}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_scroll",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "scroll"
+    ]
+  },
+  "user/auto/browser_select/{\"ref\":\"e3\",\"value\":\"a\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_select",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "select"
+    ]
+  },
+  "user/auto/browser_snapshot/{\"interactive\":true}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_snapshot",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "snapshot"
+    ]
+  },
+  "user/auto/browser_tab_close/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_tab_close",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": []
+  },
+  "user/auto/browser_tab_new/{\"url\":\"https://c.example/\"}": {
+    "isError": true,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_tab_new",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": []
+  },
+  "user/auto/browser_tabs/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": []
+  },
+  "user/auto/browser_type/{\"ref\":\"e2\",\"text\":\"hello\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_type",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "type"
+    ]
+  },
+  "user/auto/browser_upload/{\"ref\":\"e4\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_upload",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "upload"
+    ]
+  },
+  "user/auto/browser_wait/{\"timeMs\":1}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_wait",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "waitFor"
+    ]
+  },
+  "user/strict/browser_click/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_click",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "click"
+    ]
+  },
+  "user/strict/browser_drag/{\"sourceRef\":\"e1\",\"targetRef\":\"e2\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_drag",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "drag"
+    ]
+  },
+  "user/strict/browser_eval/{\"expression\":\"document.title\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_eval",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "evalPage"
+    ]
+  },
+  "user/strict/browser_fetch/{\"url\":\"https://a.example/data\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_fetch",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "fetchPage"
+    ]
+  },
+  "user/strict/browser_hover/{\"ref\":\"e1\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_hover",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "hover"
+    ]
+  },
+  "user/strict/browser_navigate/{\"url\":\"https://a.example/next\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "user/strict/browser_navigate/{\"url\":\"https://b.example/\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_navigate",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "navigate"
+    ]
+  },
+  "user/strict/browser_press_key/{\"key\":\"Enter\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_press_key",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "pressKey"
+    ]
+  },
+  "user/strict/browser_read_text/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_read_text",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "readText"
+    ]
+  },
+  "user/strict/browser_screenshot/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_screenshot",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "screenshot"
+    ]
+  },
+  "user/strict/browser_scroll/{\"ref\":\"e1\",\"direction\":\"down\",\"pixels\":100}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_scroll",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "scroll"
+    ]
+  },
+  "user/strict/browser_select/{\"ref\":\"e3\",\"value\":\"a\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_select",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "select"
+    ]
+  },
+  "user/strict/browser_snapshot/{\"interactive\":true}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_snapshot",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "snapshot"
+    ]
+  },
+  "user/strict/browser_tab_close/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_tab_close",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": []
+  },
+  "user/strict/browser_tab_new/{\"url\":\"https://c.example/\"}": {
+    "isError": true,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_tab_new",
+        "reasonCode": null,
+        "site": true,
+        "surface": false
+      }
+    ],
+    "actions": []
+  },
+  "user/strict/browser_tabs/{}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [],
+    "actions": []
+  },
+  "user/strict/browser_type/{\"ref\":\"e2\",\"text\":\"hello\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_type",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "type"
+    ]
+  },
+  "user/strict/browser_upload/{\"ref\":\"e4\"}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_upload",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "upload"
+    ]
+  },
+  "user/strict/browser_wait/{\"timeMs\":1}": {
+    "isError": false,
+    "hostRefused": false,
+    "cards": [
+      {
+        "tool": "browser_wait",
+        "reasonCode": "user-owned-surface-ask",
+        "site": false,
+        "surface": true
+      }
+    ],
+    "actions": [
+      "waitFor"
+    ]
+  }
+}

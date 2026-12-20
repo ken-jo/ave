@@ -15,7 +15,6 @@ import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanit
 import { validateExternalUrl } from "../shared/external-url.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
 import {
-  BROWSER_BATCH_ACTIONS,
   BROWSER_CODE_METHODS,
   BROWSER_CONTENT_FENCE_OPEN,
   BROWSER_MODIFIER_KEYS,
@@ -26,7 +25,6 @@ import {
   BROWSER_TOOL,
   isAllowedBrowserFetchRequestHeader,
   browserToolResultHeader,
-  type BrowserBatchAction,
   type BrowserClickOptions,
   type BrowserModifierKey,
   type BrowserMouseButton,
@@ -55,28 +53,17 @@ import { t } from "../i18n/index.js";
 import { parseBrowserScreenshotOptions } from "../shared/browser-capture.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { errorMessage } from "../shared/error-message.js";
-import { MAX_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
+import { BROWSER_READ_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
 const MAX_TYPED_CHARS = 10_000;
 const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
-const MAX_BATCH_STEPS = 20;
 const REF_PATTERN = /^(?:f\d+)?e\d+$/;
 const PAGE_OBSERVATION_ACTIONS = Object.freeze({
   [BROWSER_TOOL.click]: "click", [BROWSER_TOOL.type]: "type", [BROWSER_TOOL.pressKey]: "press-key",
   [BROWSER_TOOL.hover]: "hover", [BROWSER_TOOL.drag]: "drag", [BROWSER_TOOL.select]: "select",
-  [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.batch]: "batch", [BROWSER_TOOL.eval]: "eval",
+  [BROWSER_TOOL.scroll]: "scroll", [BROWSER_TOOL.eval]: "eval",
   [BROWSER_TOOL.fetch]: "fetch",
 } as const);
-
-const BATCH_STEP_TOOL_NAMES: Readonly<Record<BrowserBatchAction, BrowserToolName>> = {
-  click: BROWSER_TOOL.click,
-  type: BROWSER_TOOL.type,
-  press_key: BROWSER_TOOL.pressKey,
-  select: BROWSER_TOOL.select,
-  hover: BROWSER_TOOL.hover,
-  scroll: BROWSER_TOOL.scroll,
-  wait: BROWSER_TOOL.wait,
-};
 
 const NO_WINDOW = "the browser tools are available only to a conversation in an app window (or its sub-agents); this session has no browser";
 
@@ -148,7 +135,7 @@ function fenced(header: unknown, body?: string): ToolExecutionResult {
 
 // Bound both the host's raw result and its escaped transport form with shared estimation and headroom.
 export function fenceBrowserReadContent(header: Record<string, unknown>, body: string): string {
-  const budget = Math.floor(MAX_TOOL_RESULT_TOKENS * 0.8);
+  const budget = BROWSER_READ_RESULT_TOKENS;
   const fits = (output: string) => estimateTokens(output) <= budget && estimateTokens(JSON.stringify(output)) <= budget;
   const render = (length: number) => {
     const truncated = length < body.length;
@@ -168,29 +155,8 @@ export function fenceBrowserReadContent(header: Record<string, unknown>, body: s
   return render(low);
 }
 
-function parseFencedBrowserResult(output: string): { header: Record<string, unknown>; body: string } | null {
-  const expectedPrefix = `${BROWSER_CONTENT_FENCE_OPEN}\n${t("be_browserTools.untrusted")}\n`;
-  const expectedSuffix = "\n</browser-content>";
-  if (!output.startsWith(expectedPrefix) || !output.endsWith(expectedSuffix)) return null;
-  const inner = output.slice(expectedPrefix.length, output.length - expectedSuffix.length);
-  const nl = inner.indexOf("\n");
-  const headerJson = nl < 0 ? inner : inner.slice(0, nl);
-  const body = nl < 0 ? "" : inner.slice(nl + 1);
-  try {
-    const parsed = JSON.parse(headerJson) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    return { header: parsed as Record<string, unknown>, body };
-  } catch {
-    return null;
-  }
-}
-
 async function previewOf<G extends BrowserGuest>(actions: BrowserPageActions<G>, target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined> {
   try { return await actions.capturePreview?.(target, png); } catch { return undefined; }
-}
-
-function withPreview(result: ToolExecutionResult, browserPreview: BrowserPreviewImage | undefined): ToolExecutionResult {
-  return browserPreview ? { ...result, browserPreview } : result;
 }
 
 function needsHandbackSnapshot(tab: BrowserTabRecord<BrowserGuest>, sessionId: string): boolean {
@@ -229,6 +195,71 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
   };
 }
 
+/**
+ * The stop of a browser_execute run. A host refusal of any call, or the first page dialog on a tab the run touches,
+ * stops it: only a call already acting may finish (past approval, inside its handler, such as the press that opened a
+ * dialog); every call not yet acting, on any page, is aborted, which withdraws a card it waits on; no further call
+ * starts. A dialog also ends the run once no call is in flight; a refusal ends it through the child.
+ */
+function watchRunStop(windowId: number): {
+  readonly signal: AbortSignal;
+  watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
+  /** Around each browser call: its signal aborts when the run stops before the call reports it is acting. */
+  begin(): { readonly signal: AbortSignal; acting(): void; end(): void };
+  /** Stop the run for a host refusal of one of its calls. */
+  refused(reason: string): void;
+  /** Why the run stopped, if it did. */
+  stopped(): string | undefined;
+  opened(): { type: string; message: string } | undefined;
+  stop(): void;
+} {
+  const abort = new AbortController();
+  const stops = new Map<number, () => void>();
+  const inFlight = new Set<{ acting: boolean; abort: AbortController }>();
+  let opened: { type: string; message: string } | undefined;
+  let stoppedBy: string | undefined;
+  const endAfterDialog = () => {
+    if (opened && inFlight.size === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
+  };
+  // The one stop path for both triggers.
+  const stopRun = (reason: string, cause: Error) => {
+    if (stoppedBy !== undefined) return;
+    stoppedBy = reason;
+    for (const call of inFlight) {
+      if (!call.acting) call.abort.abort(cause);
+    }
+  };
+  return {
+    signal: abort.signal,
+    watch(tab) {
+      const guestId = tab?.windowId === windowId ? tab.guest?.id : undefined;
+      if (guestId === undefined || stops.has(guestId) || abort.signal.aborted) return;
+      stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
+        if (opened) return;
+        opened = dialog;
+        stopRun("a page dialog stopped this script", new DialogOpenError(dialog.type, dialog.message));
+        endAfterDialog();
+      }));
+    },
+    begin() {
+      const call = { acting: false, abort: new AbortController() };
+      inFlight.add(call);
+      return {
+        signal: call.abort.signal,
+        acting() { if (!call.abort.signal.aborted) call.acting = true; },
+        end() { inFlight.delete(call); endAfterDialog(); },
+      };
+    },
+    refused(reason) { stopRun(reason, new Error(reason)); },
+    stopped: () => stoppedBy,
+    opened: () => opened,
+    stop() {
+      for (const stop of stops.values()) stop();
+      stops.clear();
+    },
+  };
+}
+
 function signalOptions(ctx: ToolExecutionContext): { signal?: AbortSignal } {
   return ctx.abortSignal ? { signal: ctx.abortSignal } : {};
 }
@@ -255,7 +286,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     const scope = policy.windowOf(sessionId);
     if (!scope) return { ok: false, result: failure(NO_WINDOW) };
     if (input.tabId !== undefined && (typeof input.tabId !== "string" || !BROWSER_TAB_ID_PATTERN.test(input.tabId))) {
-      return { ok: false, result: failure("tabId must be a tab id from browser_tabs, like \"tab-2\"") };
+      return { ok: false, result: failure("tabId must be a tab id from browser.tabs(), like \"tab-2\"") };
     }
     const approved = authorizedApprovalMemoryScope(ctx);
     const approvedTabId = approved?.kind === "browser-origin" || approved?.kind === "browser-agent-tabs" ? approved.tabId : undefined;
@@ -268,7 +299,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     const resolved = policy.resolveTab({ ...input, tabId: handle }, sessionId);
     if (!resolved) {
       // Another window's tab answers exactly like one that does not exist.
-      return { ok: false, result: failure(`no browser tab ${JSON.stringify(handle)}; call browser_tabs to list this window's tabs`) };
+      return { ok: false, result: failure(`no browser tab ${JSON.stringify(handle)}; call browser.tabs() to list this window's tabs`) };
     }
     const signals = [...(mutation ? [resolved.tab.actions.signal] : []), ...(ctx.abortSignal ? [ctx.abortSignal] : [])];
     return { ok: true, windowId: scope.windowId, resolved, signal: AbortSignal.any(signals) };
@@ -285,7 +316,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       && approval.documentId === tab.documentId && approval.controlGeneration === tab.controlGeneration;
     const resumed = approvedWhilePaused && !ctx.headless && await deps.tabs.waitForResume(tab, actor, ctx.abortSignal);
     if (resumed) {
-      return { ok: false, result: failure("The previous browser action was stopped. Take a fresh browser_snapshot before sending page input.") };
+      return { ok: false, result: failure("The previous browser action was stopped. Take a fresh browser.snapshot() before sending page input.") };
     }
     return { ok: false, result: failure("browser control is paused; ask the user to resume this tab") };
   };
@@ -396,7 +427,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     const actor = actorOf(ctx, deps);
     const initialNavigation = action === "navigate" && target.resolved.origin === null;
     if (!initialNavigation && needsHandbackSnapshot(tab, actor.sessionId)) {
-      return failure("The user changed this page; take a snapshot first. Call browser_snapshot and use its refs.");
+      return failure("The user changed this page; take a snapshot first. Call browser.snapshot() and use its refs.");
     }
     const lease = deps.tabs.acquireControl(tab, actor);
     let lifecycle: ReturnType<typeof browserControlLifecycle> | undefined;
@@ -487,7 +518,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
   };
 
   const validRef = (input: BrowserToolInput): string | null =>
-    typeof input.ref === "string" && REF_PATTERN.test(input.ref) ? null : "ref must be an element ref from browser_snapshot, like \"e12\"";
+    typeof input.ref === "string" && REF_PATTERN.test(input.ref) ? null : "ref must be an element ref from browser.snapshot(), like \"e12\"";
 
   const validModifiers = (input: BrowserToolInput): string | null => {
     if (input.modifiers === undefined) return null;
@@ -524,74 +555,6 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       return "x and y must be finite non-negative numbers";
     }
     return null;
-  };
-
-  const BATCH_ALLOWED_FIELDS: Readonly<Record<string, readonly string[]>> = {
-    click: ["action", "ref", "x", "y", "button", "clickCount", "modifiers"],
-    type: ["action", "ref", "text", "submit"],
-    press_key: ["action", "ref", "key", "modifiers"],
-    select: ["action", "ref", "value"],
-    hover: ["action", "ref"],
-    scroll: ["action", "ref", "direction", "pixels"],
-    wait: ["action", "text", "timeMs"],
-  };
-
-  const validateBatchStep = (rawStep: unknown, index: number): string | null => {
-    if (rawStep === null || typeof rawStep !== "object" || Array.isArray(rawStep)) {
-      return `steps[${index}] must be an object`;
-    }
-    const step = rawStep as BrowserToolInput;
-    const action = step.action;
-    if (typeof action !== "string" || !(BROWSER_BATCH_ACTIONS as readonly string[]).includes(action)) {
-      return `steps[${index}].action must be one of ${BROWSER_BATCH_ACTIONS.join(", ")}`;
-    }
-    const allowedKeys = BATCH_ALLOWED_FIELDS[action] ?? [];
-    if (Object.keys(step).some((key) => !allowedKeys.includes(key))) {
-      return `steps[${index}] contains unexpected field for ${action}`;
-    }
-    switch (action) {
-      case "click": return validClickInput(step) ? `steps[${index}]: ${validClickInput(step)}` : null;
-      case "hover": return validRef(step) ? `steps[${index}]: ${validRef(step)}` : null;
-      case "type": {
-        const refErr = validRef(step);
-        if (refErr) return `steps[${index}]: ${refErr}`;
-        if (typeof step.text !== "string" || step.text.length > MAX_TYPED_CHARS) return `steps[${index}]: text must be a string of at most ${MAX_TYPED_CHARS} characters`;
-        if (step.submit !== undefined && typeof step.submit !== "boolean") return `steps[${index}]: submit must be a boolean`;
-        return null;
-      }
-      case "press_key": {
-        const modErr = validModifiers(step);
-        if (modErr) return `steps[${index}]: ${modErr}`;
-        if (typeof step.key !== "string" || !(BROWSER_PRESSABLE_KEYS as readonly string[]).includes(step.key)) {
-          return `steps[${index}]: key must be one of ${BROWSER_PRESSABLE_KEYS.join(", ")}`;
-        }
-        return step.ref === undefined ? null : validRef(step) ? `steps[${index}]: ${validRef(step)}` : null;
-      }
-      case "select": {
-        const refErr = validRef(step);
-        if (refErr) return `steps[${index}]: ${refErr}`;
-        return typeof step.value === "string" && step.value.length <= 1000 ? null : `steps[${index}]: value must be a string of at most 1000 characters`;
-      }
-      case "scroll": {
-        const refErr = validRef(step);
-        if (refErr) return `steps[${index}]: ${refErr}`;
-        return ["up", "down", "left", "right"].includes(step.direction as string)
-          && Number.isInteger(step.pixels) && (step.pixels as number) >= 1 && (step.pixels as number) <= 2000
-          ? null : `steps[${index}]: scroll needs a direction and 1 to 2000 pixels`;
-      }
-      case "wait": {
-        if (step.text !== undefined && (typeof step.text !== "string" || step.text.length === 0 || step.text.length > 500)) {
-          return `steps[${index}]: text must be a non-empty string of at most 500 characters`;
-        }
-        if (step.timeMs !== undefined && (!Number.isInteger(step.timeMs) || (step.timeMs as number) < 1 || (step.timeMs as number) > MAX_WAIT_MS)) {
-          return `steps[${index}]: timeMs must be an integer from 1 to ${MAX_WAIT_MS}`;
-        }
-        if (step.text === undefined && step.timeMs === undefined) return `steps[${index}]: wait requires text, timeMs, or both`;
-        return null;
-      }
-      default:
-        return `steps[${index}].action is unsupported`;
-    }
   };
 
   const pageAction = (
@@ -632,14 +595,14 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       const actor = actorOf(ctx, deps);
       if (input.select !== undefined) {
         if (typeof input.select !== "string" || !BROWSER_TAB_ID_PATTERN.test(input.select)) {
-          return failure("select must be a tab id from browser_tabs, like \"tab-2\"");
+          return failure("select must be a tab id from browser.tabs(), like \"tab-2\"");
         }
         const selected = deps.tabs.liveTabInWindow(input.select, scope.windowId);
-        if (!selected) return failure(`no browser tab ${JSON.stringify(input.select)}; call browser_tabs to list this window's tabs`);
+        if (!selected) return failure(`no browser tab ${JSON.stringify(input.select)}; call browser.tabs() to list this window's tabs`);
         const result = await observeAgentBrowserCommand(selected, "tab-switch", async () => {
           const outcome = await deps.tabs.requestTabOp(scope.windowId, { op: "select", tabId: selected.handle, actor }, signalOptions(ctx));
           return outcome.ok ? fenced({ selected: selected.handle }) : failure(outcome.error === "no-such-tab"
-            ? `no browser tab ${JSON.stringify(input.select)}; call browser_tabs to list this window's tabs`
+            ? `no browser tab ${JSON.stringify(input.select)}; call browser.tabs() to list this window's tabs`
             : `could not show the tab (${outcome.error})`);
         }, ctx.abortSignal);
         if (result.isError) return result;
@@ -647,7 +610,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       const tabs = input.scope === "conversation" ? deps.tabs.listSessionTabs(scope.windowId, actor, input.includeDirectChildren === true) : deps.tabs.listTabs(scope.windowId);
       const opening = policy.tabNewTarget(scope, actor.sessionId);
       const note = !opening.ok ? opening.reason
-        : opening.inTabId !== undefined ? "This chat's page is empty; browser_tab_new loads a URL into it."
+        : opening.inTabId !== undefined ? "This chat's page is empty; browser.tabNew() loads a URL into it."
           : tabs.length === 0 ? t("be_browserTools.noTabs") : undefined;
       return fenced({ tabs, ...(note !== undefined ? { note } : {}) });
     },
@@ -671,22 +634,20 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const { tab } = fresh.resolved;
         const sessionId = actorOf(ctx, deps).sessionId;
         const needsSnapshot = needsHandbackSnapshot(tab, sessionId);
-        const [shot, browserPreview] = await Promise.all([
-          actions.snapshot(pageTarget(ctx, fresh), {
-            interactive: input.interactive === true,
-            delta: !needsSnapshot && input.delta === true,
-            conversationId: sessionId,
-            ...(typeof input.maxChars === "number" ? { maxChars: input.maxChars } : {}),
-          }),
-          previewOf(actions, pageTarget(ctx, fresh)),
-        ]);
+        // Snapshots run inside browser_execute scripts, whose result carries the one preview the transcript shows.
+        const shot = await actions.snapshot(pageTarget(ctx, fresh), {
+          interactive: input.interactive === true,
+          delta: !needsSnapshot && input.delta === true,
+          conversationId: sessionId,
+          ...(typeof input.maxChars === "number" ? { maxChars: input.maxChars } : {}),
+        });
         const completed = recheck(input, ctx, fresh);
         if (!completed.ok) return completed.result;
         const changedAfterSnapshot = unchangedSinceApproval(ctx, completed.resolved);
         if (changedAfterSnapshot) return changedAfterSnapshot;
         const render = needsSnapshot || input.maxChars !== undefined ? fenceBrowserContent : fenceBrowserReadContent;
         // A download begins after the click that asked for it has already returned, so the page's next reading carries it.
-        const result = withPreview({ output: render(withDismissedDialogs(target.resolved.tab.guest?.id, {
+        const result: ToolExecutionResult = { output: render(withDismissedDialogs(target.resolved.tab.guest?.id, {
           tabId: target.resolved.tab.handle,
           url: shot.url,
           title: shot.title,
@@ -694,7 +655,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           ...(shot.challenge ? { challenge: shot.challenge } : {}),
           ...(shot.delta ? { delta: true } : {}),
           ...(shot.truncated ? { truncated: true } : {}),
-        }), shot.text), isError: false }, browserPreview);
+        }), shot.text), isError: false };
         if (!completed.resolved.paused) {
           tab.handback?.snapshotsBySession.set(sessionId, { documentId: tab.documentId, controlGeneration: tab.controlGeneration });
         }
@@ -738,8 +699,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const changed = unchangedSinceApproval(ctx, fresh.resolved);
         if (changed) return changed;
         const image = await actions.screenshot(pageTarget(ctx, fresh), options);
-        const browserPreview = await previewOf(actions, pageTarget(ctx, fresh), image.mimeType === "image/png" ? image.data : undefined);
-        return withPreview({
+        return {
           output: fenceBrowserContent({ tabId: target.resolved.tab.handle, url: target.resolved.tab.guest?.getURL() ?? "", fullPage: input.fullPage === true, mimeType: image.mimeType, width: image.width, height: image.height, originalWidth: image.originalWidth, originalHeight: image.originalHeight, scale: image.scale, truncated: image.truncated,
             ...(image.captureMethod ? { captureMethod: image.captureMethod, stickyHeadersDeduplicated: image.stickyHeadersDeduplicated } : {}),
             ...(image.annotatedRefs !== undefined ? { annotatedRefs: image.annotatedRefs } : {}),
@@ -747,7 +707,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           }),
           isError: false,
           image: { data: image.data, mimeType: image.mimeType, bytes: image.bytes },
-        }, browserPreview);
+        };
       }), ctx.abortSignal);
     },
 
@@ -888,182 +848,6 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       },
     ),
 
-    [BROWSER_TOOL.batch]: async (input, ctx) => {
-      if (!Array.isArray(input.steps) || input.steps.length === 0 || input.steps.length > MAX_BATCH_STEPS) {
-        return failure(`steps must be an array of 1 to ${MAX_BATCH_STEPS} page actions`);
-      }
-      if (input.returnDelta !== undefined && typeof input.returnDelta !== "boolean") {
-        return failure("returnDelta must be a boolean");
-      }
-      for (const [index, step] of input.steps.entries()) {
-        const err = validateBatchStep(step, index);
-        if (err) return failure(err);
-      }
-      const target = await mutationTarget(input, ctx);
-      if (!target.ok) return target.result;
-      const changed = unchangedSinceApproval(ctx, target.resolved);
-      if (changed) return changed;
-      const actor = actorOf(ctx, deps);
-      if (needsHandbackSnapshot(target.resolved.tab, actor.sessionId)) {
-        return failure("The user changed this page; take a snapshot first. Call browser_snapshot and use its refs.");
-      }
-      const steps = input.steps as readonly BrowserToolInput[];
-      const tabHandle = target.resolved.tab.handle;
-      const initialGuest = target.resolved.tab.guest;
-      const initialDocumentId = target.resolved.tab.documentId;
-      const initialControlGeneration = target.resolved.tab.controlGeneration;
-      const initialOrigin = target.resolved.origin;
-      const guestId = initialGuest?.id;
-      return safely(async () => {
-        const batchAbort = new AbortController();
-        let completedSteps = 0;
-        const dialogState: { opened?: { type: string; message: string } } = {};
-        const budgetTimer = setTimeout(() => {
-          batchAbort.abort(new BrowserActionError("batch-timeout", `browser_batch exceeded its ${TOOL_TIMEOUT_POLICY.browserBatchMaxMs}ms execution budget`, completedSteps > 0));
-        }, TOOL_TIMEOUT_POLICY.browserBatchMaxMs);
-        const stopDialogWatch = guestId === undefined
-          ? () => {}
-          : dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
-              dialogState.opened = dialog;
-              batchAbort.abort(new DialogOpenError(dialog.type, dialog.message));
-            });
-        const combinedSignal = AbortSignal.any([...(ctx.abortSignal ? [ctx.abortSignal] : []), batchAbort.signal]);
-        const failStep = (index: number, action: string, error: string, extra?: Record<string, unknown>, hostRefused?: true): ToolExecutionResult => ({
-          output: fenceBrowserContent(withDismissedDialogs(guestId, {
-            tabId: tabHandle,
-            completedSteps,
-            failedStepIndex: index,
-            failedAction: action,
-            ...(extra ?? {}),
-            error,
-          })),
-          isError: true,
-          ...(hostRefused ? { hostRefused: true as const } : {}),
-        });
-        const failIfDialogOpened = (index: number, action: string): ToolExecutionResult | undefined => {
-          const dialog = dialogState.opened;
-          if (!dialog) return undefined;
-          return failStep(
-            index,
-            action,
-            `page opened a ${dialog.type} dialog (${JSON.stringify(dialog.message)}); stopping batch cleanly after step ${completedSteps}. Use browser_read_text or browser_snapshot to inspect the page before continuing.`,
-            { dialog },
-          );
-        };
-        try {
-          for (let index = 0; index < steps.length; index++) {
-            const step = steps[index] as BrowserToolInput;
-            const actionName = step.action as string;
-            const earlyDialog = failIfDialogOpened(index, actionName);
-            if (earlyDialog) return earlyDialog;
-            if (batchAbort.signal.aborted) {
-              const reason = batchAbort.signal.reason;
-              return failStep(index, actionName, reason instanceof Error ? reason.message : "batch aborted");
-            }
-            if (ctx.abortSignal?.aborted) {
-              return failStep(index, actionName, "the browser action was cancelled; nothing was done. Call again.");
-            }
-            const fresh = live({ tabId: tabHandle }, ctx);
-            if (!fresh.ok
-              || fresh.resolved.tab.guest !== initialGuest
-              || fresh.resolved.tab.documentId !== initialDocumentId
-              || fresh.resolved.tab.controlGeneration !== initialControlGeneration
-              || fresh.resolved.origin !== initialOrigin) {
-              return failStep(
-                index,
-                actionName,
-                !fresh.ok ? "the tab is no longer available; stopping batch cleanly" : `the tab changed after step ${completedSteps}; stopping batch cleanly`,
-              );
-            }
-            try {
-              if (!ctx.runBrowserBatchStep) {
-                throw new BrowserActionError("step-runner-missing", "Missing browser batch step runner", completedSteps > 0);
-              }
-              const stepToolName = BATCH_STEP_TOOL_NAMES[step.action as BrowserBatchAction];
-              const { action: _omittedAction, ...stepArgs } = step;
-              const stepResult = await ctx.runBrowserBatchStep(stepToolName, { tabId: tabHandle, ...stepArgs }, combinedSignal);
-              const stepDialog = failIfDialogOpened(index, actionName);
-              if (stepDialog) return stepDialog;
-              if (batchAbort.signal.aborted) {
-                const reason = batchAbort.signal.reason;
-                return failStep(index, actionName, reason instanceof Error ? reason.message : "batch aborted");
-              }
-              if (stepResult.isError) {
-                return failStep(index, actionName, stepResult.content, undefined, stepResult.hostRefused);
-              }
-              completedSteps++;
-            } catch (err) {
-              if (browserApprovalErrorOf(err)) throw err;
-              const message = errorMessage(err);
-              return failStep(index, actionName, message);
-            }
-          }
-          const finalLive = live({ tabId: tabHandle }, ctx);
-          if (!finalLive.ok) return finalLive.result;
-          const actions = await deps.loadActions();
-          const outcome = await actions.settle({ tab: finalLive.resolved.tab, signal: combinedSignal });
-          let deltaBody: string | undefined;
-          let deltaMeta: { delta?: boolean; refs?: number; truncated?: boolean } = {};
-          if (input.returnDelta === true
-            && finalLive.resolved.tab.guest === initialGuest
-            && finalLive.resolved.tab.documentId === initialDocumentId
-            && finalLive.resolved.tab.controlGeneration === initialControlGeneration
-            && finalLive.resolved.origin === initialOrigin
-            && unchangedSinceApproval(ctx, finalLive.resolved) === null) {
-            if (!ctx.runBrowserBatchDeltaSnapshot) {
-              return {
-                output: fenceBrowserContent(withDismissedDialogs(guestId, {
-                  tabId: tabHandle,
-                  done: BROWSER_TOOL.batch,
-                  completedSteps,
-                  error: "Missing browser batch delta snapshot runner",
-                })),
-                isError: true,
-              };
-            }
-            const deltaStep = await ctx.runBrowserBatchDeltaSnapshot(tabHandle, combinedSignal);
-            if (deltaStep.isError) {
-              return {
-                output: fenceBrowserContent({
-                  tabId: tabHandle,
-                  done: BROWSER_TOOL.batch,
-                  completedSteps,
-                  error: deltaStep.content,
-                }),
-                isError: true,
-                ...(deltaStep.hostRefused ? { hostRefused: true as const } : {}),
-              };
-            }
-            const parsedDelta = parseFencedBrowserResult(deltaStep.content);
-            if (!parsedDelta) {
-              return failure("browser_batch delta snapshot returned an invalid result envelope");
-            }
-            deltaBody = parsedDelta.body;
-            deltaMeta = {
-              ...(typeof parsedDelta.header.delta === "boolean" ? { delta: parsedDelta.header.delta } : {}),
-              ...(typeof parsedDelta.header.refs === "number" ? { refs: parsedDelta.header.refs } : {}),
-              ...(parsedDelta.header.truncated === true ? { truncated: true } : {}),
-            };
-          }
-          const header = withDismissedDialogs(guestId, {
-            tabId: tabHandle,
-            done: BROWSER_TOOL.batch,
-            completedSteps,
-            url: outcome.url,
-            origin: browserOrigin(outcome.url),
-            title: finalLive.resolved.tab.guest?.getTitle() ?? "",
-            ...deltaMeta,
-          });
-          return deltaBody !== undefined
-            ? { output: fenceBrowserReadContent(header, deltaBody), isError: false }
-            : fenced(header);
-        } finally {
-          clearTimeout(budgetTimer);
-          stopDialogWatch();
-        }
-      });
-    },
-
     [BROWSER_TOOL.eval]: async (input, ctx) => {
       if (typeof input.expression !== "string" || input.expression.trim().length === 0 || input.expression.length > BROWSER_EVAL_MAX_EXPRESSION_CHARS) {
         return failure("expression must be a non-empty string of at most 32768 characters");
@@ -1076,13 +860,13 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       const changed = unchangedSinceApproval(ctx, target.resolved);
       if (changed) return changed;
       if (target.resolved.tab.targetKind === "popup" || target.resolved.tab.openerTabId !== null) {
-        return failure("browser_eval is not allowed in popup tabs with an opener");
+        return failure("browser.eval() is not allowed in popup tabs with an opener");
       }
       if (!target.resolved.origin) {
-        return failure("browser_eval requires a tab on an http:// or https:// origin");
+        return failure("browser.eval() requires a tab on an http:// or https:// origin");
       }
       if (target.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(target.resolved.origin)) {
-        return failure("browser_eval requires an exact-origin this-site grant; any-site grants do not cover it");
+        return failure("browser.eval() requires an exact-origin this-site grant; any-site grants do not cover it");
       }
       return runMutation(ctx, target, "eval", async (actions, _onTarget, leaseSignal) => {
         const revokeController = new AbortController();
@@ -1093,30 +877,30 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const evalSignal = AbortSignal.any([leaseSignal, revokeController.signal]);
         try {
           if (evalSignal.aborted) {
-            return failure("browser_eval requires an active exact-origin this-site grant; any-site grants do not cover it");
+            return failure("browser.eval() requires an active exact-origin this-site grant; any-site grants do not cover it");
           }
           const fresh = recheck(input, ctx, target);
           if (!fresh.ok) return fresh.result;
           const stepChanged = unchangedSinceApproval(ctx, fresh.resolved);
           if (stepChanged) return stepChanged;
           if (fresh.resolved.tab.targetKind === "popup" || fresh.resolved.tab.openerTabId !== null) {
-            return failure("browser_eval is not allowed in popup tabs with an opener");
+            return failure("browser.eval() is not allowed in popup tabs with an opener");
           }
           if (!fresh.resolved.origin) {
-            return failure("browser_eval requires a tab on an http:// or https:// origin");
+            return failure("browser.eval() requires a tab on an http:// or https:// origin");
           }
           const freshOrigin = fresh.resolved.origin;
           const assertGrantCurrent = () => {
             if (revokeController.signal.aborted) {
               throw new BrowserActionError(
                 "site-grant-revoked",
-                "browser_eval requires an active exact-origin this-site grant; any-site grants do not cover it",
+                "browser.eval() requires an active exact-origin this-site grant; any-site grants do not cover it",
               );
             }
             if (fresh.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(freshOrigin)) {
               throw new BrowserActionError(
                 "site-grant-revoked",
-                "browser_eval requires an exact-origin this-site grant; any-site grants do not cover it",
+                "browser.eval() requires an exact-origin this-site grant; any-site grants do not cover it",
               );
             }
           };
@@ -1154,7 +938,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
 
     [BROWSER_TOOL.fetch]: async (input, ctx) => {
       if (input.method !== undefined && (typeof input.method !== "string" || !/^(?:GET|HEAD)$/i.test(input.method.trim()))) {
-        return failure("browser_fetch only supports read-only GET and HEAD requests");
+        return failure("browser.fetch() only supports read-only GET and HEAD requests");
       }
       const method = input.method === undefined ? "GET" : (input.method.trim().toUpperCase() as "GET" | "HEAD");
       const url = validUrl(input.url);
@@ -1168,7 +952,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         for (const [k, v] of Object.entries(input.headers as Record<string, unknown>)) {
           if (typeof v !== "string") return failure(`header ${k} must have a string value`);
           if (!isAllowedBrowserFetchRequestHeader(k)) {
-            return failure(`header ${k} is not allowed on read-only browser_fetch`);
+            return failure(`header ${k} is not allowed on read-only browser.fetch()`);
           }
           entries[k] = v;
         }
@@ -1179,16 +963,16 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       const changed = unchangedSinceApproval(ctx, target.resolved);
       if (changed) return changed;
       if (target.resolved.tab.targetKind === "popup" || target.resolved.tab.openerTabId !== null) {
-        return failure("browser_fetch is not allowed in popup tabs with an opener");
+        return failure("browser.fetch() is not allowed in popup tabs with an opener");
       }
       if (!target.resolved.origin) {
-        return failure("browser_fetch requires a tab on an http:// or https:// origin");
+        return failure("browser.fetch() requires a tab on an http:// or https:// origin");
       }
       if (url.origin !== target.resolved.origin) {
-        return failure(`browser_fetch URL must match the tab's exact origin (${target.resolved.origin})`);
+        return failure(`browser.fetch() URL must match the tab's exact origin (${target.resolved.origin})`);
       }
       if (target.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(target.resolved.origin)) {
-        return failure("browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
+        return failure("browser.fetch() requires an exact-origin this-site grant; any-site grants do not cover it");
       }
       const initialGuest = target.resolved.tab.guest;
       const initialDocumentId = target.resolved.tab.documentId;
@@ -1209,10 +993,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           if (stepChanged) return stepChanged;
           const assertAuthorized = () => {
             if (revokeController.signal.aborted) {
-              throw new BrowserActionError("site-grant-revoked", "browser_fetch requires an active exact-origin this-site grant");
+              throw new BrowserActionError("site-grant-revoked", "browser.fetch() requires an active exact-origin this-site grant");
             }
             if (fetchSignal.aborted) {
-              throw new BrowserActionError("cancelled", "browser_fetch was invalidated before completion");
+              throw new BrowserActionError("cancelled", "browser.fetch() was invalidated before completion");
             }
             const current = recheck(input, ctx, scopedTarget);
             if (!current.ok) {
@@ -1233,10 +1017,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
               current.resolved.tab.openerTabId !== null ||
               url.origin !== initialOrigin
             ) {
-              throw new BrowserActionError("document-changed", "the tab or document changed before browser_fetch dispatched");
+              throw new BrowserActionError("document-changed", "the tab or document changed before browser.fetch() dispatched");
             }
             if (current.resolved.opener === "agent" && !ctx.hasExactBrowserSiteGrant?.(initialOrigin)) {
-              throw new BrowserActionError("site-grant-revoked", "browser_fetch requires an exact-origin this-site grant; any-site grants do not cover it");
+              throw new BrowserActionError("site-grant-revoked", "browser.fetch() requires an exact-origin this-site grant; any-site grants do not cover it");
             }
           };
           assertAuthorized();
@@ -1298,7 +1082,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.execute]: async (input, ctx) => {
       if (ctx.headless) return markHostRefusal(failure("browser tools cannot run in a headless session"));
       const sessionId = toolSessionId(ctx);
-      if (!policy.windowOf(sessionId)) return failure(NO_WINDOW);
+      const scope = policy.windowOf(sessionId);
+      if (!scope) return failure(NO_WINDOW);
       if (typeof input.code !== "string" || input.code.trim().length === 0 || input.code.length > 32_768) {
         return failure("code must be a non-empty string of at most 32768 characters");
       }
@@ -1308,26 +1093,73 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       const runBrowserCodeCall = ctx.runBrowserCodeCall;
       const { BrowserCodeHostRefusalError, runBrowserCodeInChild } = await import("../main/browser/browser-code-sandbox-process.js");
       const captures = new BrowserCodeCaptures();
+      // A host refusal or a page dialog during the run stops the whole script: later calls would act on a page the model
+      // has not seen, or under a refusal the script cannot catch.
+      const dialogs = watchRunStop(scope.windowId);
+      let completedCalls = 0;
+      let unconfined = false;
+      // The page the script last reported, for transcript attribution; opened when the script loaded it itself.
+      let lastPage: { tabId: string; url: string; title?: string; opened?: true } | undefined;
+      const openedTabs = new Set<string>();
+      // Every result of a run that started without OS confinement says so, including its errors.
+      const isolation = () => unconfined ? { confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice") } : {};
+      const pageOfRun = () => lastPage ? { ...lastPage, ...(openedTabs.has(lastPage.tabId) ? { opened: true as const } : {}) } : undefined;
+      // One thumbnail per run for the transcript, of the page the script left, while that page is still where it reported.
+      const previewOfRun = async (page: { tabId: string; url: string }): Promise<BrowserPreviewImage | undefined> => {
+        const tab = deps.tabs.liveTabInWindow(page.tabId, scope.windowId);
+        if (!tab || tab.guest?.getURL() !== page.url) return undefined;
+        return previewOf(await deps.loadActions(), { tab, signal: ctx.abortSignal ?? new AbortController().signal });
+      };
       try {
         const outcome = await runBrowserCodeInChild({
           code: input.code,
-          ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
+          onConfinement: (confinement) => { unconfined = confinement === "none"; },
+          signal: ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, dialogs.signal]) : dialogs.signal,
           executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs,
           dispatch: async (method, args, callSignal) => {
             const targetTool = BROWSER_CODE_METHODS[method];
             if (!targetTool) {
               return { ok: false, error: `Unknown browser method ${method}` };
             }
-            const invoke = () => runBrowserCodeCall(targetTool, args, callSignal);
+            // After the run stops no new call starts, also for calls a script issued concurrently or a queued capture.
+            const stopped = () => {
+              const reason = dialogs.stopped();
+              return reason === undefined ? undefined : { ok: false, error: reason, hostRefused: true } as const;
+            };
+            const refusedAtStart = stopped();
+            if (refusedAtStart) return refusedAtStart;
+            dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
+            const invoke = async () => {
+              const refused = stopped();
+              if (refused) return { content: refused.error, isError: true, hostRefused: true as const };
+              const call = dialogs.begin();
+              try {
+                const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]), call.acting);
+                // A call the run stop aborted before it acted is refused whatever its pipeline returned.
+                const result = call.signal.aborted
+                  ? { content: dialogs.stopped() ?? "this script was stopped", isError: true, hostRefused: true as const } : inner;
+                if (result.hostRefused) dialogs.refused(result.content || "Browser action refused by host");
+                return result;
+              } finally { call.end(); }
+            };
             const metadata = (inner: Awaited<ReturnType<typeof invoke>>) => {
               if (inner.hostRefused) {
                 captures.refuse();
                 return { ok: false, error: inner.content || "Browser action refused by host", hostRefused: true } as const;
               }
-              return {
-                ok: true,
-                result: parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image)),
-              } as const;
+              const result = parseInnerCodeCallPayload(inner.content, inner.isError, Boolean(inner.image));
+              const reportedTab = result.header?.tabId;
+              if (typeof reportedTab === "string") {
+                dialogs.watch(deps.tabs.liveTabInWindow(reportedTab, scope.windowId));
+                if (!result.isError && (targetTool === BROWSER_TOOL.tabNew || targetTool === BROWSER_TOOL.navigate)) openedTabs.add(reportedTab);
+                const url = result.header?.url;
+                if (typeof url === "string") {
+                  const title = result.header?.title;
+                  lastPage = { tabId: reportedTab, url, ...(typeof title === "string" && title ? { title } : {}) };
+                }
+              }
+              completedCalls++;
+              return { ok: true, result } as const;
             };
             return targetTool === BROWSER_TOOL.screenshot
               ? captures.run(callSignal, invoke, metadata)
@@ -1338,23 +1170,47 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           value: outcome.value ?? null,
           ...(outcome.logs.length > 0 ? { logs: outcome.logs } : {}),
         });
+        const page = pageOfRun();
         const header = {
           done: BROWSER_TOOL.execute,
           calls: outcome.calls,
           confinement: outcome.confinement,
+          ...isolation(),
+          ...page,
           ...(outcome.logs.length > 0 ? { logCount: outcome.logs.length } : {}),
         };
+        const browserPreview = page ? await previewOfRun(page) : undefined;
         return {
           output: fenceBrowserReadContent(header, payloadText),
           isError: false,
           ...(captures.image ? { image: captures.image } : {}),
+          ...(browserPreview ? { browserPreview } : {}),
         };
       } catch (err) {
         if (browserApprovalErrorOf(err)) throw err;
-        if (err instanceof BrowserCodeHostRefusalError) {
-          return markHostRefusal(failure(err.message));
+        const dialog = dialogs.opened();
+        if (dialog) {
+          return {
+            output: fenceBrowserContent({
+              done: BROWSER_TOOL.execute,
+              ...isolation(),
+              ...pageOfRun(),
+              completedCalls,
+              dialog,
+              error: `page opened a ${dialog.type} dialog (${JSON.stringify(dialog.message)}); stopped the script after ${completedCalls} browser calls. Read the page with browser.readText or browser.snapshot before continuing.`,
+            }),
+            isError: true,
+          };
         }
-        return failure(errorMessage(err));
+        const failed = (error: string): ToolExecutionResult => unconfined
+          ? { output: fenceBrowserContent({ done: BROWSER_TOOL.execute, ...isolation(), error }), isError: true }
+          : failure(error);
+        if (err instanceof BrowserCodeHostRefusalError) {
+          return markHostRefusal(failed(err.message));
+        }
+        return failed(errorMessage(err));
+      } finally {
+        dialogs.stop();
       }
     },
 
@@ -1401,7 +1257,6 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     [BROWSER_TOOL.upload]: ["tabId", "ref"],
     [BROWSER_TOOL.type]: ["tabId", "ref", "text", "submit"],
     [BROWSER_TOOL.pressKey]: ["tabId", "ref", "key", "modifiers"],
-    [BROWSER_TOOL.batch]: ["tabId", "steps", "returnDelta"],
     [BROWSER_TOOL.eval]: ["tabId", "expression", "args"],
     [BROWSER_TOOL.fetch]: ["tabId", "url", "method", "headers"],
     [BROWSER_TOOL.search]: ["query", "method"],

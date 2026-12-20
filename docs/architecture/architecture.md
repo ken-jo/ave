@@ -1836,7 +1836,7 @@ project's conversations and every open surface in one flat list.
 - **Creator.** A surface's creator is main's durable owner of the tab: the agent
   session that opened it, and that session's direct parent for a sub-agent's tab.
   The renderer sends it with each surface in the sidebar query as `creator`.
-  Today only an agent's `browser_tab_new` records one; a terminal has no creator.
+  Today only an agent's `browser.tabNew()` records one; a terminal has no creator.
 - **Placement.** A created surface sits under its creator when that conversation is
   listed in the same project. Otherwise it sits under the creator's parent, the
   same fallback as sub-agent nesting. Otherwise a work-panel tab sits under the
@@ -2085,7 +2085,7 @@ trusted-chrome navigation remain explicit takeover controls.
 Creator identity is durable and distinct from the current control lease. A
 lease identifies the actual conversation actor, its direct parent when present,
 and an `owned` or `borrowed` lifetime. Window-wide tab discovery grants no
-authority over another conversation's tabs. Conversation-scoped `browser_tabs`
+authority over another conversation's tabs. Conversation-scoped `browser.tabs()`
 can include the caller's direct children; aggregation uses the stored
 direct-parent relation, not a recursive hosting-window ancestor. An owned tab authorizes its creator,
 the creator's direct parent, or a direct child whose trusted parent is the
@@ -2095,7 +2095,7 @@ still excludes a different caller. Release revokes only the matching
 lease, so a late cleanup cannot release a newer controller.
 
 Agent-created tabs open in the background by default and remain for human
-handoff after a turn. `browser_tabs` `select` is how the agent shows a page.
+handoff after a turn. `browser.tabs({ select })` is how the agent shows a page.
 An agent's select of a page, its own or a user's page it may act on, records
 that page as its working tab and does not wait for the view; it never focuses,
 maximizes or replaces what the user is looking at. Later calls that name no tab
@@ -2109,7 +2109,8 @@ area (a pane chat's page included, which is already the page in that chat's
 pane) change nothing on screen: no panel opens, no pane gains focus or
 maximize, and no pane's content is replaced. A delegated child's select only
 records its working tab. Below a turn's folded work, each page its
-`browser_tab_new` or `browser_navigate` calls opened is named once; its
+scripts opened with `browser.tabNew()` or `browser.navigate()` is named once
+(the `browser_execute` result reports the page it left and marks it opened); its
 control to show the page is offered only while a tab with that handle is
 still owned by the conversation and still at the address its latest browser
 call reported (a click that moved the page counts), because handles restart
@@ -2290,11 +2291,26 @@ pointer confirmation and touch contact; a destroyed guest cannot provide a recei
 
 ### Typed page actions and browser chrome
 
-Browser tools expose typed snapshot, screenshot, navigation, click, text, and
-key operations plus hover, drag, native single-select, targeted scroll, and
-picker-only upload. Schemas and execution both validate operands. Page effects
-recheck the live document, target reference, recipient, and control generation.
-There is no model-facing arbitrary script or generic protocol dispatcher.
+The model sees two browser tools: `browser_search`, a local read-only catalog of
+the browser API, and `browser_execute`, which runs a model-written script against
+that API. Per-action browser operations are not model tools. They are host API
+calls made from browser_execute, and each is classified and approved exactly as
+before. The API offers typed snapshot, screenshot, navigation, click, text, and
+key operations plus hover, drag, native single-select, targeted scroll,
+picker-only upload, and exact-origin eval and read-only fetch. Each `browser.*`
+call binds its action tool by object and re-enters the standalone invocation
+pipeline, so its classification, rules, reviewer, hooks, grants and card are
+those of the single action; no registry name resolves an action, so a model call
+naming one is an unknown tool. A sub-agent tool scope that names action names
+limits browser_execute's calls to those actions and refuses any other; a scope
+that names browser_execute alone reaches every action. A refused call or a page
+dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
+when the host has one. On hosts without the offline holder, the interpreter runs
+unconfined in a separate process, and the result, transcript and log disclose it.
+A script makes at most 60 browser calls within 120 seconds, and its result is
+bounded like any browser read. Schemas and execution both validate operands.
+Page effects recheck the live document, target reference, recipient, and
+control generation.
 Every browser tool result, including host validation and action errors, remains
 inside the untrusted browser-content envelope. Diagnostics can interpolate page
 titles, accessible names and navigation URLs; a host error is not a trusted-text
@@ -2302,7 +2318,7 @@ exception. String bounds and fence neutralization apply inside that same boundar
 The fixed hand-back notice is appended outside the envelope and contains only
 host text and the registry-issued tab handle.
 Navigation returns after exposed accessibility content appears or a short bounded
-settle, without a loading flag. Snapshot and `browser_read_text` results reserve
+settle, without a loading flag. Snapshot, `browser.readText()` and script results reserve
 20% of the host's inline token budget for transport overhead; their truncation
 flag reports omitted content. Text reads prefer exposed main or article content,
 exclude child frames and ignored nodes, and use the same page permission gates

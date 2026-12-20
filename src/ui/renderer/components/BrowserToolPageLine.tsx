@@ -11,12 +11,17 @@ type ToolEntry = Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
 const PAGE_TOOLS: ReadonlySet<string> = new Set([BROWSER_TOOL.tabNew, BROWSER_TOOL.navigate]);
 const BROWSER_TOOLS: ReadonlySet<string> = new Set(Object.values(BROWSER_TOOL));
 
-/** The page a finished browser tool call reported: the tool's own tab handle, the address it is at and the name to show. */
-function reportedPage(tool: ToolEntry): { tabId: string; url: string; title: string | null } | null {
+/**
+ * The page a finished browser tool call reported: the tool's own tab handle, the address it is at and the name to show.
+ * A browser_execute script reports the page it last touched, and `opened` when the script opened or navigated it.
+ */
+function reportedPage(tool: ToolEntry): { tabId: string; url: string; title: string | null; opens: boolean; startsNew: boolean } | null {
   if (!BROWSER_TOOLS.has(tool.name) || tool.status !== "done" || typeof tool.result !== "string") return null;
   const header = browserToolResultHeader(tool.result);
   if (!header || typeof header.tabId !== "string" || typeof header.url !== "string") return null;
-  return { tabId: header.tabId, url: header.url, title: typeof header.title === "string" && header.title.trim() ? header.title : null };
+  const opens = PAGE_TOOLS.has(tool.name) || (tool.name === BROWSER_TOOL.execute && header.opened === true);
+  return { tabId: header.tabId, url: header.url, title: typeof header.title === "string" && header.title.trim() ? header.title : null,
+    opens, startsNew: tool.name === BROWSER_TOOL.tabNew };
 }
 
 /**
@@ -40,8 +45,8 @@ export function browserPageTrail(entries: readonly ChatEntry[], runStartedAt: nu
     for (const tool of entry.tools) {
       const page = reportedPage(tool);
       if (!page) continue;
-      if (tool.name === BROWSER_TOOL.tabNew) openersByTab.set(page.tabId, [tool.toolUseId]);
-      else if (tool.name === BROWSER_TOOL.navigate) openersByTab.set(page.tabId, [...(openersByTab.get(page.tabId) ?? []), tool.toolUseId]);
+      if (page.startsNew) openersByTab.set(page.tabId, [tool.toolUseId]);
+      else if (page.opens) openersByTab.set(page.tabId, [...(openersByTab.get(page.tabId) ?? []), tool.toolUseId]);
       for (const opener of openersByTab.get(page.tabId) ?? []) trail.set(opener, page.url);
     }
   }
@@ -67,7 +72,7 @@ export function BrowserToolPageLines({ groups, sessionId, trail }: { groups: rea
     for (const tool of entry.tools) {
       const page = reportedPage(tool);
       if (!page) continue;
-      if (PAGE_TOOLS.has(tool.name)) {
+      if (page.opens) {
         reported.delete(page.tabId);
         reported.set(page.tabId, { opener: tool.toolUseId, url: page.url, title: page.title ?? browserAddressForDisplay(page.url) });
       } else {

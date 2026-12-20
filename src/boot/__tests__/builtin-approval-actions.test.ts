@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { BUILTIN_APPROVAL_ACTIONS } from "../../ui/renderer/components/permissions/builtin-approval-action.js";
 import { isRecord } from "../../shared/is-record.js";
+import { BROWSER_CODE_METHODS } from "../../shared/browser-tools.js";
 import { approvalAction } from "../../ui/renderer/components/permissions/approval-action.js";
 import type { ApprovalRequest } from "../../ui/renderer/types.js";
 import { getLocale, setLocale, t } from "../../i18n/runtime.js";
@@ -70,7 +71,7 @@ describe("builtin approval action coverage", () => {
   it.each(["en", "ko"] as const)("summarizes every tool registered by core and workflow boot in %s", async (locale) => {
     const tools = (await registeredBuiltins()).listAll().filter(tool => tool.source === "builtin");
     setLocale(locale);
-    expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(["extract_archive", "memory_delete", "browser_navigate", "skill_load", "terminal_run", "workflow_template_propose"]));
+    expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(["extract_archive", "memory_delete", "browser_execute", "skill_load", "terminal_run", "workflow_template_propose"]));
     expect(tools.filter(tool => !Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, tool.name)).map(tool => tool.name)).toEqual([]);
     const missing = tools.flatMap(tool => {
       const action = approvalAction(request(tool.name), t);
@@ -90,6 +91,16 @@ describe("builtin approval action coverage", () => {
         : descriptor.kind === "questions" ? [{ question: subject }] : subject;
       const action = approvalAction(request(tool.name, { [fields[0] ?? ""]: value }), t);
       expect(action.primary, tool.name).toContain(subject);
+    }
+  });
+
+  it.each(["en", "ko"] as const)("keeps a card for every browser action browser_execute can call in %s", (locale) => {
+    setLocale(locale);
+    for (const name of Object.values(BROWSER_CODE_METHODS)) {
+      expect(Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, name), name).toBe(true);
+      const action = approvalAction(request(name), t);
+      expect(action.title, name).not.toBe(t("toolApprovalDialog.toolApprovalTitle"));
+      expect(action.primary?.trim(), name).toBeTruthy();
     }
   });
 

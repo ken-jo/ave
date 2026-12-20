@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../../src/shared/browser-challenge.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
@@ -25,7 +26,8 @@ for (const fixture of DOCUMENT_FIXTURES) test(`returns main-document readiness a
   const respond = (response: ServerResponse, tool?: { name: string; args: Record<string, unknown> }) => {
     if (tool) { issuedTool = tool.name; issuedAt = Date.now(); }
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `readiness-${stage}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] }
+    const call = tool && modelToolCall(tool.name, tool.args);
+    const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: `readiness-${stage}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }
       : { role: "assistant", content: "Usable document confirmed." };
     response.end(`data: ${JSON.stringify({ id: "readiness", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta, finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
   };
@@ -50,7 +52,8 @@ for (const fixture of DOCUMENT_FIXTURES) test(`returns main-document readiness a
     const output = typeof content === "string" ? content : JSON.stringify(content ?? "");
     let header: Record<string, unknown> = {};
     if (issuedTool) {
-      try { header = JSON.parse(output.split("\n")[2] ?? "{}"); } catch { header = { invalidResult: output }; }
+      // The action's own header, from inside the browser_execute result.
+      try { header = JSON.parse(browserCallText(output).split("\n")[0] ?? "{}"); } catch { header = { invalidResult: output }; }
       measurements.push({ tool: issuedTool, elapsedMs: Date.now() - issuedAt, header, output });
     }
     stage++;

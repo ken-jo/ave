@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
+import { browserCall, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
@@ -24,9 +26,10 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
       response.write(`data: ${JSON.stringify({ id: "pip", object: "chat.completion.chunk", created: 0, model,
         choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
     };
-    const tool = (response: ServerResponse, number: number, name = "browser_tab_new", args: Record<string, unknown> = { url: `${baseUrl}/page-${number}` }) => {
+    const tool = (response: ServerResponse, number: number, name: string = BROWSER_TOOL.tabNew, args: Record<string, unknown> = { url: `${baseUrl}/page-${number}` }) => {
+      const call = modelToolCall(name, args);
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `pip-${stage}`, type: "function",
-        function: { name, arguments: JSON.stringify(args) } }] }, null);
+        function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
       send(response, {}, "tool_calls"); response.end("data: [DONE]\n\n");
     };
     const server = createServer(async (request, response) => {
@@ -49,7 +52,7 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
       if (stage === 1) { tool(response, 1); return; }
       if (stage === 2) {
         firstHandle = /"tabId"\s*:\s*"(tab-\d+)"/.exec(typeof result === "string" ? result : JSON.stringify(result))?.[1] ?? "";
-        releaseActivity = () => tool(response, 2, "browser_snapshot", { tabId: firstHandle });
+        releaseActivity = () => tool(response, 2, BROWSER_TOOL.snapshot, { tabId: firstHandle });
         response.flushHeaders(); return;
       }
       if (stage === 3) {
@@ -276,7 +279,7 @@ test("keeps the overflow chip above a native browser guest and opens its first h
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     if (++stage <= 12) {
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `overflow-${stage}`, type: "function",
-        function: { name: "browser_tab_new", arguments: JSON.stringify({ url: `${baseUrl}/page-${stage}` }) } }] }, null);
+        function: { name: BROWSER_TOOL.execute, arguments: JSON.stringify(browserCall(BROWSER_TOOL.tabNew, { url: `${baseUrl}/page-${stage}` }).args) } }] }, null);
       send(response, {}, "tool_calls"); response.end("data: [DONE]\n\n"); return;
     }
     finish = () => { send(response, { role: "assistant", content: "Browser work complete." }, null); send(response, {}, "stop"); response.end("data: [DONE]\n\n"); };

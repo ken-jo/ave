@@ -16,6 +16,7 @@ import type { BashAstValidator } from "../main/bash-ast-validator.js";
 import type { PluginRuntime } from "../plugins/runtime.js";
 import { SystemPromptBuilder } from "../prompts/system-prompt-builder.js";
 import { browserTabRegistry } from "../main/browser/browser-tab-registry.js";
+import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { t } from "../i18n/index.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { PermissionManager } from "../permissions/permission-manager.js";
@@ -77,8 +78,14 @@ export function createSystemPromptBuilder(opts: {
     getAvailableSkills,
     getAppModelContext,
     getBrowserPaneGuidance,
+    getBrowserCodeIsolationGuidance,
     mcpServerGuidanceProvider,
   });
+}
+
+/** Host state, not per conversation: whether browser_execute scripts run without OS confinement on this device. */
+function getBrowserCodeIsolationGuidance(): string {
+  return browserCodeHolderUnavailableReason() === undefined ? "" : t("be_browserTools.executeUnconfinedGuidance");
 }
 
 export async function createPermissionManager(): Promise<PermissionManager> {

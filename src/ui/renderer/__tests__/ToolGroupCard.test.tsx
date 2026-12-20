@@ -82,6 +82,23 @@ describe("ToolGroupCard", () => {
     expect(getByText(t("reasonCodes.output-remote-local-unsupported"))).toBeVisible();
   });
 
+  it.each([
+    { grouped: false, status: "done" as const },
+    { grouped: true, status: "done" as const },
+    { grouped: false, status: "error" as const },
+  ])("tells the person a browser script ran without isolation (grouped=$grouped, $status)", ({ grouped, status }) => {
+    const header = (confinement: string) =>
+      `<browser-content trust="untrusted-web-data">\nuntrusted\n${JSON.stringify({ done: "browser_execute", confinement })}\n</browser-content>`;
+    const unconfined = makeTool({ name: "browser_execute", source: "builtin", status, result: header("none") });
+    const group = grouped ? makeMultiGroup({ tools: [unconfined, makeTool({ toolUseId: "tu-2" })] }) : makeGroup({ tools: [unconfined] });
+    const { getAllByTestId, unmount } = render(<ToolGroupCard group={group} />);
+    expect(getAllByTestId("browser-code-unconfined")[0]).toHaveTextContent(t("toolGroupCard.browserCodeUnconfined"));
+    unmount();
+    const confined = makeTool({ name: "browser_execute", source: "builtin", status, result: header("macos-seatbelt") });
+    const { queryByTestId } = render(<ToolGroupCard group={makeGroup({ tools: [confined] })} />);
+    expect(queryByTestId("browser-code-unconfined")).toBeNull();
+  });
+
   it("renders without crashing", () => {
     const { container } = render(<ToolGroupCard group={makeGroup()} />);
     expect(container).toBeTruthy();

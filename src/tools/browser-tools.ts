@@ -6,7 +6,7 @@ import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
 import { resolveSessionWindow, type SessionWindowScopeDeps } from "./session-window-scope.js";
 import type { BrowserScreenshotOptions, BrowserScreenshot } from "../shared/browser-capture.js";
 import {
-  BROWSER_BATCH_ACTIONS,
+  BROWSER_CODE_METHODS,
   BROWSER_FETCH_ALLOWED_REQUEST_HEADERS,
   BROWSER_MODIFIER_KEYS,
   BROWSER_MOUSE_BUTTONS,
@@ -43,6 +43,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
+import { browserCodeLimits } from "./browser-code-catalog.js";
 
 /** What the tools need of the main-side tab registry. */
 interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
@@ -163,6 +164,9 @@ const MAX_WAIT_MS = TOOL_TIMEOUT_POLICY.browserWaitMaxMs;
 const canonicalBrowserNavigationTools = new WeakSet<object>();
 const canonicalBrowserFetchTools = new WeakSet<object>();
 const canonicalBrowserTools = new WeakSet<object>();
+/** Per-action tools are the browser action API: never registered for the model, reached only from their execute tool. */
+const browserActionTools = new WeakSet<object>();
+const browserActionsByExecuteTool = new WeakMap<object, ReadonlyMap<string, Tool>>();
 const browserTabResolvers = new WeakMap<object, (raw: unknown, sessionId: string | undefined) => ResolvedBrowserTab<BrowserGuest> | undefined>();
 
 
@@ -183,6 +187,16 @@ export function browserApprovalCardFacts(tool: Tool, memory: import("../shared/p
 
 export function agentBrowserScopeOf(tool: Tool, memory: import("../shared/permissions-events.js").ApprovalMemory | undefined): true | undefined {
   return canonicalBrowserTools.has(tool) && tool.name !== BROWSER_TOOL.upload && memory?.kind === "key" && (memory.scope.kind === "browser-agent-tabs" || memory.scope.kind === "browser-origin" && memory.scope.tabOpener === "agent") ? true : undefined;
+}
+
+/** A per-action tool of the browser action API, which only browser_execute's dispatcher hands to the invocation pipeline. */
+export function isBrowserActionTool(tool: unknown): tool is Tool {
+  return typeof tool === "object" && tool !== null && browserActionTools.has(tool);
+}
+
+/** The action `name` of the browser action API behind this canonical browser_execute tool, or undefined. */
+export function browserActionToolOf(executeTool: Tool, name: string): Tool | undefined {
+  return browserActionsByExecuteTool.get(executeTool)?.get(name);
 }
 
 export function isCanonicalBrowserNavigationTool(tool: unknown): boolean {
@@ -206,7 +220,7 @@ export function browserExactOriginAdmissionDenial(
     if (typeof input.method !== "string" || !/^(?:GET|HEAD)$/i.test(input.method.trim())) {
       return {
         code: "browser-fetch-method-not-allowed",
-        reason: "browser_fetch only supports read-only GET and HEAD requests; mutating methods are not allowed.",
+        reason: "browser.fetch() only supports read-only GET and HEAD requests; mutating methods are not allowed.",
       };
     }
   }
@@ -214,14 +228,14 @@ export function browserExactOriginAdmissionDenial(
     if (input.headers === null || typeof input.headers !== "object" || Array.isArray(input.headers)) {
       return {
         code: "browser-fetch-header-not-allowed",
-        reason: "browser_fetch headers must be a plain object mapping safe read-only request header names to strings.",
+        reason: "browser.fetch() headers must be a plain object mapping safe read-only request header names to strings.",
       };
     }
     for (const [headerName, headerValue] of Object.entries(input.headers as Record<string, unknown>)) {
       if (typeof headerValue !== "string" || !isAllowedBrowserFetchRequestHeader(headerName)) {
         return {
           code: "browser-fetch-header-not-allowed",
-          reason: `header ${headerName} is not allowed on read-only browser_fetch; allowed headers: ${BROWSER_FETCH_ALLOWED_REQUEST_HEADERS.join(", ")}.`,
+          reason: `header ${headerName} is not allowed on read-only browser.fetch(); allowed headers: ${BROWSER_FETCH_ALLOWED_REQUEST_HEADERS.join(", ")}.`,
         };
       }
     }
@@ -245,7 +259,7 @@ export function browserExactOriginAdmissionDenial(
       if (!checked.ok || browserOrigin(checked.url) !== resolved.origin) {
         return {
           code: "browser-fetch-cross-origin",
-          reason: `browser_fetch URL must match the tab's exact origin (${resolved.origin}).`,
+          reason: `browser.fetch() URL must match the tab's exact origin (${resolved.origin}).`,
         };
       }
     }
@@ -290,7 +304,20 @@ export interface BrowserToolPolicy<G extends BrowserGuest> {
   tabNewTarget(scope: { windowId: number; hostSessionId: string }, sessionId: string | undefined): { ok: true; inTabId?: string } | { ok: false; reason: string };
 }
 
+/** The model-facing browser tools: browser_search and browser_execute. */
 export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps<G>): Tool[] {
+  return createBrowserToolSurface(deps).modelTools;
+}
+
+/**
+ * The model tools plus the browser action API behind browser_execute. Each action keeps the classification, approval
+ * scope and guards it had as a direct tool; browser_execute's inner calls run it through the standalone permission
+ * pipeline by binding, never by registry name, so a model that names an action gets an unknown tool.
+ */
+export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserToolDeps<G>): {
+  readonly modelTools: Tool[];
+  readonly actionTools: ReadonlyMap<BrowserToolName, Tool>;
+} {
   const tabAccess = (windowId: number, handle: string, sessionId: string) =>
     deps.tabs.tabActionAccess(windowId, handle, { sessionId, directParentSessionId: deps.liveOriginSessionId(sessionId) });
   const policy: BrowserToolPolicy<G> = {
@@ -320,7 +347,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
         const access = sessionId === undefined ? undefined : tabAccess(scope.windowId, target.handle, sessionId);
         if (!access) return { ok: false, reason: "this chat cannot open browser tabs. It cannot access its attached page." };
         if (access.paused) return { ok: false, reason: "this chat cannot open browser tabs. Ask the user to resume browser control before navigating." };
-        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${target.handle}. Load a URL there with browser_navigate and ${target.how}.` };
+        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${target.handle}. Load a URL there with browser.navigate() and ${target.how}.` };
       }
       const inTabId = deps.tabs.emptyBrowserPaneTab(scope.windowId, scope.hostSessionId);
       if (inTabId !== undefined) return { ok: true, inTabId };
@@ -411,7 +438,7 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     additionalProperties: false,
   });
 
-  return [
+  const tools = [
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.tabs,
@@ -579,40 +606,6 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     createDynamicTool({
       ...common,
       ...pageAction,
-      name: BROWSER_TOOL.batch,
-      description: t("be_browserTools.batchDescription"),
-      resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserBatchMaxMs + 15_000,
-      jsonSchema: object({
-        tabId: tabIdProperty,
-        steps: {
-          type: "array",
-          minItems: 1,
-          maxItems: 20,
-          description: t("be_browserTools.batchStepsDescription"),
-          items: object({
-            action: { type: "string", enum: [...BROWSER_BATCH_ACTIONS] },
-            ...refProperty,
-            x: { type: "number", minimum: 0 },
-            y: { type: "number", minimum: 0 },
-            button: { type: "string", enum: [...BROWSER_MOUSE_BUTTONS] },
-            clickCount: { type: "integer", enum: [1, 2], description: t("be_browserTools.clickCountDescription") },
-            modifiers: modifiersProperty,
-            text: { type: "string" },
-            submit: { type: "boolean" },
-            key: { type: "string", enum: [...BROWSER_PRESSABLE_KEYS] },
-            value: { type: "string", maxLength: 1000 },
-            direction: { type: "string", enum: ["up", "down", "left", "right"] },
-            pixels: { type: "integer", minimum: 1, maximum: 2000 },
-            timeMs: { type: "integer", minimum: 1, maximum: MAX_WAIT_MS },
-          }, ["action"]),
-        },
-        returnDelta: { type: "boolean", description: t("be_browserTools.batchReturnDeltaDescription") },
-      }, ["steps"]),
-      execute: execute(BROWSER_TOOL.batch),
-    }),
-    createDynamicTool({
-      ...common,
-      ...pageAction,
       name: BROWSER_TOOL.eval,
       description: t("be_browserTools.evalDescription"),
       resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserEvalMs + 15_000,
@@ -658,9 +651,10 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.execute,
-      description: t("be_browserTools.executeDescription"),
+      description: t("be_browserTools.executeDescription", browserCodeLimits()),
       category: "read",
       isReadOnly: () => true,
+      // Derived from the script time cap, never set on its own: it follows the owner's cap (120 s gives 510 s).
       resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserCodeMaxMs * 4 + 30_000,
       jsonSchema: object({
         code: { type: "string", minLength: 1, maxLength: 32_768, description: t("be_browserTools.executeCodeDescription") },
@@ -719,4 +713,16 @@ export function createBrowserTools<G extends BrowserGuest>(deps: BrowserToolDeps
     browserTabResolvers.set(tool, (raw, sessionId) => policy.resolveTab(asInput(raw), sessionId));
     return tool;
   });
+  const modelToolNames: ReadonlySet<string> = new Set([BROWSER_TOOL.search, BROWSER_TOOL.execute]);
+  const modelTools = tools.filter((tool) => modelToolNames.has(tool.name));
+  const actionTools = new Map(tools.filter((tool) => !modelToolNames.has(tool.name)).map((tool) => [tool.name as BrowserToolName, tool]));
+  const methods: ReadonlySet<string> = new Set(Object.values(BROWSER_CODE_METHODS));
+  for (const [name, tool] of actionTools) {
+    if (!methods.has(name)) throw new Error(`Browser action ${name} has no browser_execute method`);
+    browserActionTools.add(tool);
+  }
+  const executeTool = modelTools.find((tool) => tool.name === BROWSER_TOOL.execute);
+  if (!executeTool) throw new Error("browser_execute is missing from the browser tools");
+  browserActionsByExecuteTool.set(executeTool, actionTools);
+  return { modelTools, actionTools };
 }

@@ -1842,6 +1842,92 @@ describe("SubAgentRunner — what each tool scope grants", () => {
     // A tool-less wire profile must grant nothing rather than the parent registry.
     expect(await advertisedToolNames(DENY_ALL_TOOL_SCOPE)).toEqual([]);
   });
+
+  // Browser actions are not registry tools: they are reached only through browser_execute's inner calls.
+  async function browserScopeProbe(toolScope: SubAgentToolScope): Promise<{ advertised: string[]; child: ToolRegistry; executing: ToolRegistry | undefined }> {
+    const toolRegistry = scopeProbeRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: BROWSER_TOOL.execute, description: "browser code", source: "builtin", category: "network",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ran", isError: false }),
+    }));
+    const views: ToolRegistry[] = [];
+    const scopedView = ToolRegistry.prototype.createScopedView;
+    const viewSpy = vi.spyOn(ToolRegistry.prototype, "createScopedView").mockImplementation(function (this: ToolRegistry, names) {
+      const view = scopedView.call(this, names);
+      views.push(view);
+      return view;
+    });
+    const provider = new ScriptedProvider([[{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }]]);
+    const restore = patchLoopProvider(provider);
+    // The registry the child's executor hands each invocation: the one browser_execute's inner calls are checked against.
+    let executing: ToolRegistry | undefined;
+    restore.refreshProviderSpy.mockImplementation(async function (this: ConversationLoop) {
+      executing = (this as unknown as { toolExecutor: { toolRegistry: ToolRegistry } }).toolExecutor.toolRegistry;
+      (this as { provider: LLMProvider | null }).provider = provider;
+    });
+    try {
+      await makeRunner(toolRegistry).spawn({ title: "browser scope probe", instructions: "probe", toolScope, maxRounds: 1 });
+    } finally {
+      viewSpy.mockRestore();
+      restore.hasProviderSpy.mockRestore();
+      restore.refreshProviderSpy.mockRestore();
+    }
+    const child = views.at(-1);
+    if (!child) throw new Error("the spawn built no scoped registry");
+    return { advertised: provider.observedToolNames[0] ?? [], child, executing };
+  }
+
+  it("limits browser_execute to the browser actions an `exactly` scope names", async () => {
+    const { advertised, child, executing } = await browserScopeProbe(exactToolScope([BROWSER_TOOL.execute, BROWSER_TOOL.snapshot]));
+    expect(advertised).toContain(BROWSER_TOOL.execute);
+    expect(advertised).not.toContain(BROWSER_TOOL.snapshot);
+    expect(executing).toBe(child);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.navigate)).toBe(false);
+  });
+
+  it("reaches every browser action when an `exactly` scope names browser_execute and no action", async () => {
+    const { advertised, child } = await browserScopeProbe(exactToolScope([BROWSER_TOOL.execute]));
+    expect(advertised).toContain(BROWSER_TOOL.execute);
+    for (const name of Object.values(BROWSER_TOOL)) expect(child.allowsBrowserAction(name)).toBe(true);
+  });
+
+  it("grants no browser surface when an `exactly` scope names actions but not browser_execute", async () => {
+    const { advertised } = await browserScopeProbe(exactToolScope(["read_file", BROWSER_TOOL.snapshot, BROWSER_TOOL.click]));
+    expect(advertised).toEqual(["read_file", "read_tool_result_chunk"]);
+  });
+
+  it("leaves `parent-all` reaching every browser action", async () => {
+    const { advertised, child } = await browserScopeProbe(PARENT_ALL_TOOL_SCOPE);
+    expect(advertised).toContain(BROWSER_TOOL.execute);
+    for (const name of Object.values(BROWSER_TOOL)) expect(child.allowsBrowserAction(name)).toBe(true);
+  });
+
+  it("never widens the action limit in a view of a limited view, as a stage child's own sub-agents get", () => {
+    const parent = scopeProbeRegistry().createScopedView(["read_file"]);
+    parent.limitBrowserActions([BROWSER_TOOL.snapshot, BROWSER_TOOL.readText]);
+    // A parent-all or browser_execute-only grandchild keeps the parent's limit.
+    const grandchild = parent.createScopedView(["read_file"]);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+    // A grandchild scope naming more actions only narrows to what both allow.
+    grandchild.limitBrowserActions([BROWSER_TOOL.snapshot, BROWSER_TOOL.click]);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.readText)).toBe(false);
+  });
+
+  it("keeps a persisted scope with legacy action names as the same action filter", async () => {
+    const persisted = toPersistedToolScope(exactToolScope([BROWSER_TOOL.execute, BROWSER_TOOL.snapshot]));
+    expect(persisted).toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.snapshot]);
+    const restored = fromPersistedToolScope(JSON.parse(JSON.stringify(persisted)) as string[], false);
+    expect(restored).toEqual({ kind: "exactly", names: [BROWSER_TOOL.execute, BROWSER_TOOL.snapshot] });
+    if (!restored) throw new Error("the persisted scope did not decode");
+    const { child } = await browserScopeProbe(restored);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+  });
 });
 
 describe("SubAgentRunner — sourceTools allowlist", () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { expect } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
 import { admitFixturePlugins } from "./admit-fixture-plugins.js";
@@ -34,7 +35,7 @@ export async function launchUiLayerFixture(width: number, options: {
   const respond = (response: ServerResponse, name?: string, args?: Record<string, unknown>) => {
     heldResponses.delete(response);
     const delta = name ? { role: "assistant", tool_calls: [{ index: 0, id: `ui-layer-${phase}`, type: "function",
-      function: { name, arguments: JSON.stringify(args) } }] } : { role: "assistant", content: "Native UI task complete." };
+      function: { name: modelToolCall(name, args ?? {}).name, arguments: JSON.stringify(modelToolCall(name, args ?? {}).args) } }] } : { role: "assistant", content: "Native UI task complete." };
     response.end(`data: ${JSON.stringify({ id: "ui-layer", object: "chat.completion.chunk", created: 0, model,
       choices: [{ index: 0, delta, finish_reason: name ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
   };
@@ -95,7 +96,7 @@ export async function launchUiLayerFixture(width: number, options: {
       tabId = /"tabId"\s*:\s*"(tab-\d+)"/.exec(output)?.[1] ?? "";
       respond(response, "browser_snapshot", { tabId, interactive: true });
     } else if (phase === 3) {
-      buttonRef = /button "Page action"[^\n]*\[ref=(e\d+)\]/.exec(output)?.[1] ?? "";
+      buttonRef = /button "Page action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(output))?.[1] ?? "";
       releaseClick = () => respond(response, "browser_click", { tabId, ref: buttonRef });
       heldResponses.add(response);
       response.flushHeaders();

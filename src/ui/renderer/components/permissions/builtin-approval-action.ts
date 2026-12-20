@@ -74,7 +74,6 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   browser_upload: { title: "toolApprovalDialog.uploadActionTitle", kind: "upload", fields: ["ref"], context: "toolApprovalDialog.actionContext_browser" },
   browser_type: { title: "toolApprovalDialog.typePageActionTitle", kind: "fields", fields: ["tabId","ref"], context: "toolApprovalDialog.actionContext_browser" },
   browser_press_key: { title: "toolApprovalDialog.pressPageActionTitle", kind: "fields", fields: ["tabId","ref","key"], context: "toolApprovalDialog.actionContext_browser" },
-  browser_batch: { title: "toolApprovalDialog.batchPageActionTitle", kind: "fields", fields: ["tabId"], context: "toolApprovalDialog.actionContext_browser" },
   browser_eval: { title: "toolApprovalDialog.evalPageActionTitle", kind: "fields", fields: ["tabId", "expression"], context: "toolApprovalDialog.actionContext_browser" },
   browser_fetch: { title: "toolApprovalDialog.fetchPageActionTitle", kind: "fields", fields: ["tabId", "url", "method"], context: "toolApprovalDialog.actionContext_browser" },
   browser_search: { title: "toolApprovalDialog.searchSdkActionTitle", kind: "fields", fields: ["query", "method"], context: "toolApprovalDialog.actionContext_browser" },

@@ -7,11 +7,8 @@ import type { Readable, Writable } from "node:stream";
 import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
-import { getWindowsHolderBackendPlan } from "../../permissions/sandbox-capability.js";
 import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
-import { isOfflineHolderConfinementActive, isWindowsBackgroundConfinementRuntimeActive } from "../../permissions/os-sandbox.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
-import { isAveHomePrivacyVerifiedAtBoot } from "../../shared/ave-home.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
 import { createCompactLogger } from "../../lib/logger.js";
@@ -21,6 +18,8 @@ import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-ti
 import { posixExecutableReadRoot } from "../../shared/posix-executable-read-root.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { mainDir, projectRoot } from "../main-paths.js";
+import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
+import { browserCodeHolderUnavailableReason, type BrowserCodeHolderUnavailableReason } from "./browser-code-holder-admission.js";
 import {
   BROWSER_CODE_LIMITS,
   CODE_SANDBOX_CHILD_FILE,
@@ -68,10 +67,10 @@ const MXC_SDK_ERROR_CODES = new Set([
   "already_stopped", "policy_validation", "backend_error",
 ]);
 
-type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc";
+/** `none`: no offline holder could be admitted, so the interpreter ran in a separate child process without OS confinement. */
+type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc" | "none";
 type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "launch-timeout" | "ready-timeout" | "cancelled";
 type WindowsStartupProcess = Parameters<NonNullable<MxcBundledHolderInput["onWindowsProcessOwned"]>>[0];
-type HolderAdmissionReason = "holder-plan-missing" | "holder-plan-not-ready" | "runtime-inactive" | "home-privacy-unverified";
 
 export class BrowserCodeHostRefusalError extends Error {
   constructor(message: string) {
@@ -86,12 +85,6 @@ export class BrowserCodeSandboxProcessError extends Error {
     super(message, options);
     this.name = "BrowserCodeSandboxProcessError";
     this.code = code;
-  }
-}
-
-class BrowserCodeHolderAdmissionError extends BrowserCodeSandboxProcessError {
-  constructor(readonly reason: HolderAdmissionReason) {
-    super("sandbox-unavailable", "code sandbox unavailable");
   }
 }
 
@@ -142,7 +135,7 @@ function warnStartupFailure(stage: StartupStage, error: BrowserCodeSandboxProces
   log.warn({
     stage,
     code: KNOWN_STARTUP_CODES.has(error.code) ? error.code : "sandbox-unavailable",
-    reason: error instanceof BrowserCodeHolderAdmissionError ? error.reason : "failed",
+    reason: "failed",
     ...(typedCode === undefined ? {} : { errorName, typedCode }),
     ...(sdkCode === undefined ? {} : { sdkCode }),
     ...(errno === undefined ? {} : { errno }),
@@ -179,6 +172,8 @@ export interface RunBrowserCodeOptions {
   readonly signal?: AbortSignal;
   readonly startupTimeoutMs?: number;
   readonly executionBudgetMs?: number;
+  /** Called once the child is running, with how it is confined; `none` must be disclosed to the model and the user. */
+  readonly onConfinement?: (confinement: BrowserCodeConfinement) => void;
   readonly dispatch: (
     method: BrowserCodeMethod,
     args: Record<string, unknown>,
@@ -360,15 +355,12 @@ async function spawnCodeSandboxChild(
   if (!isFile) {
     throw new BrowserCodeSandboxProcessError("sandbox-entry-missing", "The code sandbox child entry is missing");
   }
-  if (process.platform === "win32") {
-    const winPlan = getWindowsHolderBackendPlan();
-    if (!winPlan) throw new BrowserCodeHolderAdmissionError("holder-plan-missing");
-    if (winPlan.selectedBackend !== "mxc" || winPlan.readiness !== "ready") {
-      throw new BrowserCodeHolderAdmissionError("holder-plan-not-ready");
-    }
-    if (!isWindowsBackgroundConfinementRuntimeActive()) throw new BrowserCodeHolderAdmissionError("runtime-inactive");
-    if (!isAveHomePrivacyVerifiedAtBoot()) throw new BrowserCodeHolderAdmissionError("home-privacy-unverified");
+  const nodeArgs = buildCodeSandboxNodeArgs(entryPath);
+  const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" });
+  const unavailable = browserCodeHolderUnavailableReason();
+  if (unavailable !== undefined) return spawnUnconfinedCodeChild(entryPath, nodeArgs, baseEnv, unavailable);
 
+  if (process.platform === "win32") {
     const request = buildWindowsCodeSandboxHolderRequest(process.execPath, entryPath, projectRoot);
     assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
     windowsStartup.launchPending();
@@ -387,10 +379,7 @@ async function spawnCodeSandboxChild(
     return adaptOfflineHolder("windows-mxc", holder, readStderr);
   }
 
-  const nodeArgs = buildCodeSandboxNodeArgs(entryPath);
-  const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" });
-
-  if (process.platform === "darwin" && isOfflineHolderConfinementActive()) {
+  if (process.platform === "darwin") {
     const holder = await spawnSeatbeltOfflineHolder({
       label: HOLDER_LABEL,
       command: process.execPath,
@@ -402,7 +391,7 @@ async function spawnCodeSandboxChild(
     return adaptOfflineHolder("macos-seatbelt", holder);
   }
 
-  if (process.platform === "linux" && isOfflineHolderConfinementActive()) {
+  if (process.platform === "linux") {
     const holder = await spawnLinuxOfflineHolder({
       label: HOLDER_LABEL,
       command: process.execPath,
@@ -417,7 +406,54 @@ async function spawnCodeSandboxChild(
   throw new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable");
 }
 
-/** Execute browser automation code in a separate, confined child process bridged by a narrow {method, args} IPC channel. */
+/**
+ * Without an admissible offline holder, the interpreter still runs outside main: a plain child of the same runtime with
+ * the same Node permission flags (reads only its bundle, no code generation from strings) and the safe child environment,
+ * but no OS confinement. The run reports `none` so the result, transcript and log disclose it. Each call it makes still goes
+ * through the standalone permission pipeline.
+ */
+function spawnUnconfinedCodeChild(
+  entryPath: string,
+  nodeArgs: readonly string[],
+  baseEnv: NodeJS.ProcessEnv,
+  reason: BrowserCodeHolderUnavailableReason,
+): SpawnedCodeSandboxChild {
+  log.warn({ stage: "holder-admission", code: "sandbox-unconfined", reason });
+  const child = spawnManaged(process.execPath, nodeArgs, {
+    cwd: dirname(entryPath),
+    env: baseEnv,
+    stdio: ["pipe", "pipe", "pipe"],
+  }, { label: HOLDER_LABEL });
+  const { stdin, stdout, stderr } = child;
+  if (!stdin || !stdout || !stderr) {
+    void forceKillManagedChildProcess(child, "browser-code-release");
+    throw new BrowserCodeSandboxProcessError("sandbox-unavailable", "the unconfined browser code child started without its stdio pipes");
+  }
+  const readStderr = collectBoundedStderr(stderr);
+  const exited = new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve();
+    else child.once("close", () => resolve());
+  });
+  const exitDetail = (status: string) => {
+    const stderr = formatExitStderr(readStderr());
+    return stderr ? `${status} stderr=${stderr}` : status;
+  };
+  return {
+    confinement: "none",
+    stdin,
+    stdout,
+    release: async () => {
+      if (child.exitCode === null && child.signalCode === null) await forceKillManagedChildProcess(child, "browser-code-release");
+      await exited;
+    },
+    onClose: (listener) => {
+      child.once("error", (error) => listener(() => exitDetail(`err=${errorMessage(error)}`), error));
+      child.once("close", (exitCode, signalCode) => listener(() => exitDetail(`exit=${exitCode ?? signalCode}`), undefined, exitCode ?? undefined));
+    },
+  };
+}
+
+/** Execute browser automation code in a separate child process (OS-confined when a holder is admissible) bridged by a narrow {method, args} IPC channel. */
 export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Promise<RunBrowserCodeOutcome> {
   if (typeof options.code !== "string" || options.code.trim().length === 0 || options.code.length > BROWSER_CODE_LIMITS.maxCodeChars) {
     throw new BrowserCodeSandboxProcessError("sandbox-invalid-code", `Code must be a non-empty string of at most ${BROWSER_CODE_LIMITS.maxCodeChars} characters`);
@@ -428,6 +464,10 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
 
   const localAbort = new AbortController();
   const combinedSignal = options.signal ? AbortSignal.any([options.signal, localAbort.signal]) : localAbort.signal;
+  // Browser calls get their own signal: a host refusal stops the child at once but never aborts a call already in
+  // flight, whose press or navigation must settle; only the caller's signal or another failure aborts them.
+  const callAbort = new AbortController();
+  const callSignal = options.signal ? AbortSignal.any([options.signal, callAbort.signal]) : callAbort.signal;
   if (combinedSignal.aborted) throw new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution aborted");
 
   let child: SpawnedCodeSandboxChild | undefined;
@@ -453,8 +493,11 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
 
   const stopChild = (): void => {
     localAbort.abort();
+    callAbort.abort();
     if (child) releaseAfterFailure(child);
   };
+  // A host refusal that waits for the calls still in flight before it ends the run.
+  let refusal: Error | undefined;
 
   return new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
     const detachAbort = (): void => options.signal?.removeEventListener("abort", onExternalAbort);
@@ -462,13 +505,31 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
       if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = undefined; }
     };
-    const fail = (err: Error): void => {
-      if (settled) return;
+    const finish = (err: Error): void => {
       settled = true;
       cleanupTimers();
       detachAbort();
       stopChild();
       reject(err);
+    };
+    const fail = (err: Error): void => {
+      if (settled) return;
+      // While a refusal waits for in-flight calls, any other failure is intentionally ignored: the refusal already ends the
+      // run once they settle. Only the caller's own abort (options.signal, which also aborts them) ends it early.
+      if (refusal) {
+        if (options.signal?.aborted) finish(err);
+        return;
+      }
+      finish(err);
+    };
+    // Stop the child now (no further call starts, the script cannot catch it) and end the run once in-flight calls settle.
+    const refuse = (err: Error): void => {
+      if (settled || refusal) return;
+      refusal = err;
+      cleanupTimers();
+      localAbort.abort();
+      if (child) releaseAfterFailure(child);
+      if (inFlightCalls === 0) finish(err);
     };
     const snapshotStartup = (exitCode?: number): StartupDiagnostic => {
       const now = performance.now();
@@ -600,7 +661,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
           return;
         }
         if (raw.code === "host-refused") {
-          fail(new BrowserCodeHostRefusalError(raw.message));
+          refuse(new BrowserCodeHostRefusalError(raw.message));
         } else {
           fail(new BrowserCodeSandboxProcessError(typeof raw.code === "string" ? raw.code : "sandbox-runtime-error", raw.message));
         }
@@ -621,13 +682,17 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         const args = raw.args;
         if (inFlightCalls === 0) pauseBudget();
         inFlightCalls++;
-        void options.dispatch(method, args, combinedSignal).then(
+        void options.dispatch(method, args, callSignal).then(
           (res) => {
             inFlightCalls--;
             if (settled) return;
+            if (refusal) {
+              if (inFlightCalls === 0) finish(refusal);
+              return;
+            }
             if (!res.ok && res.hostRefused) {
               // Immediately kill the confined child without returning control to script catch blocks.
-              fail(new BrowserCodeHostRefusalError(res.error));
+              refuse(new BrowserCodeHostRefusalError(res.error));
               return;
             }
             resumeBudget();
@@ -637,6 +702,10 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
           (err: unknown) => {
             inFlightCalls--;
             if (settled) return;
+            if (refusal) {
+              if (inFlightCalls === 0) finish(refusal);
+              return;
+            }
             fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-dispatch-failed", String(err)));
           },
         );
@@ -657,6 +726,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     }).then(started => {
       if (settled || combinedSignal.aborted) { releaseAfterFailure(started); return; }
       child = started;
+      options.onConfinement?.(started.confinement);
       startupStage = "pipe-setup";
       if (windows) {
         launchedAt = performance.now();

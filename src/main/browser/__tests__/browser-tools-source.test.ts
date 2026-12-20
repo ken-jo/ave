@@ -321,6 +321,11 @@ describe("browser tool CDP surface", () => {
       expect(protocol).toContain(cap);
     }
     expect(sandbox).toContain("BrowserCodeHostRefusalAbort");
+    // browser_execute's 120 s deadline is the single policy entry, passed as the run's execution budget.
+    const execute = readFileSync(join(REPO, "src/tools/browser-tools-execute.ts"), "utf8");
+    expect(execute).toContain("executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs");
+    expect(readFileSync(join(REPO, "src/main/browser/browser-code-sandbox-process.ts"), "utf8"))
+      .toContain("options.executionBudgetMs ?? TOOL_TIMEOUT_POLICY.browserCodeMaxMs");
 
     const processLauncher = readFileSync(join(REPO, "src/main/browser/browser-code-sandbox-process.ts"), "utf8");
     expect(processLauncher).toContain("--disallow-code-generation-from-strings");

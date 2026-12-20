@@ -1,12 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeConversationLoopMemoryManager } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import type { ToolScope } from "../../engine/turn/types.js";
-import { getLocale, setLocale } from "../../i18n/index.js";
+import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
-import { createBrowserTools } from "../../tools/browser-tools.js";
+import { createBrowserToolSurface } from "../../tools/browser-tools.js";
+import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { BROWSER_READ_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
+
+const holder = vi.hoisted(() => ({ reason: undefined as string | undefined }));
+vi.mock("../../main/browser/browser-code-holder-admission.js", () => ({ browserCodeHolderUnavailableReason: () => holder.reason }));
 
 const WINDOW_ID = 1;
 const PANE = { kind: "browser", tabId: "browser:pane" } as const;
@@ -25,24 +31,26 @@ afterEach(() => {
   setLocale(previousLocale);
 });
 
-function createLoop(windowId?: number, onNavigate?: (tool: ReturnType<typeof createBrowserTools>[number]) => void, denyNavigate = false) {
+type BrowserSurface = ReturnType<typeof createBrowserToolSurface>;
+
+function createLoop(windowId?: number, onNavigate?: (tool: NonNullable<ReturnType<BrowserSurface["actionTools"]["get"]>>) => void, denyExecute = false) {
   const pluginRuntime = { listPluginCards: () => [] } as unknown as Parameters<typeof createSystemPromptBuilder>[0]["pluginRuntime"];
   const deps = makeBasicConversationLoopDeps({
     pluginRuntime,
     memoryManager: makeConversationLoopMemoryManager(),
   });
-  for (const tool of createBrowserTools({
+  const surface = createBrowserToolSurface({
     tabs: browserTabRegistry,
     windowIdForHostedSession: () => WINDOW_ID,
     liveOriginSessionId: () => undefined,
     opensAgentTabs: () => false,
     pickUploadFiles: async () => null,
     loadActions: async () => ({ prepare: async () => {} }) as never,
-  })) {
-    deps.toolRegistry.register(tool);
-    if (tool.name === BROWSER_TOOL.navigate) onNavigate?.(tool);
-  }
-  if (denyNavigate) deps.toolRegistry.setDenyRules([{ pattern: BROWSER_TOOL.navigate }]);
+  });
+  for (const tool of surface.modelTools) deps.toolRegistry.register(tool);
+  const navigate = surface.actionTools.get(BROWSER_TOOL.navigate);
+  if (navigate) onNavigate?.(navigate);
+  if (denyExecute) deps.toolRegistry.setDenyRules([{ pattern: BROWSER_TOOL.execute }]);
   if (windowId === undefined) {
     const systemPromptBuilder = createSystemPromptBuilder({ memoryManager: deps.memoryManager, toolRegistry: deps.toolRegistry, pluginRuntime });
     return createConversationLoop({ ...deps, systemPromptBuilder } as unknown as Parameters<typeof createConversationLoop>[0]);
@@ -63,14 +71,34 @@ function bindPage(id: number, tabId: string, url: string, title = "Page") {
 }
 
 describe("browser pane turn guidance", () => {
+  it.each([["main", undefined], ["pane", WINDOW_ID]] as const)("tells the %s model when browser scripts run without isolation", (_scope, windowId) => {
+    const guidance = t("be_browserTools.executeUnconfinedGuidance");
+    holder.reason = "offline-holder-inactive";
+    try {
+      const tools = createLoop(windowId).buildSystemPromptForScope(SCOPE).match(/<available-tools>[\s\S]*?<\/available-tools>/)?.[0];
+      expect(tools).toContain(guidance);
+      expect(createLoop(windowId).buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(guidance);
+    } finally { holder.reason = undefined; }
+    expect(createLoop(windowId).buildSystemPromptForScope(SCOPE)).not.toContain(guidance);
+  });
+
   it.each([["main", undefined], ["pane", WINDOW_ID]] as const)("includes human verification guidance in the %s browser tool section", (_scope, windowId) => {
     const loop = createLoop(windowId);
     const rule = "If you see a CAPTCHA or other human-verification challenge, stop interacting with that page immediately. Do not click Submit, press Enter, or interact with the challenge. Show the tab, ask the user to complete verification in the browser panel, and wait for their next instruction before acting on the page.";
     expect(loop.buildSystemPromptForScope(SCOPE).match(/<available-tools>[\s\S]*?<\/available-tools>/)?.[0]).toContain(rule);
     expect(loop.buildSystemPromptForScope({ ...SCOPE, includeEgress: false })).not.toContain(rule);
+    const full = loop.buildSystemPromptForScope(SCOPE);
+    expect(full).toContain(`**${BROWSER_TOOL.execute}**`);
+    expect(full).not.toContain(`**${BROWSER_TOOL.click}**`);
+    // The workflow guidance teaches scripts, with the limits read from their single sources.
+    expect(full).toContain("browser_execute is the only tool that acts on pages");
+    expect(full).toContain(`at most ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls and run for ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000} seconds`);
+    expect(full).toContain(`cut at about ${BROWSER_READ_RESULT_TOKENS} tokens`);
+    expect(full).toContain("Return a short summary");
+    expect(full).not.toMatch(/browser_(batch|snapshot|click|navigate|tab_new)\b/);
     const limited = createLoop(windowId, undefined, true).buildSystemPromptForScope(SCOPE);
-    expect(limited).not.toContain(`**${BROWSER_TOOL.navigate}**`);
-    expect(limited).toContain(`**${BROWSER_TOOL.click}**`);
+    expect(limited).not.toContain(`**${BROWSER_TOOL.execute}**`);
+    expect(limited).toContain(`**${BROWSER_TOOL.search}**`);
     expect(limited).toContain(rule);
   });
 
@@ -153,7 +181,7 @@ describe("browser pane turn guidance", () => {
   });
 
   it("agrees with navigation approval for empty, loading, destroyed and replacement pages", async () => {
-    let navigation: ReturnType<typeof createBrowserTools>[number] | undefined;
+    let navigation: NonNullable<ReturnType<BrowserSurface["actionTools"]["get"]>> | undefined;
     const loop = createLoop(WINDOW_ID, (tool) => { navigation = tool; });
     const sessionId = loop.getSessionId();
     const approvalMemoryScope = navigation?.approvalMemoryScope;
@@ -162,7 +190,7 @@ describe("browser pane turn guidance", () => {
     const binding = { windowId: WINDOW_ID, surface: { ...PANE, browserSlotEmpty: true } };
     browserTabRegistry.bindConversationSurface(sessionId, binding);
     const empty = loop.buildSystemPromptForScope(SCOPE);
-    expect(empty).toContain("If the pane is empty, use browser_navigate and omit tabId to load a URL into it.");
+    expect(empty).toContain("If the pane is empty, use browser.navigate() and omit tabId to load a URL into it.");
     expect(empty).not.toContain(BOUND_URL);
     expect(await approval()).toMatchObject({ tabOpener: "agent", origin: "https://other.example:443" });
 

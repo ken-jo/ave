@@ -36,6 +36,8 @@ const LAUNCH_FILES = [
   "main/acp-subscription-session-client.ts",
   "main/auto-updater.ts",
   "main/browser/browser-capture-stitch-process.ts", // capture stitch child: fixed entry, Node runtime, safe env, managed kill tree
+  // browser_execute child without an admissible offline holder only: process.execPath on the fixed code-sandbox entry, fixed Node permission flags, safe env
+  "main/browser/browser-code-sandbox-process.ts",
   "main/browser/browser-download-files.ts",
   "main/claude-code-authenticity.ts",
   "main/claude-code-conversation-runtime.ts",

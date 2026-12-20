@@ -41,7 +41,7 @@ import { ownsPageSession, withGuardedAction } from "../browser-action-guard.js";
 import { startBrowserPreview } from "../../browser-observation-preview.js";
 import { BrowserRefTable, SNAPSHOT_MAX_CHARS, SNAPSHOT_MAX_NODES, type AXNode } from "../browser-snapshot.js";
 import { type as typeInto } from "../browser-actions.js";
-import { browserOrigin, createBrowserTools } from "../../../tools/browser-tools.js";
+import { browserOrigin, createBrowserToolSurface } from "../../../tools/browser-tools.js";
 import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
 import { ApprovalGate } from "../../../permissions/approval-gate.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -236,13 +236,13 @@ describe("browser snapshot refs", () => {
     if (!oldRef) throw new Error("Expected a ref before hand-back");
     cdp.nodes = field("User edit");
     const resumed = { ...target(cdp), handbackGeneration: 3 };
-    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser\.snapshot\(\)/);
     const fresh = await snapshot(resumed, { delta: true }, refs);
     expect(fresh).toMatchObject({ delta: false, text: expect.stringContaining("User edit") });
     const newRef = /\[ref=(e\d+)\]/.exec(fresh.text)?.[1];
     if (!newRef) throw new Error("Expected a ref after hand-back");
     expect(newRef).not.toBe(oldRef);
-    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser\.snapshot\(\)/);
     await expect(resolveRef(resumed, newRef, refs)).resolves.toBe(17);
   });
 
@@ -1672,7 +1672,7 @@ function adapterFixture(options: {
     decodePng: () => { throw new Error("no image decoder in this fixture"); },
     record: () => {},
   }, () => 1);
-  const tools = createBrowserTools({
+  const surface = createBrowserToolSurface({
     tabs: registry,
     pickUploadFiles: async () => null,
     windowIdForHostedSession: () => 1,
@@ -1680,6 +1680,7 @@ function adapterFixture(options: {
     opensAgentTabs: () => true,
     loadActions: async () => actions as unknown as import("../../../tools/browser-tools.js").BrowserPageActions<typeof guest>,
   });
+  const tools = [...surface.modelTools, ...surface.actionTools.values()];
   const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;
   const approve = async (name: string) => {
     const scope = await tool(name).approvalMemoryScope!({ tabId: tab.handle }, { cwd: tmpdir(), sessionId: "c1000000-0000-4000-8000-000000000001" });
@@ -1689,7 +1690,7 @@ function adapterFixture(options: {
       approval: { tabId: tab.handle, origin: scope.origin, documentId: scope.documentId, controlGeneration: scope.controlGeneration },
     } as unknown as Parameters<typeof actions.pressKey>[0];
   };
-  return { cdp, guest, registry, router, tab, actions, approve, tool, tools, echo, zoom, layoutOps, navigate: (next: string) => {
+  return { cdp, guest, registry, router, tab, actions, approve, tool, tools, surface, echo, zoom, layoutOps, navigate: (next: string) => {
     url = next;
     cdp.frameTree.frame = { ...cdp.frameTree.frame, url, loaderId: "loader-2" };
     registry.navigationStarted(guest.id, url);
@@ -1698,7 +1699,7 @@ function adapterFixture(options: {
 }
 
 it("requires each conversation to observe the resumed page before dispatching fresh production refs", async () => {
-  const { cdp, guest, registry, tab, tools } = adapterFixture({ independent: true });
+  const { cdp, guest, registry, tab, surface } = adapterFixture({ independent: true });
   registry.setActiveSurface(1, { kind: "browser", tabId: "user" });
   Object.assign(guest, { isFocused: () => true });
   const dir = mkdtempSync(join(tmpdir(), "ave-browser-handback-"));
@@ -1710,15 +1711,16 @@ it("requires each conversation to observe the resumed page before dispatching fr
   const first = "c1000000-0000-4000-8000-000000000001";
   const second = "c1000000-0000-4000-8000-000000000002";
   const toolRegistry = new ToolRegistry();
-  for (const tool of tools) toolRegistry.register(tool);
+  for (const tool of surface.modelTools) toolRegistry.register(tool);
   const permissions = new PermissionManager(join(dir, "permissions.json"));
   for (const sessionId of [first, second]) permissions.setUserOwnedSurfaceChoice(sessionId, "browser", "allow");
   const gate = new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never);
   const executor = new ToolExecutor(toolRegistry, undefined, permissions, undefined, gate);
   let sequence = 0;
   const run = async (sessionId: string, name: string, input: Record<string, unknown>) => {
+    const browserAction = surface.actionTools.get(name as never);
     const [result] = await executor.executeAll([{ id: `call-${++sequence}`, name, input: { tabId: tab.handle, ...input } }], {
-      sessionId, executionCwd: dir,
+      sessionId, executionCwd: dir, ...(browserAction ? { browserAction } : {}),
       permissionContext: userPermissionContext({ additionalDirectories: [dir] }),
     });
     if (!result) throw new Error("Expected a browser tool result");
@@ -1751,7 +1753,7 @@ it("requires each conversation to observe the resumed page before dispatching fr
   expect.soft(fresh).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
   expect.soft(fresh.content).not.toContain('"delta":true');
   expect.soft(await run(first, BROWSER_TOOL.hover, { ref: oldRef })).toMatchObject({
-    isError: true, content: expect.stringContaining("browser_snapshot"),
+    isError: true, content: expect.stringContaining("browser.snapshot()"),
   });
   expect.soft(cdp.inputs()).toEqual([]);
   const freshRef = readRef(fresh.content);

@@ -1,4 +1,33 @@
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod, type BrowserToolName } from "../shared/browser-tools.js";
+import { BROWSER_CODE_LIMITS } from "../main/browser/browser-code-sandbox-protocol.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { BROWSER_READ_RESULT_TOKENS } from "../shared/tool-result-trim.js";
+
+/** The per-script limits browser_execute enforces, from their single sources. */
+export function browserCodeLimits(): { readonly calls: number; readonly seconds: number; readonly resultTokens: number } {
+  return {
+    calls: BROWSER_CODE_LIMITS.maxBrowserCalls,
+    seconds: Math.round(TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000),
+    resultTokens: BROWSER_READ_RESULT_TOKENS,
+  };
+}
+
+/** System-prompt guidance for browser work: page actions are browser.* calls inside browser_execute scripts. */
+export function browserWorkflowGuidance(): string {
+  const { calls, seconds, resultTokens } = browserCodeLimits();
+  return [
+    "Browser work: browser_execute is the only tool that acts on pages. Write a short async script that calls the browser.* API",
+    "(tabs, tabNew, navigate, snapshot, readText, screenshot, wait, click, type, pressKey, select, hover, scroll, eval, fetch, ...);",
+    "each call is checked and approved exactly like a single page action. Use browser_search when unsure of a method's arguments.",
+    "Read by cost: browser.snapshot({ interactive: true, delta: true }) for refs, browser.readText() for prose, exact-origin",
+    "browser.eval()/browser.fetch() for structured data, and browser.screenshot() only for visual checks.",
+    "Do several dependent steps in one script (fill a form, then submit; open a page, then read it), and prefer browser.select() for",
+    "<select> elements, browser.pressKey() for shortcuts, and browser.wait() instead of polling loops.",
+    `Return a short summary or the specific values you need, not whole pages: a script result is cut at about ${resultTokens} tokens.`,
+    `A script can make at most ${calls} browser calls and run for ${seconds} seconds. A refused call or a page dialog stops the whole script;`,
+    "read the page again before continuing.",
+  ].join(" ");
+}
 
 interface BrowserCodeMethodSpec {
   readonly method: BrowserCodeMethod;
@@ -71,7 +100,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "read",
     summary: "Capture a screenshot (or annotated ref overlay) of a tab or specific ref/clip.",
     signature: "browser.screenshot({ tabId?: string, fullPage?: boolean, annotate?: boolean, ref?: string, clip?: { x: number, y: number, width: number, height: number }, format?: 'jpeg' | 'png', quality?: number }): Promise<BrowserCallResult>",
-    notes: "Captures run one at a time in request order within browser_execute and share its 30-call budget. Only the last capture returns an image to the model. If a timed-out readback stays pending for another second, the script ends and queued captures are discarded.",
+    notes: "Captures run one at a time in request order within browser_execute and share its 60-call budget. Only the last capture returns an image to the model. If a timed-out readback stays pending for another second, the script ends and queued captures are discarded.",
     example: "await browser.screenshot({ tabId, annotate: true });",
   },
   {
@@ -125,7 +154,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "write",
     summary: "Select an enabled option by its exact value in a native single select.",
     signature: "browser.select({ tabId?: string, ref: string, value: string }): Promise<BrowserCallResult>",
-    notes: "Use the exact option value listed by browser_snapshot. Visible labels are not matched.",
+    notes: "Use the exact option value listed by browser.snapshot(). Visible labels are not matched.",
     example: "await browser.select({ tabId, ref: 'e8', value: 'US' });",
   },
   {
@@ -193,6 +222,7 @@ function formatOverview(): string {
     "",
     "Run scripts in `browser_execute` using top-level `await` (or `async () => { ... }`) against `browser.<method>(args)`.",
     "Every `browser.*` call passes the same standalone approval, site-consent, hook, and action guards.",
+    `Limits per script: ${browserCodeLimits().calls} browser calls and ${browserCodeLimits().seconds} seconds. The script result is cut at about ${browserCodeLimits().resultTokens} tokens, so return a summary or the values you need.`,
     "If any host approval or policy check refuses a call, execution aborts immediately without entering `catch`.",
     "",
     "## Return Shape (`BrowserCallResult`)",

@@ -473,7 +473,7 @@ export function otherMatchesInfo(nodes: readonly AXNode[], role: string, name: s
   if (candidates.length === 0) return undefined;
   const sameName = candidates.filter((node) => text(node.name) === name);
   if (sameName.length > 1) {
-    return `found ${sameName.length} matching ${role} elements${name ? ` named ${quote(name.slice(0, 60))}` : ""}; pick an updated ref from a fresh browser_snapshot`.slice(0, 200);
+    return `found ${sameName.length} matching ${role} elements${name ? ` named ${quote(name.slice(0, 60))}` : ""}; pick an updated ref from a fresh browser.snapshot()`.slice(0, 200);
   }
   const examples = candidates
     .map((node) => text(node.name))

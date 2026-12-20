@@ -8,7 +8,7 @@ import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
-import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, isBrowserActionTool, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { issueReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { makeRecentlyDeniedInvocationRef } from "../permissions/reviewer/recently-denied-replay.js";
@@ -454,8 +454,8 @@ export async function runToolInvocation(
         } else {
           const common = { auditId: randomUUID(), ts: new Date().toISOString(), toolUseId: toolUse.id,
             trustOrigin: provenanceTrustOrigin(RULE_PROVENANCE, "deny", opts.permissionContext?.trustOrigin ?? "unknown" as const), tool: toolUse.name,
-            source: services.toolRegistry.findByName(toolUse.name)?.source ?? "builtin" as const,
-            category: services.toolRegistry.findByName(toolUse.name)?.category ?? "meta" as const, hookChain };
+            source: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.source ?? "builtin" as const,
+            category: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.category ?? "meta" as const, hookChain };
           await commitTerminalRow(services.invocationTerminal, (row) => row({
             entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" }));
         }
@@ -676,7 +676,13 @@ async function runToolInvocationAttempt(
       return services.auditWriter.auditToolCall(sessionId, toolUse.name, hostSource, trustFromSource(hostSource), toolUse.input, detail, true, startTime,
         denial, Infinity, permissionContext, resolvedTool?.category ?? "meta", executionCwd, undefined, selectedRefusal === undefined ? cause : undefined, undefined, currentAuditMetadata(toolUse.input), { row, kind });
     }, denialLifecycle);
-    const candidate = services.toolRegistry.findByName(toolUse.name);
+    // A browser action is bound by its execute dispatcher, never looked up by name: the registry has no such tool, so a
+    // model that names one gets the ordinary unknown-tool result below.
+    const boundAction = opts.browserAction;
+    if (boundAction !== undefined && (!isBrowserActionTool(boundAction) || boundAction.name !== toolUse.name)) {
+      throw new Error(`Browser action binding does not match tool ${toolUse.name}`);
+    }
+    const candidate = boundAction ?? services.toolRegistry.findByName(toolUse.name);
     const tool = (opts.advertisedToolNames && !opts.advertisedToolNames.has(toolUse.name))
       || candidate?.availableInWorkspace?.(executionCwd) === false ? undefined : candidate;
     resolvedTool = tool;
@@ -3374,6 +3380,7 @@ async function runToolInvocationAttempt(
       replayRootBinding: opts.replayRootBinding,
       approvedInvocation: opts.approvedInvocation,
       refreshApprovedInvocation: opts.refreshApprovedInvocation,
+      onBrowserActionActing: opts.onBrowserActionActing,
       fileTargetSeal,
       imageTargetPath: isWindows && tool.name === "view_image" ? canonicalTargets[0]?.runtimePath : undefined,
       abortSignal,

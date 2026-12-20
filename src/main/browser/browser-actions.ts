@@ -461,7 +461,7 @@ async function captureScreenshot(
     } catch (error) {
       throwIfAborted(target.signal);
       if (error instanceof BrowserActionError) throw error;
-      throw new BrowserActionError("stale-ref", "the element has no capture bounds; take a new browser_snapshot");
+      throw new BrowserActionError("stale-ref", "the element has no capture bounds; take a new browser.snapshot()");
     }
     throwIfAborted(target.signal);
     if (border?.length !== 8 || !border.every(Number.isFinite)) throw new BrowserActionError("screenshot-unavailable", "the element has no visible capture bounds");
@@ -470,7 +470,7 @@ async function captureScreenshot(
     const xs = border.filter((_value, index) => index % 2 === 0), ys = border.filter((_value, index) => index % 2 === 1);
     clip = { x: Math.min(...xs) + expectedViewport.pageX, y: Math.min(...ys) + expectedViewport.pageY,
       width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
-    if (await resolveRef(target, parsed.ref, refs) !== backendNodeId) throw new BrowserActionError("stale-ref", "the element changed during capture; take a new browser_snapshot");
+    if (await resolveRef(target, parsed.ref, refs) !== backendNodeId) throw new BrowserActionError("stale-ref", "the element changed during capture; take a new browser.snapshot()");
   }
   let overlayContextId: number | undefined;
   let annotatedRefs: number | undefined;
@@ -595,13 +595,13 @@ async function tryWaitForTextMutation(target: ActionTarget, query: string, limit
 async function boundRef(target: ActionTarget, ref: string, refs: BrowserRefTable) {
   const entry = refs.get(ref);
   if (!entry || entry.tabId !== target.tabId) {
-    throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser_snapshot of it first`);
+    throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser.snapshot() of it first`);
   }
   if (entry.handbackGeneration !== target.handbackGeneration) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} is from before the user returned control; take a fresh browser_snapshot and use its refs`);
+    throw new BrowserActionError("stale-ref", `ref ${ref} is from before the user returned control; take a fresh browser.snapshot() and use its refs`);
   }
   if (entry.pageUrl !== pageKey(target.url())) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser_snapshot`);
+    throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser.snapshot()`);
   }
   if (entry.loaderId !== undefined || entry.frameId !== undefined) {
     const tree = entry.frameId !== undefined || target.initialLoaderId === undefined
@@ -610,19 +610,19 @@ async function boundRef(target: ActionTarget, ref: string, refs: BrowserRefTable
     if (entry.loaderId !== undefined) {
       const currentLoaderId = target.initialLoaderId ?? tree?.frame.loaderId;
       if (entry.loaderId !== currentLoaderId) {
-        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser.snapshot()`);
       }
     }
     if (entry.frameId !== undefined) {
       const origin = browserOrigin(target.url());
       const currentChildLoader = origin && tree ? collectSameOriginChildFrames(tree, origin).get(entry.frameId) : undefined;
       if (!currentChildLoader || currentChildLoader !== entry.frameLoaderId) {
-        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous or cross-origin frame; take a new browser_snapshot`);
+        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous or cross-origin frame; take a new browser.snapshot()`);
       }
     }
   }
   if (entry.documentId !== undefined && entry.documentId !== target.documentId?.()) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+    throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser.snapshot()`);
   }
   return entry;
 }
@@ -642,7 +642,7 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   const hint = otherMatchesInfo(full, entry.role, entry.name);
   throw new BrowserActionError(
     "stale-ref",
-    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser_snapshot${hint ? ` (${hint})` : ""}`,
+    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser.snapshot()${hint ? ` (${hint})` : ""}`,
   );
 }
 
@@ -1449,7 +1449,7 @@ export async function pressKey(
         // Clicking into it already activates it; the key would activate it twice.
         throw new BrowserActionError(
           "use-click",
-          `${ref} is a ${role}: pressing ${key} in it would click it twice; use browser_click`,
+          `${ref} is a ${role}: pressing ${key} in it would click it twice; use browser.click()`,
         );
       }
       const backendNodeId = await resolveRef(target, ref, refs);
@@ -1862,7 +1862,7 @@ export async function navigate(
     const redirectOrigin = originOf(refusedRedirect) ?? "a non-web address";
     throw new BrowserActionError(
       "cross-origin-redirect",
-      `${approvedOrigin} redirected to ${redirectOrigin}; the redirect was not followed. Call browser_navigate with that URL to ask for it.`,
+      `${approvedOrigin} redirected to ${redirectOrigin}; the redirect was not followed. Call browser.navigate() with that URL to ask for it.`,
     );
   }
   if (load.error) throw new BrowserActionError("load-failed", `the page did not load: ${load.error.message}`);
@@ -2034,7 +2034,7 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
       throwIfAborted(signal);
       if (!ended) {
         throw new BrowserActionError("navigation-incomplete",
-          `the action started a navigation from ${guest.getURL().slice(0, 200)} that did not finish within ${Math.round(maxMs / 1000)}s; take a new browser_snapshot to see the page`, true);
+          `the action started a navigation from ${guest.getURL().slice(0, 200)} that did not finish within ${Math.round(maxMs / 1000)}s; take a new browser.snapshot() to see the page`, true);
       }
       if (ended.kind === "failed") throw ended.error;
     },

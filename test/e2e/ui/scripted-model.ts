@@ -1,7 +1,8 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { modelToolCall } from "./browser-execute-call.js";
 
-/** One model turn: call a tool, answer with text, or reject the request. */
+/** One model turn: call a tool (a browser action is sent as its one-call browser_execute script), answer with text, or reject the request. */
 export type ScriptedStep =
   | { tool: string; args: Record<string, unknown> }
   | { text: string }
@@ -60,7 +61,7 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     if ("tool" in step) {
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `scripted-call-${results.length}`, type: "function",
-        function: { name: step.tool, arguments: JSON.stringify(step.args) } }] }, null);
+        function: { name: modelToolCall(step.tool, step.args).name, arguments: JSON.stringify(modelToolCall(step.tool, step.args).args) } }] }, null);
       send(response, {}, "tool_calls");
     } else {
       send(response, { role: "assistant", content: step.text }, null);

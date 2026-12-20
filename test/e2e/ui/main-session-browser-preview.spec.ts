@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import type { EventEmitter } from "node:events";
 import { TOOL_TIMEOUT_POLICY } from "../../../src/shared/tool-timeout-policy.js";
@@ -41,7 +42,8 @@ async function exerciseParkedClick(deviceScale: number, appZoom: number, guestZo
   };
   const tool = (response: ServerResponse, name: string, args: Record<string, unknown>) => {
     requestedTools.push(name);
-    send(response, { role: "assistant", tool_calls: [{ index: 0, id: `static-preview-${stage}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, null);
+    const call = modelToolCall(name, args);
+    send(response, { role: "assistant", tool_calls: [{ index: 0, id: `static-preview-${stage}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
     send(response, {}, "tool_calls");
     response.end("data: [DONE]\n\n");
   };
@@ -81,7 +83,7 @@ async function exerciseParkedClick(deviceScale: number, appZoom: number, guestZo
       tool(response, "browser_snapshot", { tabId, interactive: true }); return;
     }
     if (stage === 3) {
-      clickRef = /link "Learn more"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      clickRef = /link "Learn more"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       releaseNavigation = () => tool(response, "browser_click", { tabId, ref: clickRef });
       response.flushHeaders(); return;
     }

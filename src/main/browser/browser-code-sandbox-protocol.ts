@@ -7,7 +7,7 @@ const DEFAULT_LIMITS = {
   maxCodeChars: 32_768,
   maxSteps: 50_000,
   maxCallDepth: 48,
-  maxBrowserCalls: 30,
+  maxBrowserCalls: 60,
   maxCollectionSize: 200_000,
   maxPrints: 100,
   maxPrintChars: 8_000,

@@ -34,6 +34,7 @@ const { runtime, holders, warn, emittedWarnings } = vi.hoisted(() => ({
     linuxHolderPid: undefined as number | undefined,
     mxcCalls: 0,
     mxcInputs: [] as Array<Record<string, unknown>>,
+    unconfinedSpawns: [] as Array<{ command: string; args: string[]; pid: number | undefined }>,
   },
   holders: {
     mockSeatbelt: undefined as ((input: unknown) => Promise<unknown>) | undefined,
@@ -101,6 +102,18 @@ vi.mock("../../../shared/ave-home.js", async (importOriginal) => {
   return {
     ...actual,
     isAveHomePrivacyVerifiedAtBoot: () => runtime.homePrivacyVerified,
+  };
+});
+
+vi.mock("../../managed-child-processes.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../managed-child-processes.js")>();
+  return {
+    ...actual,
+    spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) => {
+      const child = actual.spawnManaged(...args);
+      runtime.unconfinedSpawns.push({ command: args[0], args: [...args[1]], pid: child.pid });
+      return child;
+    },
   };
 });
 
@@ -190,6 +203,7 @@ describe("browser-code-sandbox child process confinement", () => {
     runtime.linuxHolderPid = undefined;
     runtime.mxcCalls = 0;
     runtime.mxcInputs = [];
+    runtime.unconfinedSpawns = [];
     holders.mockSeatbelt = undefined;
     holders.mockLinux = undefined;
     holders.mockMxc = undefined;
@@ -200,13 +214,45 @@ describe("browser-code-sandbox child process confinement", () => {
     await cleanupTmpDir(cacheDir);
   });
 
-  it("refuses execution when no offline holder is active", async () => {
+  it("runs the interpreter unconfined in a separate child process, never in main, when no offline holder is admissible", async () => {
     runtime.offlineConfinement = false;
-    const dispatch = vi.fn();
-    await expect(runBrowserCodeInChild({ code: "return 1", dispatch }))
-      .rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
-    expect(runtime.spawnArgs).toEqual([]);
-    expect(dispatch).not.toHaveBeenCalled();
+    const dispatch = vi.fn(async () => ({
+      ok: true as const,
+      result: { ok: true, isError: false, header: { tabId: "tab-1" }, body: "listed", raw: "", hasImage: false },
+    }));
+    const confinements: string[] = [];
+    const outcome = await runBrowserCodeInChild({
+      code: "const listed = await browser.tabs({}); return { body: listed.body };",
+      dispatch,
+      onConfinement: (confinement) => confinements.push(confinement),
+    });
+    expect(outcome).toMatchObject({ value: { body: "listed" }, calls: 1, confinement: "none" });
+    expect(confinements).toEqual(["none"]);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(runtime.seatbeltCalls + runtime.linuxCalls + runtime.mxcCalls).toBe(0);
+    expect(runtime.unconfinedSpawns).toHaveLength(1);
+    const [spawned] = runtime.unconfinedSpawns;
+    expect(spawned?.command).toBe(process.execPath);
+    expect(spawned?.pid).toEqual(expect.any(Number));
+    expect(spawned?.pid).not.toBe(process.pid);
+    expect(spawned?.args).toEqual(buildCodeSandboxNodeArgs(join(bundleDir, CODE_SANDBOX_CHILD_FILE)));
+    expect(spawned?.args).toEqual(expect.arrayContaining(["--disallow-code-generation-from-strings", "--permission"]));
+    expect(warn).toHaveBeenCalledExactlyOnceWith({
+      stage: "holder-admission", code: "sandbox-unconfined",
+      reason: process.platform === "win32" ? "holder-plan-missing" : "offline-holder-inactive",
+    });
+    expect(getManagedChildProcessCount()).toBe(0);
+  });
+
+  it("keeps an inner host refusal fatal to an unconfined run", async () => {
+    runtime.offlineConfinement = false;
+    const dispatch = vi.fn(async () => ({ ok: false as const, error: "denied by the user", hostRefused: true as const }));
+    await expect(runBrowserCodeInChild({
+      code: "try { await browser.click({ ref: 'e1' }); } catch {} return 'kept going';",
+      dispatch,
+    })).rejects.toBeInstanceOf(BrowserCodeHostRefusalError);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(runtime.unconfinedSpawns).toHaveLength(1);
   });
 
   // Linux may listen only inside its private network namespace. macOS and Windows deny listen itself.
@@ -975,7 +1021,7 @@ describe("browser-code-sandbox child process confinement", () => {
     }
   });
 
-  it("refuses execution on Windows whenever MXC requirements are unmet", async () => {
+  it("runs unconfined on Windows whenever MXC requirements are unmet, naming the unmet requirement", async () => {
     runtime.mainDir = bundleDir;
     const scenarios = [
       { windowsPlan: undefined, windowsRuntimeActive: false, homePrivacyVerified: false, reason: "holder-plan-missing" },
@@ -993,15 +1039,17 @@ describe("browser-code-sandbox child process confinement", () => {
         runtime.homePrivacyVerified = scenario.homePrivacyVerified;
         runtime.spawnArgs = [];
         runtime.mxcCalls = 0;
+        runtime.unconfinedSpawns = [];
         warn.mockClear();
 
         await expect(runBrowserCodeInChild({ code: "return 1", dispatch: vi.fn() }))
-          .rejects.toMatchObject({ code: "sandbox-unavailable", message: "code sandbox unavailable" });
+          .resolves.toMatchObject({ value: 1, confinement: "none" });
         expect(warn).toHaveBeenCalledExactlyOnceWith(
-          { stage: "holder-admission", code: "sandbox-unavailable", reason: scenario.reason },
+          { stage: "holder-admission", code: "sandbox-unconfined", reason: scenario.reason },
         );
         expect(runtime.mxcCalls).toBe(0);
         expect(runtime.spawnArgs).toEqual([]);
+        expect(runtime.unconfinedSpawns).toHaveLength(1);
       }
     } finally {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);

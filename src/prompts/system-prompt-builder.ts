@@ -21,7 +21,8 @@ import { hostScriptRuntimePaths } from "../main/host-script-runtime.js";
 import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BROWSER_TOOL, isBrowserToolName } from "../shared/browser-tools.js";
-import { BROWSER_HUMAN_VERIFICATION_GUIDANCE, BROWSER_WORKFLOW_GUIDANCE } from "../shared/browser-challenge.js";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
+import { browserWorkflowGuidance } from "../tools/browser-code-catalog.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
@@ -102,6 +103,8 @@ export interface SystemPromptBuilderDeps {
   /** Pull active-session card context at next prompt build; slot writes must never start turns. */
   getAppModelContext?: (sessionId: string) => string;
   getBrowserPaneGuidance?: (sessionId: string) => string;
+  /** Non-empty when browser_execute scripts run without OS confinement on this host; the model is told so. */
+  getBrowserCodeIsolationGuidance?: () => string;
   /** Render approved-server instructions as untrusted metadata through callbacks, without importing network layers. */
   mcpServerGuidanceProvider?: () => Array<{ serverId: string; instructions: string }>;
   /** Records injected memory ids; paired with the user's memory store, so isolated child builders never inherit it. */
@@ -610,15 +613,19 @@ export class SystemPromptBuilder {
           : toolRegistry.getToolSchemas(undefined, true);
         if (schemas.length === 0) return "";
         const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
-        const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.navigate)
+        const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
           ? deps.getBrowserPaneGuidance(this.activeSessionId)
+          : "";
+        const isolationGuidance = schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
+          ? deps.getBrowserCodeIsolationGuidance?.() ?? ""
           : "";
         return [
           "<available-tools>",
           t("be_systemPromptBuilder.toolSchemasAvailableIntro"),
           t("be_systemPromptBuilder.toolSchemasSourceNote"),
-          ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, BROWSER_WORKFLOW_GUIDANCE] : []),
+          ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, browserWorkflowGuidance()] : []),
           ...(paneGuidance ? [paneGuidance] : []),
+          ...(isolationGuidance ? [isolationGuidance] : []),
           "",
           ...renderToolGroups(schemas, (s) =>
             `- **${s.name}**: ${s.description}`,

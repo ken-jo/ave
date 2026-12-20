@@ -34,20 +34,9 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
+import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
-const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
-  BROWSER_TOOL.click,
-  BROWSER_TOOL.type,
-  BROWSER_TOOL.pressKey,
-  BROWSER_TOOL.select,
-  BROWSER_TOOL.hover,
-  BROWSER_TOOL.scroll,
-  BROWSER_TOOL.wait,
-]);
-
-const BROWSER_CODE_CALL_TOOLS: ReadonlySet<BrowserToolName> = new Set(Object.values(BROWSER_CODE_METHODS));
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
@@ -228,6 +217,7 @@ export interface ExecutionStageContext {
   replayRootBinding?: ReplayRootBinding;
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
+  onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
@@ -887,7 +877,7 @@ export async function executeAuthorizedToolInvocation(
           if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
         });
       },
-      ...(tool.name === BROWSER_TOOL.batch || tool.name === BROWSER_TOOL.execute ? (() => {
+      ...(tool.name === BROWSER_TOOL.execute ? (() => {
         let stepIndex = 0;
         const stepCallbacks = callbacks
           ? {
@@ -899,7 +889,9 @@ export async function executeAuthorizedToolInvocation(
           id: string,
           stepToolName: BrowserToolName,
           stepInput: Record<string, unknown>,
-          stepLifecycleSignal?: AbortSignal,
+          stepLifecycleSignal: AbortSignal | undefined,
+          browserAction: Tool,
+          onActing: (() => void) | undefined,
         ) => {
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
@@ -919,6 +911,8 @@ export async function executeAuthorizedToolInvocation(
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
+              browserAction,
+              ...(onActing ? { onBrowserActionActing: onActing } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
@@ -933,34 +927,21 @@ export async function executeAuthorizedToolInvocation(
             ...(stepResult.image ? { image: stepResult.image } : {}),
           };
         };
-        if (tool.name === BROWSER_TOOL.execute) {
-          return {
-            runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal) => {
-              if (!BROWSER_CODE_CALL_TOOLS.has(name)) {
-                throw new Error(`Tool ${name} is not allowed inside browser_execute`);
-              }
-              return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal);
-            },
-          };
-        }
         return {
-          runBrowserBatchStep: async (
-            stepToolName: BrowserToolName,
-            stepInput: Record<string, unknown>,
-            stepLifecycleSignal?: AbortSignal,
-          ) => {
-            if (!BROWSER_BATCH_STEP_TOOLS.has(stepToolName)) {
-              throw new Error(`Tool ${stepToolName} is not allowed inside browser_batch`);
+          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void) => {
+            // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
+            const action = browserActionToolOf(tool, name);
+            if (!action) {
+              throw new Error(`Tool ${name} is not allowed inside browser_execute`);
             }
-            return replaySubInvocation(`${toolUse.id}:step:${stepIndex++}`, stepToolName, stepInput, stepLifecycleSignal);
+            // A sub-agent scope that names browser actions refuses every other action; the refusal ends the run.
+            if (!services.toolRegistry.allowsBrowserAction(name)) {
+              const method = Object.entries(BROWSER_CODE_METHODS).find(([, action]) => action === name)?.[0];
+              if (!method) throw new Error(`Browser action ${name} has no browser method`);
+              return { content: t("be_browserTools.actionOutOfScope", { method }), isError: true, hostRefused: true as const };
+            }
+            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing);
           },
-          runBrowserBatchDeltaSnapshot: (tabId: string, stepLifecycleSignal?: AbortSignal) =>
-            replaySubInvocation(
-              `${toolUse.id}:delta`,
-              BROWSER_TOOL.snapshot,
-              { tabId, interactive: false, delta: true },
-              stepLifecycleSignal,
-            ),
         };
       })() : {}),
     } : {}),
@@ -1495,6 +1476,12 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
+                  // A browser_execute inner call stopped after its approval (a page dialog) never acts; once past this point
+                  // it is acting, and a dialog opening now lets it finish.
+                  if (isBrowserActionTool(tool)) {
+                    signal?.throwIfAborted();
+                    context.onBrowserActionActing?.();
+                  }
                   return tool.execute(finalInput, ctx);
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);
