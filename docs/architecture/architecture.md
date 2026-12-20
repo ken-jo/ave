@@ -5493,20 +5493,13 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   is the protection by design. A loader
   parses exactly the one no-follow buffer it hashed. A reader that only derives
   from the bytes (the policy-version currency check, saved-approval lookups) may
-  be handed the buffer and digest read before, while the file's pinned entry
-  keeps the device, inode, size, modification and change time of the handle it
-  was read through and had last changed two seconds before that read; the link
-  walk, owner and trust verdict still run on every read. On Windows the change
-  time is a settable field (`FILE_BASIC_INFO.ChangeTime`), so an in-place edit
-  can restore every compared value: there each read opens and reads the file
-  and reuses the earlier buffer and digest only for equal bytes. On an NFS or SMB home
-  the reuse skips the open that revalidates attributes, and the pinned lstat may
-  return cached attributes (up to the client's attribute cache, typically 60 s),
-  so a reused read may be that stale; its digest and verdict stay consistent.
-  On Linux a shared-mapping write to an already dirty page does not move the
-  modification or change time until writeback, so such an edit to a trusted
-  file may keep the old trusted bytes in use until then: detection is delayed,
-  nothing is injected. An absent, unreadable or
+  be handed the buffer and digest of its last read, but every read compares
+  bytes: the link walk, the no-follow open and read, owner and trust verdict
+  run each time, and only bytes equal to the last read reuse its buffer and
+  digest. No file metadata stands in for the comparison, since an in-place edit
+  can restore size, modification and change time where the change time is
+  settable (NTFS, and SMB, FUSE or WSL routes onto it) or is the modification
+  time (FAT, exFAT). An absent, unreadable or
   mismatching manifest or entry means untrusted, and untrusted reads as absent
   apart from the closed restriction overlay above (marketplace revocations also
   still apply). A link anywhere below the home, a POSIX file owned by another
