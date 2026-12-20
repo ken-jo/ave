@@ -5425,7 +5425,12 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   in `mcp/<name>/` besides `server` and the host's `sandbox` refuses the launch.
   `runtime/` has no entry: it is a protected boundary, and the boundary itself
   is the protection by design. A loader
-  parses exactly the one no-follow buffer it hashed. An absent, unreadable or
+  parses exactly the one no-follow buffer it hashed. A reader that only derives
+  from the bytes (the policy-version currency check, saved-approval lookups) may
+  be handed the buffer and digest read before, while the file's pinned entry
+  keeps the device, inode, size, modification and change time of the handle it
+  was read through and had last changed two seconds before that read; the link
+  walk, owner and trust verdict still run on every read. An absent, unreadable or
   mismatching manifest or entry means untrusted, and untrusted reads as absent
   apart from the closed restriction overlay above (marketplace revocations also
   still apply). A link anywhere below the home, a POSIX file owned by another
