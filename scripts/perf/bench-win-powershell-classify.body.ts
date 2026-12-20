@@ -15,7 +15,6 @@ import { powerShellMxcCommandLine } from "../../src/permissions/mxc-windows.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../src/permissions/mxc-runtime-root.js";
 import * as osSandbox from "../../src/permissions/os-sandbox.js";
 import { getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../src/permissions/sandbox-capability.js";
-import * as policyHome from "../../src/shared/policy-home.js";
 import { getWindowsPathFactsWorkerEntry, stopWindowsRuntimePathFacts } from "../../src/shared/windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../src/shared/windows-system-path.js";
@@ -95,6 +94,13 @@ vi.mock("../../src/shared/windows-path-facts.js", async (importOriginal) => {
   };
   return { ...actual, pinWindowsPaths };
 });
+// The policy home anchors sit under the bench directory once it exists.
+const benchPolicyHome = vi.hoisted(() => ({ anchor: undefined as string | undefined }));
+vi.mock("../../src/shared/policy-home.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/shared/policy-home.js")>();
+  return { ...actual, policyHomeAnchors: (...args: Parameters<typeof actual.policyHomeAnchors>) =>
+    benchPolicyHome.anchor === undefined ? actual.policyHomeAnchors(...args) : [benchPolicyHome.anchor] };
+});
 // The warm path-facts worker is a built file beside the main bundle; under the source tree the bench builds it.
 const benchMain = vi.hoisted(() => ({ dir: undefined as string | undefined }));
 vi.mock("../../src/main/runtime-paths.js", async (importOriginal) => {
@@ -155,6 +161,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
   if (out === undefined) throw new Error("AVE_BENCH_OUT is required; run bench-win-powershell-classify.ts");
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-bench-ps-")));
+  const loggerDebug = logger.debug;
   try {
     const profile = join(base, "profile");
     const project = join(base, "project");
@@ -163,7 +170,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     for (let index = 0; index < 5; index += 1) writeFileSync(join(project, `file${index}.txt`), "fixed input\n");
     vi.stubEnv("USERPROFILE", profile);
     vi.stubEnv("HOME", profile);
-    vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
+    benchPolicyHome.anchor = join(base, "policy-home");
     // The helper pin the bench config compiles in, as a build does; the warm worker is built from source beside it.
     if (typeof __AVE_WINDOWS_PATH_KIND_SHA256__ !== "string") throw new Error("Run the bench with its config, which pins the built helper");
     benchMain.dir = join(base, "main");
@@ -190,7 +197,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     let marks: Array<{ stage: string; elapsedMs: number; at: number }> = [];
     let unavailable: string[] = [];
     logger.level = "debug";
-    vi.spyOn(logger, "debug").mockImplementation(((fields: unknown, message?: string) => {
+    logger.debug = ((fields: unknown, message?: string) => {
       if (message === TIMING_MESSAGE && typeof fields === "object" && fields !== null) {
         const { stage, elapsedMs } = fields as { stage: string; elapsedMs: number };
         marks.push({ stage, elapsedMs, at: performance.now() });
@@ -198,7 +205,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
       if (message === PARSE_UNAVAILABLE_MESSAGE && typeof fields === "object" && fields !== null) {
         unavailable.push(String((fields as { reason?: unknown }).reason));
       }
-    }) as typeof logger.debug);
+    }) as typeof logger.debug;
 
     const rows: BenchRow[] = [];
     const transports: Record<string, string[]> = {};
@@ -373,6 +380,8 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     const result: BenchResult = { host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup, iterations, firstCallMs, pathEntries, rows, stages, transports };
     writeFileSync(out, JSON.stringify(result));
   } finally {
+    logger.debug = loggerDebug;
+    benchPolicyHome.anchor = undefined;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     _setPreCardParseBudgetForTest();
