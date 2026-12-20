@@ -91,6 +91,7 @@ export function assertWindowsPathKindLinkInputs(stdout: string, identity: Window
 export function assertWindowsPathKindInputDigests(inputs: WindowsPathKindInputs): void;
 export function windowsPathKindSourceDigest(root: string, crateRoot?: string): string;
 export function assertWindowsPathKindMachine(bytes: Buffer, arch: string): void;
+export function assertWindowsPeSystemImports(bytes: Buffer, allowedDlls: ReadonlySet<string>): void;
 export function windowsPathKindReceipt(root: string, arch: string, build: WindowsPathKindBuild, binary: Buffer, name?: WindowsPathKindTarget): WindowsPathKindBuild & {
   sourceSha256: string;
   binarySha256: string;

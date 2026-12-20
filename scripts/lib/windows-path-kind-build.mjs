@@ -428,7 +428,12 @@ export function assertWindowsPathKindMachine(bytes, arch) {
 }
 
 function assertSystemImports(bytes, name = "ave-path-kind") {
-  const allowed = TARGET_DLLS.get(name) ?? new Set();
+  const allowed = new Set([...SYSTEM_DLLS, ...(TARGET_DLLS.get(name) ?? [])]);
+  assertWindowsPeSystemImports(bytes, allowed);
+}
+
+// Parses the PE import and delay-import tables; every named DLL must be in `allowedDlls` (lowercase).
+export function assertWindowsPeSystemImports(bytes, allowedDlls) {
   const pe = bytes.readUInt32LE(60);
   const optional = pe + 24;
   const optionalSize = bytes.readUInt16LE(pe + 20);
@@ -471,7 +476,7 @@ function assertSystemImports(bytes, name = "ave-path-kind") {
       const end = name.indexOf(0);
       if (end <= 0) throw invalid();
       const dll = name.toString("latin1", 0, end);
-      if (!SYSTEM_DLLS.has(dll.toLowerCase()) && !allowed.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
+      if (!allowedDlls.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
     }
     if (offset + descriptorSize > size) throw invalid();
   }
