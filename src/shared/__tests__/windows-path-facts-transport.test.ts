@@ -2127,7 +2127,7 @@ describe("Windows drive session", () => {
     }
   });
 
-  it("keeps warming within the synchronous operation, retires idle sessions and drains on quit", async () => {
+  it("keeps warming within and outside an operation, retires idle sessions and drains on quit", async () => {
     const facts = await setup();
     const check = facts.createWindowsDriveOperation();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -2140,8 +2140,8 @@ describe("Windows drive session", () => {
         await Promise.resolve();
         facts.queryDriveIdentity("C:");
       });
-      expect(idle.write).toHaveBeenCalledOnce();
-      expect(spawnDrive).toHaveBeenCalledTimes(2);
+      expect(idle.write).toHaveBeenCalledTimes(3);
+      expect(spawnDrive).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(5000);
       expect(idle.closed).toBe(true);
       const active = driveChild();
@@ -2152,6 +2152,31 @@ describe("Windows drive session", () => {
       expect(startProcess).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("serves a decision outside any drive operation from the warm session and retires it on a changed image", async () => {
+    const facts = await setup();
+    const child = driveChild();
+    try {
+      facts.queryDriveIdentity("C:");
+      spawnDrive.mockClear();
+      verifyHelper.mockClear();
+      expect(facts.queryDriveIdentity("C:")).toEqual({ local: true });
+      expect(facts.queryDriveIdentity("D:")).toEqual({ local: true });
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(spawnDrive).not.toHaveBeenCalled();
+      // Each decision still asks afresh, under a freshly held and verified helper image.
+      expect(verifyHelper).toHaveBeenCalledTimes(2);
+      imageIdentity.mockReturnValue("changed-image");
+      expect(facts.queryDriveIdentity("C:")).toEqual({ local: true });
+      expect(spawnDrive).toHaveBeenCalledOnce();
+      expect(child.write).toHaveBeenCalledTimes(2);
+      expect(child.closed).toBe(true);
+    } finally {
+      imageIdentity.mockReturnValue("verified-image");
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
       vi.unstubAllGlobals();
     }
   });
