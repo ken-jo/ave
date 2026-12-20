@@ -226,16 +226,25 @@ function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: nu
  * bytes and digest last read, under the identity of the entry they were read from. A read that asks for reuse still runs
  * the whole verification live (no link from the home down, the entry a regular file, owner, placeholder and trust verdict);
  * only the open, read and hash are skipped, and only while the pinned entry has the same device, inode, size, modification
- * and change time as the handle the bytes were read through. Any write changes the change time, and a replacement the
- * inode. An entry is kept only when the whole file was read, the handle matched the pinned entry, and the file last changed
- * before the racy window: a write within the same timestamp tick as the read could otherwise leave every time as it was.
- * The bytes are shared between callers, which must not change them.
+ * and change time as the handle the bytes were read through. Off Windows any write changes the change time, which no
+ * unprivileged process can set back, and a replacement the inode. On Windows the change time is an ordinary settable field
+ * (FILE_BASIC_INFO.ChangeTime through SetFileInformationByHandle, with only write-attributes access), so an in-place edit
+ * can restore size, modification and change time together: there the metadata cannot prove the bytes unchanged, and every
+ * read opens and reads the file and reuses only the digest of bytes equal to the ones last read. An entry is kept only when
+ * the whole file was read, the handle matched the pinned entry, and the file last changed before the racy window: a write
+ * within the same timestamp tick as the read could otherwise leave every time as it was. The bytes are shared between
+ * callers, which must not change them.
  */
 const REUSED_INPUT_RACY_WINDOW_MS = 2_000;
 const reusedInputs = new Map<string, { identity: string; bytes: Buffer; hash: string }>();
 
 function inputIdentity(entry: Stats): string {
   return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.ctimeMs}`;
+}
+
+// Whether an unchanged identity proves the bytes unchanged: false where the change time can be set back by the file's writer.
+function identityProvesUnchanged(): boolean {
+  return process.platform !== "win32";
 }
 
 // A dangling component or an unreadable path cannot prove absence of a policy input.
@@ -358,7 +367,7 @@ export function readAveHomeInputSync(path: string, { requireRegularFile = false,
   const reused = reuseKey === undefined ? undefined : reusedInputs.get(reuseKey);
   let read: { bytes: Buffer; uid: number };
   let hash: string;
-  if (reused !== undefined && pinned.isFile() && reused.identity === inputIdentity(pinned)) {
+  if (reused !== undefined && pinned.isFile() && reused.identity === inputIdentity(pinned) && identityProvesUnchanged()) {
     read = { bytes: reused.bytes, uid: pinned.uid };
     hash = reused.hash;
   } else {
@@ -370,7 +379,13 @@ export function readAveHomeInputSync(path: string, { requireRegularFile = false,
       if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
       throw error;
     }
-    hash = sha256Hex(read.bytes);
+    // Bytes equal to the last read share its buffer and digest, so derivations keyed by the buffer still hit.
+    if (reused?.bytes.equals(read.bytes)) {
+      read = { bytes: reused.bytes, uid: read.uid };
+      hash = reused.hash;
+    } else {
+      hash = sha256Hex(read.bytes);
+    }
     if (reuseKey !== undefined && read.bytes.length === opened.size && inputIdentity(opened) === inputIdentity(pinned)
       && opened.ctimeMs < Date.now() - REUSED_INPUT_RACY_WINDOW_MS) {
       reusedInputs.set(reuseKey, { identity: inputIdentity(opened), bytes: read.bytes, hash });

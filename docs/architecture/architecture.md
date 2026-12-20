@@ -5496,7 +5496,10 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   be handed the buffer and digest read before, while the file's pinned entry
   keeps the device, inode, size, modification and change time of the handle it
   was read through and had last changed two seconds before that read; the link
-  walk, owner and trust verdict still run on every read. On an NFS or SMB home
+  walk, owner and trust verdict still run on every read. On Windows the change
+  time is a settable field (`FILE_BASIC_INFO.ChangeTime`), so an in-place edit
+  can restore every compared value: there each read opens and reads the file
+  and reuses the earlier buffer and digest only for equal bytes. On an NFS or SMB home
   the reuse skips the open that revalidates attributes, and the pinned lstat may
   return cached attributes (up to the client's attribute cache, typically 60 s),
   so a reused read may be that stale; its digest and verdict stay consistent.
