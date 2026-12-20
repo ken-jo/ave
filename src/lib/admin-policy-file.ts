@@ -45,6 +45,8 @@ async function hasDirectoryAncestor(filePath: string): Promise<boolean> {
   }
 }
 
+const timedOutReads = new WeakSet<object>();
+
 /**
  * Only confirmed absence counts as missing policy; dangling links and inconclusive probes remain unreadable. A probe that does not answer within
  * `adminPolicyAbsenceProbeMs` is inconclusive too: the answer is settled as unreadable then, and a later probe result cannot change it.
@@ -55,20 +57,12 @@ export async function isAdminPolicyFileAbsent(
   inspectEntry: (path: string) => Promise<unknown> = lstat,
 ): Promise<boolean> {
   if ((readError as NodeJS.ErrnoException | null | undefined)?.code !== "ENOENT") return false;
-  // readAdminPolicyFile already probed for this read failure; its callers ask again with the same error and get the same answer.
-  const settled = settledAbsence.get(readError as object);
-  if (settled?.path === filePath) return settled.answer;
-  const answer = boundedAbsence(filePath, inspectEntry);
-  settledAbsence.set(readError as object, { path: filePath, answer });
-  return answer;
-}
-
-const settledAbsence = new WeakMap<object, { path: string; answer: Promise<boolean> }>();
-
-async function boundedAbsence(filePath: string, inspectEntry: (path: string) => Promise<unknown>): Promise<boolean> {
+  // readAdminPolicyFile probes first and its caller asks again with the same error; a timed-out failure stays unreadable for both.
+  if (timedOutReads.has(readError as object)) return false;
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<false>((resolve) => {
     timer = setTimeout(() => {
+      timedOutReads.add(readError as object);
       logPermissionEvent("admin_policy_absence_probe_timed_out", { sessionId: permissionLogId("policy") }, "warn");
       resolve(false);
     }, TOOL_TIMEOUT_POLICY.adminPolicyAbsenceProbeMs);
