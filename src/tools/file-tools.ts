@@ -478,7 +478,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     let judged: string;
     let handle: FileHandle;
     try {
-      ctx.fileTargetSeal?.verify();
+      // With a seal, resolveOpenedPath checks it before anything else.
       judged = await this.resolveOpenedPath(target, ctx);
       const judgedBlocked = withLocalityDecision(() => {
         ctx.fileTargetSeal?.verify();
@@ -516,8 +516,10 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     const shown = fitReadWindow(displayHostPath(target), input.offset, window.lines, whole.lineCount);
     const sessionId = sessionIdOf(ctx);
     if (sessionId !== undefined) {
-      const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);
-      ctx.fileTargetSeal?.verify();
+      // The sealed path needs no lookup, so the check after the close still stands for the receipt.
+      const sealedKey = ctx.fileTargetSeal?.pathFor !== undefined;
+      const key = sealedKey ? judged : await fileReadKey(target);
+      if (!sealedKey) ctx.fileTargetSeal?.verify();
       recordFileRead(sessionId, key, {
         mtimeMs: fileStat.value.mtimeMs,
         size: whole.size,
