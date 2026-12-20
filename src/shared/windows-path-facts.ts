@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { isAbsolute, win32 } from "node:path";
 import type { Duplex } from "node:stream";
 import { toUSVString } from "node:util";
-import { resolveWindowsJobLauncher, spawnWindowsJobProcess } from "../main/windows-job-launcher.js";
+import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
@@ -649,8 +649,9 @@ export function readWindowsDacls(paths: readonly string[], options: {
 }
 
 /**
- * `readWindowsDacls([path], { parent: true, content: true })` off the main thread. The helper runs in a kill-on-close job; at the deadline the
- * job is killed and the read rejects with ETIMEDOUT whether or not the helper ever exits, and later output is ignored.
+ * `readWindowsDacls([path], { parent: true, content: true })` off the main thread. The locked, pin-checked helper is spawned directly, so its
+ * stdout is the snapshot; `--dacl` starts no children, so killing it ends the whole tree. At the deadline it is killed and the read rejects
+ * with ETIMEDOUT whether or not it ever exits, and later output is ignored.
  */
 export async function readWindowsDaclSnapshot(path: string, deadlineMs: number = TOOL_TIMEOUT_POLICY.windowsAclRequestMs): Promise<WindowsDaclFacts> {
   assertWindowsNativeHost();
@@ -666,7 +667,7 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         reject(Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" }));
         return;
       }
-      const child = spawnWindowsJobProcess(helper, args, { cwd: win32.dirname(helper), env: process.env });
+      const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
       let settled = false;
@@ -674,9 +675,7 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         if (settled) return false;
         settled = true;
         deadline.signal.removeEventListener("abort", expire);
-        // Killing the launcher closes its job, which ends the helper and anything it started.
         if (failed) child.kill();
-        child.stdin.destroy();
         child.stdout.destroy();
         child.stderr.destroy();
         return true;
@@ -702,7 +701,8 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         try {
           const output = decodeWindowsNativeReply(Buffer.concat(chunks, received));
           const [row] = decodeWindowsPathFacts(output, 1, "--dacl", flags) as WindowsDaclFacts[];
-          if (row !== undefined && finish(false)) resolve(row);
+          if (row === undefined) settle(new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE));
+          else if (finish(false)) resolve(row);
         } catch (error) {
           settle(error);
         }
