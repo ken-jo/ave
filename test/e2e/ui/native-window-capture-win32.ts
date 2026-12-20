@@ -38,14 +38,15 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
     const chrome = webContents.fromId(identity.chromeId);
     if (!owner || owner.isDestroyed() || !chrome || chrome.isDestroyed()) throw new Error("Native capture owner is unavailable");
     return {
-      ...identity, mediaSourceId: owner.getMediaSourceId(), ownerPid: process.pid,
+      ...identity, mediaSourceId: owner.getMediaSourceId(),
       bounds: owner.getBounds(), content: owner.getContentBounds(), zoom: chrome.getZoomFactor(),
       // Physical pixels per DIP on the display the window is on; Chromium includes the Windows text scale here.
       pixelsPerDip: screen.getDisplayMatching(owner.getBounds()).scaleFactor,
       focused: owner.isFocused(), focusedContentsId: webContents.getFocusedWebContents()?.id ?? null,
     };
   }, identity);
-  const before = await inspect();
+  // The helper refuses a window this process does not own, so the HWND check binds the capture to the Electron main process.
+  const before = { ...(await inspect()), ownerPid: await electronMainPid(app) };
   const ui = await page.evaluate(() => ({
     viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
     activeElement: document.activeElement ? {
@@ -61,7 +62,6 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
   // On Windows the media source id carries the top-level HWND.
   const windowId = /^window:(\d+):/.exec(before.mediaSourceId)?.[1];
   assert(windowId, "Native capture requires an exact native window id");
-  assert.equal(before.ownerPid, await electronMainPid(app), "Native capture owner must be the Electron main process");
   const capture = async (path: string) => {
     const captured = await run(helper, [windowId, String(before.ownerPid), String(before.bounds.width), String(before.bounds.height), path]).catch((error: unknown) => {
       const detail = error instanceof Error && "stdout" in error ? String(error.stdout).trim() : "";
