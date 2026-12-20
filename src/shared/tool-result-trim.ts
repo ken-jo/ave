@@ -48,9 +48,12 @@ export function toolResultTokenCap(budget: ToolResultBudget): number {
 }
 
 /**
- * Both limits from the one room. All of a round's results together fill at most the room too (never less than the
- * floor), so a round that starts under the compaction threshold cannot push the next request past the usable window
- * however many calls it makes. The history stubs a round's largest results until they fit.
+ * Both limits from the one room (never less than the floor). The history stubs a round's largest results over the
+ * floor until the round fits the room, so a round of large results that starts under the compaction threshold ends
+ * under the usable window. That alone is not a window guarantee: a round of results under the floor is not stubbed and
+ * can pass the room, and rounds add up across a turn. The guarantee comes from compaction (when on), checked before
+ * every request: at the threshold it summarizes, and when the protected recent rounds alone are still too large it
+ * stubs the largest results, sub-floor ones included, until the request is under the threshold.
  */
 export function toolResultCaps(budget: ToolResultBudget): ToolResultCaps {
   return {
@@ -107,27 +110,27 @@ export interface TrimmedToolResult {
 
 export function trimOversizedToolResult(content: string, capTokens: number): TrimmedToolResult {
   assertToolResultTokenCap(capTokens);
+  if (content.length <= HARD_BYTES_CEILING && estimateTokens(content) <= capTokens) return {};
+  return { truncated: measureToolResult(content) };
+}
+
+/** The size record a mark carries, for a result the host stubs whatever its cap (a round budget, a compaction fit). */
+export function measureToolResult(content: string): NonNullable<TrimmedToolResult["truncated"]> {
   // Use originalLines:-1 to signal that the hard byte ceiling skipped exact scanning.
   if (content.length > HARD_BYTES_CEILING) {
-    return {
-      truncated: {
-        originalLines: -1,
-        originalTokens: -1,
-        originalBytes: content.length,
-        trimmedAt: new Date().toISOString(),
-      },
-    };
+    return { originalLines: -1, originalTokens: -1, originalBytes: content.length, trimmedAt: new Date().toISOString() };
   }
-  const originalTokens = estimateTokens(content);
-  if (originalTokens <= capTokens) return {};
   return {
-    truncated: {
-      originalLines: countLines(content),
-      originalTokens,
-      originalBytes: content.length,
-      trimmedAt: new Date().toISOString(),
-    },
+    originalLines: countLines(content),
+    originalTokens: estimateTokens(content),
+    originalBytes: content.length,
+    trimmedAt: new Date().toISOString(),
   };
+}
+
+/** Stubbing a result saves context only when it is larger than the stub that replaces it. */
+export function toolResultWorthStubbing(content: string): boolean {
+  return content.length > HARD_BYTES_CEILING || estimateTokens(content) > TOOL_RESULT_STUB_TOKENS;
 }
 
 export function countLines(s: string): number {

@@ -1165,6 +1165,67 @@ describe("ConversationLoop queryLoop", () => {
     },
   );
 
+  it.each([32_000, 200_000])(
+    "a %i-token window completes five rounds of two full-budget reads with the real compactor, every request under the usable window and every pair intact",
+    async (window) => {
+      const ROUNDS = 5;
+      const usable = getUsableContext(window);
+      const caps = toolResultCaps({ usableContext: usable, preflight: getPreflightThreshold(window) });
+      // Two reads that together fill the round budget, so the budget stubs neither.
+      const resultText = "R".repeat((Math.floor(caps.perRound / 2) - 1) * 4);
+      expect(2 * estimateTokens(resultText)).toBe(caps.perRound);
+      expect(estimateTokens(resultText)).toBeLessThanOrEqual(caps.perResult);
+      // Compaction protects the last five tool rounds, and five full rounds alone reach the usable window.
+      expect(ROUNDS * caps.perRound).toBeGreaterThanOrEqual(usable);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "returns a cap-sized result", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { n: { type: "number" } } },
+        execute: async () => ({ output: resultText, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          const round = requests.length;
+          if (round <= ROUNDS) {
+            yield { type: "tool_call", id: `r${round}-a`, name: "probe", input: { n: 2 * round } };
+            yield { type: "tool_call", id: `r${round}-b`, name: "probe", input: { n: 2 * round + 1 } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const loop = windowLoop(window, toolRegistry);
+      await loop.resetAndResume(WINDOW_LOOP_SESSION_ID);
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const turn = await loop.runTurn("read them round after round", undefined, undefined, { ...userKeyboardTurn() });
+
+      expect(turn.text).toContain("done");
+      expect(requests).toHaveLength(ROUNDS + 1);
+      for (const request of requests) {
+        expect(estimateMessagesTokens(request.messages) + estimateTokens(request.systemPrompt ?? "")).toBeLessThanOrEqual(usable);
+        // Every call the request carries has its result, and every result its call: stubbing never drops a row.
+        const calls = request.messages.flatMap((m) => m.role === "assistant" ? (m.toolCalls ?? []).map((c) => c.id) : []);
+        const results = request.messages.flatMap((m) => m.role === "tool_result" ? [m.toolUseId] : []);
+        expect(results.sort()).toEqual(calls.sort());
+      }
+      // All ten reads are still in the history; the ones over the budget are recoverable stubs, not removed rows.
+      const rows = loop.getHistory().getMessages().filter(
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+      );
+      expect(rows.map((m) => m.toolUseId).sort()).toEqual(
+        Array.from({ length: ROUNDS }, (_, i) => [`r${i + 1}-a`, `r${i + 1}-b`]).flat().sort(),
+      );
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain("read_tool_result_chunk");
+    },
+  );
+
   it("a switch to a smaller window marks the oversized held results once, so the next request fits; switching back keeps the marks", async () => {
     const toolRegistry = new ToolRegistry();
     // About 24K tokens: whole under a 200K window's cap, far over a 32K window's.
@@ -2364,3 +2425,21 @@ describe("ConversationLoop progress notification", () => {
     expect(anyNudge).toBe(false);
   });
 });
+
+/** A loop on a route with the given window, auto-compaction on and the real memory reviewer, as a session would run. */
+function windowLoop(window: number, toolRegistry: ToolRegistry): ConversationLoop {
+  const llm = fakeLlmSettings({ provider: "openai", model: "gpt-4o" });
+  llm.vendors.openai.contextWindow = window;
+  return new ConversationLoop(makeConversationLoopDeps({
+    settingsService: {
+      get: (key: string) => key === "chat" ? { systemPrompt: "", autoCompact: true } : key === "llm" ? llm : {},
+      getAll: () => ({}), patch: vi.fn(), getSecret: () => null, setSecret: vi.fn(), deleteSecret: vi.fn(),
+    } as never,
+    memoryManager: makeConversationLoopMemoryManager([], WINDOW_LOOP_SESSION_ID),
+    memoryReviewer: makeConversationLoopMemoryReviewer(),
+    toolRegistry: toolRegistry as never,
+    permissionManager: new PermissionManager(),
+  }));
+}
+
+const WINDOW_LOOP_SESSION_ID = "0d6f3c55-7e0b-4d8f-9a51-3c0f1b2e4a77";

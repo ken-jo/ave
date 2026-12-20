@@ -615,6 +615,23 @@ function tracePreflightGuard(
   self.tracer.step("PREFLIGHT_GUARD", { outcome, reason, ...extra });
 }
 
+/**
+ * Compaction keeps the most recent tool rounds verbatim, and a few cap-sized rounds alone can exceed the window. When
+ * the request is still at or over the compaction threshold, the largest results (protected or not) become retrievable
+ * stubs until it is under it: each call keeps its result row and recovery id, so no pair is broken and nothing is
+ * dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is stubbed.
+ */
+function stubToolResultsToFit(self: ConversationLoop, projectionContext: RequestProjectionContext, threshold: number): string[] {
+  if (threshold <= 0) return [];
+  const stubbed = self.history.stubLargestToolResultsUntil(() => projectionContext.estimateCurrent().totalTokens < threshold);
+  if (stubbed.length === 0) return stubbed;
+  const after = projectionContext.estimateCurrent().totalTokens;
+  self.lastContextInputTokens = after;
+  self.lastContextInputProjectionTokens = after;
+  log.info(`preflight: stubbed ${stubbed.length} tool result(s) to fit under ${threshold} tokens — estimatedAfter=${after}`);
+  return stubbed;
+}
+
 export async function runPreflightGuard(
   self: ConversationLoop,
     projectionContext: RequestProjectionContext,
@@ -756,9 +773,15 @@ export async function runPreflightGuard(
       });
 
       if (compactResult.status === CompressionStatus.NOOP) {
-        log.info("preflight: LLM compact returned NOOP (history within preserveRecentTokens) — no mutation");
         self.lastContextInputTokens = contextTokensIn;
         self.lastContextInputProjectionTokens = estimated;
+        // Nothing outside the protected rounds to summarize; their largest results can still become stubs.
+        const stubbed = stubToolResultsToFit(self, projectionContext, preflight);
+        if (stubbed.length > 0) {
+          self.tracer.step("COMPACTION_RESULT", { status: "stubbed", triggerSource, stubbedResults: stubbed.length });
+          return true;
+        }
+        log.info("preflight: LLM compact returned NOOP (history within preserveRecentTokens) — no mutation");
         self.tracer.step("COMPACTION_RESULT", { status: "noop", triggerSource });
         // No applied boundary means no PostCompact notification.
         return false;
@@ -775,8 +798,10 @@ export async function runPreflightGuard(
         projectionContext,
       );
 
+      // The summary cannot shrink the protected recent rounds; their largest results become stubs if still too big.
+      const stubbed = stubToolResultsToFit(self, projectionContext, preflight);
       log.info(
-        `preflight: APPLIED — removed=${compactResult.removedCount} estimatedAfter=${compactResult.estimatedAfter} compactNum=${self.compactNum}`,
+        `preflight: APPLIED — removed=${compactResult.removedCount} estimatedAfter=${compactResult.estimatedAfter} compactNum=${self.compactNum} stubbedResults=${stubbed.length}`,
       );
       self.tracer.step("COMPACTION_RESULT", {
         status: "applied",
@@ -784,6 +809,7 @@ export async function runPreflightGuard(
         removedCount: compactResult.removedCount,
         estimatedAfter: compactResult.estimatedAfter,
         compactNum: self.compactNum,
+        stubbedResults: stubbed.length,
       });
       // PostCompact observes counts after boundary mutation and cannot veto the result.
       await self.fireLifecycleEvent("PostCompact", {

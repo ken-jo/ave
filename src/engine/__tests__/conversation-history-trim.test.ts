@@ -305,6 +305,41 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     expect(stubbedFor(["d", "c", "b", "a"])).toEqual(["a", "c"]);
   });
 
+  it("compaction's fit stubs the largest held results, sub-floor ones included, until the request fits, keeping every row", () => {
+    const h = new ConversationHistory();
+    setCap(h, 5_000, 5_000);
+    // A round of five results under the floor passes the round budget (the budget stubs only results over the floor).
+    const ids = ["a", "b", "c", "d", "e"];
+    callRound(h, ids);
+    for (const id of ids) result(h, id, "y".repeat(1_999 * 4));
+    expect(h.enforceToolResultRoundBudget(ids)).toEqual([]);
+    const onWire = () => prepareMarkedToolResultsForWire([...h.getMessages()])
+      .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
+    expect(onWire()).toBeGreaterThan(5_000);
+
+    const stubbed = h.stubLargestToolResultsUntil(() => onWire() <= 5_000);
+    expect(onWire()).toBeLessThanOrEqual(5_000);
+    // Ties go to the later call, and it stops as soon as the request fits.
+    expect(stubbed).toEqual(["e", "d", "c", "b"]);
+    expect(h.getMessages().find((m) => m.role === "tool_result" && m.toolUseId === "a")?.meta?.truncated).toBeUndefined();
+    expect(h.getMessages().filter((m) => m.role === "tool_result").map((m) => (m as { toolUseId: string }).toolUseId)).toEqual(ids);
+    // A restore keeps those marks: the content is still larger than its stub, and the request already went out stubbed.
+    const before = prepareMarkedToolResultsForWire([...h.getMessages()]);
+    h.restore([...h.getMessages()]);
+    expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(before);
+  });
+
+  it("compaction's fit leaves results no larger than their stub, and does nothing when the request already fits", () => {
+    const h = new ConversationHistory();
+    setCap(h, 5_000, 5_000);
+    callRound(h, ["a", "b"]);
+    result(h, "a", "y".repeat(500 * 4));
+    result(h, "b", "y".repeat(3_000 * 4));
+    expect(h.stubLargestToolResultsUntil(() => true)).toEqual([]);
+    expect(h.stubLargestToolResultsUntil(() => false)).toEqual(["b"]);
+    expect(h.getMessages().find((m) => m.role === "tool_result" && m.toolUseId === "a")?.meta?.truncated).toBeUndefined();
+  });
+
   it("leaves a round within its budget alone and never stubs a result under the floor", () => {
     const h = new ConversationHistory();
     setCap(h, 10_000, 12_000);

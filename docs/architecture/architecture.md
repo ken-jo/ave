@@ -1525,12 +1525,15 @@ largest results (those over the floor) until the round fits its budget. The
 choice depends only on the results, not on the order they finished, and those
 rows have not been sent, so the request prefix stays append-only. The host runs
 at most `MAX_TOOL_CALLS_PER_ROUND` calls per round, and five cap-sized results
-pass the room on every window. The stub and every chunk page fit under the
+pass the room on every window. A round of results under the floor is not
+stubbed here and can pass the budget, and rounds add up across a turn; the
+compaction check before every request covers both (below). The stub and every
+chunk page fit under the
 floor, so recovery works on the smallest window. VS Code Copilot caps a result
 at 50% of the window because it has no recovery path.
 
 Restore (reload, compaction, image eviction) never measures against the current
-cap. A held mark stays while its content is over the floor, and an unmarked row
+cap. A held mark stays while its content is larger than its stub, and an unmarked row
 is marked only over the ceiling, so a reload or an in-place restore sends the
 rows it sent before. The history records the largest cap its unmarked rows came
 in under (the ceiling after a restore). When a turn sets a smaller cap (a switch
@@ -1547,7 +1550,19 @@ resent before that compaction fell from about 4.2M tokens to about 0.39M. On
 the 128K fallback the figures were 97 against 17 requests and 1.6M against 0.32M
 tokens; on 32K, 97 against 48 and 98K against 38K. The round budget does not
 change these sequential reads; it only stubs parallel results that would not
-fit together. There is no later stubbing of older results inside a turn. Session files saved before this rule can hold
+fit together.
+
+Compaction keeps the last five tool rounds of a turn verbatim, and five rounds
+that each fill the round budget reach the usable window by themselves. So when
+compaction (on a threshold hit or a forced recovery) leaves the request at or
+over the threshold, whether it summarized older rows or had nothing outside the
+protected rounds to summarize, the history stubs the largest results anywhere in
+it, sub-floor ones included, until the request is under the threshold. Each
+stubbed row stays with its call and keeps its recovery id, so no pair is broken
+and nothing is dropped; a result no larger than its stub is left alone. Most of
+those rows were already sent, so this breaks the cache once, as the compaction
+that runs it does. A stubbed row no longer carries its directory instructions,
+so they attach again to the next eligible result. Session files saved before this rule can hold
 `compactedAt` rows; they still serialize as the stub they were saved as, so a
 reload sends the same bytes.
 
