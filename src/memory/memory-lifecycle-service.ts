@@ -5,6 +5,7 @@ import { UUID_PATTERN } from "../shared/uuid.js";
 import type { MemoryManager, NoteEntry, ProjectScopedMemoryOptions } from "./memory-manager.js";
 import type { MemoryReviewerCallOptions } from "./memory-reviewer-service.js";
 import type { MemoryUsageSummary } from "./memory-usage-log.js";
+import { MIN_MEMORY_EXPIRY_MS } from "./memory-write-decision.js";
 
 const log = createLogger("memory-lifecycle");
 
@@ -12,7 +13,8 @@ const DEFAULT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** The newest memories in one scope that one pass shows the model; older ones wait for a later pass. */
 const MAX_LIFECYCLE_NOTES = 30;
 const MAX_LIFECYCLE_NOTE_CHARS = 400;
-const MAX_RETIREMENTS_PER_PASS = 10;
+/** Retirements and expiries together: an expiry retires the memory later without a model, so it counts against the same cap. */
+const MAX_CHANGES_PER_PASS = 10;
 const MAX_REASON_CHARS = 300;
 const MAX_EXPIRY_MS = 10 * 366 * 24 * 60 * 60 * 1000;
 
@@ -21,7 +23,8 @@ export interface MemoryLifecycleReviewer {
 }
 
 type LifecycleStore = Pick<MemoryManager,
-  "listExpiredManagedMemories" | "listManagedMemoriesInScope" | "retireMemoryById" | "setMemoryExpiresAt">;
+  | "listExpiredManagedMemories" | "listManagedMemoriesInScope" | "retireMemoryById" | "setMemoryExpiresAt"
+  | "readLifecycleLastRun" | "recordLifecycleRun">;
 
 export interface MemoryLifecycleServiceOptions {
   memoryManager: LifecycleStore;
@@ -51,7 +54,6 @@ interface RetirementAnswer {
  * text moves to the retired area and is never destroyed. Pinned memories are never retired or given an expiry.
  */
 export class MemoryLifecycleService {
-  private readonly lastRunAt = new Map<string, number>();
   private running: Promise<unknown> | null = null;
 
   constructor(private readonly deps: MemoryLifecycleServiceOptions) {}
@@ -62,11 +64,17 @@ export class MemoryLifecycleService {
     const scopes: ProjectScopedMemoryOptions[] = [{}, ...(project?.projectRoot ? [{ projectRoot: project.projectRoot }] : [])];
     const work = (async () => {
       for (const scope of scopes) {
-        const key = scope.projectRoot ?? "";
         const now = this.now().getTime();
-        const last = this.lastRunAt.get(key);
+        // The cadence is stored with the memories, so a restart does not start a fresh pass on every boot.
+        const last = this.deps.memoryManager.readLifecycleLastRun(scope);
         if (last !== undefined && now - last < (this.deps.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS)) continue;
-        this.lastRunAt.set(key, now);
+        try {
+          this.deps.memoryManager.recordLifecycleRun(scope, now);
+        } catch (error) {
+          // Without a durable mark the pass would repeat on every idle cycle; skip it until the mark can be written.
+          log.warn("memory lifecycle run not recorded, pass skipped: %s", (error as Error).message);
+          continue;
+        }
         try {
           const result = await this.runPass(scope);
           log.info("memory lifecycle pass: expired=%d retired=%d expirySet=%d%s", result.expiredRetired, result.retired,
@@ -159,7 +167,8 @@ function buildRetirementPrompt(notes: readonly NoteEntry[], usage: MemoryUsageSu
     "Review these saved memories from one scope and decide which to retire. Retired memories are kept in an archive, not destroyed.",
     "Retire a memory only when it is stale, contradicted by a newer memory, or superseded by another memory listed here (then name that one as supersededBy).",
     "conversationsWithoutUse counts recent conversations in which the memory was never used; a high count alone is not a reason to retire a still-true preference or constraint.",
-    "When a memory is true only until a known date, put it under expire with that ISO-8601 time instead of retiring it.",
+    "When a memory is true only until a known date at least one day ahead, put it under expire with that ISO-8601 time instead of retiring it.",
+    `Name at most ${MAX_CHANGES_PER_PASS} memories in total across retire and expire.`,
     "Never name a pinned memory. Use only ids listed below. When nothing should change, return empty lists.",
     `Current time: ${now.toISOString()}`,
     "Return exactly one JSON object with these and only these keys:",
@@ -184,7 +193,7 @@ function parseRetirementAnswer(raw: string, notes: readonly NoteEntry[], now: Da
   }
   const byId = new Map(notes.flatMap((note) => note.id ? [[note.id.toLowerCase(), note] as const] : []));
   const known = (id: unknown): id is string => typeof id === "string" && UUID_PATTERN.test(id) && byId.has(id.toLowerCase());
-  if (value.retire.length > MAX_RETIREMENTS_PER_PASS) return "too-many";
+  if (value.retire.length + value.expire.length > MAX_CHANGES_PER_PASS) return "too-many";
   const retire: RetirementAnswer["retire"] = [];
   const retiring = new Set<string>();
   for (const item of value.retire) {
@@ -217,8 +226,9 @@ function parseRetirementAnswer(raw: string, notes: readonly NoteEntry[], now: Da
     const id = entry.id.toLowerCase();
     if (byId.get(id)?.pinned) return "pinned-target";
     if (retiring.has(id)) return "duplicate-id";
+    retiring.add(id);
     const at = typeof entry.expiresAt === "string" && /^\d{4}-\d{2}-\d{2}T/.test(entry.expiresAt) ? Date.parse(entry.expiresAt) : Number.NaN;
-    if (!Number.isFinite(at) || at <= now.getTime() || at - now.getTime() > MAX_EXPIRY_MS) return "expires-at";
+    if (!Number.isFinite(at) || at - now.getTime() < MIN_MEMORY_EXPIRY_MS || at - now.getTime() > MAX_EXPIRY_MS) return "expires-at";
     expire.push({ id, expiresAt: new Date(at).toISOString() });
   }
   return { retire, expire };

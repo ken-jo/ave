@@ -4,12 +4,14 @@ import { projectRootEquals } from "../shared/project-identity.js";
 import type { MemoryHistoryActor } from "./memory-history.js";
 import type {
   MemoryManager,
+  MemoryRetireResult,
   MemorySaveOptions,
   MemorySaveResult,
   NoteEntry,
   ProjectScopedMemoryOptions,
 } from "./memory-manager.js";
-import type { MemoryReviewerCallOptions } from "./memory-reviewer-service.js";
+import { MemoryReviewerUnavailableError, type MemoryReviewerCallOptions } from "./memory-reviewer-service.js";
+import { MemoryManagerModelUnavailableError } from "./memory-manager-model-route.js";
 import {
   buildMemoryWriteDecisionPrompt,
   MEMORY_WRITE_DECISION_SYSTEM_PROMPT,
@@ -57,6 +59,8 @@ interface ManagedWriteDecision {
   reason: string;
   /** Set when the host added the candidate instead of the model's choice (no model, model failure, invalid answer). */
   fallback?: "no-related" | "reviewer-unavailable" | "model-failed" | `invalid-decision:${string}` | `apply-failed:${string}`;
+  /** The memory manager model could not be reached, so the candidate was saved without dedup or retirement; the user is told. */
+  managerUnavailable?: true;
 }
 
 interface ManagedWriteUsage {
@@ -67,7 +71,7 @@ interface ManagedWriteUsage {
 }
 
 export type ManagedWriteOutcome =
-  | { status: "saved"; saved: MemorySaveResult; decision: ManagedWriteDecision; retired: NoteEntry[]; usage: ManagedWriteUsage }
+  | { status: "saved"; saved: MemorySaveResult; decision: ManagedWriteDecision; retired: MemoryRetireResult[]; usage: ManagedWriteUsage }
   | { status: "unchanged"; entry: NoteEntry; decision: ManagedWriteDecision; usage: ManagedWriteUsage };
 
 export interface ManagedMemoryWriterDeps {
@@ -137,7 +141,9 @@ export class ManagedMemoryWriter {
     } catch (error) {
       // External boundary: an unavailable provider or a failed request is not the candidate's fault.
       log.warn("memory write decision request failed: %s", (error as Error).message);
-      return add({ action: "ADD", reason: "memory manager request failed", fallback: "model-failed" });
+      // No model at all (none ready, or the Settings choice cannot be resolved) is reported to the user; a single failed request is not.
+      const unavailable = error instanceof MemoryReviewerUnavailableError || error instanceof MemoryManagerModelUnavailableError;
+      return add({ action: "ADD", reason: "memory manager request failed", fallback: "model-failed", ...(unavailable ? { managerUnavailable: true as const } : {}) });
     }
     const parsed = parseMemoryWriteDecision(raw, related);
     if (!parsed.ok) {
@@ -153,13 +159,12 @@ export class ManagedMemoryWriter {
     }
     if (decision.action === "ADD") return add(chosen, decision.expiresAt);
 
-    const retire = async (ids: readonly string[], supersededBy: string): Promise<NoteEntry[]> => {
-      const retired: NoteEntry[] = [];
+    const retire = async (ids: readonly string[], supersededBy: string): Promise<MemoryRetireResult[]> => {
+      const retired: MemoryRetireResult[] = [];
       for (const id of ids) {
         try {
-          const result = await this.deps.store.retireMemoryById(id, scope,
-            { reason: decision.reason, decidedBy: "memory-manager", supersededBy }, actor);
-          retired.push(result.entry);
+          retired.push(await this.deps.store.retireMemoryById(id, scope,
+            { reason: decision.reason, decidedBy: "memory-manager", supersededBy }, actor));
         } catch (error) {
           // The primary write already landed; a note that could not be retired simply stays active.
           log.warn("memory retirement after %s failed: %s", decision.action, (error as Error).message);
@@ -179,10 +184,13 @@ export class ManagedMemoryWriter {
 
     const [survivor = "", ...absorbed] = decision.action === "UPDATE" ? [decision.id] : decision.ids;
     const targetId = survivor;
+    const shown = related.find((entry) => entry.id?.toLowerCase() === targetId);
+    if (!shown) throw new Error("memory write decision: the rewrite target is not among the related memories");
     let saved: MemorySaveResult;
     try {
       saved = await this.deps.store.updateMemoryById(targetId, decision.title, decision.content, {
         ...scope,
+        managed: { expectedContent: shown.content },
         source: options.source ?? "user",
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.capture ? { capture: options.capture } : {}),

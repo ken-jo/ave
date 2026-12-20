@@ -109,7 +109,7 @@ describe("managed memory writer: applied decisions", () => {
     const second = await save("Coffee again", "Light roast coffee is the user's choice.");
     const reviewer = reviewerAnswering(decision({ action: "MERGE", ids: [first.entry.id, second.entry.id], title: "Coffee", content: "The user likes light roast coffee." }));
     const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee taste", content: "Light roast coffee." }, { source: "user" }, "user");
-    expect(outcome).toMatchObject({ status: "saved", retired: [{ id: second.entry.id }] });
+    expect(outcome).toMatchObject({ status: "saved", retired: [{ entry: { id: second.entry.id } }] });
     expect(titles()).toEqual(["Coffee"]);
     expect(readdirSync(join(dir, "memories", RETIRED_MEMORY_DIR)).some((name) => name.endsWith(second.entry.filename))).toBe(true);
   });
@@ -118,7 +118,7 @@ describe("managed memory writer: applied decisions", () => {
     const old = await save("Vacation", "Vacation starts December 24 for the user.");
     const reviewer = reviewerAnswering(decision({ action: "DELETE", ids: [old.entry.id] }));
     const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Vacation moved", content: "Vacation starts December 27 now." }, { source: "user" }, "user");
-    expect(outcome).toMatchObject({ status: "saved", saved: { op: "created" }, retired: [{ id: old.entry.id }] });
+    expect(outcome).toMatchObject({ status: "saved", saved: { op: "created" }, retired: [{ entry: { id: old.entry.id } }] });
     expect(titles()).toEqual(["Vacation moved"]);
     expect(store.selectRelevantMemories("vacation").entries.map((entry) => entry.title)).toEqual(["Vacation moved"]);
   });
@@ -167,8 +167,8 @@ describe("soft retirement", () => {
     const note = await save("Old fact", "The office is on the third floor.");
     const before = readFileSync(join(dir, "memories", note.entry.filename), "utf-8");
     const result = await store.retireMemoryById(note.entry.id ?? "", {}, { reason: "moved offices", decidedBy: "memory-manager" }, "assistant");
-    expect(readFileSync(join(dir, "memories", result.retiredFile), "utf-8")).toBe(before);
-    const provenance = JSON.parse(readFileSync(join(dir, "memories", `${result.retiredFile}.json`), "utf-8")) as Record<string, unknown>;
+    expect(readFileSync(join(dir, "memories", "retired", result.retiredFile), "utf-8")).toBe(before);
+    const provenance = JSON.parse(readFileSync(join(dir, "memories", "retired", `${result.retiredFile}.json`), "utf-8")) as Record<string, unknown>;
     expect(provenance).toMatchObject({ id: note.entry.id, reason: "moved offices", decidedBy: "memory-manager", title: "Old fact" });
     expect(store.listMemoryEntries()).toEqual([]);
     expect(store.selectRelevantMemories("office floor").entries).toEqual([]);
@@ -183,5 +183,68 @@ describe("soft retirement", () => {
     const note = await save("Alpha fact", "Alpha uses pnpm.", project);
     await expect(store.retireMemoryById(note.entry.id ?? "", {}, { reason: "x", decidedBy: "memory-manager" }, "assistant"))
       .rejects.toThrow("memory not found");
+  });
+});
+
+describe("managed rewrites apply only to what the model saw (review P1, P2, P3)", () => {
+  const capture = { v: 1 as const, method: "llm-refined" as const, trigger: "automatic" as const, sourceDigest: "a".repeat(64), capturedAt: "2026-12-21T00:00:00.000Z" };
+
+  it("never rewrites a note the prompt showed cut short: UPDATE falls back to ADD and the long note keeps every byte", async () => {
+    const tail = "TAIL-THAT-THE-MODEL-NEVER-SAW";
+    const long = await save("Deploy runbook", `${"Step: run the deploy script and wait. ".repeat(20)}${tail}`);
+    let prompt = "";
+    const reviewer = reviewerAnswering((sent) => {
+      prompt = sent;
+      return decision({ action: "UPDATE", ids: [long.entry.id], title: "Deploy runbook", content: "Run the deploy script." });
+    });
+    const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Deploy runbook step", content: "Run the deploy script and wait." }, { source: "user" }, "user");
+    expect(prompt).toContain('"partial":true');
+    expect(outcome).toMatchObject({ status: "saved", decision: { action: "ADD", fallback: "invalid-decision:partial-target" } });
+    expect(store.listMemoryEntries().find((entry) => entry.id === long.entry.id)?.content).toContain(tail);
+  });
+
+  it("refuses a rewrite when the note changed after the decision was requested", async () => {
+    const coffee = await save("Coffee", "The user likes light roast coffee.");
+    const reviewer = reviewerAnswering(() => decision({ action: "UPDATE", ids: [coffee.entry.id], title: "Coffee", content: "Light roast, no sugar." }));
+    reviewer.review.mockImplementationOnce(async () => {
+      await store.updateMemoryById(coffee.entry.id ?? "", "Coffee", "The user now likes dark roast coffee.", { source: "user" }, "user");
+      return decision({ action: "UPDATE", ids: [coffee.entry.id], title: "Coffee", content: "Light roast, no sugar." });
+    });
+    const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee sugar", content: "No sugar in coffee." }, { source: "user" }, "user");
+    expect(outcome).toMatchObject({ decision: { action: "ADD", fallback: "apply-failed:updateMemoryById: memory changed since the decision" } });
+    expect(store.listMemoryEntries().find((entry) => entry.id === coffee.entry.id)?.content).toContain("dark roast");
+  });
+
+  it("re-checks pinned at write time: a note pinned while the model answered is not rewritten", async () => {
+    const coffee = await save("Coffee", "The user likes light roast coffee.");
+    const reviewer = reviewerAnswering("unused");
+    reviewer.review.mockImplementationOnce(async () => {
+      await save("Coffee", "The user likes light roast coffee.", {}, true);
+      return decision({ action: "UPDATE", ids: [coffee.entry.id], title: "Coffee", content: "Light roast, no sugar." });
+    });
+    const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee sugar", content: "No sugar in coffee." }, { source: "user" }, "user");
+    expect(outcome).toMatchObject({ decision: { action: "ADD", fallback: "apply-failed:updateMemoryById: pinned memory" } });
+    expect(store.listMemoryEntries().find((entry) => entry.id === coffee.entry.id)?.content).toContain("light roast coffee.");
+  });
+
+  it("keeps a user-written note the user's when an automatic capture is folded into it", async () => {
+    const coffee = await save("Coffee", "The user likes light roast coffee.");
+    const reviewer = reviewerAnswering(decision({ action: "UPDATE", ids: [coffee.entry.id], title: "Coffee", content: "The user likes light roast coffee, no sugar." }));
+    await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee sugar", content: "No sugar in coffee." }, { source: "capture", capture }, "capture");
+    const updated = store.listMemoryEntries().find((entry) => entry.id === coffee.entry.id);
+    expect(updated?.source).toBe("user");
+    expect(updated?.capture).toBeUndefined();
+    expect(updated?.content).toContain("no sugar");
+  });
+
+  it("marks a save made while the selected memory manager model is unavailable, so the user is told", async () => {
+    const { MemoryManagerModelUnavailableError } = await import("../memory-manager-model-route.js");
+    await save("Coffee", "The user likes light roast coffee.");
+    const reviewer = reviewerAnswering(new MemoryManagerModelUnavailableError(new Error("System subagent model is unavailable")));
+    const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee taste", content: "Light roast coffee." }, { source: "user" }, "user");
+    expect(outcome).toMatchObject({ status: "saved", decision: { action: "ADD", fallback: "model-failed", managerUnavailable: true } });
+    const transient = await new ManagedMemoryWriter({ store, reviewer: reviewerAnswering(new Error("fetch failed")) })
+      .write({ title: "Coffee time", content: "Coffee in the morning." }, { source: "user" }, "user");
+    expect(transient.decision.managerUnavailable).toBeUndefined();
   });
 });

@@ -1771,32 +1771,54 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   derived overviews are never offered), scrubbed, as JSON data. The model answers
   ADD, UPDATE one id, MERGE ids (the first survives), DELETE ids (add the
   candidate, retire those), or NOOP naming the id that already holds it, with a
-  reason and an optional future `expiresAt`. The host refuses any id outside the
-  set it sent, repeated ids, edits to pinned memories, unsafe text and bad
-  expiries. No related memory means ADD without a model call; no model, a request
-  failure, an invalid answer or a refused rewrite all add the candidate as a new
-  memory with a logged reason, so a memory is never dropped. An update by id is
-  the caller's own decision and goes to the store directly. Related memories come
+  reason and an optional `expiresAt` at least one day ahead. The host refuses
+  any id outside the set it sent, repeated ids, edits to pinned memories, unsafe
+  text and bad expiries. Each related memory is shown at most 600 characters
+  with secrets masked; one shown cut short or masked is marked partial, and
+  UPDATE or MERGE naming it is refused, because a rewrite replaces the whole
+  note. The rewrite then applies under the store lock only if the note still
+  holds exactly the text the model saw and is not pinned, so a note edited or
+  pinned while the model answered is left alone; a note the user wrote keeps
+  source `user` when a capture or tool save is folded into it. No related memory
+  means ADD without a model call; no model, a request failure, an invalid answer
+  or a refused rewrite all add the candidate as a new memory with a logged
+  reason, so a memory is never dropped. When the selected model cannot be
+  resolved, the save notice says so. The write decision does not queue behind
+  idle consolidation: it runs beside the reviewer's serial queue. An update by
+  id is the caller's own decision and goes to the store directly. Related memories come
   from a lexical lookup behind `MemoryRelatedLookup`, which a retrieval index can
   replace.
 - Retirement. MERGE, DELETE, the lifecycle pass and expiry retire softly: the
   file moves byte for byte to `memories/retired/` beside a JSON record (id,
-  title, scope, time, reason, `memory-manager` or `expired`, superseding id). A
-  retired memory leaves selection, search, the index and the panel; its history
-  gains a `retired` row and keeps its text. Pinned memories are never retired or
-  given an expiry.
+  title, scope, time, reason, `memory-manager` or `expired`, superseding id).
+  The move goes through note provenance: the copy's digest is recorded under
+  `memories/retired/<name>.md` in the home manifest and the active note's entry
+  is dropped before its file goes. A retired memory leaves selection, search
+  and the index; its history gains a `retired` row and keeps its text, and the
+  one-shot re-admission treats that row like a deletion. Retirement stays
+  automatic but is visible and reversible: the save notice names what a save
+  retired and its undo restores them; the memory panel lists retired memories
+  of its scope (masked title, reason) with a restore action. A restore puts the
+  copy back under its original name with its id, admits it through
+  provenance, records a `restored` row, and is refused when the copy's bytes no
+  longer match its recorded digest or its title is in use again. Pinned memories
+  are never retired or given an expiry.
 - Lifecycle pass. After consolidation in each idle maintenance cycle, at most
-  once every six hours per scope (global and the current project), expired
+  once every six hours per scope (global and the current project; the last run
+  per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
+  cadence), expired
   memories are retired without a model, then the newest thirty memories of the
   scope go to the model with how many recent conversations each went unused
   (from `usage.jsonl`, within the window the capped log still covers). It names
   memories to retire (stale, contradicted, superseded) and time-bound ones to
-  expire. One invalid item refuses the whole answer, and a failed request
+  expire, at most ten in total across both lists, each expiry at least one day
+  ahead. One invalid item refuses the whole answer, and a failed request
   retires nothing.
 - Capture. A short reply (at most 24 characters and four words) is reviewed
   together with the question that ends the assistant answer just before the
   turn's row; the memory must be what the user affirmed, with evidence quoted
-  from either. Before compaction rewrites history, the user rows it drops are
+  from either. A question from a turn that called an external-content tool is
+  never paired, so the per-turn taint is not carried into the next turn. Before compaction rewrites history, the user rows it drops are
   queued for one harvest. Rows carry no input origin, so the harvest reads only
   turns automatic capture itself admitted (keyboard, complete, untainted,
   DLP-clean), held in process memory, newest first up to 6,000 characters; it

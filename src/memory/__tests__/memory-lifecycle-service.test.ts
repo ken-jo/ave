@@ -139,4 +139,36 @@ describe("memory lifecycle pass", () => {
     await service.runOnIdle();
     expect(quiet.review).toHaveBeenCalledTimes(2);
   });
+
+  it("keeps the cadence across a restart: a new service on the same store does not run a pass again", async () => {
+    await save("A fact", "Alpha.");
+    await save("B fact", "Beta.");
+    const first = reviewer(() => answer());
+    await new MemoryLifecycleService({ memoryManager: store, memoryReviewer: first, now: () => NOW }).runOnIdle({ projectRoot: "/work/alpha" });
+    expect(first.review).toHaveBeenCalledTimes(1);
+    const reopened = new MemoryManager({ aveDir: dir });
+    reopened.load();
+    const afterRestart = reviewer(() => answer());
+    const oneHourLater = new Date(NOW.getTime() + 60 * 60 * 1000);
+    await new MemoryLifecycleService({ memoryManager: reopened, memoryReviewer: afterRestart, now: () => oneHourLater }).runOnIdle({ projectRoot: "/work/alpha" });
+    expect(afterRestart.review).not.toHaveBeenCalled();
+    expect(reopened.readLifecycleLastRun({})).toBe(NOW.getTime());
+    expect(reopened.readLifecycleLastRun({ projectRoot: "/work/alpha" })).toBe(NOW.getTime());
+  });
+
+  it("counts expiries against the per-pass cap and refuses an expiry closer than one day", async () => {
+    const notes: Array<Awaited<ReturnType<typeof save>>> = [];
+    for (let index = 0; index < 12; index += 1) notes.push(await save(`Fact ${index}`, `Fact number ${index}.`));
+    const soon = new Date(NOW.getTime() + 60 * 60 * 1000).toISOString();
+    const later = "2027-03-01T00:00:00.000Z";
+    const retire = notes.slice(0, 5).map((note) => ({ id: note.entry.id, reason: "stale", supersededBy: "" }));
+    const expire = notes.slice(5, 11).map((note) => ({ id: note.entry.id, expiresAt: later }));
+    const tooMany = await new MemoryLifecycleService({ memoryManager: store, memoryReviewer: reviewer(() => answer(retire, expire)), now: () => NOW }).runPass({});
+    expect(tooMany).toMatchObject({ retired: 0, expirySet: 0, refused: "too-many" });
+    const tooSoon = await new MemoryLifecycleService({
+      memoryManager: store, memoryReviewer: reviewer(() => answer([], [{ id: notes[0]?.entry.id, expiresAt: soon }])), now: () => NOW,
+    }).runPass({});
+    expect(tooSoon).toMatchObject({ expirySet: 0, refused: "expires-at" });
+    expect(store.listMemoryEntries().every((entry) => entry.expiresAt === undefined)).toBe(true);
+  });
 });

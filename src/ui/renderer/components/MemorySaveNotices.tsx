@@ -231,6 +231,14 @@ export function MemorySaveNoticeRows({ notices, controller, onOpenMemory, retry 
             {detailKey !== null && notice.detailOpen ? (
               <p className="whitespace-pre-wrap break-words">{t(detailKey)}</p>
             ) : null}
+            {state.kind === "saved" && state.result.retired && state.result.retired.length > 0 ? (
+              <p className="break-words" data-testid="memory-save-notice-retired">
+                {t("memorySaveNotice.retired", { titles: state.result.retired.map((item) => item.title).join(", ") })}
+              </p>
+            ) : null}
+            {state.kind === "saved" && state.result.managerUnavailable ? (
+              <p className="break-words" data-testid="memory-save-notice-manager-unavailable">{t("memorySaveNotice.managerUnavailable")}</p>
+            ) : null}
           </div>
         );
       })}

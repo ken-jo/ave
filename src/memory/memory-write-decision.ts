@@ -28,6 +28,8 @@ type MemoryWriteDecisionInvalid =
   | "unknown-id"
   | "duplicate-id"
   | "pinned-target"
+  /** UPDATE or MERGE named a memory the prompt showed clipped or scrubbed: rewriting it would drop text the model never saw. */
+  | "partial-target"
   | "text"
   | "unsafe-text"
   | "expires-at"
@@ -47,6 +49,8 @@ const MAX_CONTENT_CHARS = 8_000;
 const MAX_REASON_CHARS = 300;
 /** A time-bound fact names a real date; ten years ahead is the furthest the host accepts. */
 const MAX_EXPIRY_MS = 10 * 366 * 24 * 60 * 60 * 1000;
+/** The nearest expiry the host accepts, so a model answer cannot schedule a memory to retire on the next pass. */
+export const MIN_MEMORY_EXPIRY_MS = 24 * 60 * 60 * 1000;
 /** Each related note is shown to the model at most this long, so one decision stays a bounded request. */
 const MAX_RELATED_NOTE_PROMPT_CHARS = 600;
 const EXPECTED_KEYS = ["action", "content", "expiresAt", "ids", "reason", "title", "v"];
@@ -58,9 +62,22 @@ const INVISIBLE = /[​-‏‪-‮⁦-⁩﻿]/;
 
 export const MEMORY_WRITE_DECISION_SYSTEM_PROMPT = "Return exactly the requested JSON object and nothing else.";
 
+function noteBody(note: NoteEntry): string {
+  return note.content.replace(/^#\s+[^\r\n]+\r?\n?/, "").trim();
+}
+
 function promptNoteText(note: NoteEntry): string {
-  const body = note.content.replace(/^#\s+[^\r\n]+\r?\n?/, "").trim();
+  const body = noteBody(note);
   return scrubSecretsForLLM(body.length > MAX_RELATED_NOTE_PROMPT_CHARS ? `${body.slice(0, MAX_RELATED_NOTE_PROMPT_CHARS)}…` : body);
+}
+
+/**
+ * Whether the prompt shows this note whole and unchanged. Only such a note may be rewritten (UPDATE, MERGE): the rewrite replaces
+ * the entire note, so a note shown clipped or with secrets masked would lose the part the model never saw.
+ */
+function relatedNoteShownWhole(note: NoteEntry): boolean {
+  const body = noteBody(note);
+  return body.length <= MAX_RELATED_NOTE_PROMPT_CHARS && scrubSecretsForLLM(body) === body && scrubSecretsForLLM(note.title) === note.title;
 }
 
 /** The structured request: the candidate plus the related notes, all as JSON data, never as instructions. */
@@ -76,6 +93,7 @@ export function buildMemoryWriteDecisionPrompt(
     ...(note.updatedAt ? { updatedAt: note.updatedAt } : {}),
     ...(note.pinned ? { pinned: true } : {}),
     ...(note.expiresAt ? { expiresAt: note.expiresAt } : {}),
+    ...(relatedNoteShownWhole(note) ? {} : { partial: true }),
   }));
   return [
     "A new memory is about to be saved. Compare it with the existing related memories and choose exactly one action:",
@@ -84,8 +102,8 @@ export function buildMemoryWriteDecisionPrompt(
     "- MERGE: it and two or more existing memories say the same thing. ids = the existing ids, the survivor first; title/content = the merged memory.",
     "- DELETE: it contradicts or supersedes existing memories, which should be retired; the new memory is still added. ids = the superseded ids.",
     "- NOOP: it is already stored. ids = [the id that holds it].",
-    "Pinned memories may only be named by NOOP. Use only ids listed below. Use title/content only for UPDATE and MERGE, otherwise empty strings.",
-    "Set expiresAt to an ISO-8601 time only when the memory is true only until a known date (for example a deadline or a temporary setting); otherwise an empty string.",
+    "Pinned memories may only be named by NOOP. Memories marked partial are shown cut short or masked: UPDATE and MERGE must not name them. Use only ids listed below. Use title/content only for UPDATE and MERGE, otherwise empty strings.",
+    "Set expiresAt to an ISO-8601 time at least one day ahead only when the memory is true only until a known date (for example a deadline or a temporary setting); otherwise an empty string.",
     `Current time: ${now.toISOString()}`,
     "Return exactly one JSON object with these and only these keys:",
     '{"v":1,"action":"ADD|UPDATE|MERGE|DELETE|NOOP","ids":[],"title":"","content":"","expiresAt":"","reason":"short reason"}',
@@ -143,6 +161,7 @@ export function parseMemoryWriteDecision(
     const note = byId.get(id);
     if (!note) return { ok: false, code: "unknown-id" };
     if (note.pinned && action !== "NOOP") return { ok: false, code: "pinned-target" };
+    if ((action === "UPDATE" || action === "MERGE") && !relatedNoteShownWhole(note)) return { ok: false, code: "partial-target" };
   }
 
   const writesText = action === "UPDATE" || action === "MERGE";
@@ -161,7 +180,7 @@ export function parseMemoryWriteDecision(
   if (expiresAt.trim()) {
     if (action === "NOOP" || action === "DELETE") return { ok: false, code: "expires-at" };
     const at = Date.parse(expiresAt);
-    if (!/^\d{4}-\d{2}-\d{2}T/.test(expiresAt) || !Number.isFinite(at) || at <= now.getTime() || at - now.getTime() > MAX_EXPIRY_MS) {
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(expiresAt) || !Number.isFinite(at) || at - now.getTime() < MIN_MEMORY_EXPIRY_MS || at - now.getTime() > MAX_EXPIRY_MS) {
       return { ok: false, code: "expires-at" };
     }
     expiry = new Date(at).toISOString();

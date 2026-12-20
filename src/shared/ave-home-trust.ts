@@ -144,10 +144,14 @@ export function isMemoryNoteFilename(name: string): boolean {
   return folded.endsWith(".md") && folded !== MEMORY_INDEX_KEY;
 }
 
+/** Retired notes keep their provenance one level down, in the store's `retired/` area, so a restore admits only bytes Ave moved there. */
+const RETIRED_MEMORY_NOTE_DIRECTORY = "retired";
+
 function isMemoryNoteKey(folded: readonly string[]): boolean {
-  const [directory, name] = folded;
-  if (folded.length !== 2 || directory !== MEMORY_NOTE_DIRECTORY || name === undefined) return false;
-  return isMemoryNoteFilename(name);
+  const [directory, name, retiredName] = folded;
+  if (directory !== MEMORY_NOTE_DIRECTORY || name === undefined) return false;
+  if (folded.length === 3) return name === RETIRED_MEMORY_NOTE_DIRECTORY && retiredName !== undefined && isMemoryNoteFilename(retiredName);
+  return folded.length === 2 && isMemoryNoteFilename(name);
 }
 
 /** Directories whose every first-level entry (a file, or a whole tree hashed as one item) is an item. */

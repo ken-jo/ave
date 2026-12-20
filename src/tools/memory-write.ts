@@ -186,7 +186,10 @@ export function createMemoryWriteTool(deps: MemoryWriteToolDeps): Tool {
               isError: false,
             };
           }
-          deps.notices.saved(target, outcome.saved);
+          deps.notices.saved(target, outcome.saved, {
+            retired: outcome.retired,
+            ...(outcome.decision.managerUnavailable ? { managerUnavailable: true as const } : {}),
+          });
           return {
             output: JSON.stringify({
               saved: true,
@@ -195,7 +198,7 @@ export function createMemoryWriteTool(deps: MemoryWriteToolDeps): Tool {
               title: outcome.saved.entry.title,
               scope: outcome.saved.entry.projectRoot ? "project" : "global",
               decision: outcome.decision.action,
-              ...(outcome.retired.length > 0 ? { retired: outcome.retired.map((entry) => entry.id) } : {}),
+              ...(outcome.retired.length > 0 ? { retired: outcome.retired.map(({ entry }) => entry.id) } : {}),
             }),
             isError: false,
           };

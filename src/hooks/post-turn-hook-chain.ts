@@ -14,6 +14,8 @@ import { activeLlmRouteModel, isLLMVendor } from "../shared/llm-vendor-defaults.
 import { catalogChatModelIds, vendorHasCatalogProvider } from "../shared/model-catalog/vendor-models.js";
 import type { SubscriptionUsageTelemetry } from "../shared/subscription-runtime.js";
 import type { ChatInputOrigin } from "../shared/chat-origin.js";
+import type { Tool } from "../tools/base.js";
+import { continuedTurnTookExternalContent } from "../engine/turn/trust-origin.js";
 import type {
   AutomaticMemoryCaptureSubmitter,
   MemoryCaptureTaintReason,
@@ -32,6 +34,8 @@ export interface PostTurnHookContext {
   // Provenance is supplied by runTurn; absence fails closed for capture.
   inputOrigin?: ChatInputOrigin;
   memoryCaptureTaint?: readonly MemoryCaptureTaintReason[];
+  /** The tool registry lookup, so short-reply pairing can tell whether the paired question's turn took external content. */
+  findTool?: (name: string) => Tool | undefined;
   output: string;
   toolCalls: Array<{ name: string; isError: boolean }>;
   // Provider input token totals can include cached tokens.
@@ -138,7 +142,7 @@ export class PostTurnHookChain {
           ...(ctx.projectName ? { projectName: ctx.projectName } : {}),
           ...(ctx.stopReason ? { stopReason: ctx.stopReason } : {}),
           ...(ctx.memoryCaptureTaint ? { taintReasons: ctx.memoryCaptureTaint } : {}),
-          ...precedingAssistantAnswer(ctx.messages, ctx.turnMessageId),
+          ...precedingAssistantAnswer(ctx.messages, ctx.turnMessageId, ctx.findTool),
         });
         if (!this.deps.idleScheduler) this.deps.memoryCaptureService?.scheduleFallbackDrain();
       }
@@ -210,11 +214,19 @@ function replaceLastAssistantOutput(
 /**
  * The assistant answer the user was replying to: the last assistant text before the row that opened this turn. Capture
  * uses it only to pair a short reply ("yes", "그걸로") with the question it answers. Without the turn's own row id the
- * reply cannot be placed, so nothing is paired.
+ * reply cannot be placed, so nothing is paired. A question from a turn that took external content (web, MCP, plugin or
+ * other external tool output) is never paired: the memory taint is per turn, and pairing would carry that turn's content into
+ * this one's capture. Without the tool lookup that check cannot run, so nothing is paired either.
  */
-export function precedingAssistantAnswer(messages: readonly GenericMessage[], turnMessageId: string | undefined): { precedingAssistantText?: string } {
-  if (turnMessageId === undefined) return {};
+export function precedingAssistantAnswer(
+  messages: readonly GenericMessage[],
+  turnMessageId: string | undefined,
+  findTool: ((name: string) => Tool | undefined) | undefined,
+): { precedingAssistantText?: string } {
+  if (turnMessageId === undefined || findTool === undefined) return {};
   const turnIndex = messages.findIndex((message) => message.role === "user" && message.meta?.messageId === turnMessageId);
+  if (turnIndex <= 0) return {};
+  if (continuedTurnTookExternalContent(messages.slice(0, turnIndex), findTool)) return {};
   for (let i = turnIndex - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (!message) continue;

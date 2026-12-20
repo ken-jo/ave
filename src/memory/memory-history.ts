@@ -21,8 +21,11 @@ const HISTORY_STATE_FILE = "history-state.json";
 const DEFAULT_MAX_HISTORY_BYTES = 5 * 1024 * 1024;
 export const MAX_HISTORY_TEXT_CHARS = 2_048;
 
-/** `retired`: moved to the retired area by the memory lifecycle; unlike `deleted`, its rows keep their text. */
-type MemoryHistoryOp = "created" | "updated" | "deleted" | "retired";
+/**
+ * `retired`: moved to the retired area by the memory lifecycle; unlike `deleted`, its rows keep their text.
+ * `restored`: put back from the retired area (an undo or the memory panel).
+ */
+type MemoryHistoryOp = "created" | "updated" | "deleted" | "retired" | "restored";
 
 export type MemoryHistoryActor = "user" | "assistant" | "capture" | "import";
 
@@ -62,7 +65,7 @@ interface MemoryHistoryState {
   incomplete?: Record<string, string>;
 }
 
-const OPS = new Set<MemoryHistoryOp>(["created", "updated", "deleted", "retired"]);
+const OPS = new Set<MemoryHistoryOp>(["created", "updated", "deleted", "retired", "restored"]);
 const ACTORS = new Set<MemoryHistoryActor>(["user", "assistant", "capture", "import"]);
 const SCOPES = new Set<MemoryHistoryScope>(["global", "project"]);
 const ROW_OWNER = /"memoryId"\s*:\s*"([0-9A-Fa-f-]{36})"/;

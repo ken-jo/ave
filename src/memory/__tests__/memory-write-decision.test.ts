@@ -23,6 +23,38 @@ function code(raw: string): string | undefined {
   return parsed.ok ? undefined : parsed.code;
 }
 
+describe("rewrites stay within what the model saw (review P1)", () => {
+  const LONG = "55555555-5555-4555-8555-555555555555";
+  const MASKED = "66666666-6666-4666-8666-666666666666";
+  const partial: NoteEntry[] = [
+    ...related,
+    { id: LONG, filename: "l.md", title: "Runbook", content: `# Runbook\n\n${"step ".repeat(200)}` },
+    { id: MASKED, filename: "m.md", title: "Deploy key", content: "# Deploy key\n\nThe staging token is ghp_abcdefghijklmnopqrstuvwxyz0123456789." },
+  ];
+  const parse = (raw: string) => {
+    const parsed = parseMemoryWriteDecision(raw, partial, NOW);
+    return parsed.ok ? parsed.decision.action : parsed.code;
+  };
+
+  it("refuses UPDATE or MERGE on a note shown cut short or masked, and allows the actions that keep its bytes", () => {
+    expect(parse(answer({ action: "UPDATE", ids: [LONG], title: "Runbook", content: "Short." }))).toBe("partial-target");
+    expect(parse(answer({ action: "MERGE", ids: [A, MASKED], title: "Coffee", content: "Light roast." }))).toBe("partial-target");
+    expect(parse(answer({ action: "DELETE", ids: [LONG] }))).toBe("DELETE");
+    expect(parse(answer({ action: "NOOP", ids: [LONG] }))).toBe("NOOP");
+  });
+
+  it("marks those notes partial in the prompt", () => {
+    const prompt = buildMemoryWriteDecisionPrompt({ title: "Runbook", content: "Run it." }, partial, NOW);
+    const existing = (JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1)) as { existing: Array<{ id: string; partial?: true }> }).existing;
+    expect(existing.filter((note) => note.partial).map((note) => note.id)).toEqual([LONG, MASKED]);
+  });
+
+  it("refuses an expiry less than a day ahead", () => {
+    expect(code(answer({ expiresAt: "2026-12-21T06:00:00Z" }))).toBe("expires-at");
+    expect(code(answer({ expiresAt: "2026-12-22T00:00:01Z" }))).toBeUndefined();
+  });
+});
+
 describe("memory write decision validation", () => {
   it("accepts each well-formed action", () => {
     expect(parseMemoryWriteDecision(answer({}), related, NOW)).toEqual({ ok: true, decision: { action: "ADD", reason: "new fact" } });

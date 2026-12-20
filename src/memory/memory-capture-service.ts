@@ -5,7 +5,7 @@ import {
   type ChatInputOrigin,
 } from "../shared/chat-origin.js";
 import type { MemoryReviewerCallOptions } from "./memory-reviewer-service.js";
-import type { MemorySaveNotices, MemorySaveSkipReason } from "./memory-save-notices.js";
+import type { ManagedSaveNotice, MemorySaveNotices, MemorySaveSkipReason } from "./memory-save-notices.js";
 import { hasControlChars } from "../shared/display-safe-text.js";
 import type {
   MemoryKind,
@@ -365,7 +365,7 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
       if (pending.trigger === "explicit") this.deps.notices.skipped(target, "already-stored");
       return { status: "skipped", reason: "already-stored" };
     }
-    const undoToken = this.deps.notices.saved(target, stored.saved);
+    const undoToken = this.deps.notices.saved(target, stored.saved, stored.managed);
     return { status: "saved", op: stored.saved.op, entry: stored.saved.entry, ...(undoToken ? { undoToken } : {}) };
   }
 
@@ -377,7 +377,7 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     trigger: MemoryCaptureTrigger,
     sourceDigest: string,
     origin: MemoryOriginV1 | undefined,
-  ): Promise<{ status: "saved"; saved: MemorySaveResult } | { status: "unchanged" }> {
+  ): Promise<{ status: "saved"; saved: MemorySaveResult; managed: ManagedSaveNotice } | { status: "unchanged" }> {
     const options: MemorySaveOptions = {
       ...(scope.projectRoot ? { projectRoot: scope.projectRoot } : {}),
       ...(scope.projectName ? { projectName: scope.projectName } : {}),
@@ -389,11 +389,16 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     const actor = trigger === "automatic" ? "capture" : "user";
     const writer = this.deps.memoryWriter;
     if (!writer) {
-      return { status: "saved", saved: await this.deps.memoryManager.saveMemory(reviewed.title, reviewed.content, options, actor) };
+      return { status: "saved", saved: await this.deps.memoryManager.saveMemory(reviewed.title, reviewed.content, options, actor), managed: {} };
     }
     const outcome = await writer.write({ title: reviewed.title, content: reviewed.content }, options, actor,
       origin ? { sessionId: origin.sessionId } : undefined);
-    return outcome.status === "unchanged" ? { status: "unchanged" } : { status: "saved", saved: outcome.saved };
+    if (outcome.status === "unchanged") return { status: "unchanged" };
+    return {
+      status: "saved",
+      saved: outcome.saved,
+      managed: { retired: outcome.retired, ...(outcome.decision.managerUnavailable ? { managerUnavailable: true as const } : {}) },
+    };
   }
 
   private async harvestAndStore(pending: PendingHarvest): Promise<number> {
@@ -418,7 +423,7 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
       const origin = this.originFor(pending.sessionId, turn.messageId);
       const stored = await this.store(memory, turn.scope, "automatic", sha256Hex(evidenceSource), origin);
       if (stored.status === "unchanged") continue;
-      this.deps.notices.saved({ sessionId: pending.sessionId, anchorMessageId: turn.messageId }, stored.saved);
+      this.deps.notices.saved({ sessionId: pending.sessionId, anchorMessageId: turn.messageId }, stored.saved, stored.managed);
       saved += 1;
     }
     return saved;

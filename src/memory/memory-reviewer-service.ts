@@ -18,7 +18,11 @@ const MEMORY_MANAGER_TASKS: ReadonlySet<MemoryReviewTask> = new Set<MemoryReview
   "capture", "consolidation", "write-decision", "retirement", "harvest",
 ]);
 
-type MemoryReviewerLane = "foreground" | "background";
+/**
+ * `direct` runs at once, beside the serial queue: a save the user or the model is waiting on (memory_write, /remember) never
+ * waits behind idle consolidation or a lifecycle pass.
+ */
+type MemoryReviewerLane = "foreground" | "background" | "direct";
 
 // User-visible recaps take priority over queued idle maintenance.
 const MEMORY_REVIEWER_TASK_LANES: Readonly<Record<MemoryReviewTask, MemoryReviewerLane>> = {
@@ -27,7 +31,7 @@ const MEMORY_REVIEWER_TASK_LANES: Readonly<Record<MemoryReviewTask, MemoryReview
   consolidation: "background",
   recap: "foreground",
   "skill-improvement": "background",
-  "write-decision": "background",
+  "write-decision": "direct",
   retirement: "background",
   harvest: "background",
 };
@@ -117,7 +121,7 @@ type QueuedReview = {
   detachAbortListener?: () => void;
 };
 
-// Prioritize foreground work without interrupting active provider calls; keep the transport strictly serial.
+// Prioritize foreground work without interrupting active provider calls; queued work is strictly serial, direct work runs beside it.
 export class MemoryReviewerService {
   private readonly foregroundQueue: QueuedReview[] = [];
   private readonly backgroundQueue: QueuedReview[] = [];
@@ -159,6 +163,10 @@ export class MemoryReviewerService {
         options.signal.addEventListener("abort", onAbort, { once: true });
         entry.detachAbortListener = () => options.signal?.removeEventListener("abort", onAbort);
       }
+      if (entry.lane === "direct") {
+        void this.executeDirect(entry);
+        return;
+      }
       (entry.lane === "foreground" ? this.foregroundQueue : this.backgroundQueue).push(entry);
       this.pump();
     });
@@ -176,22 +184,7 @@ export class MemoryReviewerService {
 
   private async execute(entry: QueuedReview): Promise<void> {
     try {
-      throwIfAborted(entry.options.signal);
-      if (entry.options.canStart?.() === false) throw new MemoryReviewerUnavailableError();
-      // Resolve the current provider when executing, not when queued.
-      const oneShot = entry.task === "recap" && entry.options.recapCaller
-        ? entry.options.recapCaller
-        : MEMORY_MANAGER_TASKS.has(entry.task) && this.resolveMemoryManagerOneShot
-          ? this.resolveMemoryManagerOneShot()
-          : this.resolveActiveChatOneShot();
-      if (!oneShot) throw new MemoryReviewerUnavailableError();
-
-      const result = await oneShot(entry.prompt, {
-        maxTokens: normalizeMaxTokens(entry.task, entry.options.maxTokens),
-        systemPrompt: buildMemoryReviewerSystemPrompt(entry.task, entry.options.systemPrompt),
-        ...(entry.options.signal ? { signal: entry.options.signal } : {}),
-      });
-      this.resolve(entry, result);
+      this.resolve(entry, await this.call(entry));
     } catch (error) {
       this.reject(entry, error);
     } finally {
@@ -199,9 +192,38 @@ export class MemoryReviewerService {
     }
   }
 
+  private async executeDirect(entry: QueuedReview): Promise<void> {
+    try {
+      this.resolve(entry, await this.call(entry));
+    } catch (error) {
+      this.reject(entry, error);
+    } finally {
+      entry.detachAbortListener?.();
+      this.outstanding -= 1;
+    }
+  }
+
+  private async call(entry: QueuedReview): Promise<string> {
+    throwIfAborted(entry.options.signal);
+    if (entry.options.canStart?.() === false) throw new MemoryReviewerUnavailableError();
+    // Resolve the current provider when executing, not when queued.
+    const oneShot = entry.task === "recap" && entry.options.recapCaller
+      ? entry.options.recapCaller
+      : MEMORY_MANAGER_TASKS.has(entry.task) && this.resolveMemoryManagerOneShot
+        ? this.resolveMemoryManagerOneShot()
+        : this.resolveActiveChatOneShot();
+    if (!oneShot) throw new MemoryReviewerUnavailableError();
+
+    return await oneShot(entry.prompt, {
+      maxTokens: normalizeMaxTokens(entry.task, entry.options.maxTokens),
+      systemPrompt: buildMemoryReviewerSystemPrompt(entry.task, entry.options.systemPrompt),
+      ...(entry.options.signal ? { signal: entry.options.signal } : {}),
+    });
+  }
+
   private cancel(entry: QueuedReview, error: Error): void {
     this.reject(entry, error);
-    if (this.active === entry) return;
+    if (this.active === entry || entry.lane === "direct") return;
 
     const queue = entry.lane === "foreground" ? this.foregroundQueue : this.backgroundQueue;
     const index = queue.indexOf(entry);
