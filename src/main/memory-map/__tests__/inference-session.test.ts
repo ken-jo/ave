@@ -114,6 +114,27 @@ describe('memory retrieval inference session', () => {
     session.stop();
   });
 
+  it('restarts a warm child whose request was abandoned, so the next query does not queue behind it', async () => {
+    const { session, spawn, frames, stops } = scriptedSession();
+    const first = session.run('/model', embed('warm-up'), new AbortController().signal, 'query');
+    await until(() => frames.length === 1);
+    frames[0]?.answer([[1]]);
+    await first;
+    const deadline = new AbortController();
+    const abandoned = session.run('/model', embed('slow'), deadline.signal, 'query');
+    await until(() => frames.length === 2);
+    deadline.abort();
+    await expect(abandoned).rejects.toThrow('Memory worker cancelled');
+    // The busy child is never answered; the next query gets a new child at once.
+    const next = session.run('/model', embed('next'), new AbortController().signal, 'query');
+    await until(() => frames.length === 3);
+    frames[2]?.answer([[3]]);
+    await expect(next).resolves.toEqual([[3]]);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(stops).toHaveBeenCalledTimes(1);
+    session.stop();
+  });
+
   it('refuses and stops the child when admission fails, and starts again once it holds', async () => {
     let admitted = true;
     const { session, spawn, frames, stops } = scriptedSession({ assertAdmitted: () => { if (!admitted) throw new MemoryMapHostError('local-runtime-unavailable'); } });

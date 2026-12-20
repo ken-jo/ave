@@ -51,8 +51,9 @@ function frameError(code: unknown): Error {
 
 /**
  * One warm inference child for memory retrieval. The model is delivered and loaded once; later requests send only a task.
- * Requests run one at a time, a turn's query before queued backfill. A caller's abort ends its wait, not the child, so a
- * deadline on a cold start does not throw the loading away. Admission is re-checked per request, and the child stops when it
+ * Requests run one at a time, a turn's query before queued backfill. A caller's abort during a cold start ends only its
+ * wait, so the deadline does not throw the loading away; an abort of a request a warm child is running restarts the child,
+ * since the request cannot be cancelled inside it. Admission is re-checked per request, and the child stops when it
  * fails, when the model folder changes, after an idle period, on a stuck request, and on `stop()`.
  */
 export class InferenceSession {
@@ -72,7 +73,13 @@ export class InferenceSession {
     if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('Memory worker cancelled'));
     return new Promise<T>((resolve, reject) => {
       const job: Job = { folder, task, purpose, signal, settled: false, resolve: value => resolve(value as T), reject };
-      const abort = () => this.settle(job, new Error('Memory worker cancelled'));
+      const abort = () => {
+        const running = this.running;
+        this.settle(job, new Error('Memory worker cancelled'));
+        // The protocol cannot cancel a request inside the child. A warm child still busy with an abandoned request would make
+        // every later request queue behind it, so it is restarted; a child still loading the model is left to finish loading.
+        if (this.current === job && running?.loaded) this.stopChild(running);
+      };
       signal.addEventListener('abort', abort, { once: true });
       job.detach = () => signal.removeEventListener('abort', abort);
       this.queue.push(job);
