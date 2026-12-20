@@ -2797,7 +2797,8 @@ Key boundaries:
   extension so its startup runs inside the approved scope; a second Allow of the
   same scope restarts nothing. The restart is best-effort: a failed restart (a
   local build, a queued all-plugin lifecycle change) is not retried, keeps the
-  approval, takes effect at the next start, and raises a notice saying so.
+  approval, takes effect at the next start, and raises a notice saying so. A
+  restart deferred behind an admission lease that later fails is only logged.
   Boot starts installed extensions without such an event, so the
   first interactive launch of this version shows one card listing every enabled
   extension with a declared scope and no approval, each with its own Allow, and

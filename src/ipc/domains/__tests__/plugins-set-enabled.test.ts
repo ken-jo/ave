@@ -396,6 +396,17 @@ describe("plugin background effects IPC", () => {
     expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true });
   });
 
+  it.each(["deferred", undefined])("keeps quiet when the restart returns %s", async (outcome) => {
+    const { deps, restartPlugin } = await running(["api.example.test"]);
+    restartPlugin.mockResolvedValueOnce(outcome);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(restartPlugin).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(deps.notificationService.fire).not.toHaveBeenCalled();
+  });
+
   it("re-asks when the same id now comes from another source", async () => {
     const { state } = await running(["api.example.test"]);
     const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
