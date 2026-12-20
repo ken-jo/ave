@@ -30,12 +30,13 @@ vi.mock("../../main/runtime-paths.js", async (importOriginal) => {
 });
 
 // Every helper process a warm session starts, and every one-shot helper run, across the whole file.
-const helperUse = vi.hoisted(() => ({ sessions: [] as Array<{ handles: { process: number | bigint } }>, oneShots: 0 }));
+const helperUse = vi.hoisted(() => ({ sessions: [] as Array<{ handles: { process: number | bigint }; exited(deadline: number): boolean }>, oneShots: 0 }));
 vi.mock("../../shared/windows-boot-path-facts-job.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../shared/windows-boot-path-facts-job.js")>();
   return { ...actual, startWindowsBootPathFactsProcess: (...args: Parameters<typeof actual.startWindowsBootPathFactsProcess>) => {
     const started = actual.startWindowsBootPathFactsProcess(...args);
-    if (started !== undefined) helperUse.sessions.push(started);
+    // Path-facts sessions only; a drive session serves another purpose.
+    if (started !== undefined && args[4] !== "drive") helperUse.sessions.push(started);
     return started;
   } };
 });
@@ -135,7 +136,8 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse before 
 const killedSessions = new Set<unknown>();
 function killSessionHelper(): number {
   const session = helperUse.sessions.at(-1);
-  if (session === undefined || killedSessions.has(session)) return 0;
+  // An exited helper's handle may already be closed and its value reused.
+  if (session === undefined || killedSessions.has(session) || session.exited(0)) return 0;
   killedSessions.add(session);
   const ffi: typeof Ffi = createRequire(import.meta.url)("koffi");
   const terminate = ffi.load("kernel32.dll").func("bool __stdcall TerminateProcess(uintptr_t process, uint32 code)");
