@@ -65,6 +65,9 @@ export interface ToolExecutionContext {
   imageTargetPath?: string;
   /** Host-derived execution surface; UI-opening tools must refuse unattended calls. */
   headless?: boolean;
+  /** Token cap for this call's result, from the model round's window (`toolResultTokenCap`). The executor always sets it;
+   * with no model round behind the call it is `MIN_TOOL_RESULT_TOKENS`, which fits every window. */
+  toolResultTokenCap?: number;
   /** Host-built per-hop permission gate for mediated network requests. */
   authorizeBrowserSite?: (url: string, signal?: AbortSignal) => Promise<void>;
   /** Host-built TOCTOU exact-origin this-site grant check for browser_eval and browser_fetch. */

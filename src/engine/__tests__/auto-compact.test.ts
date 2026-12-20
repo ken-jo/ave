@@ -15,7 +15,7 @@ import {
 } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { estimateUserMessageTokens } from "../../shared/multimodal-token-estimate.js";
-import { MAX_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 import { serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 
 function makeToolUseId(i: number): string {
@@ -245,7 +245,7 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     const projectedEstimate = estimateTokens(serializeMessageForEstimation(projected));
 
     expect(wireEstimate).toBe(projectedEstimate);
-    expect(wireEstimate).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    expect(wireEstimate).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
     expect(wireEstimate).toBeLessThan(rawEquivalent);
     expect(msg.content).toBe(verbatim);
   });
