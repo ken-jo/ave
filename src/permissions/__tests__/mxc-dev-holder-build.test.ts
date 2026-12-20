@@ -121,7 +121,7 @@ describe("staged supervisor module resolution", () => {
     expect(() => assertSupervisorBareNamesStaged(new Map([["@scope/other", "a.js"]]), ["@scope/pkg"])).toThrow(/@scope\/other/u);
   });
 
-  it("pins the supervisor and plugin child code under one app map, and the packages they load in the checkout's nesting", async () => {
+  it("pins the supervisor and child code under one app map, and the packages they load in the checkout's nesting", async () => {
     const put = (relative: string, content: string) => {
       mkdirSync(join(root, relative, ".."), { recursive: true });
       writeFileSync(join(root, relative), content);
@@ -140,24 +140,32 @@ describe("staged supervisor module resolution", () => {
     put("src/shared.ts", "export const shared = 1;");
     put("src/mxc-extension-supervisor.ts", "import { createRequire } from \"node:module\";\nimport { shared } from \"./shared.js\";\nexport const ffi = () => [shared, createRequire(import.meta.url)(\"koffi\")];");
     put("src/plugin-child-main.ts", "import pino from \"pino\";\nimport { shared } from \"./shared.js\";\nexport const log = () => [shared, pino];");
+    put("src/memory-map-child.ts", "export const run = async () => (await import(\"onnxruntime-node\")).InferenceSession;");
+    put("src/browser-code-sandbox-child.ts", "export const child = 1;");
+    put("node_modules/onnxruntime-node/package.json", manifest("onnxruntime-node"));
+    put("node_modules/onnxruntime-node/dist/index.js", "ort");
+    for (const host of ["win32/x64", "win32/arm64", "linux/x64", "darwin/arm64"]) put(`node_modules/onnxruntime-node/bin/napi-v6/${host}/onnxruntime.bin`, host);
+    const entryPoints = Object.fromEntries(["mxc-extension-supervisor", "plugin-child-main", "memory-map-child", "browser-code-sandbox-child"]
+      .map(name => [name, join(root, `src/${name}.ts`)]));
     const outdir = join(root, "dist");
     const compile = () => build({ absWorkingDir: root, outdir, bundle: true, splitting: true, format: "esm", platform: "node", metafile: true,
-      write: true, logLevel: "silent", chunkNames: "chunks/[name]-[hash]", external: ["pino"],
-      entryPoints: { "mxc-extension-supervisor": join(root, "src/mxc-extension-supervisor.ts"), "plugin-child-main": join(root, "src/plugin-child-main.ts") } });
+      write: true, logLevel: "silent", chunkNames: "chunks/[name]-[hash]", external: ["pino", "onnxruntime-node"], entryPoints });
     const launcherPins = { sdk: { files: { "koffi/index.js": "x" }, architectures: { x64: {} } } };
     const write = async () => writeMxcDevHolderPins({ repoRoot: root, outdir, metafile: (await compile()).metafile, arch: "x64", jobSha256: "a".repeat(64), launcherPins });
     expect(await write()).toBe(true);
     const pins = JSON.parse(readFileSync(join(outdir, MXC_DEV_HOLDER_PINS_FILE), "utf8"));
     expect(pins.version).toBe(2);
-    expect(Object.keys(pins.app).filter(file => !file.startsWith("chunks/"))).toEqual(["mxc-extension-supervisor.js", "plugin-child-main.js"]);
+    expect(Object.keys(pins.app).filter(file => !file.startsWith("chunks/"))).toEqual(["browser-code-sandbox-child.js", "memory-map-child.js",
+      "mxc-extension-supervisor.js", "plugin-child-main.js"]);
     expect(Object.keys(pins.app).filter(file => file.startsWith("chunks/"))).toHaveLength(1);
     expect(Object.keys(pins.sdk)).toEqual(["koffi/index.js"]);
-    expect(Object.keys(pins.modules)).toEqual(["atomic/lib/index.js", "atomic/package.json", "pino/index.js",
+    // Like the installer, only this host's native binaries of a package that ships every platform's.
+    expect(Object.keys(pins.modules)).toEqual(["atomic/lib/index.js", "atomic/package.json", "onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.bin",
+      "onnxruntime-node/dist/index.js", "onnxruntime-node/package.json", "pino/index.js",
       "pino/node_modules/sonic-boom/index.js", "pino/node_modules/sonic-boom/package.json", "pino/package.json"]);
     put("src/plugin-child-main.ts", "import pino from \"pino\";\nimport other from \"not-installed\";\nexport const log = () => [pino, other];");
     const { metafile } = await build({ absWorkingDir: root, outdir, bundle: true, splitting: true, format: "esm", platform: "node",
-      metafile: true, write: true, logLevel: "silent", external: ["pino", "not-installed"],
-      entryPoints: { "mxc-extension-supervisor": join(root, "src/mxc-extension-supervisor.ts"), "plugin-child-main": join(root, "src/plugin-child-main.ts") } });
+      metafile: true, write: true, logLevel: "silent", external: ["pino", "onnxruntime-node", "not-installed"], entryPoints });
     expect(() => writeMxcDevHolderPins({ repoRoot: root, outdir, metafile, arch: "x64", jobSha256: "a".repeat(64), launcherPins }))
       .toThrow("Development holder package is not installed: not-installed");
   });

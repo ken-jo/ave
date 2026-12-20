@@ -8,6 +8,7 @@ import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
+import { mxcHolderAppEntry, mxcHolderWorkloadCommand } from "../../permissions/mxc-holder-host.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
@@ -233,13 +234,15 @@ export function buildCodeSandboxNodeArgs(entryPath: string): string[] {
 }
 
 export function buildWindowsCodeSandboxHolderRequest(command: string, entryPath: string, appRoot: string): MxcBundledHolderInput {
+  // A development build's container runs the staged entry from the holder image's staged copy and reads nothing else.
+  const containerEntry = mxcHolderAppEntry(entryPath);
   // The Node read allowlist excludes System32. HostApi workers and plugin children also omit its MXC grant.
-  const physicalReadRoots = resolveWindowsPhysicalReadRoots(command, entryPath, appRoot);
+  const physicalReadRoots = resolveWindowsPhysicalReadRoots(mxcHolderWorkloadCommand(command), containerEntry, appRoot);
   return {
     label: HOLDER_LABEL,
     replacementScope: HOLDER_LABEL,
     command,
-    args: buildCodeSandboxNodeArgs(entryPath),
+    args: buildCodeSandboxNodeArgs(containerEntry),
     // The bundled holder uses its issued staging HOME as cwd.
     baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }),
     holderEnv: {},

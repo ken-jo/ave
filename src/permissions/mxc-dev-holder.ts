@@ -154,7 +154,7 @@ export function parseMxcDevHolderPins(text: string, arch: string, jobSha256: str
     throw new MxcDevHolderRefusedError("development holder pins do not match this build; restart the development launcher");
   }
   const electron = digestMap(parsed.electron), sdk = digestMap(parsed.sdk), modules = digestMap(parsed.modules), app = digestMap(parsed.app);
-  if (!electron["electron.exe"] || !app[SUPERVISOR_ENTRY] || !app[PLUGIN_CHILD_ENTRY]
+  if (!electron["electron.exe"] || !app[SUPERVISOR_ENTRY] || CHILD_ENTRIES.some(entry => !app[entry])
     || Object.keys(electron).some(name => name.includes("/"))) {
     throw new MxcDevHolderRefusedError("development holder pins are incomplete");
   }
@@ -167,8 +167,9 @@ const digestOf = (value: string | Buffer) => createHash("sha256").update(value).
 interface StagedFile { readonly target: string; readonly sha256: string; readonly source?: string; readonly content?: string }
 
 const SUPERVISOR_ENTRY = "mxc-extension-supervisor.js";
-const PLUGIN_CHILD_ENTRY = "plugin-child-main.js";
-// Gives the staged supervisor and plugin child code a module scope of its own (`app.asar.unpacked\app-<digest>`), beside the staged packages.
+// Ave's own container children: the plugin child runtime, the memory map inference child and the browser code sandbox.
+const CHILD_ENTRIES = ["plugin-child-main.js", "memory-map-child.js", "browser-code-sandbox-child.js"] as const;
+// Gives the staged supervisor and child code a module scope of its own (`app.asar.unpacked\app-<digest>`), beside the staged packages.
 const APP_PACKAGE = `${JSON.stringify({ type: "module", private: true })}\n`;
 const HOST_DIGEST = /^[a-f0-9]{32}$/u;
 
@@ -274,7 +275,7 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
     root, reused, copied, holds,
     host: { executable: winPath.join(root, "electron.exe"), resources, home,
       supervisorEntry: winPath.join(app, "dist", "src", "main", SUPERVISOR_ENTRY),
-      pluginChildEntry: winPath.join(app, "dist", "src", "main", PLUGIN_CHILD_ENTRY) },
+      entries: Object.fromEntries(CHILD_ENTRIES.map(entry => [entry, winPath.join(app, "dist", "src", "main", entry)])) },
   };
 }
 

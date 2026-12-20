@@ -7,8 +7,8 @@ import path from "node:path";
 export const MXC_DEV_HOLDER_MARKER = "ave-mxc-dev-holder:v1";
 export const MXC_DEV_HOLDER_PINS_FILE = "mxc-dev-holder-pins.json";
 const SUPERVISOR_ENTRY = "mxc-extension-supervisor.js";
-// The reference runtime an entry plugin child runs; a development container child runs it from the staged copy.
-const PLUGIN_CHILD_ENTRY = "plugin-child-main.js";
+// Ave's own container children; a development build runs each from the staged copy.
+const CHILD_ENTRIES = ["plugin-child-main.js", "memory-map-child.js", "browser-code-sandbox-child.js"];
 
 /** Only the development launcher's main watcher opts in. Every other build, the installer build included, is off. */
 export function mxcDevHolderBuild(environment = process.env) {
@@ -94,10 +94,17 @@ export function assertSupervisorBareNamesStaged(names, stagedPackages) {
   }
 }
 
+// Native binaries a package ships for every platform; like the installer, only this host's are staged.
+const PLATFORM_BINARY = /^onnxruntime-node\/bin\/napi-v\d+\/([^/]+)\/([^/]+)\//u;
+const forThisHost = (relative, arch) => {
+  const binary = PLATFORM_BINARY.exec(relative);
+  return binary === null || (binary[1] === "win32" && binary[2] === arch);
+};
+
 /** Every file of each named package and of its runtime dependencies, keyed by its path under `node_modules`, in the
  * checkout's own nesting so the staged copy resolves exactly as the checkout does. A dependency's own `node_modules` is
  * walked as that dependency, never wholesale. */
-function packageTreePins(repoRoot, names) {
+function packageTreePins(repoRoot, names, arch) {
   const nodeModules = path.join(repoRoot, "node_modules");
   const folders = new Set();
   const resolveFrom = (name, from) => {
@@ -125,7 +132,10 @@ function packageTreePins(repoRoot, names) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) { if (entry.name !== "node_modules") walk(file); }
-      else if (entry.isFile()) pins[path.relative(nodeModules, file).split(path.sep).join("/")] = cachedSha256(file);
+      else if (entry.isFile()) {
+        const relative = path.relative(nodeModules, file).split(path.sep).join("/");
+        if (forThisHost(relative, arch)) pins[relative] = cachedSha256(file);
+      }
     }
   };
   for (const folder of [...folders].sort()) walk(folder);
@@ -142,13 +152,13 @@ export function writeMxcDevHolderPins({ repoRoot, outdir, metafile, arch, jobSha
   const nodeModules = path.join(repoRoot, "node_modules");
   const sdk = Object.fromEntries(Object.keys({ ...launcherPins.sdk.files, ...launcherPins.sdk.architectures[arch] }).sort()
     .map((relative) => [relative, sha256(path.join(nodeModules, relative))]));
-  // The supervisor and the plugin child share one staged app folder, its pinned package.json and the staged packages.
-  const closure = [...new Set([...supervisorClosure(metafile, outdir, repoRoot), ...supervisorClosure(metafile, outdir, repoRoot, PLUGIN_CHILD_ENTRY)])].sort();
+  // The supervisor and the children share one staged app folder, its pinned package.json and the staged packages.
+  const closure = [...new Set([SUPERVISOR_ENTRY, ...CHILD_ENTRIES].flatMap((entry) => supervisorClosure(metafile, outdir, repoRoot, entry)))].sort();
   const names = supervisorBareNames(metafile, outdir, repoRoot, closure);
   const sdkPackages = new Set(Object.keys(sdk).map(packageName));
   const packages = [...new Set([...names.keys()].filter((name) => !name.startsWith("node:") && !BUILTINS.has(name) && !name.startsWith("."))
     .map(packageName).filter((name) => !sdkPackages.has(name)))].sort();
-  const modules = packageTreePins(repoRoot, packages);
+  const modules = packageTreePins(repoRoot, packages, arch);
   const shared = Object.keys(modules).find((relative) => Object.hasOwn(sdk, relative));
   if (shared !== undefined) throw new Error(`Development holder package file is also pinned as an SDK file: ${shared}`);
   assertSupervisorBareNamesStaged(names, [...sdkPackages, ...packages]);

@@ -256,10 +256,11 @@ it.runIf(process.platform === "win32")("starts a development build's plugin chil
   const staged = join(root, "home", "runtime", "mxc-dev-holder", "0".repeat(32));
   const pluginChildEntry = join(staged, "resources", "app.asar.unpacked", "app-0123456789abcdef", "dist", "src", "main", "plugin-child-main.js");
   setMxcDevHolderHost({ executable: join(staged, "electron.exe"), resources: join(staged, "resources"), home: join(root, "home"),
-    supervisorEntry: join(dirname(pluginChildEntry), "mxc-extension-supervisor.js"), pluginChildEntry });
+    supervisorEntry: join(dirname(pluginChildEntry), "mxc-extension-supervisor.js"), entries: { "plugin-child-main.js": pluginChildEntry } });
   dispatchManaged.mockRejectedValueOnce(new Error("stop after the definition"));
   try {
-    const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild: async () => { throw limitation; }, registerSandboxEnvelope: registration().register }));
+    const factory = createOutOfProcessPluginFactory(spec({ childEntryPath: join(root, "plugin-child-main.js"),
+      prepareMxcChild: async () => { throw limitation; }, registerSandboxEnvelope: registration().register }));
     await expect(factory(runtimeContext({
       pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
     }))).rejects.toThrow("stop after the definition");
