@@ -1915,13 +1915,13 @@ describe("browser tools", () => {
     const input = { tabId: agent.handle, url: "https://b.example/next" };
     const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
       : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
-    const events = capture.events.slice(before);
+    const events = () => capture.events.slice(before);
     // The admission's ask is not a terminal row; every other decision row of the call is.
-    const rows = (tool: string) => events.filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
+    const rows = (tool: string) => events().filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
     await vi.waitFor(() => expect(rows(BROWSER_TOOL.navigate)).toHaveLength(1));
     // The handler keeps running after the Stop settled the call; a late second row would land by now.
     await settleLateRows();
-    expect(events.filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
     if (card === "destination") expect(h.cards.filter((pending) => pending.reasonCode === "destination-rule-ask")).toHaveLength(1);
     expect(rows(BROWSER_TOOL.navigate)).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", terminationReason: "user-abort" })]);
     // The dispatcher itself was admitted and running; a Stop mid-execution keeps its allow.
@@ -2003,13 +2003,13 @@ describe("browser tools", () => {
       await browser.snapshot(${JSON.stringify({ tabId: agent.handle })});
       throw new Error("script failed");`;
     const result = await h.run(BROWSER_TOOL.execute, { code });
-    const events = capture.events.slice(before);
-    const rows = () => events.filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
     await settleLateRows();
     expect(result).toMatchObject({ isError: true, output: expect.stringContaining("script failed") });
     expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
-    expect(events.filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
   });
 
@@ -2032,12 +2032,12 @@ describe("browser tools", () => {
     const input = { tabId: agent.handle, url: "https://b.example/next" };
     if (kind === "direct") await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal);
     else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
-    const events = capture.events.slice(before);
-    const rows = () => events.filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
     await settleLateRows();
     expect(stop.signal.aborted).toBe(true);
-    expect(events.filter((event) => event.event === "approval_requested" || event.event === "approval_cancelled")).toEqual([]);
+    expect(events().filter((event) => event.event === "approval_requested" || event.event === "approval_cancelled")).toEqual([]);
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
   });
 
