@@ -42,24 +42,36 @@ export async function openPagePoint(fixture: UiLayerFixture, excluded: readonly 
   const viewport = await fixture.app.evaluate(async ({ webContents }, id) => {
     const contents = webContents.fromId(id);
     if (!contents) throw new Error("Native body sample target unavailable");
-    return contents.executeJavaScript("({width:innerWidth,height:innerHeight,clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight})");
+    return contents.executeJavaScript(`({width:innerWidth,height:innerHeight,clientWidth:document.documentElement.clientWidth,
+      clientHeight:document.documentElement.clientHeight,elements:[...document.body.querySelectorAll('*')].map(element=>{
+        const rect=element.getBoundingClientRect();return {x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+      }).filter(rect=>rect.width>0&&rect.height>0)})`) as Promise<{ width: number; height: number; clientWidth: number; clientHeight: number;
+      elements: OverlayBounds[] }>;
   }, fixture.targetId);
   assert(viewport.width > 0 && viewport.height > 0 && viewport.clientWidth > 0 && viewport.clientHeight > 0, "Native body sample geometry unavailable");
   const bodyBounds = { x: box.x, y: box.y, width: box.width * viewport.clientWidth / viewport.width,
     height: box.height * viewport.clientHeight / viewport.height };
-  const point = await fixture.page.evaluate(({ bounds, excluded }) => {
+  // The page's own controls, in host coordinates: a background sample stays off them.
+  const pageScale = box.width / viewport.width;
+  const pageElements = viewport.elements.map(rect => ({ x: box.x + rect.x * pageScale, y: box.y + rect.y * pageScale,
+    width: rect.width * pageScale, height: rect.height * pageScale }));
+  const point = await fixture.page.evaluate(({ bounds, excluded, pageElements }) => {
     const painted = [...document.querySelectorAll('[data-testid="agent-browser-pip-card"]')].flatMap(element => {
       const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
       return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden" ? [rect] : [];
     });
+    // Margins keep the sample clear of edges, shadows and the resampling around them.
+    const margin = 16;
+    const near = (rect: { x: number; y: number; width: number; height: number }, x: number, y: number) =>
+      x >= rect.x - margin && x < rect.x + rect.width + margin && y >= rect.y - margin && y < rect.y + rect.height + margin;
     for (const y of [bounds.y + bounds.height - 30, bounds.y + bounds.height / 2]) {
-      for (const x of [bounds.x + bounds.width / 2, bounds.x + 12, bounds.x + bounds.width - 12]) {
-        if ([...excluded, ...painted].some(rect => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height)) continue;
+      for (const x of [bounds.x + bounds.width / 2, bounds.x + 24, bounds.x + bounds.width - 24]) {
+        if ([...excluded, ...painted, ...pageElements].some(rect => near(rect, x, y))) continue;
         if (document.elementFromPoint(x, y)?.closest("[data-ave-native-page]")) return { x, y };
       }
     }
     return null;
-  }, { bounds: bodyBounds, excluded });
+  }, { bounds: bodyBounds, excluded, pageElements });
   assert(point, "Partial overlay must leave an interactive page hole");
   return { ...point, bodyBounds, nativeViewport: viewport };
 }
