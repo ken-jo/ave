@@ -114,15 +114,26 @@ function useDockCap(dock: HTMLElement | null): number | null {
       setCap(Math.max(DOCK_CARD_MIN_HEIGHT, Math.floor(free)));
     };
     // The address row, the tools and an observation strip move the dock or take page height without resizing the pane.
-    const sizes = new ResizeObserver(measure);
+    let frame: number | null = null;
+    const sizes = new ResizeObserver(() => later());
+    let watched = new Set<Element>();
     const watch = () => {
-      for (const box of [pane, ...pane.children, ...chromeBelow()]) sizes.observe(box);
+      frame = null;
+      const next = new Set<Element>([pane, ...pane.children, ...chromeBelow()]);
+      for (const box of watched) if (!next.has(box)) sizes.unobserve(box);
+      for (const box of next) if (!watched.has(box)) sizes.observe(box);
+      watched = next;
       measure();
     };
+    // At most once a frame, however many rows render or resize in it.
+    const later = () => {
+      frame ??= requestAnimationFrame(watch);
+    };
     watch();
-    const mounts = new MutationObserver(watch);
+    const mounts = new MutationObserver(later);
     mounts.observe(pane, { childList: true, subtree: true });
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       mounts.disconnect();
       sizes.disconnect();
     };
