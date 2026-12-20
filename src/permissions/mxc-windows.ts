@@ -44,7 +44,9 @@ import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
 import { openMxcRawIpUdpListener, type MxcRawIpUdpArrival, type MxcRawIpUdpSend } from "./mxc-raw-ip-udp.js";
 import { createLogger } from "../lib/logger.js";
 import type { openInvocationProxyListener } from "./egress-invocation-listener.js";
-import { mxcProbeHelperWarning, type MxcStartProbeHelper } from "./mxc-holder-bootstrap.js";
+import {
+  mxcProbeHelperWarning, mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap, type MxcStartProbeHelper,
+} from "./mxc-holder-bootstrap.js";
 
 // The stable MXC configuration schema version every request is written in. The launcher is `@microsoft/mxc-sdk` 1.1.0's, pinned by scripts/fetch-mxc.mjs.
 const MXC_CONFIG_SCHEMA_VERSION = "1.0.0";
@@ -2196,8 +2198,8 @@ export async function detectHostMxcPrerequisites(expectedLauncherIdentity?: stri
 
 // The start probe's only extra read: the pinned ave-job.exe, unless the protected read floor covers it (D-L5).
 export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | undefined> {
-  const [{ mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap }, { getProtectedReadDenyFloor, protectedReadDenyCovering }] =
-    await Promise.all([import("./mxc-holder-bootstrap.js"), import("./os-sandbox.js")]);
+  // Named bindings only: os-sandbox imports this module statically, and its namespace holds raw teardown primitives.
+  const { getProtectedReadDenyFloor, protectedReadDenyCovering } = await import("./os-sandbox.js");
   const bootstrap = resolveOptionalMxcProbeBootstrap();
   if (bootstrap.kind === "unverified") log.warn(mxcProbeHelperWarning(bootstrap.path, bootstrap.reason, "resolve"));
   return mxcStartProbeHelper(bootstrap, path => protectedReadDenyCovering(path, getProtectedReadDenyFloor()));
