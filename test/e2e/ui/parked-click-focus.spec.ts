@@ -383,10 +383,8 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       const paused = await control();
       expect(paused.generation).toBeGreaterThan(beforeTakeover.generation);
       expect(await browserTargetId(ctx.app, url)).toBe(targetId);
+      // An admitted mutation on a human-paused tab waits for Resume instead of failing at once.
       attemptWhilePaused?.();
-      await expect.poll(() => resumeAgent !== undefined).toBe(true);
-      expect(pausedResult).toMatch(/"error"\s*:/);
-      expect(pausedResult).toContain("paused");
       expect(await ctx.app.evaluate(async ({ webContents }, id) => {
         const target = webContents.fromId(id);
         if (!target) throw new Error("Paused native target unavailable");
@@ -417,6 +415,14 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         return target.executeJavaScript("document.getElementById('page-editor').value");
       }, targetId)).toBe(osTyping ? "PAGEKEYS" : "P");
       await expect(composer).toHaveValue("unfinished rename draft");
+      // Still waiting: no tool result has reached the model and the page saw no second click.
+      expect(resumeAgent).toBeUndefined();
+      await expect.poll(() => app.evaluate(async ({ webContents }, id) => {
+        const target = webContents.fromId(id);
+        if (!target) throw new Error("Paused native target unavailable");
+        return target.executeJavaScript("document.body.dataset.clicks");
+      }, targetId)).toBe("1");
+      expect(resumeAgent).toBeUndefined();
       const resumed = await page.evaluate(async tab => {
         const tabs = window.aveApi.browserTabs;
         if (!tabs) throw new Error("Native browser resume API unavailable");
@@ -426,6 +432,10 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       const resumedControl = await control();
       expect(resumedControl.generation).toBeGreaterThan(paused.generation);
       expect(resumedControl).toMatchObject({ mode: "agent-active", owner: beforeTakeover.owner });
+      await expect.poll(() => resumeAgent !== undefined).toBe(true);
+      expect(pausedResult).toMatch(/"error"\s*:/);
+      // Exact Resume continuation text from mutationTarget in src/tools/browser-tools-execute.ts (not exported).
+      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot() before sending page input.");
       await page.getByTestId("chat-side-panel-close").click();
       await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).attached).toBe(false);
       await composer.focus();
