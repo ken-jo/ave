@@ -283,7 +283,7 @@ test("docks the Browser guide above the page, clear of it, with the Library clos
       expect(pageBox.height).toBeGreaterThan(0);
       // The native page itself, once its bounds catch up with the slot, starts below the card too.
       await expect.poll(async () => {
-        const native = await presentedBrowserBounds(app, host.windowId, pageUrl);
+        const native = await presentedBrowserBounds(app, host, pageUrl);
         return native !== null && native.y >= card.y + card.height - 1 && Math.abs(native.y - pageBox.y) <= 1;
       }).toBe(true);
     };
