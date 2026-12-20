@@ -39,8 +39,13 @@ fn groups(count: u32, pointers: &[*mut c_void], length: Option<usize>) -> Vec<u8
     bytes
 }
 
-fn case(name: &str, buffer: &[u8]) {
-    match parse_and_format_token_groups(buffer) {
+/// # Safety
+///
+/// The same contract as `parse_and_format_token_groups`: every non-null SID pointer in `buffer`
+/// must be readable for at least a SID header.
+unsafe fn case(name: &str, buffer: &[u8]) {
+    // SAFETY: forwarded from this function's contract.
+    match unsafe { parse_and_format_token_groups(buffer) } {
         Ok(sids) => print!("{name} {}", json_array(&sids)),
         Err(()) => println!("{name} ERR"),
     }
@@ -51,14 +56,18 @@ fn main() {
     let private = Sid::new("S-1-15-3-3");
     let custom = Sid::new("S-1-15-3-1024-1-2-3-4-5-6-7");
     let mut not_a_sid = [0xffu8; 16];
-    case("empty", &groups(0, &[], None));
-    case("one", &groups(1, &[internet.0], None));
-    case("many", &groups(3, &[internet.0, private.0, custom.0], None));
-    case("null-sid", &groups(2, &[internet.0, null_mut()], None));
-    case("invalid-sid", &groups(1, &[not_a_sid.as_mut_ptr().cast()], None));
-    case("short", &groups(0, &[], Some(3)));
-    case("truncated", &groups(2, &[internet.0, private.0], Some(GROUPS_OFFSET + GROUP_STRIDE + 4)));
-    case("count-overflow", &groups(u32::MAX, &[internet.0], None));
+    // SAFETY: every non-null pointer below is a live `Sid` or the 16-byte `not_a_sid` array, each readable for
+    // a SID header and alive until `main` returns.
+    unsafe {
+        case("empty", &groups(0, &[], None));
+        case("one", &groups(1, &[internet.0], None));
+        case("many", &groups(3, &[internet.0, private.0, custom.0], None));
+        case("null-sid", &groups(2, &[internet.0, null_mut()], None));
+        case("invalid-sid", &groups(1, &[not_a_sid.as_mut_ptr().cast()], None));
+        case("short", &groups(0, &[], Some(3)));
+        case("truncated", &groups(2, &[internet.0, private.0], Some(GROUPS_OFFSET + GROUP_STRIDE + 4)));
+        case("count-overflow", &groups(u32::MAX, &[internet.0], None));
+    }
     for (token_flag, argc, is_app_container) in [
         (true, 2, Some(1)), (true, 2, Some(0)), (true, 2, None), (true, 2, Some(2)), (true, 1, Some(1)), (true, 3, Some(1)),
         (false, 2, Some(1)), (false, 4, Some(1)), (false, 4, None), (false, 4, Some(0)),

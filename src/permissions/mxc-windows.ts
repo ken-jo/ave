@@ -2195,7 +2195,7 @@ export async function detectHostMxcPrerequisites(expectedLauncherIdentity?: stri
 }
 
 // The start probe's only extra read: the pinned ave-job.exe, unless the protected read floor covers it (D-L5).
-async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | undefined> {
+export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | undefined> {
   const [{ mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap }, { getProtectedReadDenyFloor, protectedReadDenyCovering }] =
     await Promise.all([import("./mxc-holder-bootstrap.js"), import("./os-sandbox.js")]);
   const bootstrap = resolveOptionalMxcProbeBootstrap();

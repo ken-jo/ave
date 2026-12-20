@@ -83,13 +83,15 @@ fn token_capabilities_route_needs_two_arguments_and_an_app_container() {
 #[test]
 fn token_groups_reject_short_and_overflowing_counts() {
     use crate::token::{GROUPS_OFFSET, json_array, parse_and_format_token_groups};
-    assert_eq!(parse_and_format_token_groups(&[0; 3]), Err(()));
-    assert_eq!(parse_and_format_token_groups(&vec![0; GROUPS_OFFSET]), Ok(vec![]));
+    // SAFETY: none of these buffers holds a non-null SID pointer that the parser would follow.
+    let parse = |buffer: &[u8]| unsafe { parse_and_format_token_groups(buffer) };
+    assert_eq!(parse(&[0; 3]), Err(()));
+    assert_eq!(parse(&vec![0; GROUPS_OFFSET]), Ok(vec![]));
     let mut overflow = vec![0u8; GROUPS_OFFSET];
     overflow[..4].copy_from_slice(&u32::MAX.to_ne_bytes());
-    assert_eq!(parse_and_format_token_groups(&overflow), Err(()));
+    assert_eq!(parse(&overflow), Err(()));
     let mut null_sid = vec![0u8; GROUPS_OFFSET + 16];
     null_sid[..4].copy_from_slice(&1u32.to_ne_bytes());
-    assert_eq!(parse_and_format_token_groups(&null_sid), Err(()));
+    assert_eq!(parse(&null_sid), Err(()));
     assert_eq!(json_array(&["S-1-15-3-1".into(), "S-1-15-3-3".into()]), "[\"S-1-15-3-1\",\"S-1-15-3-3\"]\n");
 }
