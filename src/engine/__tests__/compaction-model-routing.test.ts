@@ -8,6 +8,7 @@ import { createProvider } from "../llm/provider-factory.js";
 import type { LLMProvider, ProviderConfig, StreamTurnParams } from "../llm/types.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type { SubscriptionChatRuntimeSelection, SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -36,7 +37,7 @@ function makeLoop(selected = false) {
   const subscriptionProviderFactory = vi.fn((selection: SubscriptionChatRuntimeSelection) => providerFor("openai", selection));
   const sessions = { saveSession: vi.fn(), listSessions: vi.fn(() => []) };
   const loop = new ConversationLoop({
-    settingsService: { get: (key: string) => key === "llm" ? llm : DEFAULT_SETTINGS.marketplace, getSecret: vi.fn(() => "route-secret") },
+    settingsService: { get: (key: string) => key === "llm" ? llm : DEFAULT_SETTINGS.marketplace, getSecret: vi.fn(() => "route-secret"), getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); }, },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry: new ToolRegistry(),
     memoryManager: { sessions },

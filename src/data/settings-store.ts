@@ -2017,6 +2017,30 @@ export class SettingsService {
     }
   }
 
+  /** `getSecret` for each key, from one read of the committed secret document. */
+  async getSecrets(keys: readonly string[]): Promise<Map<string, string | null>> {
+    const credentialKeys = new Map<string, string>();
+    for (const key of keys) {
+      if (!this.isRetiredLlmCredential(key) && this.secretReadable(key)) credentialKeys.set(key, this.providerContentCredentialKey(key));
+    }
+    let values = new Map<string, string | null>();
+    if (credentialKeys.size > 0) {
+      try {
+        values = await this.secretStore.getMany([...new Set(credentialKeys.values())]);
+      } catch (err) {
+        log.warn("secret read failed: %s", (err as Error).message);
+        throw err;
+      }
+    }
+    return new Map(keys.map((key) => {
+      const credentialKey = credentialKeys.get(key);
+      // As in getSecret: readability may change while decryption is pending.
+      const readable = credentialKey !== undefined && !this.isRetiredLlmCredential(key) && this.secretReadable(key)
+        && credentialKey === this.providerContentCredentialKey(key);
+      return [key, readable ? values.get(credentialKey) ?? null : null];
+    }));
+  }
+
   /** Security-sensitive consumers that must reject legacy `plain:` secret entries. */
   async getEncryptedSecret(key: string): Promise<string | null> {
     if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;

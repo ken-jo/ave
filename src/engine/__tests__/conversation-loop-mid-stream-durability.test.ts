@@ -31,6 +31,7 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { SettingsService, type LLMSettings } from "../../data/settings-store.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 const SESSION_ID = "5d1e2f3a-46a9-493a-8a3e-f277ba673230";
 
@@ -118,6 +119,7 @@ function buildLoop(
       getSaved: () => ({ suggestedRepliesEnabled }),
       onChanged: () => () => {},
       getSecret: () => "test-key",
+      getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
     },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry,
@@ -509,6 +511,7 @@ describe("mid-stream durability", () => {
     const settingsService = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
     vi.spyOn(settingsService, "getSecret").mockImplementation(async key =>
       key === "llm.apiKey.azure-foundry" ? "fixture-key" : null);
+    vi.spyOn(settingsService, "getSecrets").mockImplementation((keys) => readSecretsThrough(settingsService, keys));
     const llm = structuredClone(DEFAULT_SETTINGS.llm);
     llm.vendors[vendor] = { ...getLlmVendorSettings(llm.vendors, vendor), model, baseUrl, catalogModel: "azure/gpt-5.4-mini" };
     const route = systemSubagentRouteIdentity(llm, vendor);
@@ -692,7 +695,7 @@ describe("mid-stream durability", () => {
       });
     const runner = new SubAgentRunner({
       parentDeps: {
-        settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
+        settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key", getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); }, },
         systemPromptBuilder: {
           build: () => "system",
           createIsolated: () => ({ build: () => "system" }),

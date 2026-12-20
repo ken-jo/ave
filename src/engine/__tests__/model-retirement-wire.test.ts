@@ -15,6 +15,7 @@ import { RetiredModelError } from "../llm/retired-model-error.js";
 import { FallbackProvider, type FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import { createSystemSubagentProviderPlan } from "../system-subagent-route.js";
 import { buildProvider } from "../turn/provider.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 /**
  * Each production wiring site, on the real SDK transport with an offline fetch: once live evidence retires the route,
@@ -60,6 +61,7 @@ function settingsService(llm: LLMSettings, getSecret: (key: string) => Promise<s
   return {
     get: (key: string) => key === "llm" ? structuredClone(llm) : { installedProviderPresets: [] },
     getSecret,
+    getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
   };
 }
 

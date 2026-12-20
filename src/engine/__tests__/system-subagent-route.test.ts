@@ -22,6 +22,7 @@ vi.mock("../llm/provider-factory.js", () => ({
 }));
 
 import { createSystemSubagentProviderPlan, resolveSystemSubagentRoute, systemSubagentLlmSettings, systemSubagentModelOptions } from "../system-subagent-route.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 function fixture() {
   const settings = structuredClone(DEFAULT_SETTINGS);
@@ -43,6 +44,7 @@ function fixture() {
   const getSecret = vi.fn(async (key: string): Promise<string | null> => secrets[key] ?? null);
   const settingsService = {
     get: (key: keyof typeof settings) => structuredClone(settings[key]), getSecret,
+    getSecrets(this: { getSecret(key: string): unknown }, keys: readonly string[]) { return readSecretsThrough(this, keys); },
   } as unknown as SettingsService;
   const subscriptionProviderFactory = vi.fn(() => null as LLMProvider | null);
   const selection = (presetId?: string) => {
@@ -203,6 +205,17 @@ describe("system subagent routes", () => {
     await expect(resolveSystemSubagentRoute(deps, selected))
       .rejects.toThrow("System subagent model is unavailable: openai-compatible/summary-model");
     expect(createProvider).not.toHaveBeenCalled();
+  });
+
+  it("reads every route's credential in one snapshot", async () => {
+    const { deps } = fixture();
+    const settingsService = deps.settingsService as unknown as { getSecrets: (keys: readonly string[]) => Promise<Map<string, string | null>> };
+    const getSecrets = vi.spyOn(settingsService, "getSecrets");
+    const options = await systemSubagentModelOptions(deps.settingsService);
+    expect(getSecrets).toHaveBeenCalledOnce();
+    expect(getSecrets.mock.calls[0]?.[0]).toEqual(expect.arrayContaining(["llm.apiKey.openai-compatible",
+      marketplaceProviderPresetSecretKey("summary-a"), marketplaceProviderPresetSecretKey("summary-b")]));
+    expect(options.map(({ route }) => route?.marketplaceProviderPresetId ?? null)).toEqual(expect.arrayContaining([null, "summary-a", "summary-b"]));
   });
 
   it("fails when the selected provider disconnects or the selected model disappears", async () => {
