@@ -15,6 +15,7 @@ export function makePromptMemorySource(
     getPromptMemoryIndex: vi.fn(() => ""),
     getPromptLongTermMemoryOverview: vi.fn(() => ""),
     selectRelevantMemories: vi.fn(() => ({ entries: [], context: "", usedTokens: 0 })),
+    prepareMemoryQuery: vi.fn(async () => {}),
     ...overrides,
   };
 }
@@ -33,5 +34,5 @@ export function turnContextText(
   originSource: string | null,
   memoryUse?: TurnMemoryUse,
 ): string {
-  return renderTurnContext(builder.turnContextItems(memoryQuery, originSource, memoryUse)).text ?? "";
+  return renderTurnContext(builder.turnContextItems({ text: memoryQuery, previousTurns: [] }, originSource, memoryUse)).text ?? "";
 }

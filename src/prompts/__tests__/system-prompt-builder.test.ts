@@ -168,7 +168,7 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
 
     const turnContext = turnContextText(builder, "release budget", null);
 
-    expect(selectRelevantMemories).toHaveBeenCalledWith("release budget", undefined);
+    expect(selectRelevantMemories).toHaveBeenCalledWith("release budget", { previousTurns: [] });
     expect(turnContext).toContain("<ave-user-memory>");
     expect(turnContext).toContain("selected:release budget");
     expect(builder.build()).not.toContain("selected:");
@@ -220,6 +220,7 @@ describe("SystemPromptBuilder — Conversation Continuity Guard", () => {
       projectRoot: "C:\\workspace\\default",
       projectName: "default",
       includeUnscoped: true,
+      previousTurns: [],
     });
 
     builder.setProjectContext(null);
@@ -752,6 +753,8 @@ describe("SystemPromptBuilder — the memory contract is a type-level requiremen
     expectTypeOf<Omit<PromptMemorySource, "getPromptUserPreferences">>()
       .not.toExtend<PromptMemorySource>();
     expectTypeOf<Omit<PromptMemorySource, "selectRelevantMemories">>()
+      .not.toExtend<PromptMemorySource>();
+    expectTypeOf<Omit<PromptMemorySource, "prepareMemoryQuery">>()
       .not.toExtend<PromptMemorySource>();
 
     // Exclude unbounded editor readers from the prompt contract.

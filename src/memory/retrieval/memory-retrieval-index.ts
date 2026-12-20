@@ -1,0 +1,426 @@
+/**
+ * The derived retrieval index over `memories/*.md`: SQLite FTS5 (BM25) over normalized terms, plus optional float32
+ * note vectors for hybrid ranking. The note files stay the source of truth. The index is reconciled against the
+ * directory listing (names, sizes and mtimes, no file opens) before every query, updated directly when Ave itself writes
+ * or deletes a note, and rebuilt from the files when it is missing, corrupt, or built by another normalizer or schema.
+ *
+ * Visibility is not decided here: the caller passes the same predicate it applies to notes read from disk, and re-checks
+ * every selected note after reading it.
+ */
+import { createRequire } from "node:module";
+import { chmodSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type BetterSqlite3 from "better-sqlite3";
+import { createLogger } from "../../lib/logger.js";
+import { isMissingPathError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../../lib/atomic-file.js";
+import type { TextNormalizer } from "./text-normalizer.js";
+import {
+  cosineSimilarity,
+  decodeVector,
+  encodeVector,
+  reciprocalRankFusion,
+  type MemoryEmbeddingProvider,
+  type MemoryEmbeddingsOption,
+} from "./embedding-provider.js";
+
+const log = createLogger("memory-index");
+
+const SCHEMA_VERSION = 1;
+/** Title terms weigh more than body terms, as the title is the note's own summary. */
+const TITLE_WEIGHT = 3;
+const BODY_WEIGHT = 1;
+/** A lexical hit scoring under this share of the best hit is dropped as noise from common words. */
+const MIN_RELATIVE_SCORE = 0.3;
+const MAX_QUERY_TERMS = 64;
+/** How many nearest notes the vector ranking contributes to the fusion; the selection itself holds at most 6. */
+const SEMANTIC_TOP_K = 6;
+/** The previous turns the query carries besides the current message (the owner's 3-turn query). */
+const MEMORY_QUERY_PREVIOUS_TURNS = 2;
+const MAX_EMBEDDING_TEXT_CHARS = 2_000;
+const QUERY_VECTOR_CACHE_SIZE = 8;
+
+let sqliteCtor: typeof BetterSqlite3 | null = null;
+function loadSqlite(): typeof BetterSqlite3 {
+  sqliteCtor ??= createRequire(import.meta.url)("better-sqlite3") as typeof BetterSqlite3;
+  return sqliteCtor;
+}
+
+/** What the index keeps per note to decide visibility and order without opening the file. */
+export interface IndexedNoteMeta {
+  filename: string;
+  id?: string;
+  projectRoot?: string;
+  projectName?: string;
+  derived: boolean;
+  pinned: boolean;
+  expiresAt?: string;
+  updatedAt: string;
+}
+
+export interface IndexedNote extends IndexedNoteMeta {
+  title: string;
+  body: string;
+}
+
+export interface MemoryRetrievalQuery {
+  query: string;
+  /** Earlier turns, oldest first; only the last `MEMORY_QUERY_PREVIOUS_TURNS` are used. */
+  previousTurns?: readonly string[];
+}
+
+export interface RankOptions {
+  visible: (meta: IndexedNoteMeta) => boolean;
+  includeUnmatchedPinned: boolean;
+  /** Drop lexical hits far below the best one: right for injection, where every note costs tokens, not for search. */
+  pruneWeakMatches: boolean;
+}
+
+export class MemoryIndexUnavailableError extends Error {
+  constructor(readonly reason: string, options?: { cause?: unknown }) {
+    super(`memory index unavailable: ${reason}`, options);
+    this.name = "MemoryIndexUnavailableError";
+  }
+}
+
+interface MemoryRetrievalIndexOptions {
+  dbPath: string;
+  memoryDir: string;
+  normalizer: TextNormalizer;
+  /** Which directory entries are notes (`.md`, not the MEMORY.md index). */
+  isNoteFilename: (filename: string) => boolean;
+  /** Read and parse one note file; `null` when it is missing or not a valid note. */
+  readNote: (filename: string) => IndexedNote | null;
+  embeddings?: MemoryEmbeddingsOption;
+}
+
+interface NoteRow {
+  rowid: number;
+  filename: string;
+  size: number;
+  mtimeMs: number;
+  indexed: number;
+  meta: string;
+}
+
+function isCorruption(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && (code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT"));
+}
+
+function ftsQuery(terms: readonly string[]): string | undefined {
+  const unique = [...new Set(terms)].slice(0, MAX_QUERY_TERMS);
+  // Each term is one quoted FTS string, so quotes, `*`, `:` and operator words in user text stay literal.
+  return unique.length === 0 ? undefined : unique.map((term) => `"${term.replace(/"/g, '""')}"`).join(" OR ");
+}
+
+function retrievalText(input: MemoryRetrievalQuery): { current: string; context: string } {
+  const previous = (input.previousTurns ?? []).slice(-MEMORY_QUERY_PREVIOUS_TURNS);
+  return { current: input.query, context: [...previous, input.query].join("\n") };
+}
+
+export class MemoryRetrievalIndex {
+  private readonly options: MemoryRetrievalIndexOptions;
+  private provider: Promise<MemoryEmbeddingProvider> | undefined;
+  private readonly queryVectors = new Map<string, Float32Array>();
+
+  constructor(options: MemoryRetrievalIndexOptions) {
+    this.options = options;
+  }
+
+  /**
+   * Note filenames for the query, best first, among notes `visible` accepts: BM25 over the current message, BM25 over
+   * the 3-turn query when earlier turns exist, and cosine over note vectors when embeddings are on and the query vector
+   * was prepared, fused by reciprocal rank. Unmatched pinned notes follow when asked for.
+   */
+  rank(input: MemoryRetrievalQuery, options: RankOptions): string[] {
+    return this.withDb((db) => {
+      this.reconcile(db);
+      const metas = this.visibleMetas(db, options.visible);
+      const { current, context } = retrievalText(input);
+      const currentTerms = this.options.normalizer.terms(current);
+      const rankings: Array<{ keys: string[] }> = [];
+      if (currentTerms.length > 0) rankings.push({ keys: this.lexical(db, currentTerms, metas, options.pruneWeakMatches) });
+      if (context !== current) {
+        const contextTerms = this.options.normalizer.terms(context);
+        if (contextTerms.length > 0) rankings.push({ keys: this.lexical(db, contextTerms, metas, options.pruneWeakMatches) });
+      }
+      const queryVector = this.queryVectors.get(context);
+      if (queryVector && rankings.length > 0) rankings.push({ keys: this.semantic(db, queryVector, metas) });
+      const matched = rankings.length === 1 ? rankings[0]?.keys ?? [] : reciprocalRankFusion(rankings);
+      if (!options.includeUnmatchedPinned) return matched;
+      const seen = new Set(matched);
+      const pinned = [...metas.values()]
+        .filter((meta) => meta.pinned && !seen.has(meta.filename))
+        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.filename.localeCompare(right.filename))
+        .map((meta) => meta.filename);
+      return [...matched, ...pinned];
+    });
+  }
+
+  /**
+   * Re-read one note after Ave wrote, updated, restored or deleted it. Writers outside Ave are picked up by the next
+   * query's reconcile; this keeps Ave's own writes exact even when size and mtime did not change.
+   */
+  noteChanged(filename: string): void {
+    this.withDb((db) => {
+      const row = db.prepare("SELECT rowid, filename, size, mtimeMs, indexed, meta FROM notes WHERE filename = ?").get(filename) as NoteRow | undefined;
+      const stat = this.statNote(filename);
+      if (!stat) {
+        if (row) this.removeRow(db, row.rowid, filename);
+        return;
+      }
+      this.indexFile(db, filename, stat, row?.rowid);
+    });
+  }
+
+  /**
+   * With embeddings on, embed every note that has no current vector and then the query itself, so the next `rank` for
+   * the same query can use cosine. With embeddings off this returns at once and never loads the provider.
+   */
+  async prepareQuery(input: MemoryRetrievalQuery, signal?: AbortSignal): Promise<void> {
+    if (!this.options.embeddings?.enabled) return;
+    const provider = await this.loadProvider();
+    const pending = this.withDb((db) => {
+      this.reconcile(db);
+      this.syncEmbedder(db, provider);
+      return db.prepare(`SELECT n.filename, f.title, f.body FROM notes n JOIN notes_fts f ON f.rowid = n.rowid
+        LEFT JOIN note_vectors v ON v.filename = n.filename WHERE n.indexed = 1 AND v.filename IS NULL ORDER BY n.filename`)
+        .all() as Array<{ filename: string; title: string; body: string }>;
+    });
+    const { context } = retrievalText(input);
+    const texts = [...pending.map((note) => `${note.title}\n${note.body}`.slice(0, MAX_EMBEDDING_TEXT_CHARS)), context.slice(0, MAX_EMBEDDING_TEXT_CHARS)];
+    const vectors = await provider.embed(texts, signal);
+    if (vectors.length !== texts.length) throw new Error(`memory embedder returned ${vectors.length} vectors for ${texts.length} texts`);
+    for (const vector of vectors) {
+      if (vector.length !== provider.dimensions) throw new Error(`memory embedder returned ${vector.length} dimensions, expected ${provider.dimensions}`);
+    }
+    this.withDb((db) => {
+      this.syncEmbedder(db, provider);
+      const insert = db.prepare("INSERT OR REPLACE INTO note_vectors (filename, vector) VALUES (?, ?)");
+      const exists = db.prepare("SELECT 1 FROM notes WHERE filename = ? AND indexed = 1");
+      db.transaction(() => {
+        pending.forEach((note, index) => {
+          const vector = vectors[index];
+          // A note deleted while it was being embedded keeps no vector.
+          if (vector && exists.get(note.filename)) insert.run(note.filename, encodeVector(vector));
+        });
+      })();
+    });
+    const queryVector = vectors.at(-1);
+    if (!queryVector) throw new Error("memory embedder returned no query vector");
+    this.queryVectors.delete(context);
+    this.queryVectors.set(context, queryVector);
+    while (this.queryVectors.size > QUERY_VECTOR_CACHE_SIZE) {
+      const oldest = this.queryVectors.keys().next().value;
+      if (oldest === undefined) break;
+      this.queryVectors.delete(oldest);
+    }
+  }
+
+  private loadProvider(): Promise<MemoryEmbeddingProvider> {
+    const embeddings = this.options.embeddings;
+    if (!embeddings?.enabled) throw new Error("memory embeddings are off");
+    this.provider ??= embeddings.load().catch((error: unknown) => {
+      this.provider = undefined;
+      throw error;
+    });
+    return this.provider;
+  }
+
+  private lexical(db: BetterSqlite3.Database, terms: readonly string[], metas: ReadonlyMap<string, IndexedNoteMeta>, prune: boolean): string[] {
+    const match = ftsQuery(terms);
+    if (match === undefined) return [];
+    const hits = (db.prepare(`SELECT n.filename AS filename, -bm25(notes_fts, 0, 0, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS score
+      FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts MATCH ?`).all(match) as Array<{ filename: string; score: number }>)
+      .flatMap((hit) => {
+        const meta = metas.get(hit.filename);
+        return meta ? [{ ...hit, meta }] : [];
+      });
+    const best = hits.reduce((top, hit) => Math.max(top, hit.score), 0);
+    return hits
+      .filter((hit) => hit.score > 0 && (!prune || hit.score >= best * MIN_RELATIVE_SCORE))
+      .sort((left, right) =>
+        right.score - left.score
+        || Number(right.meta.pinned) - Number(left.meta.pinned)
+        || right.meta.updatedAt.localeCompare(left.meta.updatedAt)
+        || left.filename.localeCompare(right.filename))
+      .map((hit) => hit.filename);
+  }
+
+  private semantic(db: BetterSqlite3.Database, queryVector: Float32Array, metas: ReadonlyMap<string, IndexedNoteMeta>): string[] {
+    const dimensions = queryVector.length;
+    const rows = db.prepare("SELECT filename, vector FROM note_vectors").all() as Array<{ filename: string; vector: Buffer }>;
+    return rows
+      .filter((row) => metas.has(row.filename) && row.vector.byteLength === dimensions * 4)
+      .map((row) => ({ filename: row.filename, score: cosineSimilarity(queryVector, decodeVector(row.vector, dimensions)) }))
+      .sort((left, right) => right.score - left.score || left.filename.localeCompare(right.filename))
+      .filter((row) => row.score > 0)
+      .slice(0, SEMANTIC_TOP_K)
+      .map((row) => row.filename);
+  }
+
+  private visibleMetas(db: BetterSqlite3.Database, visible: RankOptions["visible"]): Map<string, IndexedNoteMeta> {
+    const metas = new Map<string, IndexedNoteMeta>();
+    for (const row of db.prepare("SELECT meta FROM notes WHERE indexed = 1").all() as Array<{ meta: string }>) {
+      const meta = JSON.parse(row.meta) as IndexedNoteMeta;
+      if (visible(meta)) metas.set(meta.filename, meta);
+    }
+    return metas;
+  }
+
+  /** Bring the index in line with the directory: index new and changed files, drop rows of deleted ones. */
+  private reconcile(db: BetterSqlite3.Database): void {
+    const rows = new Map((db.prepare("SELECT rowid, filename, size, mtimeMs, indexed, meta FROM notes").all() as NoteRow[])
+      .map((row) => [row.filename, row]));
+    let names: string[];
+    try {
+      names = readdirSync(this.options.memoryDir).filter(this.options.isNoteFilename);
+    } catch (error) {
+      if (!isMissingPathError(error)) throw error;
+      names = [];
+    }
+    db.transaction(() => {
+      for (const filename of names) {
+        const row = rows.get(filename);
+        rows.delete(filename);
+        const stat = this.statNote(filename);
+        if (!stat) {
+          if (row) this.removeRow(db, row.rowid, filename);
+          continue;
+        }
+        if (row && row.size === stat.size && row.mtimeMs === stat.mtimeMs) continue;
+        this.indexFile(db, filename, stat, row?.rowid);
+      }
+      for (const row of rows.values()) this.removeRow(db, row.rowid, row.filename);
+    })();
+  }
+
+  private statNote(filename: string): { size: number; mtimeMs: number } | null {
+    try {
+      const stat = statSync(join(this.options.memoryDir, filename));
+      return stat.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs } : null;
+    } catch (error) {
+      if (isMissingPathError(error)) return null;
+      throw error;
+    }
+  }
+
+  private indexFile(db: BetterSqlite3.Database, filename: string, stat: { size: number; mtimeMs: number }, rowid: number | undefined): void {
+    const note = this.options.readNote(filename);
+    const { title = "", body = "", ...meta } = note ?? {};
+    const metaJson = note ? JSON.stringify(meta) : "{}";
+    if (rowid !== undefined) {
+      db.prepare("DELETE FROM notes_fts WHERE rowid = ?").run(rowid);
+      db.prepare("DELETE FROM note_vectors WHERE filename = ?").run(filename);
+      db.prepare("UPDATE notes SET size = ?, mtimeMs = ?, indexed = ?, meta = ? WHERE rowid = ?")
+        .run(stat.size, stat.mtimeMs, note ? 1 : 0, metaJson, rowid);
+    } else {
+      rowid = Number(db.prepare("INSERT INTO notes (filename, size, mtimeMs, indexed, meta) VALUES (?, ?, ?, ?, ?)")
+        .run(filename, stat.size, stat.mtimeMs, note ? 1 : 0, metaJson).lastInsertRowid);
+    }
+    // A file that is not a valid note keeps a row (so it is not re-read until it changes) but no searchable text.
+    if (!note) return;
+    const normalizer = this.options.normalizer;
+    db.prepare("INSERT INTO notes_fts (rowid, title, body, title_terms, body_terms) VALUES (?, ?, ?, ?, ?)")
+      .run(rowid, title, body, normalizer.terms(title).join(" "), normalizer.terms(body).join(" "));
+  }
+
+  private removeRow(db: BetterSqlite3.Database, rowid: number, filename: string): void {
+    db.prepare("DELETE FROM notes_fts WHERE rowid = ?").run(rowid);
+    db.prepare("DELETE FROM note_vectors WHERE filename = ?").run(filename);
+    db.prepare("DELETE FROM notes WHERE rowid = ?").run(rowid);
+  }
+
+  private syncEmbedder(db: BetterSqlite3.Database, provider: MemoryEmbeddingProvider): void {
+    const wanted = `${provider.id}:${provider.dimensions}`;
+    const stored = (db.prepare("SELECT value FROM meta WHERE key = 'embedder'").get() as { value: string } | undefined)?.value;
+    if (stored === wanted) return;
+    if (stored !== undefined) log.info({ from: stored, to: wanted }, "memory index: embedder changed, dropping stored note vectors");
+    db.transaction(() => {
+      db.prepare("DELETE FROM note_vectors").run();
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('embedder', ?)").run(wanted);
+    })();
+  }
+
+  /**
+   * Open, run, close. The database is opened per operation so no handle outlives the call (a held handle would block
+   * deleting the Ave home on Windows). A corrupt file is discarded and rebuilt once; any other failure is reported as
+   * `MemoryIndexUnavailableError`.
+   */
+  private withDb<T>(work: (db: BetterSqlite3.Database) => T): T {
+    try {
+      return this.openAndRun(work);
+    } catch (error) {
+      if (!isCorruption(error)) throw this.unavailable(error);
+      log.warn({ dbPath: this.options.dbPath, code: (error as { code?: string }).code }, "memory index is corrupt; discarding it and rebuilding from the note files");
+      this.discard();
+      try {
+        return this.openAndRun(work);
+      } catch (retryError) {
+        throw this.unavailable(retryError);
+      }
+    }
+  }
+
+  private unavailable(error: unknown): Error {
+    if (error instanceof MemoryIndexUnavailableError) return error;
+    const code = (error as { code?: unknown } | null)?.code;
+    // Only database and file-system failures mean the index is unavailable; a bug in the caller's callbacks stays itself.
+    if (typeof code === "string" && (code.startsWith("SQLITE_") || /^E[A-Z]+$/.test(code))) {
+      return new MemoryIndexUnavailableError(code, { cause: error });
+    }
+    if (/better-sqlite3|NODE_MODULE_VERSION|dlopen|was compiled against/i.test((error as Error)?.message ?? "")) {
+      return new MemoryIndexUnavailableError("native-load-failed", { cause: error });
+    }
+    return error instanceof Error ? error : new Error(String(error));
+  }
+
+  private openAndRun<T>(work: (db: BetterSqlite3.Database) => T): T {
+    const dbPath = this.options.dbPath;
+    mkdirSync(dirname(dbPath), { recursive: true, mode: PRIVATE_DIR_MODE });
+    const Database = loadSqlite();
+    const db = new Database(dbPath);
+    try {
+      this.ensureSchema(db);
+      try { chmodSync(dbPath, PRIVATE_FILE_MODE); } catch { /* mode bits are best effort; Windows ignores them */ }
+      return work(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  private ensureSchema(db: BetterSqlite3.Database): void {
+    const normalizer = this.options.normalizer;
+    const wanted = { schema: String(SCHEMA_VERSION), normalizer: `${normalizer.id}@${normalizer.version}` };
+    const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== undefined;
+    const stored = hasMeta
+      ? Object.fromEntries((db.prepare("SELECT key, value FROM meta").all() as Array<{ key: string; value: string }>).map((row) => [row.key, row.value]))
+      : {};
+    if (hasMeta && stored.schema === wanted.schema && stored.normalizer === wanted.normalizer) return;
+    if (!hasMeta) log.info({ dbPath: this.options.dbPath }, "memory index missing; building it from the note files");
+    else log.info({ from: stored, to: wanted }, "memory index was built by another schema or normalizer; rebuilding it from the note files");
+    db.exec(`
+      DROP TABLE IF EXISTS notes_fts;
+      DROP TABLE IF EXISTS note_vectors;
+      DROP TABLE IF EXISTS notes;
+      DROP TABLE IF EXISTS meta;
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE notes (rowid INTEGER PRIMARY KEY, filename TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtimeMs REAL NOT NULL, indexed INTEGER NOT NULL, meta TEXT NOT NULL);
+      CREATE TABLE note_vectors (filename TEXT PRIMARY KEY, vector BLOB NOT NULL);
+      CREATE VIRTUAL TABLE notes_fts USING fts5(title UNINDEXED, body UNINDEXED, title_terms, body_terms, tokenize = 'unicode61 remove_diacritics 0');
+    `);
+    const insert = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
+    insert.run("schema", wanted.schema);
+    insert.run("normalizer", wanted.normalizer);
+  }
+
+  private discard(): void {
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      try {
+        unlinkSync(`${this.options.dbPath}${suffix}`);
+      } catch (error) {
+        if (!isMissingPathError(error)) throw this.unavailable(error);
+      }
+    }
+  }
+}

@@ -1,0 +1,298 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+
+// Count note-file opens: the memory manager opens note files only through this primitive.
+const opens = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../../../shared/ave-home-authority.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../shared/ave-home-authority.js")>();
+  return {
+    ...actual,
+    openReadOnlyFileSync: (...args: Parameters<typeof actual.openReadOnlyFileSync>) => {
+      opens.count += 1;
+      return actual.openReadOnlyFileSync(...args);
+    },
+  };
+});
+
+const { MemoryManager } = await import("../../memory-manager.js");
+type Manager = InstanceType<typeof MemoryManager>;
+type SaveOptions = Parameters<Manager["saveMemory"]>[2];
+import type { MemoryEmbeddingProvider } from "../embedding-provider.js";
+
+const ALPHA = { projectRoot: "C:\\workspace\\alpha", projectName: "alpha" };
+const BETA = { projectRoot: "C:\\workspace\\beta", projectName: "beta" };
+
+let dir: string;
+let managers: Manager[];
+
+function manager(options?: ConstructorParameters<typeof MemoryManager>[0]): Manager {
+  const created = new MemoryManager({ aveDir: dir, ...options });
+  managers.push(created);
+  return created;
+}
+
+const titles = (selection: { entries: Array<{ title: string }> }) => selection.entries.map((entry) => entry.title);
+const dbPath = () => join(dir, "search", "memory-index.db");
+const notePath = (filename: string) => join(dir, "memories", filename);
+
+async function save(target: Manager, title: string, content: string, options: SaveOptions = {}) {
+  return (await target.saveMemory(title, content, { kind: "fact", source: "user", ...options }, "user")).entry;
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "ave-memory-retrieval-"));
+  managers = [];
+  opens.count = 0;
+});
+
+afterEach(async () => {
+  for (const created of managers) {
+    created.stopPersistentContextWatcher();
+    created.sessions.closeSearchIndex();
+  }
+  await cleanupTmpDir(dir);
+});
+
+describe("memory retrieval — lexical index", () => {
+  it("matches Korean particle forms and English inflections that substring scoring missed", async () => {
+    const memory = manager();
+    await save(memory, "테스트 실행 명령", "이 저장소의 테스트는 bun run test:vitest 로 실행한다.");
+    await save(memory, "Meeting hours", "Do not schedule meetings before 10am.");
+    await save(memory, "커피 취향", "사용자는 핸드드립 커피를 좋아한다.");
+
+    expect(titles(memory.selectRelevantMemories("테스트를 실행하려면?"))).toEqual(["테스트 실행 명령"]);
+    expect(titles(memory.selectRelevantMemories("scheduled meeting slots"))).toEqual(["Meeting hours"]);
+  });
+
+  it("judges a short follow-up together with the previous two turns", async () => {
+    const memory = manager();
+    await save(memory, "Test command", "Run the suite with bun run test:vitest.");
+    await save(memory, "Coffee preference", "The user likes pour-over coffee.");
+
+    expect(titles(memory.selectRelevantMemories("so which one?"))).toEqual([]);
+    const selection = memory.selectRelevantMemories("so which one?", {
+      previousTurns: ["coffee chat", "where is vitest configured?", "vitest.config.ts at root."],
+    });
+    // Only the last two earlier turns count: the coffee turn is third from the end and is ignored.
+    expect(titles(selection)).toEqual(["Test command"]);
+  });
+
+  it("keeps quotes, wildcards and FTS operator words in the query literal", async () => {
+    const memory = manager();
+    await save(memory, "Release NEAR deadline", "Ship by Friday.");
+    for (const query of ['"unbalanced', "release*", "title:release", "NEAR(release deadline)", "release AND OR NOT", "-release"]) {
+      expect(() => memory.selectRelevantMemories(query)).not.toThrow();
+    }
+    expect(titles(memory.selectRelevantMemories('release" OR "x'))).toEqual(["Release NEAR deadline"]);
+  });
+
+  it("opens only the selected notes, not every note file", async () => {
+    const memory = manager();
+    for (let index = 0; index < 40; index += 1) await save(memory, `Filler note ${index}`, `Unrelated content number ${index}.`);
+    await save(memory, "Deploy approval", "Production deploys need owner approval.");
+    memory.selectRelevantMemories("warm the index");
+
+    opens.count = 0;
+    const selection = memory.selectRelevantMemories("who approves production deploys?");
+    expect(titles(selection)).toEqual(["Deploy approval"]);
+    expect(opens.count).toBe(1);
+  });
+});
+
+describe("memory retrieval — index lifecycle", () => {
+  it("indexes a note on write, follows an update and drops it on delete", async () => {
+    const memory = manager();
+    const entry = await save(memory, "Log level", "Use debug in development.");
+    expect(titles(memory.selectRelevantMemories("debug"))).toEqual(["Log level"]);
+
+    await save(memory, "Log level", "Use warn in production.");
+    expect(titles(memory.selectRelevantMemories("debug"))).toEqual([]);
+    expect(titles(memory.selectRelevantMemories("warn production"))).toEqual(["Log level"]);
+
+    await memory.deleteMemory(entry.filename, {}, "user");
+    expect(titles(memory.selectRelevantMemories("warn production"))).toEqual([]);
+    expect(memory.searchModelVisibleMemories("warn")).toEqual([]);
+  });
+
+  it("re-reads a note it is told about even when the file's size and mtime did not change", async () => {
+    const memory = manager();
+    const entry = await save(memory, "Codename", "alpha1");
+    expect(titles(memory.selectRelevantMemories("alpha1"))).toEqual(["Codename"]);
+    const path = notePath(entry.filename);
+    const { mtime } = statSync(path);
+    writeFileSync(path, readFileSync(path, "utf-8").replace("alpha1", "bravo1"));
+    utimesSync(path, mtime, mtime);
+    // The listing looks unchanged, so only the update call can bring the index in line.
+    memory.memoryNoteChanged(entry.filename);
+    expect(titles(memory.selectRelevantMemories("alpha1"))).toEqual([]);
+    expect(titles(memory.selectRelevantMemories("bravo1"))).toEqual(["Codename"]);
+  });
+
+  it("picks up notes written, edited and removed behind Ave's back on the next selection", async () => {
+    const memory = manager();
+    memory.selectRelevantMemories("build the empty index");
+    writeFileSync(notePath("handwritten.md"), "# Handwritten\n\nThe staging password rotates monthly.\n");
+    expect(titles(memory.selectRelevantMemories("staging rotates"))).toEqual(["Handwritten"]);
+
+    writeFileSync(notePath("handwritten.md"), "# Handwritten\n\nNothing about that any more, just lunch plans.\n");
+    expect(titles(memory.selectRelevantMemories("staging rotates"))).toEqual([]);
+
+    unlinkSync(notePath("handwritten.md"));
+    expect(titles(memory.selectRelevantMemories("lunch plans"))).toEqual([]);
+  });
+
+  it("rebuilds a missing index from the note files", async () => {
+    const memory = manager();
+    await save(memory, "Allergy", "The user is allergic to peanuts.");
+    memory.selectRelevantMemories("peanuts");
+    unlinkSync(dbPath());
+
+    expect(titles(memory.selectRelevantMemories("peanuts"))).toEqual(["Allergy"]);
+    expect(existsSync(dbPath())).toBe(true);
+  });
+
+  it("discards a corrupt index and rebuilds it, with the notes on disk as the source of truth", async () => {
+    const memory = manager();
+    await save(memory, "Vacation dates", "Off from December 24 to January 2.");
+    memory.selectRelevantMemories("vacation");
+    writeFileSync(dbPath(), "this is not a database file, it is garbage that replaced it");
+
+    expect(titles(memory.selectRelevantMemories("vacation"))).toEqual(["Vacation dates"]);
+    expect(readFileSync(dbPath()).subarray(0, 15).toString("latin1")).toBe("SQLite format 3");
+  });
+
+  it("fails closed when the index cannot be opened at all, injecting nothing rather than guessing", async () => {
+    const memory = manager();
+    await save(memory, "Editor", "The user works in Neovim.");
+    // A directory where the database file should be cannot be opened or discarded.
+    unlinkSync(dbPath());
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(dbPath());
+
+    expect(memory.selectRelevantMemories("neovim")).toEqual({ entries: [], context: "", usedTokens: 0 });
+    // The write path does not fail because of the derived index.
+    await expect(save(memory, "Editor", "The user works in Helix.")).resolves.toMatchObject({ title: "Editor" });
+  });
+});
+
+describe("memory retrieval — scope isolation", () => {
+  it("never selects another project's notes, whatever the query matches", async () => {
+    const memory = manager();
+    await save(memory, "Release plan", "alpha rollout window", ALPHA);
+    await save(memory, "Release plan", "beta rollout window", BETA);
+    await save(memory, "Release policy", "global rollout rules");
+    writeFileSync(notePath("legacy-beta.md"), `<!-- ave:project-root:${BETA.projectRoot} -->\n# Legacy rollout\n\nbeta legacy rollout\n`);
+    writeFileSync(notePath("legacy-unscoped.md"), "# Unscoped rollout\n\nunscoped rollout notes\n");
+
+    const contents = (options: Parameters<Manager["selectRelevantMemories"]>[1]) =>
+      memory.selectRelevantMemories("rollout", options).entries.map((entry) => entry.content);
+    const alpha = contents(ALPHA).join("\n");
+    expect(alpha).toContain("alpha rollout");
+    expect(alpha).toContain("global rollout");
+    expect(alpha).not.toMatch(/beta|unscoped/);
+
+    const beta = contents(BETA).join("\n");
+    expect(beta).toContain("beta rollout");
+    expect(beta).toContain("beta legacy rollout");
+    expect(beta).not.toMatch(/alpha|unscoped/);
+
+    expect(contents({ ...ALPHA, includeUnscoped: true }).join("\n")).toContain("unscoped rollout");
+    const detached = contents({}).join("\n");
+    expect(detached).toContain("global rollout");
+    expect(detached).toContain("unscoped rollout");
+    expect(detached).not.toMatch(/alpha|beta/);
+    expect(memory.searchModelVisibleMemories("rollout", ALPHA).map((entry) => entry.content).join("\n")).not.toMatch(/beta|unscoped/);
+  });
+
+  it("re-checks a selected note's scope on disk, so a stale index entry cannot leak it", async () => {
+    const memory = manager();
+    writeFileSync(notePath("moved.md"), `<!-- ave:project-root:${ALPHA.projectRoot} -->\n# Moved\n\nkiwi tracker\n`);
+    expect(titles(memory.selectRelevantMemories("kiwi", ALPHA))).toEqual(["Moved"]);
+    // Move it to beta without changing its size or mtime, so the reconcile cannot see the change.
+    const path = notePath("moved.md");
+    const { mtime } = statSync(path);
+    writeFileSync(path, readFileSync(path, "utf-8").replace("alpha", "betaa"));
+    utimesSync(path, mtime, mtime);
+
+    expect(titles(memory.selectRelevantMemories("kiwi", ALPHA))).toEqual([]);
+  });
+
+  it("keeps derived overviews and expired notes out of selection", async () => {
+    const memory = manager();
+    await save(memory, "Expired rollout", "old rollout detail", { expiresAt: "2000-01-01T00:00:00.000Z" });
+    await save(memory, "Current rollout", "new rollout detail");
+    expect(titles(memory.selectRelevantMemories("rollout detail"))).toEqual(["Current rollout"]);
+  });
+});
+
+/** Deterministic test embedder: one dimension per concept, so paraphrases that share no word share a vector. */
+const CONCEPTS: readonly RegExp[] = [/coffee|drink|beverage|음료|커피/i, /deploy|ship|release|배포/i, /test|check|검사|테스트/i, /editor|neovim|tool/i];
+function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
+  return {
+    id: "test-concepts@1",
+    dimensions: CONCEPTS.length + 1,
+    embed: async (texts) => {
+      calls.push([...texts]);
+      return texts.map((text) => Float32Array.from([...CONCEPTS.map((concept) => (concept.test(text) ? 1 : 0)), 0.01]));
+    },
+  };
+}
+
+describe("memory retrieval — hybrid ranking", () => {
+  it("fuses BM25 with cosine when embeddings are on, finding a paraphrase that shares no word", async () => {
+    const calls: string[][] = [];
+    const memory = manager({ retrieval: { embeddings: { enabled: true, load: async () => conceptEmbedder(calls) } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    await save(memory, "Deploy approval", "Production deploys need owner approval.");
+    await save(memory, "What I enjoy", "Long walks in the evening.");
+
+    const query = "what beverage do I enjoy";
+    // Lexically only "enjoy" matches; the coffee note shares no word with the query.
+    expect(titles(memory.selectRelevantMemories(query))).toEqual(["What I enjoy"]);
+
+    await memory.prepareMemoryQuery(query);
+    const hybrid = titles(memory.selectRelevantMemories(query));
+    expect(hybrid).toContain("Coffee preference");
+    expect(hybrid[0]).toBe("What I enjoy");
+    // Notes are embedded once; a second prepare embeds only the query.
+    await memory.prepareMemoryQuery(query);
+    expect(calls.map((texts) => texts.length)).toEqual([4, 1]);
+  });
+
+  it("re-embeds a changed note and drops vectors when the embedder changes", async () => {
+    const calls: string[][] = [];
+    let provider = conceptEmbedder(calls);
+    const memory = manager({ retrieval: { embeddings: { enabled: true, load: async () => provider } } });
+    await save(memory, "Editor", "Uses Neovim.");
+    await memory.prepareMemoryQuery("which tool");
+    await save(memory, "Editor", "Uses Helix editor.");
+    await memory.prepareMemoryQuery("which tool");
+    expect(calls.map((texts) => texts.length)).toEqual([2, 2]);
+
+    calls.length = 0;
+    provider = { ...conceptEmbedder(calls), id: "test-concepts@2" };
+    const reloaded = manager({ retrieval: { embeddings: { enabled: true, load: async () => provider } } });
+    await reloaded.prepareMemoryQuery("which tool");
+    expect(calls.map((texts) => texts.length)).toEqual([2]);
+  });
+
+  it("ranks by BM25 alone and never loads the model when embeddings are off", async () => {
+    const load = vi.fn(async () => conceptEmbedder([]));
+    const memory = manager({ retrieval: { embeddings: { enabled: false, load } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    await memory.prepareMemoryQuery("what beverage do I enjoy");
+    expect(titles(memory.selectRelevantMemories("what beverage do I enjoy"))).toEqual([]);
+    expect(titles(memory.selectRelevantMemories("coffee"))).toEqual(["Coffee preference"]);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("falls back to lexical ranking for the turn when the embedder fails", async () => {
+    const memory = manager({ retrieval: { embeddings: { enabled: true, load: async () => { throw new Error("model missing"); } } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    await expect(memory.prepareMemoryQuery("coffee")).resolves.toBeUndefined();
+    expect(titles(memory.selectRelevantMemories("coffee"))).toEqual(["Coffee preference"]);
+  });
+});

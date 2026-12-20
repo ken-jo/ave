@@ -33,6 +33,7 @@ import type { ReadableToolResult } from "../tools/tool-result-chunk.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { TurnMemoryUse } from "../prompts/system-prompt-builder.js";
+import type { MemoryTurnQuery } from "../memory/memory-manager.js";
 import type { ChatInputOrigin } from "../shared/chat-origin.js";
 
 import {
@@ -618,15 +619,20 @@ export class ConversationLoop {
     return estimateRequestInputProjection({ ...input, messages }, this.provider ?? undefined);
   }
 
+  /** Async preparation for this turn's memory selection (the query vector when embeddings are on), once per turn. */
+  async prepareMemoryQuery(memoryQuery: MemoryTurnQuery, signal: AbortSignal): Promise<void> {
+    await this.deps.systemPromptBuilder.prepareMemoryQuery?.(memoryQuery, signal);
+  }
+
   /** The turn-context items for this conversation; the turn writes the ones that changed into history (see host-parts). */
-  turnContextItems(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+  turnContextItems(memoryQuery: MemoryTurnQuery | undefined, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
     const items = this.deps.systemPromptBuilder.turnContextItems?.(memoryQuery, originSource, memoryUse) ?? [];
     if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
     return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
   }
 
   /** The turn-context block this turn would write, measured against the copies still in history. */
-  pendingTurnContext(memoryQuery: string, originSource: string | null): string | undefined {
+  pendingTurnContext(memoryQuery: MemoryTurnQuery | undefined, originSource: string | null): string | undefined {
     return renderTurnContext(this.turnContextItems(memoryQuery, originSource), turnContextBaseline(hostContextBaseline(this.history.getMessages()))).text;
   }
 
@@ -663,7 +669,7 @@ export class ConversationLoop {
     rolePrompt: ActiveRolePrompt | undefined,
     toolSchemas: ToolSchema[],
     appContextSessionId = this.sessionId,
-    memoryQuery = "",
+    memoryQuery?: MemoryTurnQuery,
   ): RequestProjectionContext {
     const buildSystemPrompt = () => this.buildSystemPromptForScope(
       scope,

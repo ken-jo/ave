@@ -46,6 +46,7 @@ import {
 import { sessionContext } from "../session-context.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
+import { memoryTurnQuery } from "./memory-query.js";
 import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
@@ -574,6 +575,7 @@ async function runTurnInSpan(
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
       userMeta.subAgentReport = options.subAgentReport;
     }
+    const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({
       role: "user",
       content: userContent,
@@ -631,6 +633,9 @@ async function runTurnInSpan(
       : undefined;
     const initialToolSchemas = self.rebuildToolSchemas(scope);
 
+    // Once per turn, before any request is measured or built, so every round's selection for this query can use it.
+    await self.prepareMemoryQuery(memoryQuery, turnSignal);
+
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
     if (self.provider && !self.deps.disableSessionPersistence) {
       await self.runPreflightGuard(
@@ -640,7 +645,7 @@ async function runTurnInSpan(
           options?.rolePrompt,
           initialToolSchemas,
           effectiveSessionId,
-          input,
+          memoryQuery,
         ),
         turnSignal,
         callbacks,
@@ -713,7 +718,7 @@ async function runTurnInSpan(
           rolePrompt: options?.rolePrompt,
           onMemoryCaptureTaint: (reason) => memoryCaptureTaint.add(reason),
           onPermissionProvenanceChanged: (provenance) => { lifecycleProvenance = provenance; },
-          memoryQuery: input,
+          memoryQuery,
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           ...(onStopHook ? { onStopHook } : {}),

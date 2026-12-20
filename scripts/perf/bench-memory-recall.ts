@@ -18,6 +18,8 @@
  *     turn path does (`run-turn.ts` passes the current input only).
  *   - `today-3turn-query`: the same selector given the previous 2 turns and the query joined, to show what the query
  *     input alone changes. No src change.
+ *   - `turn-3turn`: the selector as the turn path calls it after the retrieval overhaul, with `previousTurns` passed as
+ *     a selection option (the selector keeps the current message and the 3-turn text as separate rankings).
  *
  * Metrics per query type: Recall@6 (target among the selected notes; selection holds at most 6), MRR over the selection,
  * the share of injected notes that are irrelevant (neither the target nor its `alsoRelevant` other-language twin, which is
@@ -78,6 +80,16 @@ try {
       name: "today-3turn-query",
       select: ({ query, previousTurns, scope }) => {
         const selection = manager.selectRelevantMemories([...previousTurns.slice(-2), query].join("\n"), scope);
+        return { ids: selection.entries.flatMap((entry) => entry.id ?? []), usedTokens: selection.usedTokens };
+      },
+    },
+    {
+      // The turn path since the retrieval overhaul: the query plus `previousTurns` as a selection option, which the
+      // selector fuses (BM25 over the query, BM25 over the 3-turn text). A selector without the option ignores it, so on
+      // an older base this row equals `today`.
+      name: "turn-3turn",
+      select: ({ query, previousTurns, scope }) => {
+        const selection = manager.selectRelevantMemories(query, { ...scope, previousTurns });
         return { ids: selection.entries.flatMap((entry) => entry.id ?? []), usedTokens: selection.usedTokens };
       },
     },

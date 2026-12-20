@@ -1,0 +1,59 @@
+/**
+ * Optional note embeddings for memory retrieval.
+ *
+ * Embeddings are off unless the caller passes `{ enabled: true, load }`. `load` is only called, once, the first time a
+ * vector is needed with embeddings on, so a disabled setting never loads a model. The provider is an interface: the
+ * retriever stores its vectors as float32 BLOBs keyed by `id` and `dimensions`, and drops them when either changes.
+ */
+
+export interface MemoryEmbeddingProvider {
+  /** Stable id of the model and preprocessing; stored with the vectors. */
+  readonly id: string;
+  readonly dimensions: number;
+  /** One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. */
+  embed(texts: readonly string[], signal?: AbortSignal): Promise<Float32Array[]>;
+}
+
+export interface MemoryEmbeddingsOption {
+  readonly enabled: boolean;
+  readonly load: () => Promise<MemoryEmbeddingProvider>;
+}
+
+export function encodeVector(vector: Float32Array): Buffer {
+  return Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
+}
+
+export function decodeVector(blob: Buffer, dimensions: number): Float32Array {
+  if (blob.byteLength !== dimensions * 4) throw new Error(`memory vector has ${blob.byteLength} bytes, expected ${dimensions * 4}`);
+  // Copy so the vector does not alias the driver's buffer, and so its offset is float32-aligned.
+  return new Float32Array(new Uint8Array(blob).buffer.slice(0));
+}
+
+export function cosineSimilarity(left: Float32Array, right: Float32Array): number {
+  if (left.length !== right.length) throw new Error("memory vectors differ in dimensions");
+  let dot = 0;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index] ?? 0;
+    const b = right[index] ?? 0;
+    dot += a * b;
+    leftNorm += a * a;
+    rightNorm += b * b;
+  }
+  return leftNorm === 0 || rightNorm === 0 ? 0 : dot / Math.sqrt(leftNorm * rightNorm);
+}
+
+/**
+ * Reciprocal rank fusion: each ranking adds `weight / (k + rank)` for every key it lists. Keys absent from a ranking get
+ * nothing from it. Ties keep the order of first appearance across the rankings, so the result is deterministic.
+ */
+export function reciprocalRankFusion(rankings: ReadonlyArray<{ keys: readonly string[]; weight?: number }>, k = 60): string[] {
+  const scores = new Map<string, number>();
+  for (const { keys, weight = 1 } of rankings) {
+    keys.forEach((key, index) => {
+      scores.set(key, (scores.get(key) ?? 0) + weight / (k + index + 1));
+    });
+  }
+  return [...scores.entries()].sort((left, right) => right[1] - left[1]).map(([key]) => key);
+}
