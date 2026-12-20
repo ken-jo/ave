@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -55,7 +56,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       res,
       {
         role: "assistant",
-        tool_calls: [{ index: 0, id: `probe-${phase}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+        tool_calls: [{ index: 0, id: `probe-${phase}`, type: "function", function: { name: modelToolCall(name, args).name, arguments: JSON.stringify(modelToolCall(name, args).args) } }],
       },
       null,
     );
@@ -99,7 +100,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       return;
     }
     if (phase === 3) {
-      ref = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      ref = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       release = () => tool(res, "browser_click", { tabId, ref });
       res.flushHeaders();
       return;
@@ -119,7 +120,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       return;
     }
     if (takeover && phase === 6) {
-      const renewedRef = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      const renewedRef = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       resumedClick = () => tool(res, "browser_click", { tabId, ref: renewedRef });
       res.flushHeaders();
       return;

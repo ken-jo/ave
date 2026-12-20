@@ -55,7 +55,7 @@ describe("App smoke (Phase 1 infra)", () => {
     await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
     api.chatSessions.mockClear();
     await act(async () => {
-      emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: "t-1" });
+      emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_execute", toolUseId: "t-1" });
     });
     await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
   });
@@ -66,7 +66,7 @@ describe("App smoke (Phase 1 infra)", () => {
     api.chatSessions.mockClear();
     for (let index = 0; index < 6; index++) {
       await act(async () => {
-        emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: `t-${index}` });
+        emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_execute", toolUseId: `t-${index}` });
       });
     }
     await waitFor(() => expect(api.chatSessions).toHaveBeenCalledTimes(3));
@@ -78,7 +78,7 @@ describe("App smoke (Phase 1 infra)", () => {
     await act(async () => { await Promise.resolve(); });
     api.chatSessions.mockClear();
     await act(async () => {
-      emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_tab_new", toolUseId: "t-1" });
+      emitChatStream({ type: "tool_start", sessionId: MOCK_DEFAULT_SESSION_ID, toolName: "browser_execute", toolUseId: "t-1" });
     });
     expect(api.chatSessions).not.toHaveBeenCalled();
   });
@@ -95,7 +95,7 @@ describe("App smoke (Phase 1 infra)", () => {
     await act(async () => { await Promise.resolve(); });
     api.chatSessions.mockClear();
     for (let index = 0; index < 4; index++) {
-      await act(async () => { emitChatStream({ type: "tool_start", streamId: 2, toolName: "browser_tab_new", toolUseId: `other-${index}` }); });
+      await act(async () => { emitChatStream({ type: "tool_start", streamId: 2, toolName: "browser_execute", toolUseId: `other-${index}` }); });
     }
     expect(api.chatSessions).not.toHaveBeenCalled();
   });
@@ -109,7 +109,7 @@ describe("App smoke (Phase 1 infra)", () => {
     await act(async () => { emitChatStream({ type: "text_delta", streamId: 1, text: "a" }); });
     await act(async () => { await Promise.resolve(); });
     api.chatSessions.mockClear();
-    await act(async () => { emitChatStream({ type: "tool_start", streamId: 1, toolName: "browser_tab_new", toolUseId: "own-1" }); });
+    await act(async () => { emitChatStream({ type: "tool_start", streamId: 1, toolName: "browser_execute", toolUseId: "own-1" }); });
     await waitFor(() => expect(api.chatSessions).toHaveBeenCalledTimes(1));
   });
 
@@ -118,7 +118,7 @@ describe("App smoke (Phase 1 infra)", () => {
     const { api, emitChatStream } = await renderApp();
     await waitFor(() => expect(api.chatSessions).toHaveBeenCalled());
     api.chatSessions.mockClear();
-    await act(async () => { emitChatStream({ type: "tool_start", toolName: "browser_tab_new", toolUseId: "t-1" }); });
+    await act(async () => { emitChatStream({ type: "tool_start", toolName: "browser_execute", toolUseId: "t-1" }); });
     expect(api.chatSessions).not.toHaveBeenCalled();
   });
 

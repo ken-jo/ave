@@ -4,6 +4,8 @@ import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
 import { openUserBrowserTab } from "./browser-review-fixture.js";
+import { browserCall } from "./browser-execute-call.js";
+import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
 
 // Main names the owning conversation on every agent tab it opens; the renderer refuses an unowned one.
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
@@ -28,8 +30,8 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
       if (modelRequests > 0) toolResults.push(String(output));
       const tabId = /"tabId"\s*:\s*"(tab-\d+)"/.exec(String(output))?.[1];
       modelRequests++;
-      const tool = modelRequests === 1 ? { name: "browser_tab_new", args: { url } }
-        : modelRequests === 2 ? { name: "browser_tabs", args: { select: tabId } } : undefined;
+      const tool = modelRequests === 1 ? browserCall(BROWSER_TOOL.tabNew, { url })
+        : modelRequests === 2 ? browserCall(BROWSER_TOOL.tabs, { select: tabId }) : undefined;
       const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `bootstrap-${modelRequests}`, type: "function",
         function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] }
         : { role: "assistant", content: "Blank browser ready." };

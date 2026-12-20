@@ -142,7 +142,7 @@ export async function submitChatMessage(
   });
 }
 
-/** Deliver an agent `browser_tab_new` op the way main does: from a conversation, named on the op. The focused tile gets its
+/** Deliver an agent `browser.tabNew()` op the way main does: from a conversation, named on the op. The focused tile gets its
  * conversation from a first turn, so the op has a chat to belong to. */
 export async function emitAgentTabNew(
   container: HTMLElement,

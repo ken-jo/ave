@@ -3,6 +3,7 @@
  * a download is named, and no window-blocking box opens.
  */
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
@@ -37,8 +38,9 @@ function plannedModel(plan: readonly Plan[], results: string[]) {
     }
     const step = plan[index]?.(previous, results) ?? { text: "PLAN COMPLETE" };
     index += 1;
-    if ("name" in step) stream(response, { role: "assistant", tool_calls: [{ index: 0, id: `call-${index}`, type: "function", function: { name: step.name, arguments: JSON.stringify(step.args) } }] }, "tool_calls");
-    else stream(response, { role: "assistant", content: step.text }, "stop");
+    const call = "name" in step ? modelToolCall(step.name, step.args) : undefined;
+    if (call) stream(response, { role: "assistant", tool_calls: [{ index: 0, id: `call-${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, "tool_calls");
+    else if ("text" in step) stream(response, { role: "assistant", content: step.text }, "stop");
   };
 }
 
@@ -63,7 +65,7 @@ test("an agent click that opens a dialog or starts a download says so in its too
   });
   const results: string[] = [];
   const tab = (all: readonly string[]) => /"tabId"\s*:\s*"(tab-\d+)"/.exec(all.join("\n"))?.[1];
-  const ref = (outline: string, label: string) => new RegExp(`"${label}"[^\\n]*\\[ref=(e\\d+)\\]`).exec(outline)?.[1] ?? "missing";
+  const ref = (outline: string, label: string) => new RegExp(`"${label}"[^\\n]*\\[ref=(e\\d+)\\]`).exec(browserCallText(outline))?.[1] ?? "missing";
   const snapshot: Plan = (_previous, all) => ({ name: "browser_snapshot", args: { tabId: tab(all), interactive: true } });
   const plan: Plan[] = [
     () => ({ name: "browser_tab_new", args: { url: `${site.base}/agent` } }),
@@ -114,7 +116,8 @@ test("an agent click that opens a dialog or starts a download says so in its too
       return page.getByText("PLAN COMPLETE", { exact: true }).first().isVisible();
     }, { timeout: 150_000 }).toBe(true);
 
-    const withDialog = results.find((result) => result.includes('"dismissedDialogs"'));
+    // A dialog stops the script that opened it, and the result names the dialog.
+    const withDialog = results.find((result) => result.includes('"dialog"'));
     expect(withDialog).toBeDefined();
     expect(withDialog).toContain('<browser-content trust="untrusted-web-data">');
     expect(withDialog).toMatch(/"type"\s*:\s*"alert"/);
