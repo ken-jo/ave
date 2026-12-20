@@ -12,6 +12,7 @@ import {
   nativeExecutableBytes, normalizeFixtureAncestorPermissions, writeNativeExecutable,
 } from "../../__tests__/support/native-executable.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { exitedPid, fileInode } from "../../__tests__/support/runtime-copy-fixtures.js";
 import { ClaudeCodeNativeRequiredError, pinClaudeCodeExecutable } from "../claude-code-executable.js";
 import { ClaudeCodeSubscriptionClient, validateClaudeCodeRuntimeDirectories } from "../claude-code-subscription-client.js";
 import { hashExecutableFile, openExecutableFile } from "../codex-executable-artifact.js";
@@ -370,7 +371,6 @@ describe("subscription executable admission", () => {
 describe("subscription runtime copies across starts", () => {
   const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
   const copies = (runtime: string): string[] => readdirSync(runtime).filter((name) => name.startsWith("executable-")).sort();
-  const inode = (path: string): bigint => statSync(path, { bigint: true }).ino;
   const runtimeFile = process.platform === "win32" ? "runtime.exe" : "runtime";
 
   function replaceSource(source: string, marker: number): void {
@@ -389,27 +389,16 @@ describe("subscription runtime copies across starts", () => {
     return directory;
   }
 
-  async function exitedPid(): Promise<number> {
-    const [command, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/c", "exit 0"]] : ["/bin/sh", ["-c", ":"]];
-    const child = execFile(command, args as string[]);
-    await new Promise((resolve) => child.once("close", resolve));
-    const pid = child.pid;
-    if (pid === undefined) throw new Error("Fixture process did not start");
-    // Windows keeps an exited pid visible until the last process handle closes.
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })), { timeout: 5000 });
-    return pid;
-  }
-
   it("reuses the sealed copy when the source is unchanged and still authenticates it", async () => {
     const f = await fixture();
     const first = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
-    const firstInode = inode(first.executable);
+    const firstInode = fileInode(first.executable);
     await first.discard();
     const open = vi.spyOn(fs, "open");
     const second = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
     try {
       expect(second.executable).toBe(first.executable);
-      expect(inode(second.executable)).toBe(firstInode);
+      expect(fileInode(second.executable)).toBe(firstInode);
       expect(open.mock.calls.some(([, flags]) => typeof flags === "number" && (flags & constants.O_CREAT) !== 0)).toBe(false);
       expect(copies(f.runtime)).toEqual([`executable-${sha256(f.source)}`]);
       expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenCalledTimes(2);
@@ -470,6 +459,22 @@ describe("subscription runtime copies across starts", () => {
       expect(sha256(second.executable)).toBe(expected);
       expect(copies(f.runtime)).toEqual([`executable-${expected}`]);
     } finally { await second.discard(); }
+  });
+
+  it("refuses a held copy tampered after its checks and pins fresh bytes once the holder rejects it", async () => {
+    const f = await fixture();
+    const held = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    utimesSync(held.executable, fixtureTimestamp, fixtureTimestamp);
+    changeBytesKeepingMetadata(held.executable);
+    await expect(pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH)).rejects.toThrow();
+    await expect(held.verify()).rejects.toThrow();
+    // The rejection clears the held copy's checked state, so the next pin checks it in full and copies fresh bytes beside it.
+    const fresh = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    try {
+      expect(fresh.executable).not.toBe(held.executable);
+      expect(sha256(fresh.executable)).toBe(sha256(f.source));
+      await expect(fresh.verify()).resolves.toBeUndefined();
+    } finally { await fresh.discard(); await held.discard(); }
   });
 
   it("publishes exactly one copy for a changed source and removes the old one once no process holds it", async () => {

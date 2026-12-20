@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { authenticateClaudeCodeExecutable } from "./claude-code-authenticity.js";
-import { openClaudeCodeRuntimeCopy } from "./claude-code-runtime-copies.js";
+import { openClaudeCodeRuntimeCopy } from "./subscription-runtime-copies.js";
 import {
   hashExecutableFile, openExecutableFile, verifyCodexExecutableArtifact, type CodexExecutableArtifact,
 } from "./codex-executable-artifact.js";
@@ -71,7 +71,7 @@ export async function pinClaudeCodeExecutable(
   } finally { await input.close(); }
   const sourceHash = await contentHash(source, trustInputs);
   await assertCodexPrivateRuntimeDirectory(runtimeDirectory, "native");
-  const copy = await openClaudeCodeRuntimeCopy(source, runtimeDirectory, sourceHash, discovery.platform, trustInputs);
+  const copy = await openClaudeCodeRuntimeCopy(source, runtimeDirectory, sourceHash, discovery.platform, process.arch, trustInputs);
   try {
     const artifact: CodexExecutableArtifact = Object.freeze({ executable: copy.executable, contentHash: sourceHash, companion: null });
     await authenticateClaudeCodeExecutable(artifact.executable, source, sourceHash, discovery.platform, process.arch, releaseFetch);

@@ -70,9 +70,25 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./codex-executable-artifact.js": ["hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
     "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "CodexLocationTrustInputs"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
-    "./claude-code-runtime-copies.js": ["openClaudeCodeRuntimeCopy"],
+    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./user-cli-discovery.js": ["CliDiscoveryEnvironment"],
+  },
+  "subscription-runtime-copies.ts": {
+    "node:crypto": ["createHash"],
+    "node:fs": ["promises"],
+    "node:path": ["basename", "join"],
+    "../lib/logger.js": ["createLogger"],
+    "../lib/transient-fs-lock-retry.js": ["renameDirectoryOnce"],
+    "./codex-executable-artifact.js": [
+      "CodexExecutableArtifactError", "codexCompanionSource", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
+      "verifyCodexExecutableArtifact", "CodexExecutableArtifact",
+    ],
+    "./codex-executable-location.js": [
+      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory", "CodexLocationTrustInputs",
+    ],
+    "./native-executable-format.js": ["isNativeExecutableFile"],
+    "./process-liveness.js": ["currentProcessId", "processAlive"],
   },
 };
 
@@ -88,7 +104,15 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "streamTurn": "158d7cfb5f45f10c9b3c3c9c8593b6150c650a962e5b89982f895f0c62025cc5"
   },
   "claude-code-executable.ts": {
-    "pinClaudeCodeExecutable": "5b26e06ee76a972cadf59aed3cbb6a141e477686253a8ba5cae11df780695781"
+    "pinClaudeCodeExecutable": "b296d37401ffd2ca1223f1af8f54632803f205e801715c412d758a3d8ed9e63b"
+  },
+  "subscription-runtime-copies.ts": {
+    "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
+    "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
+    "copyContents": "6a9a4e2ed1ab8adc858a42b3cfc0a52f65d1150707dd4a3a9617cef799538892",
+    "removeCopy": "69c30bf6d1805a1e7ace367ee93b417c8f21059d1962d6a2f7a7e1f3b0ccdddc",
+    "sweepStaleCopies": "bc4d60eba78fb0e880a300bbdd789d2441de0b0e953e798adbfd6362b8b03f8e",
+    "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
   }
 };
 
@@ -97,6 +121,11 @@ const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, rea
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
   "claude-code-executable.ts": { realpath: ["candidate"] },
+  // Copies are found, leased and removed one regular file at a time: no recursive removal and no link is followed.
+  "subscription-runtime-copies.ts": {
+    lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging"], writeFile: ["lease"], unlink: ["lease", "path"],
+    rmdir: ["claimed", "staging"],
+  },
 };
 
 function wholeParentEnvironmentUse(node: ts.PropertyAccessExpression, file: string): boolean {

@@ -5,9 +5,13 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nativeExecutableBytes, normalizeFixtureAncestorPermissions, writeNativeExecutable } from "../../__tests__/support/native-executable.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { copyCodexExecutableArtifact, copyExecutableFile, verifyCodexExecutableArtifact } from "../codex-executable-artifact.js";
+import { copyExecutableFile, verifyCodexExecutableArtifact } from "../codex-executable-artifact.js";
 import { createPrivateDirectories, createPrivateObjects } from "../codex-executable-location.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
+import { openCodexRuntimeCopy } from "../subscription-runtime-copies.js";
+
+const copyCodexExecutableArtifact = async (source: string, runtime: string, platform: NodeJS.Platform = process.platform) =>
+  (await openCodexRuntimeCopy(source, runtime, platform, process.arch)).artifact;
 
 vi.mock("node:child_process", async (importOriginal) =>
   (await import("../../__tests__/support/native-executable.js")).maskFixtureAncestorAcl(await importOriginal()));
@@ -46,13 +50,16 @@ describe("private executable artifacts", () => {
       }
       return result;
     });
+    // The copy store hashes the source once to find its keyed copy before copying; the copying stage targets the copy's own read.
+    let sourceOpens = 0;
     vi.spyOn(fs, "open").mockImplementation(async (...args) => {
       const handle = await open(...args);
       if (String(args[0]) === target) {
+        const lookup = stage === "copying" && ++sourceOpens === 1;
         let calls = 0;
         vi.spyOn(handle, "stat").mockImplementation(async () => {
           const result = fstatSync(handle.fd, { bigint: true });
-          const changed = stage === "opening" || ++calls >= (stage === "copying" ? 3 : 4);
+          const changed = !lookup && (stage === "opening" || ++calls >= (stage === "copying" ? 3 : 4));
           Object.defineProperty(result, "ino", { value: originalIno + (changed ? 1n : 0n) });
           return result;
         });
