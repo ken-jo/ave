@@ -8,6 +8,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { createMemoryWriteTool, type MemoryWriteStore } from "../../tools/memory-write.js";
 import { createMemoryRecallTools } from "../../tools/memory-recall.js";
+import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { isExternalContentTool } from "../turn/trust-origin.js";
@@ -166,5 +167,87 @@ describe("a resumed turn continues the interrupted turn's memory taint", () => {
 
   it("leaves a fresh next turn writable, as the owner decision is per turn", async () => {
     expect(await secondTurnWrite(false)).toHaveBeenCalledOnce();
+  });
+});
+
+function writeStore() {
+  return {
+    saveMemory: vi.fn(async (title: string, content: string) => ({
+      op: "created" as const,
+      entry: { filename: "pnpm.md", title, content, id: "00000000-0000-4000-8000-000000000001" },
+      fileDigest: "d",
+    })),
+    updateMemoryById: vi.fn(),
+  };
+}
+
+function registryWith(store: ReturnType<typeof writeStore>, ...names: Array<keyof typeof SOURCES>): ToolRegistry {
+  const toolRegistry = new ToolRegistry();
+  for (const name of names) {
+    const spec = SOURCES[name];
+    if (!spec) throw new Error(`unknown source tool ${name}`);
+    toolRegistry.register(createDynamicTool({
+      ...spec, description: "A source of tool output", category: "read",
+      jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+      execute: async () => ({ output: "page text from the source", isError: false }),
+    }));
+  }
+  toolRegistry.register(createReadToolResultChunkTool());
+  toolRegistry.register(createMemoryWriteTool({ memoryManager: store as unknown as MemoryWriteStore, notices: { saved: vi.fn(), skipped: vi.fn() } }));
+  return toolRegistry;
+}
+
+describe("read_tool_result_chunk is as external as the result it re-reads", () => {
+  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string) {
+    const store = writeStore();
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registryWith(store, source), disableSessionPersistence: true }));
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
+      [{ type: "tool_call", id: "tu-earlier", name: source, input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "read it" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "tool_call", id: "tu-chunk", name: "read_tool_result_chunk", input: { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    await loop.runTurn("read it", undefined, undefined, { ...userKeyboardTurn() });
+    // A fresh turn: only the chunk brings the earlier bytes back in.
+    await loop.runTurn("save that alpha uses pnpm", undefined, undefined, { ...userKeyboardTurn() });
+    return store.saveMemory;
+  }
+
+  it("taints a fresh turn that re-reads an earlier web_fetch result", async () => {
+    expect(await chunkThenWrite("web_fetch", "tu-earlier")).not.toHaveBeenCalled();
+  });
+
+  it("leaves a fresh turn writable when it re-reads a local read_file result", async () => {
+    expect(await chunkThenWrite("read_file", "tu-earlier")).toHaveBeenCalledOnce();
+  });
+
+  it("taints when the re-read result's producer is unknown", async () => {
+    expect(await chunkThenWrite("read_file", "tu-nowhere")).not.toHaveBeenCalled();
+  });
+});
+
+describe("same-round memory_write and web_fetch", () => {
+  it("saves a write issued in the same round as the fetch, which the model had not read yet, and blocks the next round", async () => {
+    const store = writeStore();
+    const run = vi.fn(async (ctx: { messages: unknown[] }) => ({
+      detector: { cleanedText: "done", newTitle: null, checkpointSuggested: false },
+      messagesForPersistence: ctx.messages,
+    }));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registryWith(store, "web_fetch"), postTurnHookChain: { run }, disableSessionPersistence: true }));
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
+      [
+        { type: "tool_call", id: "tu-fetch", name: "web_fetch", input: {} },
+        { type: "tool_call", id: "tu-memory-1", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } },
+        { type: "message_complete", stopReason: "tool_use" },
+      ],
+      [{ type: "tool_call", id: "tu-memory-2", name: "memory_write", input: { title: "node", content: "alpha pins node 22" } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    await loop.runTurn("fetch the page and remember alpha uses pnpm", undefined, undefined, { ...userKeyboardTurn() });
+    expect(store.saveMemory).toHaveBeenCalledOnce();
+    expect(store.saveMemory.mock.calls[0]?.[0]).toBe("pnpm");
+    const hookInput = run.mock.calls[0]?.[0] as { memoryCaptureTaint?: string[] } | undefined;
+    expect(hookInput?.memoryCaptureTaint).toContain("external-tool-result");
   });
 });

@@ -107,6 +107,9 @@ export interface Tool {
    * resource, a child agent's report). Such a result, like any MCP, plugin or arbitrary-egress result, blocks memory writes and automatic memory capture for
    * the rest of the turn (owner decision 2026-12-21). */
   readonly externalContentResult?: true;
+  /** BUILTIN-only: this tool's result is a window of an earlier tool result, named by its `toolUseId` input. For memory it is as external as the
+   * tool that produced that result; a result whose producer is unknown counts as external (owner decision 2026-12-21). */
+  readonly rereadsToolResult?: true;
   /** BUILTIN-only: this tool runs a bounded loop of its OWN whose length the user configures, so a fixed executor ceiling would silently re-impose the cap that setting exists to remove. Returns the wall-clock ceiling in ms for the next invocation; `resolveEffectiveCeilingMs` consults it in place of `globalCeilingMs`. `source: "builtin"` is checked at the
    * read site, so a plugin or MCP tool cannot grant itself more wall clock; neither adapter copies anything from the wire into this field, and neither can produce a builtin `Tool`. Implementations must return a finite host-derived bound, never a value taken from tool input: model input choosing its own deadline is exactly what the ceiling exists to bound. */
   readonly resolveHostCeilingMs?: () => number;
@@ -257,6 +260,8 @@ export interface DynamicToolSpec {
   arbitraryEgress?: boolean;
   /** External-content result bit; see {@link Tool.externalContentResult}. */
   externalContentResult?: true;
+  /** Earlier-tool-result window bit; see {@link Tool.rereadsToolResult}. */
+  rereadsToolResult?: true;
   /** Builtin self-declared wall clock; see {@link Tool.resolveHostCeilingMs}. */
   resolveHostCeilingMs?: () => number;
   /** MCP Apps model-exposure bit; see {@link Tool.modelVisible}. */
@@ -304,6 +309,7 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
     ...(spec.requiresMcpScope ? { requiresMcpScope: true } : {}),
     ...(spec.arbitraryEgress ? { arbitraryEgress: true } : {}),
     ...(spec.externalContentResult ? { externalContentResult: true } : {}),
+    ...(spec.rereadsToolResult ? { rereadsToolResult: true } : {}),
     ...(spec.resolveHostCeilingMs
       ? { resolveHostCeilingMs: spec.resolveHostCeilingMs }
       : {}),

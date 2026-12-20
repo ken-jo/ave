@@ -109,8 +109,41 @@ export function isExternalContentTool(tool: Pick<Tool, "source" | "arbitraryEgre
 export function roundTookExternalContent(
   toolUses: readonly ToolUseBlock[],
   findTool: (name: string) => Tool | undefined,
+  producerOf: ToolResultProducer,
 ): boolean {
-  return toolUses.some((toolUse) => isExternalContentTool(findTool(toolUse.name)));
+  return toolUses.some((toolUse) => callTookExternalContent(toolUse, findTool, producerOf));
+}
+
+/** The name of the tool that produced the session's tool result with this id, or undefined when the history does not say. */
+export type ToolResultProducer = (toolUseId: string) => string | undefined;
+
+/**
+ * Whether one call brings external content into the turn. A call that re-reads an earlier tool result (`rereadsToolResult`) is as
+ * external as that result's producer; a producer the history does not name, or another re-reader, counts as external.
+ */
+function callTookExternalContent(
+  call: { name: string; input?: Record<string, unknown> },
+  findTool: (name: string) => Tool | undefined,
+  producerOf: ToolResultProducer,
+): boolean {
+  const tool = findTool(call.name);
+  if (tool?.source !== "builtin" || tool.rereadsToolResult !== true) return isExternalContentTool(tool);
+  const toolUseId = call.input?.toolUseId;
+  const producerName = typeof toolUseId === "string" ? producerOf(toolUseId) : undefined;
+  if (producerName === undefined) return true;
+  const producer = findTool(producerName);
+  return producer?.rereadsToolResult === true || isExternalContentTool(producer);
+}
+
+/** The producer lookup over a session history: the tool name recorded on the tool_result row with that id. */
+export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolResultProducer {
+  return (toolUseId) => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message?.role === "tool_result" && message.toolUseId === toolUseId) return message.toolName;
+    }
+    return undefined;
+  };
 }
 
 /**
@@ -121,11 +154,12 @@ export function continuedTurnTookExternalContent(
   messages: readonly GenericMessage[],
   findTool: (name: string) => Tool | undefined,
 ): boolean {
+  const producerOf = toolResultProducerIn(messages);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message === undefined) continue;
     if (isTurnStartMessage(message)) return false;
-    if (message.role === "assistant" && message.toolCalls?.some((call) => isExternalContentTool(findTool(call.name)))) return true;
+    if (message.role === "assistant" && message.toolCalls?.some((call) => callTookExternalContent(call, findTool, producerOf))) return true;
   }
   return false;
 }
