@@ -71,7 +71,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "read",
     summary: "Capture a screenshot (or annotated ref overlay) of a tab or specific ref/clip.",
     signature: "browser.screenshot({ tabId?: string, fullPage?: boolean, annotate?: boolean, ref?: string, clip?: { x: number, y: number, width: number, height: number }, format?: 'jpeg' | 'png', quality?: number }): Promise<BrowserCallResult>",
-    notes: "Captures run one at a time in request order within browser_execute and share its 30-call budget. Only the last capture returns an image to the model. If a timed-out readback stays pending for another second, the script ends and queued captures are discarded.",
+    notes: "Captures run one at a time in request order within browser_execute and share its 60-call budget. Only the last capture returns an image to the model. If a timed-out readback stays pending for another second, the script ends and queued captures are discarded.",
     example: "await browser.screenshot({ tabId, annotate: true });",
   },
   {

@@ -3509,12 +3509,12 @@ describe("browser tools", () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       const result = await h.run(BROWSER_TOOL.execute, {
-        code: `for (let i = 0; i < 29; i++) await browser.tabs({});
+        code: `for (let i = 0; i < 59; i++) await browser.tabs({});
           await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });
           await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });`,
       });
       expect(result.isError).toBe(true);
-      expect(result.output).toContain("Exceeded 30 browser calls");
+      expect(result.output).toContain("Exceeded 60 browser calls");
       expect(h.page.calls.filter(call => call.action === "screenshot")).toHaveLength(1);
     });
 

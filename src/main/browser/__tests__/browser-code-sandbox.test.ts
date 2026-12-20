@@ -6,6 +6,8 @@ import {
   validateSafeRegex,
   type BrowserCodeDispatcher,
 } from "../browser-code-sandbox.js";
+import { BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 
 function fakeDispatch(
   handler?: (method: string, args: Record<string, unknown>) => Promise<
@@ -115,6 +117,23 @@ describe("browser-code-sandbox AST interpreter", () => {
       return { index: m?.index, ref: m?.groups?.ref };
     `, fakeDispatch());
     expect(matched.value).toEqual({ index: 7, ref: "f1e2" });
+  });
+
+  it("allows 60 browser calls per run and refuses the 61st under the shipped limits", async () => {
+    expect(BROWSER_CODE_LIMITS.maxBrowserCalls).toBe(60);
+    expect(TOOL_TIMEOUT_POLICY.browserCodeMaxMs).toBe(120_000);
+    let dispatched = 0;
+    const dispatch = fakeDispatch(async () => {
+      dispatched += 1;
+      return { ok: true, result: { ok: true, isError: false, header: null, body: "", raw: "", hasImage: false } };
+    });
+    await expect(runBrowserCodeInSandbox(`for (let i = 0; i < 60; i++) await browser.tabs({}); return "ok";`, dispatch))
+      .resolves.toMatchObject({ value: "ok" });
+    expect(dispatched).toBe(60);
+    dispatched = 0;
+    await expect(runBrowserCodeInSandbox(`for (let i = 0; i < 61; i++) await browser.tabs({});`, dispatch))
+      .rejects.toMatchObject({ code: "sandbox-limit", message: expect.stringContaining("Exceeded 60 browser calls") });
+    expect(dispatched).toBe(60);
   });
 
   it("enforces deterministic step, call-depth, browser-call, print, and collection caps", async () => {
