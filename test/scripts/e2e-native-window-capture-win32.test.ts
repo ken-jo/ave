@@ -81,13 +81,15 @@ describe("Pointer position tolerance", () => {
 });
 
 describe("Captured colour tolerance", () => {
-  it("is exact at integer device scales and two per channel at fractional ones", () => {
+  it("is exact at integer device scales, two per colour channel at fractional ones, and exact for alpha", () => {
     expect(capturedColorTolerance(1)).toBe(0);
     expect(capturedColorTolerance(2)).toBe(0);
     expect(capturedColorTolerance(1.11)).toBe(2);
     expect(capturedColorDistance([179, 0, 199, 255], [180, 0, 200, 255])).toBe(1);
     expect(capturedColorDistance([175, 1, 193, 255], [180, 0, 200, 255])).toBe(7);
     expect(capturedColorDistance([180, 0, 200], [180, 0, 200, 255])).toBe(Number.POSITIVE_INFINITY);
+    expect(capturedColorDistance([], [])).toBe(Number.POSITIVE_INFINITY);
+    expect(capturedColorDistance([180, 0, 200, 253], [180, 0, 200, 255])).toBe(Number.POSITIVE_INFINITY);
   });
 });
 

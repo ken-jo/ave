@@ -21,8 +21,8 @@ export function capturedColorTolerance(scaleFactor: number): number {
   return Number.isInteger(scaleFactor) ? 0 : 2;
 }
 
-/** The largest per-channel difference between two RGBA samples. */
+/** The largest colour-channel difference between two RGBA samples; a missing sample or any alpha difference never matches. */
 export function capturedColorDistance(actual: readonly number[], expected: readonly number[]): number {
-  if (actual.length !== expected.length) return Number.POSITIVE_INFINITY;
-  return Math.max(...actual.map((channel, index) => Math.abs(channel - (expected[index] ?? Number.POSITIVE_INFINITY))));
+  if (expected.length !== 4 || actual.length !== 4 || actual[3] !== expected[3]) return Number.POSITIVE_INFINITY;
+  return Math.max(...actual.slice(0, 3).map((channel, index) => Math.abs(channel - (expected[index] ?? Number.POSITIVE_INFINITY))));
 }
