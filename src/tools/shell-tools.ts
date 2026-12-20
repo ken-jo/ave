@@ -5946,7 +5946,7 @@ async function parsePowerShellAst(command: string, authorized = false): Promise<
         reject(new Error(`PowerShell parser returned invalid JSON: ${(err as Error).message}`));
         return;
       }
-      if (key !== undefined && !summary.parserFailed) {
+      if (key !== undefined) {
         hostPowerShellAsts.delete(key);
         hostPowerShellAsts.set(key, structuredClone(summary));
         if (hostPowerShellAsts.size > HOST_POWERSHELL_AST_LIMIT) hostPowerShellAsts.delete(hostPowerShellAsts.keys().next().value as string);

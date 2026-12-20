@@ -16,6 +16,10 @@ vi.mock("../../shared/powershell-startup-policy.js", async (original) => ({
   ...await original<typeof import("../../shared/powershell-startup-policy.js")>(),
   isPowerShellStartupPinned: () => true,
 }));
+vi.mock("../powershell-launch.js", async (original) => ({
+  ...await original<typeof import("../powershell-launch.js")>(),
+  preparePowerShellLaunch: (command: string, env: Readonly<Record<string, string>>) => ({ args: ["-Command", command], env: { ...env }, cleanup: () => {} }),
+}));
 vi.mock("../../shared/powershell-executable.js", async (original) => ({
   ...await original<typeof import("../../shared/powershell-executable.js")>(),
   resolveTrustedPowerShellExecutable: () => ({ executable: mocks.executable, kind: "pwsh" }),
