@@ -3391,6 +3391,43 @@ describe("browser tools", () => {
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
 
+    it("lets the dialog-opening click finish its press when a concurrent same-page write is stopped, and keeps the tab usable", async () => {
+      let typeCardShown!: () => void;
+      const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
+      let clickFinished!: () => void;
+      const clickDone = new Promise<void>((resolve) => { clickFinished = resolve; });
+      // Only the write's card waits; the person answers it only after the click finished, so only the dialog can end it.
+      const h = harness({ mode: "strict", approvalWaitMs: 10_000, onCard: async (card) => {
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardShown();
+        await clickDone;
+      } });
+      const tab = h.userTab("https://bank.example/");
+      const press: { aborted?: boolean; released?: boolean } = {};
+      let firstClick = true;
+      h.page.actions.click = async (target) => {
+        if (!firstClick) return;
+        firstClick = false;
+        await typeCard;
+        // The page opens confirm() on the press; the release is still on its way when the write is stopped.
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Ask?");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        press.aborted = target.signal.aborted || target.callerSignal?.aborted === true;
+        press.released = !press.aborted;
+        clickFinished();
+      };
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(tab.handle, tab.handle));
+      expect(result.isError).toBe(true);
+      // The click that opened the dialog completed its press with its signal untouched, and is counted as completed.
+      expect(press).toEqual({ aborted: false, released: true });
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, completedCalls: 1, dialog: { type: "confirm", message: "Ask?" } });
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+      // The withdrawn card was the write's own: nothing else was cancelled, and the next script clicks the same page.
+      expect(h.gate.pendingCount).toBe(0);
+      const next = await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1" }));
+      expect(next.isError).toBe(false);
+    });
+
     it("stops a same-page write waiting on its card when the click beside it opens a dialog, even once approved", async () => {
       let typeCardShown!: () => void;
       const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
