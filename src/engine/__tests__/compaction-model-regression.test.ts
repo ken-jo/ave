@@ -69,7 +69,7 @@ function fixture(
     ...deps.settingsService,
     get: (key: string) => key === "llm" ? llm : get(key as never),
     getSecret: () => "fixture-secret",
-    getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
+    getSecrets(this: { getSecret(key: string): unknown }, keys: readonly string[]) { return readSecretsThrough(this, keys); },
   } as unknown as ConversationLoopDeps["settingsService"];
   return { loop: new ConversationLoop(deps), calls, llm };
 }

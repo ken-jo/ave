@@ -44,7 +44,7 @@ function fixture() {
   const getSecret = vi.fn(async (key: string): Promise<string | null> => secrets[key] ?? null);
   const settingsService = {
     get: (key: keyof typeof settings) => structuredClone(settings[key]), getSecret,
-    getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
+    getSecrets(this: { getSecret(key: string): unknown }, keys: readonly string[]) { return readSecretsThrough(this, keys); },
   } as unknown as SettingsService;
   const subscriptionProviderFactory = vi.fn(() => null as LLMProvider | null);
   const selection = (presetId?: string) => {
@@ -213,7 +213,7 @@ describe("system subagent routes", () => {
     const getSecrets = vi.spyOn(settingsService, "getSecrets");
     const options = await systemSubagentModelOptions(deps.settingsService);
     expect(getSecrets).toHaveBeenCalledOnce();
-    expect(getSecrets.mock.calls[0]![0]).toEqual(expect.arrayContaining(["llm.apiKey.openai-compatible",
+    expect(getSecrets.mock.calls[0]?.[0]).toEqual(expect.arrayContaining(["llm.apiKey.openai-compatible",
       marketplaceProviderPresetSecretKey("summary-a"), marketplaceProviderPresetSecretKey("summary-b")]));
     expect(options.map(({ route }) => route?.marketplaceProviderPresetId ?? null)).toEqual(expect.arrayContaining([null, "summary-a", "summary-b"]));
   });
