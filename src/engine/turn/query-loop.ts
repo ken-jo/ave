@@ -17,7 +17,7 @@ import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCa
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
-import { claudeThinkingIsAdaptive } from "../llm/reasoning-plan.js";
+import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";

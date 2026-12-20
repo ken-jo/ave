@@ -74,7 +74,7 @@ import {
   type WorkspaceRootRevocationResult,
   type SessionProjectContext,
 } from "./turn/session.js";
-import { manualCompact, runPreflightGuard, applyBoundaryToSession, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
+import { manualCompact, runPreflightGuard, clearAgedToolResultsAtTurnStart, applyBoundaryToSession, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
 import { withholdToolResultImages } from "./llm/vendor-capabilities.js";
 import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
@@ -1204,6 +1204,11 @@ export class ConversationLoop {
     abortSignal?: AbortSignal,
   ): Promise<void> {
     return applyBoundaryToSession(this, result, trigger, estimatedBefore, callbacks, prevMessageCount, messagesBefore, projectionContext, abortSignal);
+  }
+
+  /** The turn-start tool-result clear (see turn/compaction.ts); a method so the turn entry does not load compaction. */
+  clearAgedToolResultsAtTurnStart(projectionContext: RequestProjectionContext, callbacks?: TurnCallbacks): void {
+    clearAgedToolResultsAtTurnStart(this, projectionContext, callbacks);
   }
 
   async runPreflightGuard(

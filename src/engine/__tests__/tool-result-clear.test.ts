@@ -16,7 +16,7 @@ import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { unchangedReadPointer } from "../../tools/file-read-state.js";
 import { orphanReadPointerText, prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
 import type { GenericMessage } from "../llm/types.js";
-import { claudeThinkingIsAdaptive } from "../llm/reasoning-plan.js";
+import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import bundledCatalog from "../../core/model-catalog/bundled-snapshot.json" with { type: "json" };
 
 const LARGE = "const value = compute(input); // a line of a source file\n".repeat(60);

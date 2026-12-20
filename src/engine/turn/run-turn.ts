@@ -31,7 +31,6 @@ import { initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTru
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
-import { clearAgedToolResultsAtTurnStart } from "./compaction.js";
 import { fireContinuableStop } from "./lifecycle-hooks.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
@@ -642,7 +641,7 @@ async function runTurnInSpan(
         effectiveSessionId,
         input,
       );
-      clearAgedToolResultsAtTurnStart(self, projectionContext, callbacksForLoop);
+      self.clearAgedToolResultsAtTurnStart(projectionContext, callbacksForLoop);
       await self.runPreflightGuard(projectionContext, turnSignal, callbacks);
     }
 

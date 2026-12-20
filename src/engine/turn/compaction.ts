@@ -1,5 +1,5 @@
 import { RetiredModelError } from "../llm/retired-model-error.js";
-import { claudeThinkingIsAdaptive } from "../llm/reasoning-plan.js";
+import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
