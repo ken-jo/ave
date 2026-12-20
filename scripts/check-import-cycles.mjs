@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, extname, relative, resolve, parse, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { coreProtocolBoundaryViolations } from "./lib/core-protocol-boundary.mjs";
+import { createCoreProtocolBoundary } from "./lib/core-protocol-boundary.mjs";
 import { posixRuntimeBoundaryViolations } from "./lib/posix-runtime-boundary.mjs";
 import { parseSourceFiles } from "./lib/ts7-ast.mjs";
 
@@ -198,11 +198,12 @@ function runCli() {
   const root = resolve(process.argv[2] ?? "src");
   if (!existsSync(root)) throw new Error(`import-cycle root not found: ${root}`);
   const boundary = [];
-  const protocol = [];
+  const protocolBoundary = createCoreProtocolBoundary();
   const cycles = findRuntimeImportCycles(root, (file, source) => {
     boundary.push(...posixRuntimeBoundaryViolations(file, source));
-    protocol.push(...coreProtocolBoundaryViolations(file, source));
+    protocolBoundary.inspect(file, source);
   });
+  const protocol = protocolBoundary.finish();
   if (boundary.length > 0) {
     process.stderr.write(`[sandbox-runtime-boundary] FAIL\n${boundary.join("\n")}\n`);
     process.exitCode = 1;

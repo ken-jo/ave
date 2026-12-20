@@ -183,7 +183,7 @@ test("rejects the retired package even from Windows-only code", async (t) => {
 
 test("keeps the core protocol self-contained, type-only imports included", async (t) => {
   const { parseSourceTexts } = await import("../../scripts/lib/ts7-ast.mjs");
-  const { coreProtocolBoundaryViolations } = await import("../../scripts/lib/core-protocol-boundary.mjs");
+  const { coreProtocolBoundaryViolations, createCoreProtocolBoundary } = await import("../../scripts/lib/core-protocol-boundary.mjs");
   const violationsOf = (file, code) =>
     coreProtocolBoundaryViolations(file, parseSourceTexts(new Map([[file, code]])).get(file));
   const rejected = [
@@ -199,6 +199,12 @@ test("keeps the core protocol self-contained, type-only imports included", async
     ["an import-equals", 'import e = require("electron");', /imports electron/u],
     ["a computed specifier", 'const name = "electron"; void import(name);', /non-literal module specifier/u],
     ["a path that climbs back in from outside", 'import "../../src/core-protocol/json.js";', /outside core-protocol/u],
+    ["a Node types reference", '/// <reference types="node" />\nexport {};', /triple-slash directive \/\/\/ <reference types="node" \/>/u],
+    ["a path reference", '/// <reference path="../main/globals.d.ts" />\nexport {};', /triple-slash directive/u],
+    ["the Buffer global", 'export const size = (text: string) => Buffer.byteLength(text);', /Node global Buffer/u],
+    ["the process global", 'export const pid = process.pid;', /Node global process/u],
+    ["a Buffer type", 'export type Bytes = Buffer;', /Node global Buffer/u],
+    ["a shorthand process", 'export const env = { process };', /Node global process/u],
   ];
   for (const [title, code, error] of rejected) {
     await t.test(`rejects ${title}`, () => {
@@ -209,13 +215,36 @@ test("keeps the core protocol self-contained, type-only imports included", async
   }
   await t.test("accepts sibling imports and leaves tests and other directories alone", () => {
     assert.deepEqual(violationsOf("core-protocol/framing.ts", 'import type { JsonValue } from "./json.js";'), []);
+    assert.deepEqual(violationsOf("core-protocol/framing.ts",
+      'interface P { process: string; Buffer(): void } const x = { process: 1 }; void x.process; enum E { Buffer }'), []);
+    assert.deepEqual(violationsOf("core-protocol/framing.ts", "// a /// <reference> mid-line is only a comment\nexport {};"), []);
     assert.deepEqual(violationsOf("core-protocol/__tests__/parity.test.ts", 'import "../../engine/turn/types.js";'), []);
     assert.deepEqual(violationsOf("main/app-state.ts", 'import "electron";'), []);
   });
   await t.test("passes the real tree", () => {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../src");
-    const found = [];
-    findRuntimeImportCycles(root, (file, source) => found.push(...coreProtocolBoundaryViolations(file, source)));
-    assert.deepEqual(found, []);
+    const boundary = createCoreProtocolBoundary();
+    findRuntimeImportCycles(root, (file, source) => boundary.inspect(file, source));
+    assert.deepEqual(boundary.finish(), []);
+  });
+  await t.test("fails a scan rooted anywhere but src instead of passing vacuously", () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../src/core-protocol");
+    const boundary = createCoreProtocolBoundary();
+    findRuntimeImportCycles(root, (file, source) => boundary.inspect(file, source));
+    const found = boundary.finish();
+    assert.equal(found.length, 1);
+    assert.match(found[0], /never reached core-protocol\/index\.ts; run the boundary check with src as the root/u);
+  });
+  await t.test("the CLI reports the wrong root as a failure", () => {
+    const root = mkdtempSync(join(tmpdir(), "ave-core-protocol-root-"));
+    try {
+      writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+      const result = spawnSync(process.execPath, [cycleChecker, root], { encoding: "utf8" });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /\[core-protocol-boundary\] FAIL\n.*never reached core-protocol\/index\.ts/u);
+      assert.match(result.stdout, /\[import-cycles\] OK/u);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
