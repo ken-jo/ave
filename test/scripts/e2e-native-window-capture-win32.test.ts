@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildWindowsWindowCapture, WINDOWS_WINDOW_CAPTURE_TEST_WINDOW, windowsWindowCaptureCargoArgs, windowsWindowCaptureOutput,
 } from "../../scripts/build-windows-window-capture.mjs";
-import { win32CapturePixel } from "../e2e/ui/native-window-capture-win32-geometry.js";
+import type { ElectronApplication } from "playwright";
+import { electronMainPid } from "../e2e/ui/electron-main-pid.js";
+import { assertWin32CaptureMatchesBounds, win32CapturePixel } from "../e2e/ui/native-window-capture-win32-geometry.js";
 import { type FakeCargoCall, fakeCargo } from "./fixtures/fake-cargo.js";
 import { writeTimedFile } from "./fixtures/timed-file.js";
 
@@ -37,14 +39,34 @@ afterEach(() => {
 });
 
 describe("Windows native capture geometry", () => {
-  const geometry = (scale: number) => ({
-    width: 1000, height: 700, scale, frame: { x: 99, y: 50, width: 1000, height: 700 }, client: { x: 100, y: 81, width: 998, height: 668 },
+  const geometry = { frame: { x: 99, y: 50, width: 1000, height: 700 }, client: { x: 100, y: 81, width: 998, height: 668 } };
+
+  it("maps a CSS point through the page zoom and the pixels per DIP onto the client area inside the frame", () => {
+    expect(win32CapturePixel(geometry, 1, 1, { x: 10, y: 20 })).toEqual({ x: 11, y: 51 });
+    expect(win32CapturePixel(geometry, 1.5, 1, { x: 10, y: 20 })).toEqual({ x: 16, y: 61 });
+    expect(win32CapturePixel(geometry, 1.25, 1.1, { x: 33, y: 7 })).toEqual({ x: 46, y: 40 });
+    expect(win32CapturePixel(geometry, 1.11, 1, { x: 600, y: 400 })).toEqual({ x: 667, y: 475 });
   });
 
-  it("maps a CSS point through the page zoom and the window scale onto the client area inside the frame", () => {
-    expect(win32CapturePixel(geometry(1), 1, { x: 10, y: 20 })).toEqual({ x: 11, y: 51 });
-    expect(win32CapturePixel(geometry(1.5), 1, { x: 10, y: 20 })).toEqual({ x: 16, y: 61 });
-    expect(win32CapturePixel(geometry(1.25), 1.1, { x: 33, y: 7 })).toEqual({ x: 46, y: 40 });
+  it("holds the captured frame to Electron's bounds at the display scale, which includes the Windows text scale", () => {
+    // A 96 dpi display with 111% text size: Chromium paints 1.11 physical pixels per DIP while the window DPI says 1.
+    const captured = { frame: { x: 0, y: 0, width: 1512, height: 889 }, client: { x: 0, y: 0, width: 1512, height: 889 } };
+    const bounds = { width: 1362, height: 801 };
+    expect(() => assertWin32CaptureMatchesBounds(captured, bounds, bounds, 1.11)).not.toThrow();
+    expect(() => assertWin32CaptureMatchesBounds(captured, bounds, bounds, 1)).toThrow("Captured frame width must match the window bounds at the window scale");
+    expect(() => assertWin32CaptureMatchesBounds({ ...captured, frame: { ...captured.frame, width: 1514 } }, bounds, bounds, 1.11)).toThrow("frame width");
+  });
+});
+
+describe("Electron main process id", () => {
+  it("is the pid the main process reports, not the launcher process Playwright holds", async () => {
+    const app = { evaluate: async () => 4242, process: () => ({ pid: 17 }) } as unknown as ElectronApplication;
+    await expect(electronMainPid(app)).resolves.toBe(4242);
+  });
+
+  it("refuses a pid that is not a positive integer", async () => {
+    const app = { evaluate: async () => 0 } as unknown as ElectronApplication;
+    await expect(electronMainPid(app)).rejects.toThrow("Electron main process id is invalid: 0");
   });
 });
 

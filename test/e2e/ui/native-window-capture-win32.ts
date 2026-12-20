@@ -6,7 +6,8 @@ import type { TestInfo } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { buildWindowsWindowCapture } from "../../../scripts/build-windows-window-capture.mjs";
 import { browserHostIdentity } from "./browser-native-target.js";
-import { type Win32CaptureGeometry, win32CapturePixel } from "./native-window-capture-win32-geometry.js";
+import { electronMainPid } from "./electron-main-pid.js";
+import { assertWin32CaptureMatchesBounds, type Win32CaptureGeometry, win32CapturePixel } from "./native-window-capture-win32-geometry.js";
 import { REPO_ROOT } from "./seeded-electron.js";
 
 const run = promisify(execFile);
@@ -32,13 +33,15 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
   const sourceRevision = (await run("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"])).stdout.trim();
   assert.match(sourceRevision, /^[0-9a-f]{40}$/);
   const identity = await browserHostIdentity(app, page);
-  const inspect = () => app.evaluate(({ BaseWindow, webContents }, identity) => {
+  const inspect = () => app.evaluate(({ BaseWindow, screen, webContents }, identity) => {
     const owner = BaseWindow.fromId(identity.windowId);
     const chrome = webContents.fromId(identity.chromeId);
     if (!owner || owner.isDestroyed() || !chrome || chrome.isDestroyed()) throw new Error("Native capture owner is unavailable");
     return {
       ...identity, mediaSourceId: owner.getMediaSourceId(), ownerPid: process.pid,
       bounds: owner.getBounds(), content: owner.getContentBounds(), zoom: chrome.getZoomFactor(),
+      // Physical pixels per DIP on the display the window is on; Chromium includes the Windows text scale here.
+      pixelsPerDip: screen.getDisplayMatching(owner.getBounds()).scaleFactor,
       focused: owner.isFocused(), focusedContentsId: webContents.getFocusedWebContents()?.id ?? null,
     };
   }, identity);
@@ -58,7 +61,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
   // On Windows the media source id carries the top-level HWND.
   const windowId = /^window:(\d+):/.exec(before.mediaSourceId)?.[1];
   assert(windowId, "Native capture requires an exact native window id");
-  assert.equal(before.ownerPid, app.process().pid);
+  assert.equal(before.ownerPid, await electronMainPid(app), "Native capture owner must be the Electron main process");
   const capture = async (path: string) => {
     const captured = await run(helper, [windowId, String(before.ownerPid), String(before.bounds.width), String(before.bounds.height), path]).catch((error: unknown) => {
       const detail = error instanceof Error && "stdout" in error ? String(error.stdout).trim() : "";
@@ -73,7 +76,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
     assert.notEqual(captured.frontmostAfter, before.ownerPid);
     assert.equal(captured.targetActivatedDuringCapture, false);
   };
-  const anchor = await captureHostAnchor(app, page, testInfo, name, identity, before.zoom, capture, assertBackground);
+  const anchor = await captureHostAnchor(app, page, testInfo, name, identity, before, capture, assertBackground);
   const path = testInfo.outputPath(`${name}.png`);
   const result = await capture(path);
   const after = await inspect();
@@ -91,10 +94,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
   assert.equal(result.onScreen, true, "Native capture requires a visible, uncloaked, unminimized window");
   // The image is the window's visible frame in physical pixels; its client area is Electron's content area at the window's scale.
   assert.deepEqual({ width: result.width, height: result.height }, { width: result.frame.width, height: result.frame.height });
-  assert(Math.abs(result.frame.width - Math.round(before.bounds.width * result.scale)) <= 1, "Captured frame width must match the window bounds at the window scale");
-  assert(Math.abs(result.frame.height - Math.round(before.bounds.height * result.scale)) <= 1, "Captured frame height must match the window bounds at the window scale");
-  assert(Math.abs(result.client.width - Math.round(before.content.width * result.scale)) <= 1, "Captured client width must match the content bounds at the window scale");
-  assert(Math.abs(result.client.height - Math.round(before.content.height * result.scale)) <= 1, "Captured client height must match the content bounds at the window scale");
+  assertWin32CaptureMatchesBounds(result, before.bounds, before.content, before.pixelsPerDip);
   assert(result.client.x >= result.frame.x && result.client.y >= result.frame.y
     && result.client.x + result.client.width <= result.frame.x + result.frame.width
     && result.client.y + result.client.height <= result.frame.y + result.frame.height, "Captured client area must lie inside the captured frame");
@@ -111,7 +111,7 @@ const ANCHOR_CSS_SIZE = 8;
  * The square is removed before the capture the specs sample.
  */
 async function captureHostAnchor(app: ElectronApplication, page: Page, testInfo: TestInfo, name: string,
-  identity: Awaited<ReturnType<typeof browserHostIdentity>>, zoom: number, capture: (path: string) => Promise<Win32CaptureGeometry & { onScreen: boolean; frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }>,
+  identity: Awaited<ReturnType<typeof browserHostIdentity>>, { zoom, pixelsPerDip }: { zoom: number; pixelsPerDip: number }, capture: (path: string) => Promise<Win32CaptureGeometry & { onScreen: boolean; frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }>,
   assertBackground: (result: { frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }) => void) {
   const point = await app.evaluate(({ BaseWindow }, { identity, zoom, size }) => {
     const owner = BaseWindow.fromId(identity.windowId);
@@ -153,7 +153,7 @@ async function captureHostAnchor(app: ElectronApplication, page: Page, testInfo:
     const result = await capture(path);
     assertBackground(result);
     assert.equal(result.onScreen, true, "Native capture anchor requires a visible window");
-    const [pixel] = await sampleNativeWindowWin32(app, { path, before: { zoom }, result }, [point]);
+    const [pixel] = await sampleNativeWindowWin32(app, { path, before: { zoom, pixelsPerDip }, result }, [point]);
     assert.deepEqual(pixel, ANCHOR_COLOR, `Native capture anchor at CSS (${point.x},${point.y}) must sample the painted host colour`);
     return { point, pixel };
   } finally {
@@ -164,9 +164,9 @@ async function captureHostAnchor(app: ElectronApplication, page: Page, testInfo:
   }
 }
 
-export async function sampleNativeWindowWin32(app: ElectronApplication, capture: { path: string; before: { zoom: number }; result: Win32CaptureGeometry }, points: readonly { x: number; y: number }[]) {
+export async function sampleNativeWindowWin32(app: ElectronApplication, capture: { path: string; before: { zoom: number; pixelsPerDip: number }; result: Win32CaptureGeometry }, points: readonly { x: number; y: number }[]) {
   const png = (await fs.readFile(capture.path)).toString("base64");
-  const pixels = points.map(point => win32CapturePixel(capture.result, capture.before.zoom, point));
+  const pixels = points.map(point => win32CapturePixel(capture.result, capture.before.pixelsPerDip, capture.before.zoom, point));
   return app.evaluate(({ nativeImage }, input) => {
     const image = nativeImage.createFromBuffer(Buffer.from(input.png, "base64"));
     const size = image.getSize();

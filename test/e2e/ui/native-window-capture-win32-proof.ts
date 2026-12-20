@@ -120,7 +120,7 @@ export async function proveWindowCaptureHelper(helper: string, testWindow: strin
       const failures: string[] = [];
       if (exact) {
         for (const check of CHECKS) {
-          const { x, y } = win32CapturePixel({ ...result, scale }, 1, check.css);
+          const { x, y } = win32CapturePixel(result, scale, 1, check.css);
           const pixel = image.at(x, y);
           if (pixel.join() !== check.expect.join()) failures.push(`${check.name} at (${x},${y}) is ${pixel.join()}`);
         }

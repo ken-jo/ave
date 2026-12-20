@@ -91,7 +91,7 @@ export async function captureNativeWindow(app: ElectronApplication, page: Page, 
 }
 
 export async function sampleNativeWindow(app: ElectronApplication, capture: Awaited<ReturnType<typeof captureNativeWindow>>, points: readonly { x: number; y: number }[]) {
-  if (process.platform === "win32") return sampleNativeWindowWin32(app, capture, points);
+  if (process.platform === "win32") return sampleNativeWindowWin32(app, capture as Awaited<ReturnType<typeof captureNativeWindowWin32>>, points);
   const png = (await fs.readFile(capture.path)).toString("base64");
   return app.evaluate(({ nativeImage }, input) => {
     const image = nativeImage.createFromBuffer(Buffer.from(input.png, "base64"));
