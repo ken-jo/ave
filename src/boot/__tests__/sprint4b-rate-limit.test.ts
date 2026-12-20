@@ -68,6 +68,7 @@ describe("createCallLlmForPlugin (Sprint 4-B §B-7)", () => {
       "hello",
       undefined,
       controller.signal,
+      { functionId: "ave.plugin" },
     );
   });
 
@@ -86,7 +87,7 @@ describe("createCallLlmForPlugin (Sprint 4-B §B-7)", () => {
       "hello",
       "plugin system",
       controller.signal,
-      { outputTokenLimit: 1400 },
+      { outputTokenLimit: 1400, functionId: "ave.plugin" },
     );
   });
 

@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SettingsService } from "../data/settings-store.js";
 import type { MemoryManager, PromptMemorySource } from "../memory/memory-manager.js";
@@ -438,6 +439,8 @@ type CallLlmOptions = {
   maxTokens?: number;
   systemPrompt?: string;
   signal?: AbortSignal;
+  /** Host-side call class; the wiring of each consumer sets it, never a plugin. */
+  functionId?: ModelCallFunctionId;
 };
 
 /** Translate the public maxTokens field into the host-owned background output ceiling. */
@@ -446,12 +449,12 @@ function callLlmWithOptionalOutputLimit(
   prompt: string,
   opts?: CallLlmOptions,
 ): Promise<string> {
-  return opts?.maxTokens === undefined
-    ? conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal)
-    : conversationLoop.generateText(
-      prompt, opts?.systemPrompt, opts?.signal, { outputTokenLimit: opts.maxTokens },
-    );
+  return conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal, {
+    ...(opts?.maxTokens === undefined ? {} : { outputTokenLimit: opts.maxTokens }),
+    ...(opts?.functionId === undefined ? {} : { functionId: opts.functionId }),
+  });
 }
+
 
 export function createCallLlmForPlugin(
   conversationLoop: ConversationLoop,
@@ -477,7 +480,7 @@ export function createCallLlmForPlugin(
 
     logPermissionEvent("plugin_llm_called", { sessionId: permissionLogId("plugin"), pluginId: permissionLogId(pluginId) });
 
-    return callLlmWithOptionalOutputLimit(conversationLoop, prompt, opts);
+    return callLlmWithOptionalOutputLimit(conversationLoop, prompt, { ...opts, functionId: MODEL_CALL_FUNCTION_IDS.plugin });
   };
 }
 
@@ -486,7 +489,7 @@ export function createCallLlm(
   conversationLoop: ConversationLoop,
 ): (
   prompt: string,
-  opts?: { maxTokens?: number; systemPrompt?: string; signal?: AbortSignal },
+  opts?: CallLlmOptions,
 ) => Promise<string> {
   return (prompt, opts) => {
     return callLlmWithOptionalOutputLimit(conversationLoop, prompt, opts);

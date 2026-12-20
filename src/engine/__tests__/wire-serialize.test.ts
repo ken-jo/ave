@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, it, expect } from "vitest";
 import type { GenericMessage } from "../llm/types.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
+import { buildToolResultStrippedStub } from "../../shared/tool-result-stub.js";
 import { ConversationHistory } from "../conversation-history.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -175,7 +176,7 @@ describe("stripped tool-result stub across a session resume", () => {
       return row?.role === "tool_result" ? row.content : undefined;
     };
     const before = wireContent(live);
-    expect(before).toBe("[tool_result stripped: tool=read_file, origLen=2583]");
+    expect(before).toBe(buildToolResultStrippedStub("toolu_r1", "read_file", 2583));
 
     await mm.sessions.saveSession(sessionId, live);
     const loaded = mm.sessions.loadSession(sessionId);
@@ -191,6 +192,6 @@ describe("stripped tool-result stub across a session resume", () => {
     const out = prepareMarkedToolResultsForWire([
       { role: "tool_result", toolUseId: "t1", toolName: "read_file", content: trick, meta: { compactedAt: "2026-05-08T00:00:00.000Z" } },
     ]);
-    expect(out[0]).toMatchObject({ content: `[tool_result stripped: tool=read_file, origLen=${trick.length}]` });
+    expect(out[0]).toMatchObject({ content: buildToolResultStrippedStub("t1", "read_file", trick.length) });
   });
 });

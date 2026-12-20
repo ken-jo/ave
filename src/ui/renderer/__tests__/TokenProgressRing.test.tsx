@@ -82,7 +82,7 @@ describe("TokenProgressRing price source", () => {
   const base = { inputTokens: 1_000, outputTokens: 1_000, inputCost: 0.001, outputCost: 0.01, total: 0.011 };
 
   it("shows why a name-matched proxy price is unknown and omits dollar values", async () => {
-    const { result } = renderHook(() => useCostEstimate({
+    const { result } = renderHook(() => useCostEstimate({ imageRoute: { kind: "openai" },
       entries: [], draft: { text: "hello" }, llmVendor: "openai", llmModel: "gpt-5.4",
       pricingRoute: { baseUrl: "https://proxy.example.test/v1" }, maxOutputTokens: 1_000,
     }));

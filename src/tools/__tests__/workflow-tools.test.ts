@@ -653,7 +653,9 @@ describe("agent_spawn tool", () => {
       getRunner: () => undefined,
       emit: () => undefined,
     });
-    expect(tool.parallelSafe).toBe(true);
+    // Parallel-safe only in the background; a foreground spawn stays ordered (executor-parallel-reads.test.ts).
+    expect(typeof tool.parallelSafe === "function"
+      && tool.parallelSafe({ metadata: { spawnDepth: 0, supportsA2AParentDelivery: true, approvalSurface: "interactive" } })).toBe(true);
     expect(tool.description).toContain("직접 호출");
     expect(tool.description).toContain("request_plugin");
   });

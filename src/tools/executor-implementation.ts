@@ -49,6 +49,8 @@ import {
 import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-generation.js";
 import type { PluginOperationIdentityProvider } from "./invocation-services.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { isParallelSafeInvocation, parallelSafetyContext, runOrderedParallelSegment, type OrderedDecisionTurn } from "./parallel-segment.js";
+import { currentToolExecutionCwd } from "./execution-context.js";
 
 /**
  * One-time guard for the shadow-sink construction warning. Process-wide so the
@@ -104,6 +106,8 @@ export class ToolExecutor {
   private readonly approvalGate?: ApprovalGate;
 
   private readonly rateLimiter = new RateLimiter();
+  /** Decision turns of parallel segment members, keyed by the exact tool-use object the segment starts. */
+  private readonly orderedDecisionTurns = new WeakMap<ToolUseBlock, OrderedDecisionTurn>();
   private readonly bashAstValidator?: BashAstValidator;
   private readonly scriptHookManager?: ScriptHookManager;
   private readonly sandboxFsContainedProvider: (tool: Tool) => boolean;
@@ -359,22 +363,24 @@ export class ToolExecutor {
     const startAt = (index: number) => this.invokeOne(toolUses[index], groupId, index, opts);
     const queue = claimQueuedAtSeal(toolUses.length, startAt);
     try {
+      const parallelSafe = await this.parallelSafePredicate(toolUses, opts);
       for (let idx = 0; idx < toolUses.length;) {
-        if (!this.isParallelSafeToolUse(toolUses[idx])) {
+        if (!parallelSafe(toolUses[idx])) {
           results[idx] = await this.deliverToolResult(queue.take(idx, () => startAt(idx)), opts);
           idx += 1;
           continue;
         }
 
         const start = idx;
-        while (idx < toolUses.length && this.isParallelSafeToolUse(toolUses[idx])) {
+        while (idx < toolUses.length && parallelSafe(toolUses[idx])) {
           idx += 1;
         }
-        const segmentResults = await Promise.all(
-          toolUses.slice(start, idx).map((_, offset) =>
-            this.deliverToolResult(queue.take(start + offset, () => startAt(start + offset)), opts),
-          ),
-        );
+        const segmentResults = await runOrderedParallelSegment({
+          count: idx - start,
+          start: (offset, turn) => queue.take(start + offset,
+            () => this.startWithDecisionTurn(toolUses[start + offset], turn, () => startAt(start + offset))),
+          deliver: (_offset, started) => this.deliverToolResult(started, opts),
+        });
         for (let offset = 0; offset < segmentResults.length; offset++) {
           results[start + offset] = segmentResults[offset];
         }
@@ -420,8 +426,9 @@ export class ToolExecutor {
     // Parallel eligibility on the rationale path is strictly narrower than on
     // `executeAll`: the registry flag is necessary but not sufficient, because
     // an intercepted meta tool is ordered by the rule above.
+    let parallelSafe: (toolUse: ToolUseBlock) => boolean = () => false;
     const isBatchParallelSafe = (toolUse: ToolUseBlock): boolean =>
-      this.isParallelSafeToolUse(toolUse) && !isInterceptedMetaTool(toolUse);
+      parallelSafe(toolUse) && !isInterceptedMetaTool(toolUse);
 
     const runOne = async (
       toolUse: ToolUseBlock,
@@ -481,6 +488,7 @@ export class ToolExecutor {
       ? undefined
       : startTool(toolUses[index], index, completedResults.map((item) => item.tool_use_id)));
     try {
+      parallelSafe = await this.parallelSafePredicate(toolUses, opts);
       for (let displayOrder = 0; displayOrder < toolUses.length;) {
         // Ordered (single) execution — the common case, and the only path an
         // intercepted meta tool or a non-`parallelSafe` tool ever takes.
@@ -508,9 +516,15 @@ export class ToolExecutor {
         }
         const segment = toolUses.slice(start, displayOrder);
         const snapshot = completedResults.map((item) => item.tool_use_id);
-        const segmentOutcomes = await Promise.all(
-          segment.map((toolUse, offset) => runOne(toolUse, start + offset, snapshot)),
-        );
+        // Decisions run one at a time in display order; a rationale demand stops later members from
+        // starting, as it stops the ordered loop.
+        const segmentOutcomes = await runOrderedParallelSegment({
+          count: segment.length,
+          start: (offset, turn) => queue.take(start + offset,
+            () => this.startWithDecisionTurn(segment[offset], turn, () => startTool(segment[offset], start + offset, snapshot))),
+          deliver: (_offset, started) => this.deliverToolResult(started, opts),
+          stopsSegment: ({ result }) => isRationaleRequiredExecuteOneOutcome(result),
+        });
 
         // Rationale collision inside a parallel segment. Siblings ran
         // concurrently, so a member demanding a rationale does NOT mean the
@@ -594,9 +608,25 @@ export class ToolExecutor {
     }
   }
 
-  private isParallelSafeToolUse(toolUse: ToolUseBlock): boolean {
-    const tool = this.toolRegistry.findByName(toolUse.name);
-    return tool?.parallelSafe === true;
+  /**
+   * Which calls of this batch may join a concurrent segment. A hook that runs after a handler can open its own card
+   * (hook command approval) after the call's decision turn has passed on, so while any post-execution hook exists the
+   * whole batch stays ordered and cards keep appearing one at a time in order.
+   */
+  private async parallelSafePredicate(toolUses: readonly ToolUseBlock[], opts: ExecuteOptions): Promise<(toolUse: ToolUseBlock) => boolean> {
+    const context = parallelSafetyContext(opts, this.approvalGate !== undefined);
+    const declared = (toolUse: ToolUseBlock) => isParallelSafeInvocation(this.toolRegistry.findByName(toolUse.name), context);
+    const ordered = () => false;
+    if (toolUses.filter(declared).length < 2) return ordered;
+    const cwd = opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd();
+    if (await this.scriptHookManager?.hasPostExecutionHooks(cwd)) return ordered;
+    return declared;
+  }
+
+  /** Hands a segment member's decision turn to the invocation `startNow` begins (consumed once by invokeOne). */
+  private startWithDecisionTurn<T>(toolUse: ToolUseBlock, turn: OrderedDecisionTurn, startNow: () => Promise<T>): Promise<T> {
+    this.orderedDecisionTurns.set(toolUse, turn);
+    return startNow();
   }
 
 
@@ -689,6 +719,25 @@ export class ToolExecutor {
     rationaleResumeContext?: RationaleResumeExecutionContext,
     hostTerminalReapproval?: HostTerminalReapproval,
   ): Promise<InvocationResult<ToolResult | RationaleRequiredExecuteOneOutcome>> {
+    // Taken synchronously before any await, so a replay or reapproval (new tool-use objects) never inherits it.
+    // The turn is released at handler entry; an invocation that ends without running its handler is released by the
+    // segment once its outcome is known, so the segment can stop on a rationale demand or a throw first.
+    const decisionTurn = this.orderedDecisionTurns.get(toolUse);
+    this.orderedDecisionTurns.delete(toolUse);
+    return this.invokeAdmitted(toolUse, groupId, displayOrder, opts, decisionTurn,
+      rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval);
+  }
+
+  private async invokeAdmitted(
+    toolUse: ToolUseBlock,
+    groupId: string,
+    displayOrder: number,
+    opts: ExecuteOptions,
+    decisionTurn: OrderedDecisionTurn | undefined,
+    rationaleBatchContext?: RationaleBatchExecutionContext,
+    rationaleResumeContext?: RationaleResumeExecutionContext,
+    hostTerminalReapproval?: HostTerminalReapproval,
+  ): Promise<InvocationResult<ToolResult | RationaleRequiredExecuteOneOutcome>> {
     // Sealed-but-open work is admitted and writes its host-shutdown row; only a closed audit refuses without one.
     // A sealed start takes back the attempt its rationale card held.
     const signals = [opts.abortSignal, turnExtensionPolicyContext.getStore()?.abortSignal];
@@ -724,6 +773,7 @@ export class ToolExecutor {
           pluginGenerationAccessProvider: this.pluginGenerationAccessProvider,
           pluginOperationIdentityProvider: this.pluginOperationIdentityProvider,
           invocationTerminal: admission.terminal,
+          ...(decisionTurn ? { releaseOrderedDecision: decisionTurn.release } : {}),
         },
         toolUse,
         groupId,

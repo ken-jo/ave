@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 /** Wire loop-dependent services late; retain the event-bridge disposer for refresh and shutdown. */
@@ -231,7 +232,10 @@ export async function wireConversation(
 
   // Resolve the active provider when queued memory review runs, not when it is queued.
   const memoryReviewer = new MemoryReviewerService({
-    resolveActiveChatOneShot: () => lateBinding.llmCallerRef.fn,
+    resolveActiveChatOneShot: () => {
+      const call = lateBinding.llmCallerRef.fn;
+      return call ? withCallClass(call, MODEL_CALL_FUNCTION_IDS.memoryReview) : call;
+    },
   });
   const skillMemory = new SkillMemoryService(new SkillMemoryStore(), {
     enabled: () => settingsService.get("features")?.automaticSkillMemory === true,
@@ -606,7 +610,7 @@ export async function wireConversation(
   const workBoardReporter: WorkBoardReporter = createWorkBoardReporter({
     store: workBoardStore,
     storage: workBoardStorage,
-    callLlm: lateBinding.llmCallerRef.fn,
+    callLlm: lateBinding.llmCallerRef.fn && withCallClass(lateBinding.llmCallerRef.fn, MODEL_CALL_FUNCTION_IDS.workReport),
     emit: emitEvent,
   });
 
@@ -618,4 +622,12 @@ export async function wireConversation(
   ctx.memoryMaintenanceCoordinator = memoryMaintenanceCoordinator;
   ctx.workBoardEngine = workBoardEngine;
   ctx.workBoardReporter = workBoardReporter;
+}
+
+/** Bind one consumer's call class onto the shared late-bound one-shot caller. */
+function withCallClass<O extends { functionId?: ModelCallFunctionId }>(
+  call: (prompt: string, opts?: O) => Promise<string>,
+  functionId: ModelCallFunctionId,
+): (prompt: string, opts?: O) => Promise<string> {
+  return (prompt, opts) => call(prompt, { ...opts, functionId } as O);
 }

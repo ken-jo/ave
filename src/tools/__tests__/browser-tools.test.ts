@@ -61,7 +61,7 @@ import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
 import { fenceBrowserContent } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
-import { BROWSER_READ_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
@@ -2120,7 +2120,7 @@ describe("browser tools", () => {
     expect(delta.output).toContain("no changes");
     const full = await run(BROWSER_TOOL.snapshot, { tabId: agent.handle, interactive: true, maxChars: 50_000 });
     expect(full.output).toContain('Article 299 with a long headline" [ref=e300]');
-    const meta = trimOversizedToolResult(full.output);
+    const meta = trimOversizedToolResult(full.output, MIN_TOOL_RESULT_TOKENS);
     expect(meta.truncated).toBeDefined();
     const chunk = await createReadToolResultChunkTool().execute({ toolUseId: "toolu_full", query: "Article 299" }, {
       cwd: dir, extraAllowedDirectories: [], metadata: { [TOOL_RESULT_CHUNK_READER_METADATA_KEY]: () => ({ toolUseId: "toolu_full", toolName: BROWSER_TOOL.snapshot, content: full.output, meta }) },
@@ -2188,6 +2188,25 @@ describe("browser tools", () => {
     tabs.resume(1, "renderer-" + agent.guest.id);
     expect((await run(BROWSER_TOOL.snapshot, { tabId: agent.handle })).isError).toBe(false);
     expect((await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" })).isError).toBe(false);
+  });
+
+  // A browser_execute call that clicks a tab the user took over gets the same answer the action gives on its own: it waits for
+  // Resume (bounded by the hand-back wait), and without one it reports the pause as an ordinary error the script can read,
+  // never a host refusal that would stop the run.
+  it.each(["strict", "allow"] as const)("refuses a browser_execute click on a paused tab like the action itself (%s)", async (mode) => {
+    const { run, page, agentTab, tabs } = harness({ mode });
+    const agent = await agentTab("https://a.example/");
+    expect((await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.snapshot, { tabId: agent.handle, interactive: true }))).isError).toBe(false);
+    expect((await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" }))).isError).toBe(false);
+    tabs.userInput(agent.guest.id);
+    const waitForResume = vi.spyOn(tabs, "waitForResume").mockResolvedValue(false);
+    const direct = await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" });
+    const scripted = await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" }));
+    expect(waitForResume).toHaveBeenCalledTimes(2);
+    expect(direct).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining("browser control is paused") });
+    expect(scripted).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining("browser control is paused") });
+    expect(page.calls.filter((call) => call.action === "click")).toHaveLength(1);
+    expect(tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
   });
 
   it("requires a fresh snapshot before each kind of page input", async () => {

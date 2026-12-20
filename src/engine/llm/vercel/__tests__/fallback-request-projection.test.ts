@@ -16,6 +16,7 @@ import type { FallbackChainEntry } from "../fallback-chain.js";
 import { collectStreamEvents } from "./test-helpers.js";
 
 const input: ProviderRequestInputProjectionParams = {
+  imageTokenRoute: { kind: "openai" } as const,
   systemPrompt: "Complete the requested work.",
   messages: [
     {

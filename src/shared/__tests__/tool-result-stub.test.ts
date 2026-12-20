@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildToolResultTruncatedStub } from "../tool-result-stub.js";
 import { TOOL_RESULT_WIRE_MAX_CHARS } from "../bounded-tool-output.js";
 import { estimateTokens } from "../token-estimate.js";
-import { MAX_TOOL_RESULT_TOKENS } from "../tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS } from "../tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "../tool-output-artifact.js";
 
 function outputArtifact(status: ToolOutputArtifactInfo["status"]): ToolOutputArtifactInfo {
@@ -66,7 +66,7 @@ describe("captured tool result stubs", () => {
     expect(result.length).toBeLessThanOrEqual(TOOL_RESULT_WIRE_MAX_CHARS);
     expect(estimateTokens(JSON.stringify({
       role: "tool_result", toolUseId, toolName: "bash", content: result, isError: false,
-    }))).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    }))).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
   });
 
   it("rejects a stub without source metadata", () => {

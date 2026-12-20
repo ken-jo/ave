@@ -1,3 +1,4 @@
+import type { ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import type { BaseWindow } from "electron";
@@ -78,6 +79,8 @@ export interface LateBindingRefs {
   llmCallerRef: {
     fn:
       | ((prompt: string, opts?: { maxTokens?: number; systemPrompt?: string; signal?: AbortSignal;
+            /** Host-side call class, bound by each consumer's wiring. */
+            functionId?: ModelCallFunctionId;
           },
         ) => Promise<string>)
       | null;

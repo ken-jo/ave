@@ -1729,6 +1729,10 @@ export interface LlmCompletionResult {
   text: string;
   tokensIn: number;
   tokensOut: number;
+  /** Provider-reported cache and reasoning parts, when reported; usage telemetry keeps them. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   costUsd: number;
 }
 
@@ -1869,6 +1873,9 @@ export interface LlmRiskClassifierTelemetry {
   onCall?(stats: {
     tokensIn: number;
     tokensOut: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
     costUsd: number;
     parseFailed: boolean;
     // Total LLM provider invocations including retries. 1 = success on first try.
@@ -2062,6 +2069,9 @@ export class LlmRiskClassifier implements RiskClassifier {
       this.telemetry.onCall?.({
         tokensIn: completion.tokensIn,
         tokensOut: completion.tokensOut,
+        ...(completion.cacheReadTokens === undefined ? {} : { cacheReadTokens: completion.cacheReadTokens }),
+        ...(completion.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: completion.cacheWriteTokens }),
+        ...(completion.reasoningTokens === undefined ? {} : { reasoningTokens: completion.reasoningTokens }),
         costUsd: completion.costUsd,
         parseFailed: parsed === null,
         attempts,
