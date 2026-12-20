@@ -36,6 +36,7 @@ it.each([
       platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild,
       probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows",
       exists: () => true, sha256: async () => "",
+      probeHelper: { path: "C:\\example\\resources\\windows-job\\x64\\ave-job.exe", intact: () => true },
       run: async (_file, args) => {
         if (args[0] !== "--config-base64") return { code: 0, stdout: "192.0.2.2:49152", stderr: "" };
         const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
@@ -111,6 +112,37 @@ it("logs one UDP reachability warning after a matching arrival and a failed star
       const log = (await readFile(sink.currentFile, "utf8")).trim();
       const messages = log === "" ? [] : log.split("\n").map(line => JSON.parse(line).msg);
       expect(messages).toEqual(["raw-ip-reachable (udp)"]);
+    });
+  } finally {
+    closeFileLogSink();
+    await cleanupTmpDir(dir);
+  }
+});
+
+it("warns once when the start-probe helper changes after the spawn", async () => {
+  vi.mocked(openMxcRawIpUdpListener).mockResolvedValue(undefined);
+  const dir = await mkdtemp(join(tmpdir(), "mxc-probe-log-"));
+  try {
+    const sink = initFileLogSink({ dir });
+    if (!sink) throw new Error("Missing file log sink");
+    const checks = [true, false];
+    const result = await probeMxcPowerShellStart({
+      platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: "10.0.26300",
+      probeDirectory: "C:\\example\\scratch", systemRoot: "C:\\Windows", exists: () => true, sha256: async () => "",
+      probeHelper: { path: "C:\\example\\resources\\windows-job\\x64\\ave-job.exe", intact: () => checks.shift() ?? false },
+      run: async (_file, args) => {
+        if (args[0] !== "--config-base64") return { code: 0, stdout: "", stderr: "" };
+        const request: MxcContainerRequest = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
+        const prefix = /'(AVE_MXC_RAW_IP [a-f0-9]{32} )'/.exec(readMxcRawIpProbeScript(request.process.commandLine))?.[1];
+        if (!prefix) throw new Error("Missing probe inputs");
+        const evidence = { control: true, t4: 10013, t6: 10051, tl: "other", capabilitySids: [], udp: "unmeasured" };
+        return { code: 0, stdout: `${prefix}${JSON.stringify(evidence)}\r\n`, stderr: "" };
+      },
+    }, async () => ({ port: 49153, url: "http://127.0.0.1:49153", close: async () => {} }));
+    expect(result).toMatchObject({ state: "available", rawIpProbe: { rawIp: "unknown" } });
+    await vi.waitFor(async () => {
+      const messages = (await readFile(sink.currentFile, "utf8")).trim().split("\n").map(line => JSON.parse(line).msg);
+      expect(messages).toEqual(["MXC start-probe helper changed or was withheld; capability SIDs not used", "MXC raw IP startup measurement"]);
     });
   } finally {
     closeFileLogSink();
