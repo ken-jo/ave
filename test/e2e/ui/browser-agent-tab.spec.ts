@@ -281,10 +281,16 @@ test("docks the Browser guide above the page, clear of it, with the Library clos
       const overlapY = Math.min(card.y + card.height, pageBox.y + pageBox.height) - Math.max(card.y, pageBox.y);
       expect(overlapX <= 0 || overlapY <= 0).toBe(true);
       expect(pageBox.height).toBeGreaterThan(0);
-      // The native page itself, once its bounds catch up with the slot, starts below the card too.
+      // The native page itself, once its bounds catch up, fills the slot's columns and starts below the card. Both boxes are
+      // read again on each try, since layout may still be settling after a resize.
       await expect.poll(async () => {
-        const native = await presentedBrowserBounds(app, host, pageUrl);
-        return native !== null && native.y >= card.y + card.height - 1 && Math.abs(native.y - pageBox.y) <= 1;
+        const [native, cardNow, slotNow] = await Promise.all([
+          presentedBrowserBounds(app, host, pageUrl), guide.boundingBox(), slot.boundingBox(),
+        ]);
+        if (!native || !cardNow || !slotNow) return false;
+        const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+        return native.y >= cardNow.y + cardNow.height - 1 && near(native.y, slotNow.y)
+          && near(native.x, slotNow.x) && near(native.width, slotNow.width);
       }).toBe(true);
     };
     await expectClearOfPage();
