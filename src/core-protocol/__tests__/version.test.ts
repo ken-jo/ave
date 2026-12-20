@@ -80,7 +80,7 @@ describe("core protocol version", () => {
     expect(served).toBe(true);
     const [reply] = replies;
     if (!reply) throw new Error("main received no reply");
-    expect(acceptInitializeReply(main, reply)).toEqual(RESULT);
+    expect(acceptInitializeReply(main, 1, reply)).toEqual(RESULT);
     await settle();
     expect(closed).toEqual({ main: [], core: [] });
   });
@@ -95,7 +95,7 @@ describe("core protocol version", () => {
     expect(reply.frame.error.message).toMatch(/"2".*"1"/u);
     expect(closed.core).toEqual([expect.objectContaining({ code: "protocol-version-mismatch" })]);
     expect(closed.main).toEqual([expect.objectContaining({ code: "protocol-version-mismatch" })]);
-    expect(thrown(() => acceptInitializeReply(main, reply)).code).toBe("protocol-version-mismatch");
+    expect(thrown(() => acceptInitializeReply(main, 1, reply)).code).toBe("protocol-version-mismatch");
   });
 
   it("fails a core that answers with another version on main and ends the channel", async () => {
@@ -104,11 +104,28 @@ describe("core protocol version", () => {
       kind: "result",
       frame: { jsonrpc: "2.0", id: 1, result: { ...RESULT, protocolVersion: "2" } },
     };
-    const error = thrown(() => acceptInitializeReply(main, reply));
+    const error = thrown(() => acceptInitializeReply(main, 1, reply));
     expect(error.code).toBe("protocol-version-mismatch");
     expect(error.message).toMatch(/initialize result protocolVersion is "2"/u);
     await settle();
     expect(closed.main).toEqual([expect.objectContaining({ code: "protocol-version-mismatch" })]);
+  });
+
+  it("fails a reply that answers another request id and ends the channel", async () => {
+    const { main, closed } = connect();
+    for (const id of [2, "1"]) {
+      const reply: DecodedCoreFrame = { kind: "result", frame: { jsonrpc: "2.0", id, result: { ...RESULT } } };
+      const error = thrown(() => acceptInitializeReply(main, 1, reply));
+      expect(error.code).toBe("frame-malformed");
+      expect(error.message).toMatch(/answers id .* but initialize was sent as 1/u);
+    }
+    const errorReply: DecodedCoreFrame = {
+      kind: "error",
+      frame: { jsonrpc: "2.0", id: 9, error: { code: -32000, message: "m", data: { code: "protocol-version-mismatch" } } },
+    };
+    expect(thrown(() => acceptInitializeReply(main, 1, errorReply)).code).toBe("frame-malformed");
+    await settle();
+    expect(closed.main).toEqual([expect.objectContaining({ code: "frame-malformed" })]);
   });
 
   it("refuses a numeric version in the result as a mismatch, not a near match", async () => {
@@ -117,6 +134,6 @@ describe("core protocol version", () => {
       kind: "result",
       frame: { jsonrpc: "2.0", id: 1, result: { ...RESULT, protocolVersion: 1 } },
     };
-    expect(thrown(() => acceptInitializeReply(main, reply)).code).toBe("protocol-version-mismatch");
+    expect(thrown(() => acceptInitializeReply(main, 1, reply)).code).toBe("protocol-version-mismatch");
   });
 });

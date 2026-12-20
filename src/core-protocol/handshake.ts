@@ -1,7 +1,7 @@
 // Both halves of the `initialize` exchange. A version mismatch on either side
 // ends the channel with `protocol-version-mismatch`; nothing downgrades.
 import { CoreProtocolError, toCoreRpcError } from "./errors.js";
-import type { CoreRequestFrame, DecodedCoreFrame } from "./framing.js";
+import type { CoreRequestFrame, CoreRequestId, DecodedCoreFrame } from "./framing.js";
 import type { JsonObject } from "./json.js";
 import type { InitializeResult } from "./messages.js";
 import type { CoreFrameChannel } from "./transport.js";
@@ -40,23 +40,36 @@ export function serveInitialize(
 }
 
 /**
- * Main side: check the reply to `initialize` and return its result.
+ * Main side: check the reply to the `initialize` request main sent as
+ * `requestId`, and return its result.
  *
- * An error reply, or a result naming another protocol version, ends the
- * channel and throws: a `protocol-version-mismatch` for a version
+ * A reply to any other id, an error reply, or a result naming another
+ * protocol version ends the channel and throws: `frame-malformed` for a reply
+ * that does not answer the request, `protocol-version-mismatch` for a version
  * disagreement in either direction, otherwise the error the core answered.
  */
-export function acceptInitializeReply(channel: CoreFrameChannel, reply: DecodedCoreFrame): JsonObject {
+export function acceptInitializeReply(
+  channel: CoreFrameChannel,
+  requestId: CoreRequestId,
+  reply: DecodedCoreFrame,
+): JsonObject {
   const refuse = (error: CoreProtocolError): never => {
     channel.close({ code: error.code, message: error.message });
     throw error;
   };
+  if (reply.kind !== "result" && reply.kind !== "error") {
+    refuse(new CoreProtocolError("frame-malformed", `expected the initialize reply, got a ${reply.kind}`));
+  }
+  const answered = (reply as Extract<DecodedCoreFrame, { kind: "result" | "error" }>).frame.id;
+  if (answered !== requestId) {
+    refuse(new CoreProtocolError(
+      "frame-malformed",
+      `the initialize reply answers id ${JSON.stringify(answered)}, but initialize was sent as ${JSON.stringify(requestId)}`,
+    ));
+  }
   if (reply.kind === "error") {
     const { data, message } = reply.frame.error;
     refuse(new CoreProtocolError(data.code, `the core refused initialize: ${message}`));
-  }
-  if (reply.kind !== "result") {
-    refuse(new CoreProtocolError("frame-malformed", `expected the initialize reply, got a ${reply.kind}`));
   }
   const { result } = (reply as Extract<DecodedCoreFrame, { kind: "result" }>).frame;
   if (typeof result !== "object" || result === null || Array.isArray(result)) {
