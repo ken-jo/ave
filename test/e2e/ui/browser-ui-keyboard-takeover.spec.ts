@@ -126,6 +126,7 @@ if (process.platform === "linux") {
         }, fixture.rendererTabId);
         expect(resumed.ok).toBe(true);
         await expect.poll(async () => (await fixture.control()).mode).toBe("agent-active");
+        await fixture.snapshotPage();
         const beforeResumeClick = await sample("before-resumed-agent-click");
         fixture.requestPageClick();
         await expect.poll(async () => (await fixture.readPage()).clicks).toBe(2);
