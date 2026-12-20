@@ -183,6 +183,19 @@ describe("policy-store", () => {
     expect(result.adminOverrides).toContain("managed");
   });
 
+  it("reports each boot read step in order without changing the merged policy", async () => {
+    writeFile(USER_PATH,  makeTestPolicy({ requireExplicitApproval: false, managed: false }));
+    writeFile(ADMIN_PATH, makeTestPolicy({ requireExplicitApproval: true,  managed: true  }));
+    const steps: string[] = [];
+
+    const result = await loadPolicy(USER_PATH, ADMIN_PATH, (step, durationMs) => {
+      expect(durationMs).toBeGreaterThanOrEqual(0);
+      steps.push(step);
+    });
+    expect(steps).toEqual(["policy-resolve", "policy-user-read", "policy-admin-read", "policy-overlay"]);
+    expect(result).toEqual({ ...(await loadPolicy(USER_PATH, ADMIN_PATH)), updatedAt: result.updatedAt });
+  });
+
   it("admin managed:true + user managed:false → 최종 managed:true", async () => {
     writeFile(USER_PATH,  makeTestPolicy({ managed: false }));
     writeFile(ADMIN_PATH, makeTestPolicy({ managed: true  }));

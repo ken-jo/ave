@@ -166,10 +166,15 @@ function restrictionOverlay(userPath: string): StatedPolicy {
 export async function loadPolicy(
   userPath = userPolicyPath(),
   adminPath = getAdminPolicyPath(),
+  onStep?: PolicyLoadStep,
 ): Promise<LoadedPolicy> {
+  const resolveStarted = performance.now();
   userPath = resolveConfigurationFile(userPath);
-  const loaded = await loadPolicySources(userPath, adminPath);
+  onStep?.("policy-resolve", performance.now() - resolveStarted);
+  const loaded = await loadPolicySources(userPath, adminPath, onStep);
+  const overlayStarted = performance.now();
   const overlay = restrictionOverlay(userPath);
+  onStep?.("policy-overlay", performance.now() - overlayStarted);
   return {
     ...loaded,
     requireExplicitApproval: loaded.requireExplicitApproval || overlay.requireExplicitApproval === true,
@@ -177,11 +182,17 @@ export async function loadPolicy(
   };
 }
 
-async function loadPolicySources(userPath: string, adminPath: string): Promise<LoadedPolicy> {
-  const [userRead, adminRead] = await Promise.all([
-    readPolicyFile(userPath),
-    readPolicyFile(adminPath, true),
-  ]);
+/** Boot timing only: each read is reported once it returns. */
+export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-read" | "policy-admin-read" | "policy-overlay", durationMs: number) => void;
+
+async function loadPolicySources(userPath: string, adminPath: string, onStep?: PolicyLoadStep): Promise<LoadedPolicy> {
+  // The user file is read synchronously, so its time is taken before the admin read starts.
+  const userStarted = performance.now();
+  const userPending = readPolicyFile(userPath);
+  onStep?.("policy-user-read", performance.now() - userStarted);
+  const adminStarted = performance.now();
+  const [userRead, adminRead] = await Promise.all([userPending, readPolicyFile(adminPath, true)]);
+  onStep?.("policy-admin-read", performance.now() - adminStarted);
   const userFile = userRead.status === "valid" ? userRead.fields : null;
   const diagnostic = adminRead.status === "invalid" ? { adminStatus: "invalid" as const, adminReason: adminRead.reason } : {};
   const adminFile: StatedPolicy | null = adminRead.status === "valid"
