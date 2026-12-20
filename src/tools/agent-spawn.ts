@@ -118,6 +118,8 @@ export interface AgentSpawnToolDeps {
 export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
   return createDynamicTool({
     name: "agent_spawn",
+    // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     description: t("be_agentSpawn.toolDescription"),
     source: "builtin",
     category: "meta",
@@ -539,6 +541,8 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
 export function createAgentStatusTool(deps: Pick<AgentSpawnToolDeps, "getRunner">): Tool {
   return createDynamicTool({
     name: "agent_status",
+    // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     // Describe persisted-child lookup before an empty live-run list can be mistaken for completed work.
     description: t("be_agentSpawn.statusToolDescription"),
     source: "builtin",

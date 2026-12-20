@@ -716,6 +716,7 @@ async function runTurnInSpan(
           memoryQuery: input,
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
+          isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),
           ...(onStopHook ? { onStopHook } : {}),
         },
       ),
@@ -1056,7 +1057,9 @@ async function runTurnInSpan(
       skillCommand,
       verified: isDirectSkillMemoryOwnerInput(input) && (userKeyboardVerified || options.unattendedAuthority !== undefined)
         || scheduledOwnerEvidence !== undefined,
-      tainted: [...memoryCaptureTaint].some(reason => !scheduledOwnerEvidence || reason !== "non-keyboard-origin")
+      // The external-tool-result reason is scoped to memory writes and capture (owner decision 2026-12-21); skill-memory evidence
+      // keeps its own tree rule and is not widened by it.
+      tainted: [...memoryCaptureTaint].some(reason => reason !== "external-tool-result" && (!scheduledOwnerEvidence || reason !== "non-keyboard-origin"))
         || (scheduledOwnerEvidence ? initialToolTrustOrigin("user-keyboard", input) === "file-content" : !isUntaintedToolTrustOrigin(toolTrustOrigin))
         || options.resumesInterruptedTurn === true || customCommandDisplayText !== undefined,
     }) : null, succeeded, result.toolCalls.length > 0, skillCommand);

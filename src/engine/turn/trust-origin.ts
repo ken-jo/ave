@@ -5,6 +5,7 @@ import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
 import type { ToolResult, ToolUseBlock } from "../../tools/executor.js";
+import type { Tool } from "../../tools/base.js";
 
 // Derive taint from pasted and fenced resource material after replay folds attachments into text.
 // Otherwise server-authored content enters the untainted reviewer and cache partition.
@@ -86,4 +87,27 @@ export function nextToolTrustOrigin(
   return toolUses.some((toolUse) => successful.has(toolUse.id) && FILE_CONTENT_RESULT_TOOLS.has(toolUse.name))
     ? "file-content"
     : current;
+}
+
+/**
+ * Whether a tool's result is content Ave does not author (owner decision 2026-12-21, after Codex
+ * `memories.disable_on_external_context`): every MCP and plugin tool, a builtin that reaches a model-chosen external URL (web search,
+ * web fetch, the browser tools), a builtin surfacing MCP server data, and a builtin that declares an external-content result. A name
+ * the registry does not know is treated as external, so a tool that cannot be classified never leaves memory writable. Local
+ * builtins (file reads, edits, shells) are not external here: shell network access passes its own egress approval.
+ */
+export function isExternalContentTool(tool: Pick<Tool, "source" | "arbitraryEgress" | "requiresMcpScope" | "externalContentResult"> | undefined): boolean {
+  if (tool === undefined || tool.source !== "builtin") return true;
+  return tool.arbitraryEgress === true || tool.requiresMcpScope === true || tool.externalContentResult === true;
+}
+
+/**
+ * Whether this round called an external-content tool. Every call counts, an error or refused one included: an error body can be the
+ * server's text too, and failing closed here costs only a memory write the user can ask for in a fresh turn.
+ */
+export function roundTookExternalContent(
+  toolUses: readonly ToolUseBlock[],
+  findTool: (name: string) => Tool | undefined,
+): boolean {
+  return toolUses.some((toolUse) => isExternalContentTool(findTool(toolUse.name)));
 }

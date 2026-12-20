@@ -1637,6 +1637,21 @@ failed history write never fails the memory change, and later reads of that
 memory report its history as incomplete. A crash between the memory write and
 its history row leaves no row and no mark.
 
+Memory writes after external content (owner decision 2026-12-21). A turn that
+called an MCP or plugin tool, a builtin that reaches a model-chosen URL (web
+search, web fetch, the browser tools), a builtin surfacing MCP server data, or
+a builtin that declares an external-content result (`terminal_read`,
+`skill_read`, `agent_spawn`, `agent_send`, `agent_status`) carries the memory
+taint `external-tool-result` for the rest of the turn, as Codex
+`memories.disable_on_external_context` does. A tool the registry does not know
+counts as external. `memory_write` and `memory_delete` refuse with that reason
+and tell the model the user can ask in a fresh turn, and automatic capture is
+skipped. `/remember` runs as a command turn that calls no tools, so it never
+carries this taint. The taint narrows memory only: the turn's permission trust
+origin and skill-memory evidence do not change. The taint is per turn, as the
+owner decision states, so external content an earlier turn left in the
+conversation does not block a later turn.
+
 A memory learned in a conversation records where it came from: the session id
 and, when one exists, the id of the user message that opened the turn. It
 stores ids only; the quoted text is read from the session when shown, so the

@@ -247,6 +247,7 @@ export interface ExecutionStageContext {
   memoryIncludeUnscoped: boolean | undefined;
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
+  memoryExternalToolResult: true | undefined;
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
@@ -319,6 +320,7 @@ export async function executeAuthorizedToolInvocation(
     memoryIncludeUnscoped,
     turnMessageId,
     memoryWriteTainted,
+    memoryExternalToolResult,
     a2aCausalContext,
     toolResultChunkReader,
     toolOutputCaptureFactory,
@@ -908,6 +910,7 @@ export async function executeAuthorizedToolInvocation(
               ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
@@ -1043,6 +1046,7 @@ export async function executeAuthorizedToolInvocation(
       ...(turnMessageId !== undefined ? { turnMessageId } : {}),
       // Fail closed: only an explicit false from the turn lets memory tools write.
       memoryWriteTainted: memoryWriteTainted !== false,
+      ...(memoryExternalToolResult === true ? { memoryExternalToolResult: true } : {}),
       supportsA2AParentDelivery: supportsA2AParentDelivery === true,
       ...(invocationPermissionContext.approvalSurface
         ? { approvalSurface: invocationPermissionContext.approvalSurface }
