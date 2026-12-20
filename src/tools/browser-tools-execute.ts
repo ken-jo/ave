@@ -195,16 +195,27 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
   };
 }
 
-/** Dialog watch over every tab a browser_execute run touches; the first dialog noted aborts the run. */
+/**
+ * Dialog watch over every tab a browser_execute run touches; the first dialog noted stops the run. A browser call in
+ * flight finishes first (the page has already dismissed the dialog), so its own press or navigation settles before the
+ * run ends; then no further call starts.
+ */
 function watchRunDialogs(windowId: number): {
   readonly signal: AbortSignal;
   watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
+  /** Around each browser call: a dialog noted while a call runs stops the run once that call returns. */
+  begin(): void;
+  end(): void;
   opened(): { type: string; message: string } | undefined;
   stop(): void;
 } {
   const abort = new AbortController();
   const stops = new Map<number, () => void>();
   let opened: { type: string; message: string } | undefined;
+  let inFlight = 0;
+  const stopRun = () => {
+    if (opened && inFlight === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
+  };
   return {
     signal: abort.signal,
     watch(tab) {
@@ -213,9 +224,11 @@ function watchRunDialogs(windowId: number): {
       stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
         if (opened) return;
         opened = dialog;
-        abort.abort(new DialogOpenError(dialog.type, dialog.message));
+        stopRun();
       }));
     },
+    begin() { inFlight++; },
+    end() { inFlight--; stopRun(); },
     opened: () => opened,
     stop() {
       for (const stop of stops.values()) stop();
@@ -1085,7 +1098,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
               return { ok: false, error: `Unknown browser method ${method}` };
             }
             dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
-            const invoke = () => runBrowserCodeCall(targetTool, args, callSignal);
+            const invoke = async () => {
+              dialogs.begin();
+              try { return await runBrowserCodeCall(targetTool, args, callSignal); } finally { dialogs.end(); }
+            };
             const metadata = (inner: Awaited<ReturnType<typeof invoke>>) => {
               if (inner.hostRefused) {
                 captures.refuse();

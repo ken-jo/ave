@@ -3253,7 +3253,8 @@ describe("browser tools", () => {
       });
       expect(result.isError).toBe(true);
       expectBrowserFence(result.output);
-      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, completedCalls: 1, dialog: { type: "confirm", message: "Submit transfer?" } });
+      // The click that opened the dialog finishes (its press settles), then the script stops before the next call.
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, completedCalls: 2, dialog: { type: "confirm", message: "Submit transfer?" } });
       expect(result.output).not.toContain("finished");
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
