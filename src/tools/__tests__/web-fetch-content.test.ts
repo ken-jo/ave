@@ -252,12 +252,12 @@ describe("web response content", () => {
 });
 
 describe.each(["en", "ko"] as const)("reading a page the agent browser already opened (%s)", (locale) => {
-  it("steers the model to browser_read_text instead of a second network approval", () => {
+  it("steers the model to browser.readText() instead of a second network approval", () => {
     const previous = getLocale();
     setLocale(locale);
     try {
-      expect(createWebFetchTool(vi.fn() as unknown as typeof fetch).description).toContain("browser_read_text");
-      expect(t("be_browserTools.tabNewDescription")).toContain("browser_read_text");
+      expect(createWebFetchTool(vi.fn() as unknown as typeof fetch).description).toContain("browser.readText()");
+      expect(t("be_browserTools.tabNewDescription")).toContain("browser.readText()");
       expect(t("be_browserTools.tabNewDescription")).toContain("web_fetch");
     } finally {
       setLocale(previous);

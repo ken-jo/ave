@@ -3,6 +3,8 @@
 import { estimateTokens } from "./token-estimate.js";
 
 export const MAX_TOOL_RESULT_TOKENS = 2_000;
+/** Browser read and script results keep headroom under the tool-result ceiling for their escaped transport form. */
+export const BROWSER_READ_RESULT_TOKENS = Math.floor(MAX_TOOL_RESULT_TOKENS * 0.8);
 
 /** Skip exact scans above the byte ceiling so adversarial payloads cannot monopolize the event loop. */
 export const HARD_BYTES_CEILING = 50_000_000;

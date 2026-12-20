@@ -74,11 +74,11 @@ export async function evaluateBrowserExpression<G extends BrowserGuest>(
   timeoutMs: number,
 ): Promise<BrowserEvalResult> {
   if (tab.targetKind === "popup" || tab.openerTabId !== null) {
-    throw new BrowserActionError("popup-disallowed", "browser_eval is not allowed in popup tabs with an opener");
+    throw new BrowserActionError("popup-disallowed", "browser.eval() is not allowed in popup tabs with an opener");
   }
   const expectedOrigin = browserOrigin(target.url());
   if (!expectedOrigin) {
-    throw new BrowserActionError("eval-context-unavailable", "browser_eval requires a page with an HTTP(S) origin");
+    throw new BrowserActionError("eval-context-unavailable", "browser.eval() requires a page with an HTTP(S) origin");
   }
   const evalSource = buildEvaluationSource(expression, args);
   let response: CdpEvaluateResponse | undefined;
@@ -131,7 +131,7 @@ export async function evaluateBrowserExpression<G extends BrowserGuest>(
       if (!boundContext) {
         throw new BrowserActionError(
           "eval-context-unavailable",
-          "browser_eval requires an active main-world execution context for the approved document",
+          "browser.eval() requires an active main-world execution context for the approved document",
         );
       }
       const contextSelector = boundContext.uniqueId !== undefined
@@ -172,10 +172,10 @@ export async function evaluateBrowserExpression<G extends BrowserGuest>(
   try {
     serialized = JSON.stringify(rawValue);
   } catch {
-    throw new BrowserActionError("eval-unserializable", "browser_eval result is not JSON-serializable");
+    throw new BrowserActionError("eval-unserializable", "browser.eval() result is not JSON-serializable");
   }
   if (serialized === undefined) {
-    throw new BrowserActionError("eval-unserializable", "browser_eval result is not JSON-serializable");
+    throw new BrowserActionError("eval-unserializable", "browser.eval() result is not JSON-serializable");
   }
 
   const maxValueChars = Math.max(1_024, BROWSER_OUTPUT_MAX_CHARS - 1_024);

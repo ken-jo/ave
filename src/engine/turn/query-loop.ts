@@ -534,7 +534,7 @@ export async function queryLoop(
       const carrier = rows[carrierIndex];
       const patch = carrier && projected.length > 0 ? {
         ...hostPartsPatch(carrier, projected.map(({ tabId }) =>
-          `[Host browser control for ${tabId}]\nThe user returned control of this tab. The page may have changed. Use a fresh browser_snapshot taken after Resume before interacting. Keep the current values unless the user asks you to change them.`), {}),
+          `[Host browser control for ${tabId}]\nThe user returned control of this tab. The page may have changed. Use a fresh browser.snapshot() taken after Resume before interacting. Keep the current values unless the user asks you to change them.`), {}),
         browserHandbackNoticeIds: [...(carrier.meta?.browserHandbackNoticeIds ?? []), ...projected.map(({ id }) => id)],
       } : undefined;
       // Preview the exact history update on a request-local copy. A failed request leaves the notice pending.

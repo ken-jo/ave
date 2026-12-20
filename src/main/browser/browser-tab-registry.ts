@@ -204,7 +204,7 @@ export type DefaultBrowserTab =
   | { readonly ok: true; readonly handle: string }
   | { readonly ok: false; readonly error: string };
 
-const NO_SHOWN_BROWSER_TAB = "no browser tab is shown; pass a tabId from browser_tabs or open one with browser_tab_new";
+const NO_SHOWN_BROWSER_TAB = "no browser tab is shown; pass a tabId from browser.tabs() or open one with browser.tabNew()";
 
 export type BrowserTabOpOutcome =
   | { readonly ok: true; readonly tabId: string; readonly retained?: true }
@@ -1431,7 +1431,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
       return lastOwned ? { ok: true, handle: lastOwned.handle } : { ok: false, error: NO_SHOWN_BROWSER_TAB };
     }
     if (bound.kind !== "browser") {
-      return { ok: false, error: "this chat is bound to a terminal, not a page; pass a tabId from browser_tabs to act on a page" };
+      return { ok: false, error: "this chat is bound to a terminal, not a page; pass a tabId from browser.tabs() to act on a page" };
     }
     const handle = this.handleByWindowTab.get(windowTabKey(windowId, bound.tabId));
     const tab = handle === undefined ? undefined : this.tabs.get(handle);

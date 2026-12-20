@@ -6,6 +6,9 @@ import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
 import { createBrowserToolSurface } from "../../tools/browser-tools.js";
+import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { BROWSER_READ_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
 
 const holder = vi.hoisted(() => ({ reason: undefined as string | undefined }));
@@ -87,6 +90,12 @@ describe("browser pane turn guidance", () => {
     const full = loop.buildSystemPromptForScope(SCOPE);
     expect(full).toContain(`**${BROWSER_TOOL.execute}**`);
     expect(full).not.toContain(`**${BROWSER_TOOL.click}**`);
+    // The workflow guidance teaches scripts, with the limits read from their single sources.
+    expect(full).toContain("browser_execute is the only tool that acts on pages");
+    expect(full).toContain(`at most ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls and run for ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000} seconds`);
+    expect(full).toContain(`cut at about ${BROWSER_READ_RESULT_TOKENS} tokens`);
+    expect(full).toContain("Return a short summary");
+    expect(full).not.toMatch(/browser_(batch|snapshot|click|navigate|tab_new)\b/);
     const limited = createLoop(windowId, undefined, true).buildSystemPromptForScope(SCOPE);
     expect(limited).not.toContain(`**${BROWSER_TOOL.execute}**`);
     expect(limited).toContain(`**${BROWSER_TOOL.search}**`);
@@ -181,7 +190,7 @@ describe("browser pane turn guidance", () => {
     const binding = { windowId: WINDOW_ID, surface: { ...PANE, browserSlotEmpty: true } };
     browserTabRegistry.bindConversationSurface(sessionId, binding);
     const empty = loop.buildSystemPromptForScope(SCOPE);
-    expect(empty).toContain("If the pane is empty, use browser_navigate and omit tabId to load a URL into it.");
+    expect(empty).toContain("If the pane is empty, use browser.navigate() and omit tabId to load a URL into it.");
     expect(empty).not.toContain(BOUND_URL);
     expect(await approval()).toMatchObject({ tabOpener: "agent", origin: "https://other.example:443" });
 

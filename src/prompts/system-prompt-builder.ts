@@ -21,7 +21,8 @@ import { hostScriptRuntimePaths } from "../main/host-script-runtime.js";
 import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BROWSER_TOOL, isBrowserToolName } from "../shared/browser-tools.js";
-import { BROWSER_HUMAN_VERIFICATION_GUIDANCE, BROWSER_WORKFLOW_GUIDANCE } from "../shared/browser-challenge.js";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
+import { browserWorkflowGuidance } from "../tools/browser-code-catalog.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
@@ -622,7 +623,7 @@ export class SystemPromptBuilder {
           "<available-tools>",
           t("be_systemPromptBuilder.toolSchemasAvailableIntro"),
           t("be_systemPromptBuilder.toolSchemasSourceNote"),
-          ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, BROWSER_WORKFLOW_GUIDANCE] : []),
+          ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, browserWorkflowGuidance()] : []),
           ...(paneGuidance ? [paneGuidance] : []),
           ...(isolationGuidance ? [isolationGuidance] : []),
           "",

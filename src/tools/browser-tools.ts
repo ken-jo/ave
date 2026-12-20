@@ -43,6 +43,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
+import { browserCodeLimits } from "./browser-code-catalog.js";
 
 /** What the tools need of the main-side tab registry. */
 interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
@@ -219,7 +220,7 @@ export function browserExactOriginAdmissionDenial(
     if (typeof input.method !== "string" || !/^(?:GET|HEAD)$/i.test(input.method.trim())) {
       return {
         code: "browser-fetch-method-not-allowed",
-        reason: "browser_fetch only supports read-only GET and HEAD requests; mutating methods are not allowed.",
+        reason: "browser.fetch() only supports read-only GET and HEAD requests; mutating methods are not allowed.",
       };
     }
   }
@@ -227,14 +228,14 @@ export function browserExactOriginAdmissionDenial(
     if (input.headers === null || typeof input.headers !== "object" || Array.isArray(input.headers)) {
       return {
         code: "browser-fetch-header-not-allowed",
-        reason: "browser_fetch headers must be a plain object mapping safe read-only request header names to strings.",
+        reason: "browser.fetch() headers must be a plain object mapping safe read-only request header names to strings.",
       };
     }
     for (const [headerName, headerValue] of Object.entries(input.headers as Record<string, unknown>)) {
       if (typeof headerValue !== "string" || !isAllowedBrowserFetchRequestHeader(headerName)) {
         return {
           code: "browser-fetch-header-not-allowed",
-          reason: `header ${headerName} is not allowed on read-only browser_fetch; allowed headers: ${BROWSER_FETCH_ALLOWED_REQUEST_HEADERS.join(", ")}.`,
+          reason: `header ${headerName} is not allowed on read-only browser.fetch(); allowed headers: ${BROWSER_FETCH_ALLOWED_REQUEST_HEADERS.join(", ")}.`,
         };
       }
     }
@@ -258,7 +259,7 @@ export function browserExactOriginAdmissionDenial(
       if (!checked.ok || browserOrigin(checked.url) !== resolved.origin) {
         return {
           code: "browser-fetch-cross-origin",
-          reason: `browser_fetch URL must match the tab's exact origin (${resolved.origin}).`,
+          reason: `browser.fetch() URL must match the tab's exact origin (${resolved.origin}).`,
         };
       }
     }
@@ -346,7 +347,7 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
         const access = sessionId === undefined ? undefined : tabAccess(scope.windowId, target.handle, sessionId);
         if (!access) return { ok: false, reason: "this chat cannot open browser tabs. It cannot access its attached page." };
         if (access.paused) return { ok: false, reason: "this chat cannot open browser tabs. Ask the user to resume browser control before navigating." };
-        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${target.handle}. Load a URL there with browser_navigate and ${target.how}.` };
+        return { ok: false, reason: `this chat cannot open browser tabs; it works in ${target.handle}. Load a URL there with browser.navigate() and ${target.how}.` };
       }
       const inTabId = deps.tabs.emptyBrowserPaneTab(scope.windowId, scope.hostSessionId);
       if (inTabId !== undefined) return { ok: true, inTabId };
@@ -650,7 +651,7 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.execute,
-      description: t("be_browserTools.executeDescription"),
+      description: t("be_browserTools.executeDescription", browserCodeLimits()),
       category: "read",
       isReadOnly: () => true,
       resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserCodeMaxMs * 4 + 30_000,

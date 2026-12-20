@@ -236,13 +236,13 @@ describe("browser snapshot refs", () => {
     if (!oldRef) throw new Error("Expected a ref before hand-back");
     cdp.nodes = field("User edit");
     const resumed = { ...target(cdp), handbackGeneration: 3 };
-    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser\.snapshot\(\)/);
     const fresh = await snapshot(resumed, { delta: true }, refs);
     expect(fresh).toMatchObject({ delta: false, text: expect.stringContaining("User edit") });
     const newRef = /\[ref=(e\d+)\]/.exec(fresh.text)?.[1];
     if (!newRef) throw new Error("Expected a ref after hand-back");
     expect(newRef).not.toBe(oldRef);
-    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser\.snapshot\(\)/);
     await expect(resolveRef(resumed, newRef, refs)).resolves.toBe(17);
   });
 
@@ -1753,7 +1753,7 @@ it("requires each conversation to observe the resumed page before dispatching fr
   expect.soft(fresh).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
   expect.soft(fresh.content).not.toContain('"delta":true');
   expect.soft(await run(first, BROWSER_TOOL.hover, { ref: oldRef })).toMatchObject({
-    isError: true, content: expect.stringContaining("browser_snapshot"),
+    isError: true, content: expect.stringContaining("browser.snapshot()"),
   });
   expect.soft(cdp.inputs()).toEqual([]);
   const freshRef = readRef(fresh.content);

@@ -61,7 +61,9 @@ import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
 import { fenceBrowserContent } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
-import { trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { BROWSER_READ_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -389,7 +391,7 @@ describe("browser tools", () => {
       guest.url = url;
       return { handle: outcome.tabId, guest };
     };
-    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, manager };
+    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, modelTools: surface.modelTools, manager };
   }
 
   function scriptedLoop(h: ReturnType<typeof harness>, script: (round: number) => StreamEvent[], overrides: Partial<ConversationLoopDeps> = {}) {
@@ -1265,7 +1267,7 @@ describe("browser tools", () => {
     expect(result.isError).toBe(true);
     expect(result.output).toContain(`it works in ${attached.handle}`);
     expect(result.output).not.toContain(attached.guest.url);
-    expect(result.output).toContain("browser_navigate");
+    expect(result.output).toContain("browser.navigate()");
     expect(h.ops.filter((op) => op.op === "new")).toHaveLength(0);
     // The category never follows pane state, so the call is asked like any network open before it is refused.
     expect(h.cards).toHaveLength(0);
@@ -2179,7 +2181,7 @@ describe("browser tools", () => {
     ] as const;
     for (const [tool, input] of attempts) {
       const result = await run(tool, { tabId, ...input });
-      expect.soft(result).toMatchObject({ isError: true, output: expect.stringContaining("browser_snapshot") });
+      expect.soft(result).toMatchObject({ isError: true, output: expect.stringContaining("browser.snapshot()") });
     }
     expect.soft(page.calls.map(({ action }) => action)).toEqual(["snapshot"]);
     expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
@@ -2486,24 +2488,53 @@ describe("browser tools", () => {
     expect(browserHeader(result.output)).toMatchObject({ fullPage: true, height: 2400, originalHeight: 50_000, scale: 1, truncated: true, captureMethod: "scroll-and-stitch", stickyHeadersDeduplicated: false });
   });
 
-  it("attaches a validated display thumbnail to snapshot and screenshot completions, never failing the tool", async () => {
-    const { run, page, userTab } = harness();
+  it("attaches one validated thumbnail of the page a script left to its result, and none to the inner calls", async () => {
+    const { run, page, userTab, tabs } = harness();
     const user = userTab("https://a.example/");
     const thumbnail = { dataUrl: "data:image/jpeg;base64,QUdFTlQ=", width: 320, height: 180 };
-    const pngs: Array<string | undefined> = [];
-    page.actions.capturePreview = async (_target, png) => { pngs.push(png); return thumbnail; };
-    const snapshot = await run(BROWSER_TOOL.snapshot, { tabId: user.handle });
-    expect(snapshot.isError).toBe(false);
-    expect(snapshot.browserPreview).toEqual(thumbnail);
-    expect(snapshot.output).not.toContain("QUdFTlQ=");
-    expect((await run(BROWSER_TOOL.screenshot, { tabId: user.handle })).browserPreview).toEqual(thumbnail);
-    expect(pngs).toEqual([undefined, "iVBORw0KGgo="]);
+    const previewed: string[] = [];
+    page.actions.capturePreview = async (target) => { previewed.push(target.tab.handle); return thumbnail; };
+    const script = { code: `await browser.snapshot({ tabId: ${JSON.stringify(user.handle)} }); await browser.screenshot({ tabId: ${JSON.stringify(user.handle)} }); return "read";` };
+    const done = await run(BROWSER_TOOL.execute, script);
+    expect(done.isError).toBe(false);
+    expect(done.browserPreview).toEqual(thumbnail);
+    expect(done.output).not.toContain("QUdFTlQ=");
+    // The inner snapshot and screenshot capture no preview of their own: one capture per run.
+    expect(previewed).toEqual([user.handle]);
+    expect(browserHeader(done.output)).toMatchObject({ done: BROWSER_TOOL.execute, tabId: user.handle, url: "https://a.example/" });
+    expect(browserHeader(done.output)).not.toHaveProperty("opened");
+
     page.actions.capturePreview = async () => { throw new Error("capture failed"); };
-    const failed = await run(BROWSER_TOOL.snapshot, { tabId: user.handle });
+    const failed = await run(BROWSER_TOOL.execute, script);
     expect(failed.isError).toBe(false);
     expect(failed.browserPreview).toBeUndefined();
     page.actions.capturePreview = async () => ({ ...thumbnail, dataUrl: "data:text/html;base64,PHNjcmlwdD4=" });
-    expect((await run(BROWSER_TOOL.snapshot, { tabId: user.handle })).browserPreview).toBeUndefined();
+    expect((await run(BROWSER_TOOL.execute, script)).browserPreview).toBeUndefined();
+
+    // A page that moved after the script reported it is not captured under the old address.
+    previewed.length = 0;
+    page.actions.capturePreview = async (target) => { previewed.push(target.tab.handle); return thumbnail; };
+    const moved = { code: `const r = await browser.snapshot({ tabId: ${JSON.stringify(user.handle)} }); return r.ok;` };
+    const record = tabs.liveTab(user.handle);
+    if (!record) throw new Error("the user tab is gone");
+    const original = page.actions.snapshot;
+    page.actions.snapshot = async (...args) => {
+      const shot = await original(...args);
+      (record.guest as FakeGuest).url = "https://a.example/next";
+      return shot;
+    };
+    expect((await run(BROWSER_TOOL.execute, moved)).browserPreview).toBeUndefined();
+    expect(previewed).toEqual([]);
+  });
+
+  it("marks a page the script opened itself, so the transcript lists it", async () => {
+    const { run, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    const result = await run(BROWSER_TOOL.execute, {
+      code: `await browser.navigate({ tabId: ${JSON.stringify(tab.handle)}, url: "https://a.example/next" }); return "moved";`,
+    });
+    expect(result.isError, result.output).toBe(false);
+    expect(browserHeader(result.output)).toMatchObject({ tabId: tab.handle, opened: true });
   });
 
   it("lists actual conversation ownership without granting access to unrelated creators", async () => {
@@ -2884,12 +2915,36 @@ describe("browser tools", () => {
     expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
   });
 
+  it("teaches scripts with the shipped limits in the browser_execute and browser_search descriptions", async () => {
+    const prev = getLocale();
+    try {
+      for (const [locale, limits] of [
+        ["en", `Limits: ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls and ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000} seconds per script`],
+        ["ko", `스크립트당 브라우저 호출 ${BROWSER_CODE_LIMITS.maxBrowserCalls}회, ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000}초`],
+      ] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const { modelTools } = harness();
+        const execute = modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        expect(execute).toContain(limits);
+        expect(execute).toContain(String(BROWSER_READ_RESULT_TOKENS));
+        expect(execute).not.toMatch(/\{\w+\}/);
+        for (const description of modelTools.map(tool => tool.description)) {
+          expect(description).not.toMatch(/browser_(batch|snapshot|click|navigate|tab_new|tabs|read_text)\b/);
+        }
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+  });
+
   it("requires the exact option value from the snapshot in both select descriptions", async () => {
     const prev = getLocale();
     try {
       for (const [locale, instruction] of [
-        ["en", "exact option value listed by browser_snapshot"],
-        ["ko", "browser_snapshot에 표시된 옵션의 value를 그대로"],
+        ["en", "exact option value listed by browser.snapshot()"],
+        ["ko", "browser.snapshot()에 표시된 옵션의 value를 그대로"],
       ] as const) {
         await loadLocaleMessages(locale);
         setLocale(locale);
@@ -3072,7 +3127,7 @@ describe("browser tools", () => {
       expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("queued captures are discarded");
 
       const select = await h.run(BROWSER_TOOL.search, { method: "select" });
-      expect(select.output).toContain("exact option value listed by browser_snapshot");
+      expect(select.output).toContain("exact option value listed by browser.snapshot()");
       expect(select.output).not.toMatch(/or visible label|case-insensitive label/i);
 
       const queried = await h.run(BROWSER_TOOL.search, { query: "upload" });
