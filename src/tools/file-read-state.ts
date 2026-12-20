@@ -74,6 +74,7 @@ export function forgetFileRead(sessionId: string, key: string): void {
 export function disposeSessionFileReads(sessionId: string): void {
   sessions.delete(sessionId);
   shownReads.delete(sessionId);
+  readPointers.delete(sessionId);
 }
 
 /** The read_file result that last carried a file's text into the conversation: which bytes, which window, and a digest of
@@ -93,11 +94,26 @@ export function unchangedReadPointer(path: string, toolUseId: string, firstLine:
     `${firstLine}-${lastLine} of ${totalLines} exactly as they are now. Use that result instead of reading the file again.`;
 }
 
-const UNCHANGED_READ_POINTER = / is unchanged since the read_file result (\S+) earlier in this conversation, which still shows lines \d+-\d+ of \d+ exactly as they are now\. Use that result instead of reading the file again\.$/;
+// read_file results that returned an unchangedReadPointer, by session: pointer toolUseId -> the toolUseId it names. The
+// loop takes the entry when it appends the result and keeps it on the row (MessageMeta.readPointerTo); the text is never
+// parsed back.
+const readPointers = new Map<string, Map<string, string>>();
 
-/** The toolUseId an unchangedReadPointer text points at, or undefined for any other text. */
-export function unchangedReadPointerTarget(content: string): string | undefined {
-  return UNCHANGED_READ_POINTER.exec(content)?.[1];
+export function recordReadPointer(sessionId: string, pointerToolUseId: string, targetToolUseId: string): void {
+  let pointers = readPointers.get(sessionId);
+  if (!pointers) {
+    pointers = new Map();
+    readPointers.set(sessionId, pointers);
+  }
+  pointers.set(pointerToolUseId, targetToolUseId);
+}
+
+/** The toolUseId the read_file result `pointerToolUseId` pointed at, once: the entry is removed. */
+export function takeReadPointer(sessionId: string, pointerToolUseId: string): string | undefined {
+  const pointers = readPointers.get(sessionId);
+  const target = pointers?.get(pointerToolUseId);
+  if (target !== undefined) pointers?.delete(pointerToolUseId);
+  return target;
 }
 
 const shownReads = new Map<string, Map<string, ShownReadRecord>>();

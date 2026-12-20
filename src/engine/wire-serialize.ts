@@ -42,6 +42,12 @@ export function toolResultContentReachesWire(meta: GenericMessage["meta"]): bool
   return !toolResultIsMarkedForWireStub(meta) && meta.serializedStub !== true;
 }
 
+/** What a read_file pointer sends once the result it named is no longer shown in full. */
+export function orphanReadPointerText(targetToolUseId: string): string {
+  return `[read_file: this re-read returned no text because the file was unchanged since the read_file result ${targetToolUseId}, ` +
+    "but that result has since been summarized or cleared from this conversation. Read the file again if you need its text.]";
+}
+
 function thinkingWithheld(msg: GenericMessage): boolean {
   return msg.role === "assistant" && msg.meta?.replayedThinkingWithheld === true && msg.thinkingBlocks !== undefined;
 }
@@ -51,6 +57,9 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
     (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
   if (firstEligibleIdx === -1) return messages;
 
+  // read_file results whose text this request still sends in full: a pointer may name only one of them.
+  const shownInFull = new Set(messages.flatMap((msg) =>
+    msg.role === "tool_result" && msg.isError !== true && toolResultContentReachesWire(msg.meta) ? [msg.toolUseId] : []));
   const out: GenericMessage[] = messages.slice(0, firstEligibleIdx);
   for (let i = firstEligibleIdx; i < messages.length; i++) {
     const msg = messages[i];
@@ -86,7 +95,10 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
     } else {
       // Exclude host-only tool metadata from both request projection and provider payloads.
       const { meta: _meta, ...wireMessage } = msg;
-      out.push({ ...wireMessage, content: toolResultWireText(msg, msg.content) } as GenericMessage);
+      // A pointer whose result was summarized away or is sent as a stub must not send the model to it.
+      const pointerTo = msg.meta.readPointerTo;
+      const content = pointerTo !== undefined && !shownInFull.has(pointerTo) ? orphanReadPointerText(pointerTo) : msg.content;
+      out.push({ ...wireMessage, content: toolResultWireText(msg, content) } as GenericMessage);
     }
   }
   return out;

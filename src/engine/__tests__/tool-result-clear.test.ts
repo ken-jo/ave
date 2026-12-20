@@ -189,7 +189,7 @@ describe("clearAgedToolResults", () => {
   ] as const)("never leaves a read_file pointer naming a cleared result: pointer in %s", (_label, pointerTurn, cleared) => {
     const pointerTo = (id: string) => unchangedReadPointer("/work/src/module.ts", id, 1, 60, 60);
     const history = session(8, (turn) => turn === pointerTurn
-      ? [{ role: "tool_result" as const, toolUseId: `toolu_pointer_${turn}`, toolName: "read_file", content: pointerTo("toolu_0") }]
+      ? [{ role: "tool_result" as const, toolUseId: `toolu_pointer_${turn}`, toolName: "read_file", content: pointerTo("toolu_0"), meta: { readPointerTo: "toolu_0" } }]
       : []);
     const requestTokens = tokens(history);
     expect(clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true }).cleared).toBeGreaterThan(0);
@@ -203,5 +203,15 @@ describe("clearAgedToolResults", () => {
     const stubbed = new Set(wire.flatMap((row) => row.role === "tool_result" && row.content.startsWith("[tool_result stripped") ? [row.toolUseId] : []));
     const pointed = wire.flatMap((row) => row.role === "tool_result" ? [/read_file result (\S+) earlier/.exec(row.content)?.[1]] : []).filter(Boolean);
     expect(pointed.every((id) => !stubbed.has(id as string))).toBe(true);
+  });
+
+  it("treats a row as a read_file pointer by its mark, never by its text", () => {
+    // A file whose last line reads like a pointer is an ordinary result: it does not pin toolu_0.
+    const history = session(8, (turn) => turn === 6
+      ? [{ role: "tool_result" as const, toolUseId: "toolu_lookalike", toolName: "read_file", content: unchangedReadPointer("/work/notes.md", "toolu_0", 1, 60, 60) }]
+      : []);
+    const requestTokens = tokens(history);
+    clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
+    expect(results(history).find((row) => row.toolUseId === "toolu_0")?.meta?.compactedAt).toBeDefined();
   });
 });

@@ -256,10 +256,14 @@ describe("compaction summary request on the cached prefix", () => {
     turnCallbacks.onModelAttempt.mockImplementation(() => {
       rounds += 1;
       // The second round (after the tool result) is the turn's last request.
+      // The turn's first request was sent before this; the second is sent a minute later.
+      if (rounds === 1) vi.setSystemTime(Date.now() + 60_000);
       if (rounds === 2) provider.retireNext = 1;
     });
     await runTurn("Check the probe, pass 7.", turnCallbacks, undefined, { ...userKeyboardTurn() });
     expect(turnCallbacks.onFallback).toHaveBeenCalledTimes(1);
+    // The cache clock keeps the primary's last send, not the round the fallback model served a minute later.
+    expect(loop.lastPromptCacheWriteAt).toBe(Date.now() - 60_000);
     provider.compacting = true;
     expect((await loop.manualCompact()).compacted).toBe(true);
     expect(provider.summaries).toHaveLength(0);

@@ -3,7 +3,14 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
+import { configureHostResources } from "../../main/host-resources.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
+import type { GenericMessage, LLMProvider, StreamEvent } from "../llm/types.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { orphanReadPointerText } from "../wire-serialize.js";
 
 import { ConversationLoop } from "../conversation-loop.js";
 import { SessionRepository } from "../../memory/session-repository.js";
@@ -113,5 +120,45 @@ describe("cleared tool results through the loop's own lookup", () => {
     expect(answer?.meta?.replayedThinkingWithheld).toBe(true);
     const wire = prepareMarkedToolResultsForWire(resumed.history.getMessages());
     expect(wire.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0)).toBe(false);
+  });
+});
+
+describe("read_file pointers through the real query and execution paths", () => {
+  beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("marks the re-read row with the result it points at, and sends a summarized-away pointer as such", async () => {
+    vi.stubEnv("AVE_HOME", join(dir, "state"));
+    const file = join(dir, "module.ts");
+    const registry = new ToolRegistry();
+    registry.register(new ReadFileTool());
+    const rounds: StreamEvent[][] = [
+      [{ type: "tool_call", id: "toolu_read_one", name: "read_file", input: { path: file } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "toolu_read_two", name: "read_file", input: { path: file } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "Read." }, { type: "message_complete", stopReason: "end_turn" }],
+    ];
+    let index = 0;
+    const provider: LLMProvider = { vendor: "openai", async *streamTurn() { yield* rounds[index++] ?? []; } };
+    const loop = new ConversationLoop(makeConversationLoopDeps({
+      memoryManager: new MemoryManager({ aveDir: join(dir, "state") }), toolRegistry: registry,
+      getDefaultProject: () => ({ projectRoot: dir, projectName: "pointer workspace" }),
+    }));
+    (loop as unknown as { provider: LLMProvider }).provider = provider;
+    await loop.runTurn("Read the module twice.", undefined, undefined, { ...userKeyboardTurn() });
+    const rows = loop.getHistory().getMessages();
+    const result = (id: string) => rows.find((row): row is Extract<GenericMessage, { role: "tool_result" }> => row.role === "tool_result" && row.toolUseId === id);
+    expect(result("toolu_read_one")?.meta?.readPointerTo).toBeUndefined();
+    expect(result("toolu_read_two")?.meta?.readPointerTo).toBe("toolu_read_one");
+    expect(result("toolu_read_two")?.content).toContain("toolu_read_one");
+
+    // While the earlier result is sent in full the pointer goes out as written; once it is gone (summarized away by
+    // compaction), the pointer says so instead of sending the model to missing content.
+    const pointer = result("toolu_read_two");
+    if (!pointer) throw new Error("missing pointer row");
+    const sent = (messages: GenericMessage[]) => prepareMarkedToolResultsForWire(messages)
+      .find((row) => row.role === "tool_result" && row.toolUseId === "toolu_read_two")?.content;
+    expect(sent(rows)).toBe(pointer.content);
+    expect(sent(rows.filter((row) => row !== result("toolu_read_one")))).toBe(orphanReadPointerText("toolu_read_one"));
+    disposeSessionFileReads(loop.getSessionId());
   });
 });

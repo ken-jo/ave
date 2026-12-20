@@ -16,7 +16,6 @@ import {
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
 import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
-import { unchangedReadPointerTarget } from "../tools/file-read-state.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -249,8 +248,8 @@ export function clearAgedToolResults(
   // pointed at a stub. A result a kept pointer relies on stays; one only older pointers rely on is cleared with them.
   const pointers = new Map<string, number[]>();
   rows.forEach((row, index) => {
-    if (row.role !== "tool_result" || row.toolName !== "read_file" || row.meta?.compactedAt !== undefined) return;
-    const target = unchangedReadPointerTarget(row.content);
+    if (row.role !== "tool_result" || row.meta?.compactedAt !== undefined) return;
+    const target = row.meta?.readPointerTo;
     if (target !== undefined) pointers.set(target, [...(pointers.get(target) ?? []), index]);
   });
   const targets: Array<Extract<GenericMessage, { role: "tool_result" }>> = [];

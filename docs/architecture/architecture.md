@@ -1575,7 +1575,11 @@ that carried them returns a short line pointing at that result's `toolUseId`,
 but only while the loop still holds that result and sends it exactly as shown
 (not stubbed, cleared, compacted or rewritten); otherwise, and for workload
 reads that cannot prove unchanged bytes, the full text goes out again. The read
-is recorded for the edit gate either way.
+is recorded for the edit gate either way. The loop marks a pointer row with the
+result it names (`meta.readPointerTo`, from what read_file recorded, never parsed
+from text). A pointer whose result is no longer sent in full, because compaction
+summarized it away or it is sent as a stub, goes out as a line saying so and
+asking for a fresh read.
 
 Compaction is the only summarizing way history shrinks. It starts once the measured
 request reaches the preflight threshold, 0.8 of the usable window (the same

@@ -16,6 +16,7 @@ import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
+import { takeReadPointer } from "../../tools/file-read-state.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -1054,7 +1055,8 @@ export async function queryLoop(
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
-      if (cacheReported && sentRequest) self.lastPromptCacheWriteAt = sentRequest.sentAt;
+      // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
+      if (cacheReported && !roundFellBack && sentRequest) self.lastPromptCacheWriteAt = sentRequest.sentAt;
       self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
@@ -1773,9 +1775,13 @@ export async function queryLoop(
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
         });
+        const pointerTo = toolUse?.name === "read_file" && tr.is_error !== true
+          ? takeReadPointer(bounds?.sessionIdOverride ?? self.sessionId, tr.tool_use_id)
+          : undefined;
+        const withPointer = pointerTo === undefined ? resultMeta : { ...resultMeta, readPointerTo: pointerTo };
         const meta = directoryInstructions
-          ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
-          : resultMeta;
+          ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
+          : withPointer;
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,

@@ -115,6 +115,7 @@ import {
   lookupFileRead,
   lookupShownRead,
   recordFileRead,
+  recordReadPointer,
   recordShownRead,
   sha256Hex,
   unchangedReadPointer,
@@ -522,6 +523,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     const shown = fitReadWindow(displayHostPath(target), input.offset, window.lines, whole.lineCount);
     const sessionId = sessionIdOf(ctx);
     let unchangedSince: ShownReadRecord | undefined;
+    const toolUseId = ctx.metadata?.toolUseId;
     if (sessionId !== undefined) {
       const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);
       ctx.fileTargetSeal?.verify();
@@ -530,7 +532,6 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
         size: whole.size,
         sha256: whole.sha256,
       });
-      const toolUseId = ctx.metadata?.toolUseId;
       const shownRead: ShownReadRecord | undefined = typeof toolUseId === "string" ? {
         sha256: whole.sha256,
         offset: input.offset ?? 0,
@@ -541,6 +542,8 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       } : undefined;
       unchangedSince = shownRead && stillShown(lookupShownRead(sessionId, key), shownRead, toolResultReaderFrom(ctx.metadata));
       if (shownRead && !unchangedSince) recordShownRead(sessionId, key, shownRead);
+      // The loop marks the row it appends for this result as a pointer to that earlier result.
+      if (unchangedSince && typeof toolUseId === "string") recordReadPointer(sessionId, toolUseId, unchangedSince.toolUseId);
     }
     if (unchangedSince) {
       const first = (input.offset ?? 0) + 1;
