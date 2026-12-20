@@ -1610,9 +1610,10 @@ bounded head/tail preview (`truncated`), `turn-start-clear` the short named stub
 (`compactedAt`). A stubbed row no longer carries its directory instructions, so
 they attach again to the next eligible result. The candidates come from one
 place (`stubCandidates`): markable results larger than their stub, already sent
-before not yet sent, largest first. A result a `read_file` pointer (below) names
-is pinned: the clear never takes one a kept row names, and the other reasons take
-pinned results last. A pointer whose result is stubbed or summarized anyway is
+before not yet sent, then unpinned before pinned, largest first. A result a
+`read_file` pointer (below) names is pinned: the clear never takes one a kept row
+names, and the other reasons take a pinned sent result after the other sent ones
+but before any not yet sent. A pointer whose result is stubbed or summarized anyway is
 sent as a line saying so, so no request points the model at a stub.
 
 A model with preserved thinking binds each signed thinking block to everything

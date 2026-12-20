@@ -266,7 +266,7 @@ describe("markToolResultStubbed: thinking and read_file pointers per reason", ()
     expect(withheld(history)).toEqual(["sig-b", "sig-c"]);
   });
 
-  it("the compaction fit takes a result a read_file pointer names last", () => {
+  it("the compaction fit takes a sent result a read_file pointer names before one not yet sent", () => {
     const history = rounds();
     const order: string[] = [];
     history.stubLargestToolResultsUntil(() => {
@@ -274,7 +274,7 @@ describe("markToolResultStubbed: thinking and read_file pointers per reason", ()
         message.role === "tool_result" && message.meta?.truncated !== undefined ? [message.toolUseId] : []));
       return order.length >= 1;
     });
-    // toolu_a is as large as toolu_c and already sent, but a pointer names it, so toolu_c goes first.
-    expect(order).toEqual(["toolu_c"]);
+    // A pointer names toolu_a, but it is already sent and toolu_c is not: sent results go first, pinned or not.
+    expect(order).toEqual(["toolu_a"]);
   });
 });

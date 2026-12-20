@@ -245,7 +245,7 @@ export class ConversationHistory {
       // and the clear applies its own size floor (TOOL_RESULT_CLEAR_MIN_TOKENS).
       .filter(({ row, pin }) => toolResultIsMarkable(row)
         && (clear ? clearable(row) && pin === 0 : toolResultWorthStubbing(row.content)))
-      .sort((a, b) => a.pin - b.pin || a.unseen - b.unseen || b.tokens - a.tokens || b.order - a.order);
+      .sort((a, b) => a.unseen - b.unseen || a.pin - b.pin || b.tokens - a.tokens || b.order - a.order);
   }
 
   append(message: GenericMessage, provenance?: HistoryAppendProvenance): StoredMessage {
