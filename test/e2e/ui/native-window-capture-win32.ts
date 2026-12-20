@@ -68,18 +68,24 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
       windowId: number; ownerPid: number; frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean; onScreen: boolean;
     };
   };
-  const anchor = await captureHostAnchor(app, page, testInfo, name, identity, before.zoom, capture);
+  const assertBackground = (captured: { frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }) => {
+    assert.notEqual(captured.frontmostBefore, before.ownerPid);
+    assert.notEqual(captured.frontmostAfter, before.ownerPid);
+    assert.equal(captured.targetActivatedDuringCapture, false);
+  };
+  const anchor = await captureHostAnchor(app, page, testInfo, name, identity, before.zoom, capture, assertBackground);
   const path = testInfo.outputPath(`${name}.png`);
   const result = await capture(path);
   const after = await inspect();
+  // The anchor is removed before this capture; a leaked square would corrupt the samples the specs take.
+  const [leaked] = await sampleNativeWindowWin32(app, { path, before, result }, [anchor.point]);
+  assert.notDeepEqual(leaked, ANCHOR_COLOR, "The native capture anchor must be gone before the spec capture");
   const statePath = testInfo.outputPath(`${name}-native-state.json`);
   await fs.writeFile(statePath, `${JSON.stringify({ sourceRevision, before, ui, anchor, result, after }, null, 2)}\n`);
   await testInfo.attach(`${name}-native-state`, { path: statePath, contentType: "application/json" });
   assert.equal(after.focused, false);
   assert.equal(after.focusedContentsId, before.focusedContentsId);
-  assert.notEqual(result.frontmostBefore, before.ownerPid);
-  assert.notEqual(result.frontmostAfter, before.ownerPid);
-  assert.equal(result.targetActivatedDuringCapture, false);
+  assertBackground(result);
   assert.equal(result.windowId, Number(windowId));
   assert.equal(result.ownerPid, before.ownerPid);
   assert.equal(result.onScreen, true, "Native capture requires a visible, uncloaked, unminimized window");
@@ -105,7 +111,8 @@ const ANCHOR_CSS_SIZE = 8;
  * The square is removed before the capture the specs sample.
  */
 async function captureHostAnchor(app: ElectronApplication, page: Page, testInfo: TestInfo, name: string,
-  identity: Awaited<ReturnType<typeof browserHostIdentity>>, zoom: number, capture: (path: string) => Promise<Win32CaptureGeometry & { onScreen: boolean }>) {
+  identity: Awaited<ReturnType<typeof browserHostIdentity>>, zoom: number, capture: (path: string) => Promise<Win32CaptureGeometry & { onScreen: boolean; frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }>,
+  assertBackground: (result: { frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }) => void) {
   const point = await app.evaluate(({ BaseWindow }, { identity, zoom, size }) => {
     const owner = BaseWindow.fromId(identity.windowId);
     if (!owner || owner.isDestroyed()) throw new Error("Native capture owner is unavailable");
@@ -144,6 +151,8 @@ async function captureHostAnchor(app: ElectronApplication, page: Page, testInfo:
   const path = testInfo.outputPath(`${name}-anchor.png`);
   try {
     const result = await capture(path);
+    assertBackground(result);
+    assert.equal(result.onScreen, true, "Native capture anchor requires a visible window");
     const [pixel] = await sampleNativeWindowWin32(app, { path, before: { zoom }, result }, [point]);
     assert.deepEqual(pixel, ANCHOR_COLOR, `Native capture anchor at CSS (${point.x},${point.y}) must sample the painted host colour`);
     return { point, pixel };
