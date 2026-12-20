@@ -18,7 +18,7 @@ import type { PermissionEvaluationContext } from "../permissions/evaluation-cont
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
-import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
+import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import { disposableContainerCapability, resolveReviewerSandboxCapability } from "../permissions/sandbox-capability.js";
 import type { ToolOutputArtifactInfo, ToolOutputCapture } from "../shared/tool-output-artifact.js";
@@ -791,7 +791,19 @@ export async function executeAuthorizedToolInvocation(
       refusal("approval rejected by host", HOST_PROVENANCE),
     );
   };
+  // Set when the invocation's own abort lands while a site or destination card is open (from its request until its
+  // answer is admitted): the call ends at that card, so its row is the abort's cancellation, not the admission's allow.
+  let browserCardAborted = false;
+  let openBrowserCards = 0;
+  const markBrowserCardAbort = (): void => { browserCardAborted = true; };
+  const openBrowserCard = (): void => {
+    if (openBrowserCards++ === 0) abortSignal?.addEventListener("abort", markBrowserCardAbort, { once: true });
+  };
+  const closeBrowserCard = (): void => {
+    if (--openBrowserCards === 0) abortSignal?.removeEventListener("abort", markBrowserCardAbort);
+  };
   const admitBrowserApproval = (decision: ApprovalDecision, request: ApprovalRequestInput): void => {
+    closeBrowserCard();
     try {
       admitApprovalAnswer(decision, { requestId: request.id, toolName: request.toolName, toolUseId: request.invocationToolUseId });
     } catch (error) {
@@ -844,6 +856,7 @@ export async function executeAuthorizedToolInvocation(
             durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
           } satisfies ApprovalRequestInput;
           if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, gate);
+          openBrowserCard();
           const actionDecision = await gate.requestAndWait(actionRequest);
           admitBrowserApproval(actionDecision, actionRequest);
           siteSignal.throwIfAborted();
@@ -861,6 +874,7 @@ export async function executeAuthorizedToolInvocation(
           sessionId, abortSignal: siteSignal, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority,
           forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"],
         } satisfies ApprovalRequestInput;
+        openBrowserCard();
         const siteDecision = await gate.requestAndWait(siteRequest);
         admitBrowserApproval(siteDecision, siteRequest);
         siteSignal.throwIfAborted();
@@ -1528,6 +1542,7 @@ export async function executeAuthorizedToolInvocation(
   const executeAdmittedHandler = async (): Promise<ToolCeilingOutcome<Awaited<ReturnType<Tool["execute"]>>>> => {
     while (true) {
       const attempt = await runWithCeiling(attemptHandler, effectiveCeilingMs, abortSignal, toolUse.name);
+      if (!attempt.ok && attempt.reason === "user-abort" && browserCardAborted) permissionResult = userAbortRefusal();
       if (attempt.ok || attempt.reason !== "error") return attempt;
       const browserFailure = browserApprovalErrorOf(attempt.error);
       if (browserFailure) {

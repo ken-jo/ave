@@ -334,7 +334,7 @@ describe("browser tools", () => {
     const history = new ConversationHistory();
     let seq = 0;
     /** Runs a model tool by name, or a browser action through the same binding browser_execute's inner calls use. */
-    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION) => {
+    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION, abortSignal?: AbortSignal) => {
       seq += 1;
       const browserAction = surface.actionTools.get(name as BrowserToolName);
       const toolUseId = `call-${seq}`;
@@ -352,6 +352,7 @@ describe("browser tools", () => {
             browserPreview = meta.browserPreview;
           } },
           ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(abortSignal ? { abortSignal } : {}),
           ...(browserAction ? { browserAction } : {}),
           executionCwd: dir,
           permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
@@ -1892,6 +1893,36 @@ describe("browser tools", () => {
       .toMatchObject({ isError: true, output: expect.stringContaining("browser pane is no longer empty") });
     expect(h.cards).toHaveLength(1);
     expect(sendTabOp).not.toHaveBeenCalled();
+  });
+
+  // Stop ends the call at its open card: the call's one row is the cancellation, never the admission's bare allow.
+  it.each([
+    ["site", "direct"], ["site", "scripted"], ["destination", "direct"], ["destination", "scripted"],
+  ] as const)("records Stop during a pending %s card as the call's cancellation (%s)", async (card, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    // The destination rule also asks at admission; that card is answered, and Stop lands on the in-call destination card.
+    const h = harness({ onCard: (pending) => {
+      if (card === "site" ? pending.browserSite !== undefined : pending.reasonCode === "destination-rule-ask") stop.abort();
+    } });
+    const agent = await h.agentTab("https://a.example/");
+    if (card === "destination") await h.manager.addRulePersist({ pattern: "WebFetch(domain:b.example)", action: "ask" }, { kind: "user" });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = capture.events.slice(before);
+    // The admission's ask is not a terminal row; every other decision row of the call is.
+    const rows = (tool: string) => events.filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
+    await vi.waitFor(() => expect(rows(BROWSER_TOOL.navigate)).toHaveLength(1));
+    expect(events.filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    if (card === "destination") expect(h.cards.filter((pending) => pending.reasonCode === "destination-rule-ask")).toHaveLength(1);
+    expect(rows(BROWSER_TOOL.navigate)).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", terminationReason: "user-abort" })]);
+    // The dispatcher itself was admitted and running; a Stop mid-execution keeps its allow.
+    if (kind === "scripted") expect(rows(BROWSER_TOOL.execute)).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+    expect(h.manager.browserSites.allows(HOST_SESSION, "https://b.example/next")).toBe(false);
   });
 
   it("defaults to an owned background tab when none is shown", async () => {
