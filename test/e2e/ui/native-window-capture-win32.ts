@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promises as fs } from "node:fs";
+import { promisify } from "node:util";
+import type { TestInfo } from "@playwright/test";
+import type { ElectronApplication, Page } from "playwright";
+import { buildWindowsWindowCapture } from "../../../scripts/build-windows-window-capture.mjs";
+import { browserHostIdentity } from "./browser-native-target.js";
+import { type Win32CaptureGeometry, win32CapturePixel } from "./native-window-capture-win32-geometry.js";
+import { REPO_ROOT } from "./seeded-electron.js";
+
+const run = promisify(execFile);
+let captureExecutable: Promise<string> | undefined;
+
+/** Windows backend of `native-window-capture.ts`: the same contract, captured by Windows.Graphics.Capture in physical pixels. */
+export async function prepareNativeWindowCaptureWin32(): Promise<string> {
+  if (!captureExecutable) {
+    captureExecutable = (async () => {
+      const build = buildWindowsWindowCapture({ root: REPO_ROOT, ifStale: true });
+      assert(build, "Native capture helper is unavailable");
+      const support = JSON.parse((await run(build.helper, ["--preflight"])).stdout);
+      assert.equal(support.graphicsCaptureSupported, true, "Native capture requires Windows.Graphics.Capture");
+      return build.helper;
+    })();
+  }
+  return captureExecutable;
+}
+
+export async function captureNativeWindowWin32(app: ElectronApplication, page: Page, testInfo: TestInfo, name: string) {
+  const helper = await prepareNativeWindowCaptureWin32();
+  const sourceRevision = (await run("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"])).stdout.trim();
+  assert.match(sourceRevision, /^[0-9a-f]{40}$/);
+  const identity = await browserHostIdentity(app, page);
+  const inspect = () => app.evaluate(({ BaseWindow, webContents }, identity) => {
+    const owner = BaseWindow.fromId(identity.windowId);
+    const chrome = webContents.fromId(identity.chromeId);
+    if (!owner || owner.isDestroyed() || !chrome || chrome.isDestroyed()) throw new Error("Native capture owner is unavailable");
+    return {
+      ...identity, mediaSourceId: owner.getMediaSourceId(), ownerPid: process.pid,
+      bounds: owner.getBounds(), content: owner.getContentBounds(), zoom: chrome.getZoomFactor(),
+      focused: owner.isFocused(), focusedContentsId: webContents.getFocusedWebContents()?.id ?? null,
+    };
+  }, identity);
+  const before = await inspect();
+  const ui = await page.evaluate(() => ({
+    viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+    activeElement: document.activeElement ? {
+      tag: document.activeElement.tagName, id: document.activeElement.id,
+      testId: document.activeElement.getAttribute("data-testid"), role: document.activeElement.getAttribute("role"),
+    } : null,
+    nativePageHoles: Array.from(document.querySelectorAll("[data-ave-native-page]")).map(element => ({
+      tabId: element.getAttribute("data-tab-id"), surface: element.getAttribute("data-ave-native-page"),
+      bounds: element.getBoundingClientRect().toJSON(), visibility: getComputedStyle(element).visibility,
+    })),
+  }));
+  assert.equal(before.focused, false, "Background capture must not focus its owner");
+  // On Windows the media source id carries the top-level HWND.
+  const windowId = /^window:(\d+):/.exec(before.mediaSourceId)?.[1];
+  assert(windowId, "Native capture requires an exact native window id");
+  assert.equal(before.ownerPid, app.process().pid);
+  const path = testInfo.outputPath(`${name}.png`);
+  const captured = await run(helper, [windowId, String(before.ownerPid), String(before.bounds.width), String(before.bounds.height), path]).catch((error: unknown) => {
+    const detail = error instanceof Error && "stdout" in error ? String(error.stdout).trim() : "";
+    throw new Error(`Native window capture failed${detail ? `: ${detail}` : ""}`, { cause: error });
+  });
+  const result = JSON.parse(captured.stdout) as Win32CaptureGeometry & {
+    windowId: number; ownerPid: number; frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean;
+  };
+  const after = await inspect();
+  const statePath = testInfo.outputPath(`${name}-native-state.json`);
+  await fs.writeFile(statePath, `${JSON.stringify({ sourceRevision, before, ui, result, after }, null, 2)}\n`);
+  await testInfo.attach(`${name}-native-state`, { path: statePath, contentType: "application/json" });
+  assert.equal(after.focused, false);
+  assert.equal(after.focusedContentsId, before.focusedContentsId);
+  assert.notEqual(result.frontmostBefore, before.ownerPid);
+  assert.notEqual(result.frontmostAfter, before.ownerPid);
+  assert.equal(result.targetActivatedDuringCapture, false);
+  assert.equal(result.windowId, Number(windowId));
+  assert.equal(result.ownerPid, before.ownerPid);
+  // The image is the window's visible frame in physical pixels; its client area is Electron's content area at the window's scale.
+  assert.deepEqual({ width: result.width, height: result.height }, { width: result.frame.width, height: result.frame.height });
+  assert(Math.abs(result.client.width - Math.round(before.content.width * result.scale)) <= 1, "Captured client width must match the content bounds at the window scale");
+  assert(Math.abs(result.client.height - Math.round(before.content.height * result.scale)) <= 1, "Captured client height must match the content bounds at the window scale");
+  assert(result.client.x >= result.frame.x && result.client.y >= result.frame.y
+    && result.client.x + result.client.width <= result.frame.x + result.frame.width
+    && result.client.y + result.client.height <= result.frame.y + result.frame.height, "Captured client area must lie inside the captured frame");
+  await testInfo.attach(name, { path, contentType: "image/png" });
+  return { path, before, result, after };
+}
+
+export async function sampleNativeWindowWin32(app: ElectronApplication, capture: Awaited<ReturnType<typeof captureNativeWindowWin32>>, points: readonly { x: number; y: number }[]) {
+  const png = (await fs.readFile(capture.path)).toString("base64");
+  const pixels = points.map(point => win32CapturePixel(capture.result, capture.before.zoom, point));
+  return app.evaluate(({ nativeImage }, input) => {
+    const image = nativeImage.createFromBuffer(Buffer.from(input.png, "base64"));
+    const size = image.getSize();
+    const bitmap = image.toBitmap();
+    return input.pixels.map(({ x, y }) => {
+      if (x < 0 || y < 0 || x >= size.width || y >= size.height) throw new Error("Native sample lies outside the target window");
+      const offset = (y * size.width + x) * 4;
+      return [bitmap[offset + 2], bitmap[offset + 1], bitmap[offset], bitmap[offset + 3]];
+    });
+  }, { png, pixels });
+}
