@@ -41,6 +41,22 @@ describe("core protocol framing", () => {
     expect(thrownCoreCode(() => decodeFrame(JSON.stringify(JSON.parse(ping()), null, 2), "main"))).toBe("frame-malformed");
   });
 
+  it("escapes U+2028 and U+2029 on the writer and refuses them raw on the reader", () => {
+    const guidance = "a\u2028b\u2029c";
+    const text = encodeFrame(coreRequest("main", 1, "turn/steer", { deadlineMs: 1, turnId: "t", guidance }), "main");
+    expect(text).not.toMatch(/[\u2028\u2029]/u);
+    expect(text).toContain("a\\u2028b\\u2029c");
+    // Line readers split exactly where these would sit raw; the escaped frame stays one line.
+    expect(text.split(/\r?\n|\r|\u2028|\u2029/u)).toHaveLength(1);
+    const decoded = decodeFrame(text, "main");
+    expect(decoded.kind === "request" && decoded.frame.params.guidance).toBe(guidance);
+    for (const separator of ["\u2028", "\u2029"]) {
+      const raw = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "turn/steer", params: { deadlineMs: 1, turnId: "t", guidance: `x${separator}y` } });
+      expect(raw).toContain(separator);
+      expect(thrownCoreCode(() => decodeFrame(raw, "main"))).toBe("frame-malformed");
+    }
+  });
+
   describe("frame cap", () => {
     const steer = (guidance: string) =>
       coreRequest("main", 1, "turn/steer", { deadlineMs: 1, turnId: "t", guidance });

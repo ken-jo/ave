@@ -2,7 +2,10 @@
 //
 // A frame is one JSON-RPC message serialized once to JSON text with no raw
 // line breaks, so the same text works as a message-port string and as one
-// NDJSON line on a stdio pipe. Both ends apply the same envelope rules: the
+// NDJSON line on a stdio pipe. "Line break" includes U+2028 and U+2029:
+// JSON.stringify emits them raw, and line readers such as Node readline and
+// Python's str.splitlines split on them, so the encoder escapes them and the
+// decoder refuses them raw. Both ends apply the same envelope rules: the
 // writer refuses what the reader would refuse, and the reader ends the channel
 // on anything else, because main and core ship in one bundle and a malformed
 // frame can only mean the two ends disagree about the wire.
@@ -203,7 +206,8 @@ export function encodeFrame(frame: CoreOutboundFrame, from: CoreSender): string 
   const reason = nonJsonValueReason(frame, "frame");
   if (reason) throw new CoreProtocolError("value-not-json", reason);
   classifyFrame(frame, from);
-  const text = JSON.stringify(frame);
+  // Inside JSON text these two can only occur within strings, where the escape is equivalent.
+  const text = JSON.stringify(frame).replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
   const bytes = utf8ByteLength(text);
   if (bytes > CORE_FRAME_BYTES_MAX) {
     throw new CoreProtocolError(
@@ -224,7 +228,7 @@ export function decodeFrame(text: unknown, from: CoreSender): DecodedCoreFrame {
   if (bytes > CORE_FRAME_BYTES_MAX) {
     throw new CoreProtocolError("payload-too-large", `received a ${bytes}-byte frame; the cap is ${CORE_FRAME_BYTES_MAX}`);
   }
-  if (/[\n\r]/u.test(text)) malformed("a frame contains a raw line break");
+  if (/[\n\r\u2028\u2029]/u.test(text)) malformed("a frame contains a raw line break (LF, CR, U+2028 or U+2029)");
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
