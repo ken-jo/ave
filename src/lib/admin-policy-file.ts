@@ -47,6 +47,11 @@ async function hasDirectoryAncestor(filePath: string): Promise<boolean> {
 
 const timedOutReads = new WeakSet<object>();
 
+/** True when this read failure's absence probe ran out of time; for messages only. */
+export function adminPolicyAbsenceTimedOut(readError: unknown): boolean {
+  return typeof readError === "object" && readError !== null && timedOutReads.has(readError);
+}
+
 /**
  * Only confirmed absence counts as missing policy; dangling links and inconclusive probes remain unreadable. A probe that does not answer within
  * `adminPolicyAbsenceProbeMs` is inconclusive too: the answer is settled as unreadable then, and a later probe result cannot change it.
@@ -66,6 +71,7 @@ export async function isAdminPolicyFileAbsent(
       logPermissionEvent("admin_policy_absence_probe_timed_out", { sessionId: permissionLogId("policy") }, "warn");
       resolve(false);
     }, TOOL_TIMEOUT_POLICY.adminPolicyAbsenceProbeMs);
+    timer.unref?.();
   });
   try {
     return await Promise.race([probeAbsence(filePath, inspectEntry), expired]);

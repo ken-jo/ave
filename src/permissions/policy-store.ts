@@ -8,7 +8,7 @@ import { parsePolicyDocument } from "../shared/configuration-document.js";
 import { checkAdminPolicyPath } from "../shared/ave-home-test-guard.js";
 import type { AdminPolicyDiagnostic, PolicySource } from "../shared/policy-editability.js";
 import { DEFAULT_REQUIRE_EXPLICIT_APPROVAL } from "../shared/policy-editability.js";
-import { auditAdminPolicyFailure, isAdminPolicyFileAbsent, readAdminPolicyFile } from "../lib/admin-policy-file.js";
+import { adminPolicyAbsenceTimedOut, auditAdminPolicyFailure, isAdminPolicyFileAbsent, readAdminPolicyFile } from "../lib/admin-policy-file.js";
 import { WindowsPolicyReadError } from "../shared/windows-admin-policy.js";
 import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 const log = createLogger("policy-store");
@@ -135,7 +135,8 @@ async function readPolicyFile(filePath: string, administrative = false): Promise
     if (err instanceof AveHomeConfigurationUntrustedError) throw err;
     const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
     if (await isAdminPolicyFileAbsent(filePath, err)) return { status: "absent" };
-    return invalid(err instanceof WindowsPolicyReadError ? err.message : `read failed (${typeof code === "string" ? code : "unknown error"})`, false);
+    const cause = err instanceof WindowsPolicyReadError ? err.message : `read failed (${typeof code === "string" ? code : "unknown error"})`;
+    return invalid(adminPolicyAbsenceTimedOut(err) ? `${cause}; absence check timed out` : cause, false);
   }
 
   let parsed: Record<string, unknown>;
@@ -183,13 +184,13 @@ export async function loadPolicy(
 }
 
 /** Boot timing only: each read is reported once it returns. */
-export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-read" | "policy-admin-sync" | "policy-admin-read" | "policy-overlay", durationMs: number) => void;
+export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-sync" | "policy-admin-sync" | "policy-admin-read" | "policy-overlay", durationMs: number) => void;
 
 async function loadPolicySources(userPath: string, adminPath: string, onStep?: PolicyLoadStep): Promise<LoadedPolicy> {
-  // The user file is read synchronously, so its time is taken before the admin read starts.
+  // Each read's synchronous part is timed on its own; whatever either read still awaits lands in policy-admin-read.
   const userStarted = performance.now();
   const userPending = readPolicyFile(userPath);
-  onStep?.("policy-user-read", performance.now() - userStarted);
+  onStep?.("policy-user-sync", performance.now() - userStarted);
   // On Windows the admin read's native snapshot is synchronous and only its absence probe awaits, so the two are timed apart.
   const adminStarted = performance.now();
   const adminPending = readPolicyFile(adminPath, true);
