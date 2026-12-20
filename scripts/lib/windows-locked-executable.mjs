@@ -13,9 +13,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
 const FILE_ATTRIBUTE_DIRECTORY = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
-const FILE_BASIC_INFO = 0;
 const FILE_ATTRIBUTE_TAG_INFO = 9;
-const FILE_ID_INFO = 18;
 const VOLUME_NAME_NT = 2;
 const GLOBAL_ROOT = String.raw`\\?\GLOBALROOT`;
 const MAX_PATH_CHARS = 32768;
@@ -97,7 +95,7 @@ function* readImage(api, handle) {
   return bytes;
 }
 
-function* holdExecutable(api, executable, deferBytes = false) {
+function* holdExecutable(api, executable) {
   const path = yield* volumePath(api, executable);
   const volume = /^\\Device\\HarddiskVolume[0-9]+\\/iu.exec(path.slice(GLOBAL_ROOT.length))?.[0];
   const root = volume === undefined ? undefined : GLOBAL_ROOT + volume;
@@ -129,28 +127,13 @@ function* holdExecutable(api, executable, deferBytes = false) {
       entry += "\\";
     }
     const image = handles.at(-1);
-    const identity = () => {
-      const id = Buffer.alloc(24);
-      // FileIdInfo includes the volume serial and the entire file ID.
-      if (!api.attributes(image, FILE_ID_INFO, id, id.length)) throw new WindowsExecutableError("Could not identify the Windows executable");
-      return id.toString("hex");
-    };
-    let bytes = deferBytes ? undefined : yield* readImage(api, image);
     return {
-      path, close, identity,
-      get bytes() {
-        bytes ??= runSync(readImage(api, image));
-        return bytes;
-      },
-      // The held image cannot be written while this handle denies write sharing.
-      fingerprint() {
-        const basic = Buffer.alloc(40);
-        const size = Buffer.alloc(8);
-        if (!api.attributes(image, FILE_BASIC_INFO, basic, basic.length) || !api.size(image, size)) {
-          throw new WindowsExecutableError("Could not identify the Windows executable");
-        }
-        // Volume serial and file ID, last-write and change times, and size.
-        return `${identity()}:${basic.readBigInt64LE(16)}:${basic.readBigInt64LE(24)}:${size.readBigInt64LE()}`;
+      path, bytes: yield* readImage(api, image), close,
+      identity() {
+        const id = Buffer.alloc(24);
+        // FileIdInfo includes the volume serial and the entire file ID.
+        if (!api.attributes(image, 18, id, id.length)) throw new WindowsExecutableError("Could not identify the Windows executable");
+        return id.toString("hex");
       },
     };
   } catch (error) {
@@ -159,7 +142,10 @@ function* holdExecutable(api, executable, deferBytes = false) {
   }
 }
 
-function runSync(operations) {
+/** Hold the resolved image and directory entries across the synchronous process creation call. */
+export function lockWindowsExecutable(executable) {
+  if (process.platform !== "win32") throw new Error("Executable locking requires Windows");
+  const operations = holdExecutable(windowsFiles(), executable);
   let step = operations.next();
   while (!step.done) {
     const [call, ...args] = step.value;
@@ -173,15 +159,6 @@ function runSync(operations) {
     step = operations.next(value);
   }
   return step.value;
-}
-
-/**
- * Hold the resolved image and directory entries across the synchronous process creation call. With `deferBytes` the
- * image is read from the held handle when `bytes` is first read.
- */
-export function lockWindowsExecutable(executable, { deferBytes = false } = {}) {
-  if (process.platform !== "win32") throw new Error("Executable locking requires Windows");
-  return runSync(holdExecutable(windowsFiles(), executable, deferBytes));
 }
 
 export async function lockWindowsExecutableAsync(executable, checkDeadline) {

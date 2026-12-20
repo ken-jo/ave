@@ -126,9 +126,9 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
 });
 
 it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath)))(
-  "hashes a held helper image once per file identity and again after any identity change",
+  "hashes the held helper image on every launch, so an in-place rewrite with its times put back is refused",
   () => {
-    const root = mkdtempSync(join(tmpdir(), "ave-helper-image-cache-"));
+    const root = mkdtempSync(join(tmpdir(), "ave-helper-image-hash-"));
     const resources = join(root, "resources");
     const candidate = windowsPathKindHelperIn(resources);
     const bytes = readFileSync(windowsPathKindHelperIn(resourcePath));
@@ -136,7 +136,6 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
     // A byte inside the image body, outside the checksum and certificate fields the digest skips.
     altered[Math.floor(altered.length / 2)] ^= 0xff;
     const hold = () => withWindowsPathKindHelper(helper => helper, resources);
-    const mismatch = /does not match this build of Ave/u;
     try {
       mkdirSync(dirname(candidate), { recursive: true });
       copyFileSync(windowsPathKindHelperIn(resourcePath), candidate);
@@ -144,32 +143,13 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
       digests.count = 0;
       hold();
       hold();
-      expect(digests.count).toBe(1);
-
-      // Same file ID and size, rewritten in place with the last-write time put back.
+      expect(digests.count).toBe(2);
+      // Same file ID and size, rewritten in place with the times put back.
       const { atime, mtime } = statSync(candidate);
       writeFileSync(candidate, altered);
       utimesSync(candidate, atime, mtime);
-      expect(hold).toThrow(mismatch);
-      expect(digests.count).toBe(2);
-
-      // A different file of the same size at the same path.
-      writeFileSync(candidate, bytes);
-      hold();
-      writeFileSync(join(root, "replacement.exe"), altered);
-      renameSync(candidate, join(root, "retired.exe"));
-      renameSync(join(root, "replacement.exe"), candidate);
-      expect(hold).toThrow(mismatch);
-
-      // The remembered digest is checked against the current pin on every hold.
-      renameSync(candidate, join(root, "altered.exe"));
-      renameSync(join(root, "retired.exe"), candidate);
-      hold();
-      const before = digests.count;
-      hold();
-      expect(digests.count).toBe(before);
-      vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(altered));
-      expect(hold).toThrow(mismatch);
+      expect(hold).toThrow(/does not match this build of Ave/u);
+      expect(digests.count).toBe(3);
     } finally {
       vi.unstubAllGlobals();
       configureHostResources({ resourcePath, isPackaged: true });

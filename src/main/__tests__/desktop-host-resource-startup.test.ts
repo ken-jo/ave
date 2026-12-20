@@ -9,7 +9,7 @@ import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-ima
 const io = vi.hoisted(() => ({
   accessHelper: vi.fn(),
   helperBytes: vi.fn(),
-  lockHelper: vi.fn<(path: string, options?: { deferBytes?: boolean }) => { path: string; bytes: Buffer; close(): void }>(),
+  lockHelper: vi.fn<(path: string) => { path: string; bytes: Buffer; close(): void }>(),
   spawnHelper: vi.fn(),
   lstat: vi.fn(),
   readlink: vi.fn(),
@@ -163,9 +163,7 @@ describe("desktop host resource startup", () => {
     expect(runEarlyBootEnv).toHaveBeenCalledBefore(io.acquireHostInstanceLock);
     const checkHelper = isPackaged ? io.accessHelper : io.lockHelper;
     expect(io.acquireHostInstanceLock).toHaveBeenCalledBefore(checkHelper);
-    const helper = win32.join(expectedResources.resourcePath, "windows-path-kind", process.arch, "ave-path-kind.exe");
-    if (isPackaged) expect(checkHelper).toHaveBeenCalledWith(helper);
-    else expect(checkHelper).toHaveBeenCalledWith(helper, { deferBytes: true });
+    expect(checkHelper).toHaveBeenCalledWith(win32.join(expectedResources.resourcePath, "windows-path-kind", process.arch, "ave-path-kind.exe"));
     expect(io.spawnHelper).toHaveBeenCalledBefore(io.realpath);
     expect(io.realpath).toHaveBeenCalledBefore(io.sharedBootstrap);
   });
@@ -187,9 +185,7 @@ describe("desktop host resource startup", () => {
     try {
       const root = isPackaged ? PACKAGED_RESOURCES : win32.join(PROJECT_ROOT, "resources");
       const checkHelper = isPackaged ? io.accessHelper : io.lockHelper;
-      const helper = win32.join(root, "windows-path-kind", process.arch, "ave-path-kind.exe");
-      if (isPackaged) expect(checkHelper).toHaveBeenCalledExactlyOnceWith(helper);
-      else expect(checkHelper).toHaveBeenCalledExactlyOnceWith(helper, { deferBytes: true });
+      expect(checkHelper).toHaveBeenCalledExactlyOnceWith(win32.join(root, "windows-path-kind", process.arch, "ave-path-kind.exe"));
       expect(io.spawnHelper).toHaveBeenCalledBefore(io.lstat);
       expect(getConfiguredHostResources()).toBeUndefined();
       expect(match(lexical)).toBe("runtime-settings-file");
