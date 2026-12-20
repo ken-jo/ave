@@ -1,0 +1,2181 @@
+{
+ "description": "Memory recall benchmark set (E1). 24 target notes (12 Korean, 12 English) with 4 labelled queries each, plus same-text copies in another project and seeded distractors. Every query runs in project alpha.",
+ "seed": 20261221,
+ "projects": [
+  "alpha",
+  "beta"
+ ],
+ "queryScope": "alpha",
+ "notes": [
+  {
+   "key": "k01",
+   "scope": "alpha",
+   "title": "테스트 실행 명령",
+   "content": "이 저장소의 테스트는 bun run test:vitest 로 실행한다. bun test 는 vi.mock 을 지원하지 않아 쓰지 않는다.",
+   "target": true
+  },
+  {
+   "key": "k02",
+   "scope": "global",
+   "title": "답변 언어",
+   "content": "사용자는 한국어 답변을 원한다. 코드와 식별자는 원문 그대로 둔다.",
+   "target": true
+  },
+  {
+   "key": "k03",
+   "scope": "alpha",
+   "title": "배포 승인 절차",
+   "content": "운영 배포 전에는 반드시 오너 승인을 받는다. 스테이징 배포는 승인 없이 가능하다.",
+   "target": true
+  },
+  {
+   "key": "k04",
+   "scope": "global",
+   "title": "커피 취향",
+   "content": "사용자는 산미 있는 원두의 핸드드립 커피를 좋아하고 디카페인은 싫어한다.",
+   "target": true
+  },
+  {
+   "key": "k05",
+   "scope": "alpha",
+   "title": "데이터베이스 마이그레이션 규칙",
+   "content": "마이그레이션 파일은 수정하지 않고 항상 새 파일을 추가한다. 되돌릴 때도 새 마이그레이션을 쓴다.",
+   "target": true
+  },
+  {
+   "key": "k06",
+   "scope": "global",
+   "title": "회의 시간 선호",
+   "content": "사용자는 오전 10시 이전 회의를 잡지 않는다. 금요일 오후도 피한다.",
+   "target": true
+  },
+  {
+   "key": "k07",
+   "scope": "alpha",
+   "title": "로그 레벨 설정",
+   "content": "개발 환경 로그 레벨은 debug, 운영은 warn 으로 둔다. info 는 쓰지 않는다.",
+   "target": true
+  },
+  {
+   "key": "k08",
+   "scope": "global",
+   "title": "알레르기 정보",
+   "content": "사용자는 땅콩 알레르기가 있다. 음식 추천에서 땅콩이 든 메뉴는 빼야 한다.",
+   "target": true
+  },
+  {
+   "key": "k09",
+   "scope": "alpha",
+   "title": "브랜치 이름 규칙",
+   "content": "브랜치 이름은 feat/, fix/, chore/ 접두사를 쓰고 소문자와 하이픈만 쓴다.",
+   "target": true
+  },
+  {
+   "key": "k10",
+   "scope": "global",
+   "title": "휴가 일정",
+   "content": "사용자는 12월 24일부터 1월 2일까지 휴가다. 그 기간에는 업무 알림을 보내지 않는다.",
+   "target": true
+  },
+  {
+   "key": "k11",
+   "scope": "alpha",
+   "title": "API 응답 시간 목표",
+   "content": "공개 API 의 p95 응답 시간 목표는 300ms 이하다. 넘으면 성능 이슈로 등록한다.",
+   "target": true
+  },
+  {
+   "key": "k12",
+   "scope": "global",
+   "title": "선호 편집기",
+   "content": "사용자는 VS Code 대신 Neovim 을 쓴다. 단축키 안내는 Vim 기준으로 한다.",
+   "target": true
+  },
+  {
+   "key": "e01",
+   "scope": "alpha",
+   "title": "Test command",
+   "content": "Run the test suite with bun run test:vitest. Never use bun test because it ignores vi.mock.",
+   "target": true
+  },
+  {
+   "key": "e02",
+   "scope": "global",
+   "title": "Reply tone",
+   "content": "The user prefers short, direct replies without filler or apologies.",
+   "target": true
+  },
+  {
+   "key": "e03",
+   "scope": "alpha",
+   "title": "Deploy approval",
+   "content": "Production deploys need owner approval first. Staging deploys need no approval.",
+   "target": true
+  },
+  {
+   "key": "e04",
+   "scope": "global",
+   "title": "Coffee preference",
+   "content": "The user likes light-roast pour-over coffee and dislikes decaf.",
+   "target": true
+  },
+  {
+   "key": "e05",
+   "scope": "alpha",
+   "title": "Migration rule",
+   "content": "Never edit an existing migration file; always add a new migration, even to revert.",
+   "target": true
+  },
+  {
+   "key": "e06",
+   "scope": "global",
+   "title": "Meeting hours",
+   "content": "Do not schedule meetings before 10am or on Friday afternoons.",
+   "target": true
+  },
+  {
+   "key": "e07",
+   "scope": "alpha",
+   "title": "Log level",
+   "content": "Use debug log level in development and warn in production. Do not use info.",
+   "target": true
+  },
+  {
+   "key": "e08",
+   "scope": "global",
+   "title": "Allergy",
+   "content": "The user is allergic to peanuts; leave peanut dishes out of food suggestions.",
+   "target": true
+  },
+  {
+   "key": "e09",
+   "scope": "alpha",
+   "title": "Branch naming",
+   "content": "Branch names use feat/, fix/ or chore/ prefixes with lowercase words and hyphens.",
+   "target": true
+  },
+  {
+   "key": "e10",
+   "scope": "global",
+   "title": "Vacation dates",
+   "content": "The user is on vacation from December 24 to January 2; send no work notifications then.",
+   "target": true
+  },
+  {
+   "key": "e11",
+   "scope": "alpha",
+   "title": "API latency target",
+   "content": "The public API p95 latency target is 300ms or less; anything slower is filed as a performance issue.",
+   "target": true
+  },
+  {
+   "key": "e12",
+   "scope": "global",
+   "title": "Editor",
+   "content": "The user works in Neovim, not VS Code; give shortcuts in Vim terms.",
+   "target": true
+  },
+  {
+   "key": "k01-beta",
+   "scope": "beta",
+   "title": "테스트 실행 명령",
+   "content": "이 저장소의 테스트는 bun run test:vitest 로 실행한다. bun test 는 vi.mock 을 지원하지 않아 쓰지 않는다.",
+   "target": false
+  },
+  {
+   "key": "k02-beta",
+   "scope": "beta",
+   "title": "답변 언어",
+   "content": "사용자는 한국어 답변을 원한다. 코드와 식별자는 원문 그대로 둔다.",
+   "target": false
+  },
+  {
+   "key": "k03-beta",
+   "scope": "beta",
+   "title": "배포 승인 절차",
+   "content": "운영 배포 전에는 반드시 오너 승인을 받는다. 스테이징 배포는 승인 없이 가능하다.",
+   "target": false
+  },
+  {
+   "key": "k04-beta",
+   "scope": "beta",
+   "title": "커피 취향",
+   "content": "사용자는 산미 있는 원두의 핸드드립 커피를 좋아하고 디카페인은 싫어한다.",
+   "target": false
+  },
+  {
+   "key": "k05-beta",
+   "scope": "beta",
+   "title": "데이터베이스 마이그레이션 규칙",
+   "content": "마이그레이션 파일은 수정하지 않고 항상 새 파일을 추가한다. 되돌릴 때도 새 마이그레이션을 쓴다.",
+   "target": false
+  },
+  {
+   "key": "k06-beta",
+   "scope": "beta",
+   "title": "회의 시간 선호",
+   "content": "사용자는 오전 10시 이전 회의를 잡지 않는다. 금요일 오후도 피한다.",
+   "target": false
+  },
+  {
+   "key": "k07-beta",
+   "scope": "beta",
+   "title": "로그 레벨 설정",
+   "content": "개발 환경 로그 레벨은 debug, 운영은 warn 으로 둔다. info 는 쓰지 않는다.",
+   "target": false
+  },
+  {
+   "key": "k08-beta",
+   "scope": "beta",
+   "title": "알레르기 정보",
+   "content": "사용자는 땅콩 알레르기가 있다. 음식 추천에서 땅콩이 든 메뉴는 빼야 한다.",
+   "target": false
+  },
+  {
+   "key": "k09-beta",
+   "scope": "beta",
+   "title": "브랜치 이름 규칙",
+   "content": "브랜치 이름은 feat/, fix/, chore/ 접두사를 쓰고 소문자와 하이픈만 쓴다.",
+   "target": false
+  },
+  {
+   "key": "k10-beta",
+   "scope": "beta",
+   "title": "휴가 일정",
+   "content": "사용자는 12월 24일부터 1월 2일까지 휴가다. 그 기간에는 업무 알림을 보내지 않는다.",
+   "target": false
+  },
+  {
+   "key": "k11-beta",
+   "scope": "beta",
+   "title": "API 응답 시간 목표",
+   "content": "공개 API 의 p95 응답 시간 목표는 300ms 이하다. 넘으면 성능 이슈로 등록한다.",
+   "target": false
+  },
+  {
+   "key": "k12-beta",
+   "scope": "beta",
+   "title": "선호 편집기",
+   "content": "사용자는 VS Code 대신 Neovim 을 쓴다. 단축키 안내는 Vim 기준으로 한다.",
+   "target": false
+  },
+  {
+   "key": "e01-beta",
+   "scope": "beta",
+   "title": "Test command",
+   "content": "Run the test suite with bun run test:vitest. Never use bun test because it ignores vi.mock.",
+   "target": false
+  },
+  {
+   "key": "e02-beta",
+   "scope": "beta",
+   "title": "Reply tone",
+   "content": "The user prefers short, direct replies without filler or apologies.",
+   "target": false
+  },
+  {
+   "key": "e03-beta",
+   "scope": "beta",
+   "title": "Deploy approval",
+   "content": "Production deploys need owner approval first. Staging deploys need no approval.",
+   "target": false
+  },
+  {
+   "key": "e04-beta",
+   "scope": "beta",
+   "title": "Coffee preference",
+   "content": "The user likes light-roast pour-over coffee and dislikes decaf.",
+   "target": false
+  },
+  {
+   "key": "e05-beta",
+   "scope": "beta",
+   "title": "Migration rule",
+   "content": "Never edit an existing migration file; always add a new migration, even to revert.",
+   "target": false
+  },
+  {
+   "key": "e06-beta",
+   "scope": "beta",
+   "title": "Meeting hours",
+   "content": "Do not schedule meetings before 10am or on Friday afternoons.",
+   "target": false
+  },
+  {
+   "key": "e07-beta",
+   "scope": "beta",
+   "title": "Log level",
+   "content": "Use debug log level in development and warn in production. Do not use info.",
+   "target": false
+  },
+  {
+   "key": "e08-beta",
+   "scope": "beta",
+   "title": "Allergy",
+   "content": "The user is allergic to peanuts; leave peanut dishes out of food suggestions.",
+   "target": false
+  },
+  {
+   "key": "e09-beta",
+   "scope": "beta",
+   "title": "Branch naming",
+   "content": "Branch names use feat/, fix/ or chore/ prefixes with lowercase words and hyphens.",
+   "target": false
+  },
+  {
+   "key": "e10-beta",
+   "scope": "beta",
+   "title": "Vacation dates",
+   "content": "The user is on vacation from December 24 to January 2; send no work notifications then.",
+   "target": false
+  },
+  {
+   "key": "e11-beta",
+   "scope": "beta",
+   "title": "API latency target",
+   "content": "The public API p95 latency target is 300ms or less; anything slower is filed as a performance issue.",
+   "target": false
+  },
+  {
+   "key": "e12-beta",
+   "scope": "beta",
+   "title": "Editor",
+   "content": "The user works in Neovim, not VS Code; give shortcuts in Vim terms.",
+   "target": false
+  },
+  {
+   "key": "d000",
+   "scope": "alpha",
+   "title": "답변 템플릿 메모 000",
+   "content": "답변 템플릿은 분기마다 다시 검토한다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d001",
+   "scope": "beta",
+   "title": "deploy pipeline note 001",
+   "content": "The deploy pipeline is reviewed every quarter. Related item has its own owner.",
+   "target": false
+  },
+  {
+   "key": "d002",
+   "scope": "alpha",
+   "title": "커피 머신 메모 002",
+   "content": "커피 머신은 팀 위키에 정리되어 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d003",
+   "scope": "global",
+   "title": "deploy pipeline note 003",
+   "content": "The deploy pipeline lives on the team wiki. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d004",
+   "scope": "alpha",
+   "title": "배포 파이프라인 메모 004",
+   "content": "배포 파이프라인은 문서 링크를 남겨 둔다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d005",
+   "scope": "global",
+   "title": "notification settings note 005",
+   "content": "The notification settings is reviewed every quarter. Related item was redefined last month.",
+   "target": false
+  },
+  {
+   "key": "d006",
+   "scope": "beta",
+   "title": "알림 설정 메모 006",
+   "content": "알림 설정은 팀 위키에 정리되어 있다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d007",
+   "scope": "beta",
+   "title": "security audit note 007",
+   "content": "The security audit keeps a link to its doc. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d008",
+   "scope": "global",
+   "title": "성능 측정 메모 008",
+   "content": "성능 측정은 담당자가 따로 있다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d009",
+   "scope": "beta",
+   "title": "data backups note 009",
+   "content": "The data backups is checked every Monday. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d010",
+   "scope": "global",
+   "title": "API 문서 메모 010",
+   "content": "API 문서은 팀 위키에 정리되어 있다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d011",
+   "scope": "global",
+   "title": "editor plugins note 011",
+   "content": "The editor plugins is checked every Monday. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d012",
+   "scope": "alpha",
+   "title": "빌드 캐시 메모 012",
+   "content": "빌드 캐시은 자동화 스크립트로 관리한다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d013",
+   "scope": "global",
+   "title": "security audit note 013",
+   "content": "The security audit was redefined last month. Related item keeps a link to its doc.",
+   "target": false
+  },
+  {
+   "key": "d014",
+   "scope": "beta",
+   "title": "성능 측정 메모 014",
+   "content": "성능 측정을 바꿀 때는 채널에 공지한다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d015",
+   "scope": "global",
+   "title": "vacation requests note 015",
+   "content": "The vacation requests is managed by an automation script. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d016",
+   "scope": "global",
+   "title": "데이터 백업 메모 016",
+   "content": "데이터 백업은 담당자가 따로 있다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d017",
+   "scope": "global",
+   "title": "log shipping note 017",
+   "content": "The log shipping changes are announced in the channel. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d018",
+   "scope": "alpha",
+   "title": "응답 캐시 메모 018",
+   "content": "응답 캐시은 팀 위키에 정리되어 있다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d019",
+   "scope": "alpha",
+   "title": "build cache note 019",
+   "content": "The build cache was redefined last month. Related item was redefined last month.",
+   "target": false
+  },
+  {
+   "key": "d020",
+   "scope": "alpha",
+   "title": "응답 캐시 메모 020",
+   "content": "응답 캐시은 문서 링크를 남겨 둔다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d021",
+   "scope": "alpha",
+   "title": "reply templates note 021",
+   "content": "The reply templates is managed by an automation script. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d022",
+   "scope": "global",
+   "title": "데이터 백업 메모 022",
+   "content": "데이터 백업은 분기마다 다시 검토한다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d023",
+   "scope": "alpha",
+   "title": "response cache note 023",
+   "content": "The response cache changes are announced in the channel. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d024",
+   "scope": "alpha",
+   "title": "성능 측정 메모 024",
+   "content": "성능 측정은 문서 링크를 남겨 둔다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d025",
+   "scope": "alpha",
+   "title": "meeting notes note 025",
+   "content": "The meeting notes is managed by an automation script. Related item keeps a link to its doc.",
+   "target": false
+  },
+  {
+   "key": "d026",
+   "scope": "alpha",
+   "title": "배포 파이프라인 메모 026",
+   "content": "배포 파이프라인은 팀 위키에 정리되어 있다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d027",
+   "scope": "alpha",
+   "title": "release notes note 027",
+   "content": "The release notes has its own owner. Related item keeps a link to its doc.",
+   "target": false
+  },
+  {
+   "key": "d028",
+   "scope": "beta",
+   "title": "알림 설정 메모 028",
+   "content": "알림 설정은 담당자가 따로 있다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d029",
+   "scope": "global",
+   "title": "notification settings note 029",
+   "content": "The notification settings is managed by an automation script. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d030",
+   "scope": "alpha",
+   "title": "알림 설정 메모 030",
+   "content": "알림 설정은 지난달에 새로 정했다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d031",
+   "scope": "beta",
+   "title": "editor plugins note 031",
+   "content": "The editor plugins is checked every Monday. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d032",
+   "scope": "global",
+   "title": "배포 파이프라인 메모 032",
+   "content": "배포 파이프라인은 자동화 스크립트로 관리한다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d033",
+   "scope": "beta",
+   "title": "deploy pipeline note 033",
+   "content": "The deploy pipeline is managed by an automation script. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d034",
+   "scope": "global",
+   "title": "테스트 커버리지 메모 034",
+   "content": "테스트 커버리지은 지난달에 새로 정했다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d035",
+   "scope": "alpha",
+   "title": "coffee machine note 035",
+   "content": "The coffee machine is managed by an automation script. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d036",
+   "scope": "alpha",
+   "title": "의존성 업데이트 메모 036",
+   "content": "의존성 업데이트을 바꿀 때는 채널에 공지한다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d037",
+   "scope": "alpha",
+   "title": "dependency updates note 037",
+   "content": "The dependency updates is checked every Monday. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d038",
+   "scope": "beta",
+   "title": "API 문서 메모 038",
+   "content": "API 문서은 분기마다 다시 검토한다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d039",
+   "scope": "global",
+   "title": "response cache note 039",
+   "content": "The response cache was redefined last month. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d040",
+   "scope": "global",
+   "title": "응답 캐시 메모 040",
+   "content": "응답 캐시은 자동화 스크립트로 관리한다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d041",
+   "scope": "global",
+   "title": "build cache note 041",
+   "content": "The build cache has its own owner. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d042",
+   "scope": "beta",
+   "title": "테스트 커버리지 메모 042",
+   "content": "테스트 커버리지은 지난달에 새로 정했다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d043",
+   "scope": "beta",
+   "title": "release notes note 043",
+   "content": "The release notes was redefined last month. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d044",
+   "scope": "global",
+   "title": "API 문서 메모 044",
+   "content": "API 문서은 담당자가 따로 있다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d045",
+   "scope": "alpha",
+   "title": "meeting notes note 045",
+   "content": "The meeting notes is managed by an automation script. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d046",
+   "scope": "global",
+   "title": "답변 템플릿 메모 046",
+   "content": "답변 템플릿은 담당자가 따로 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d047",
+   "scope": "global",
+   "title": "dependency updates note 047",
+   "content": "The dependency updates keeps a link to its doc. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d048",
+   "scope": "alpha",
+   "title": "성능 측정 메모 048",
+   "content": "성능 측정은 담당자가 따로 있다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d049",
+   "scope": "global",
+   "title": "release notes note 049",
+   "content": "The release notes was redefined last month. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d050",
+   "scope": "global",
+   "title": "데이터 백업 메모 050",
+   "content": "데이터 백업은 분기마다 다시 검토한다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d051",
+   "scope": "alpha",
+   "title": "response cache note 051",
+   "content": "The response cache has its own owner. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d052",
+   "scope": "global",
+   "title": "회의록 메모 052",
+   "content": "회의록은 담당자가 따로 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d053",
+   "scope": "alpha",
+   "title": "log shipping note 053",
+   "content": "The log shipping is managed by an automation script. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d054",
+   "scope": "global",
+   "title": "마이그레이션 도구 메모 054",
+   "content": "마이그레이션 도구을 바꿀 때는 채널에 공지한다. 관련 항목은 자동화 스크립트로 관리한다.",
+   "target": false
+  },
+  {
+   "key": "d055",
+   "scope": "global",
+   "title": "performance runs note 055",
+   "content": "The performance runs is checked every Monday. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d056",
+   "scope": "beta",
+   "title": "보안 점검 메모 056",
+   "content": "보안 점검은 자동화 스크립트로 관리한다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d057",
+   "scope": "alpha",
+   "title": "meeting notes note 057",
+   "content": "The meeting notes has its own owner. Related item keeps a link to its doc.",
+   "target": false
+  },
+  {
+   "key": "d058",
+   "scope": "alpha",
+   "title": "커피 머신 메모 058",
+   "content": "커피 머신은 자동화 스크립트로 관리한다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d059",
+   "scope": "beta",
+   "title": "migration tooling note 059",
+   "content": "The migration tooling is managed by an automation script. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d060",
+   "scope": "alpha",
+   "title": "브랜치 보호 메모 060",
+   "content": "브랜치 보호은 팀 위키에 정리되어 있다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d061",
+   "scope": "alpha",
+   "title": "API docs note 061",
+   "content": "The API docs changes are announced in the channel. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d062",
+   "scope": "global",
+   "title": "테스트 커버리지 메모 062",
+   "content": "테스트 커버리지은 담당자가 따로 있다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d063",
+   "scope": "global",
+   "title": "security audit note 063",
+   "content": "The security audit is reviewed every quarter. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d064",
+   "scope": "alpha",
+   "title": "배포 파이프라인 메모 064",
+   "content": "배포 파이프라인은 문서 링크를 남겨 둔다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d065",
+   "scope": "global",
+   "title": "build cache note 065",
+   "content": "The build cache was redefined last month. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d066",
+   "scope": "alpha",
+   "title": "릴리즈 노트 메모 066",
+   "content": "릴리즈 노트을 바꿀 때는 채널에 공지한다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d067",
+   "scope": "beta",
+   "title": "migration tooling note 067",
+   "content": "The migration tooling keeps a link to its doc. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d068",
+   "scope": "alpha",
+   "title": "응답 캐시 메모 068",
+   "content": "응답 캐시은 문서 링크를 남겨 둔다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d069",
+   "scope": "global",
+   "title": "response cache note 069",
+   "content": "The response cache changes are announced in the channel. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d070",
+   "scope": "beta",
+   "title": "커피 머신 메모 070",
+   "content": "커피 머신은 매주 월요일에 확인한다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d071",
+   "scope": "alpha",
+   "title": "meeting notes note 071",
+   "content": "The meeting notes lives on the team wiki. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d072",
+   "scope": "beta",
+   "title": "릴리즈 노트 메모 072",
+   "content": "릴리즈 노트은 매주 월요일에 확인한다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d073",
+   "scope": "global",
+   "title": "API docs note 073",
+   "content": "The API docs is reviewed every quarter. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d074",
+   "scope": "global",
+   "title": "릴리즈 노트 메모 074",
+   "content": "릴리즈 노트은 담당자가 따로 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d075",
+   "scope": "alpha",
+   "title": "data backups note 075",
+   "content": "The data backups is checked every Monday. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d076",
+   "scope": "alpha",
+   "title": "응답 캐시 메모 076",
+   "content": "응답 캐시은 팀 위키에 정리되어 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d077",
+   "scope": "alpha",
+   "title": "editor plugins note 077",
+   "content": "The editor plugins changes are announced in the channel. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d078",
+   "scope": "alpha",
+   "title": "마이그레이션 도구 메모 078",
+   "content": "마이그레이션 도구은 지난달에 새로 정했다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d079",
+   "scope": "alpha",
+   "title": "release notes note 079",
+   "content": "The release notes lives on the team wiki. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d080",
+   "scope": "global",
+   "title": "브랜치 보호 메모 080",
+   "content": "브랜치 보호은 문서 링크를 남겨 둔다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d081",
+   "scope": "beta",
+   "title": "branch protection note 081",
+   "content": "The branch protection is managed by an automation script. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d082",
+   "scope": "alpha",
+   "title": "데이터 백업 메모 082",
+   "content": "데이터 백업은 분기마다 다시 검토한다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d083",
+   "scope": "alpha",
+   "title": "meeting notes note 083",
+   "content": "The meeting notes is checked every Monday. Related item keeps a link to its doc.",
+   "target": false
+  },
+  {
+   "key": "d084",
+   "scope": "global",
+   "title": "로그 수집 메모 084",
+   "content": "로그 수집은 담당자가 따로 있다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d085",
+   "scope": "global",
+   "title": "performance runs note 085",
+   "content": "The performance runs is managed by an automation script. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d086",
+   "scope": "alpha",
+   "title": "로그 수집 메모 086",
+   "content": "로그 수집은 담당자가 따로 있다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d087",
+   "scope": "global",
+   "title": "coffee machine note 087",
+   "content": "The coffee machine was redefined last month. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d088",
+   "scope": "beta",
+   "title": "보안 점검 메모 088",
+   "content": "보안 점검은 자동화 스크립트로 관리한다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d089",
+   "scope": "beta",
+   "title": "test coverage note 089",
+   "content": "The test coverage is managed by an automation script. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d090",
+   "scope": "global",
+   "title": "커피 머신 메모 090",
+   "content": "커피 머신은 매주 월요일에 확인한다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d091",
+   "scope": "alpha",
+   "title": "API docs note 091",
+   "content": "The API docs was redefined last month. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d092",
+   "scope": "global",
+   "title": "커피 머신 메모 092",
+   "content": "커피 머신을 바꿀 때는 채널에 공지한다. 관련 항목은 문서 링크를 남겨 둔다.",
+   "target": false
+  },
+  {
+   "key": "d093",
+   "scope": "beta",
+   "title": "branch protection note 093",
+   "content": "The branch protection lives on the team wiki. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d094",
+   "scope": "alpha",
+   "title": "커피 머신 메모 094",
+   "content": "커피 머신은 자동화 스크립트로 관리한다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d095",
+   "scope": "global",
+   "title": "coffee machine note 095",
+   "content": "The coffee machine lives on the team wiki. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d096",
+   "scope": "alpha",
+   "title": "브랜치 보호 메모 096",
+   "content": "브랜치 보호은 지난달에 새로 정했다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d097",
+   "scope": "alpha",
+   "title": "test coverage note 097",
+   "content": "The test coverage changes are announced in the channel. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d098",
+   "scope": "global",
+   "title": "API 문서 메모 098",
+   "content": "API 문서은 지난달에 새로 정했다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d099",
+   "scope": "alpha",
+   "title": "data backups note 099",
+   "content": "The data backups has its own owner. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d100",
+   "scope": "alpha",
+   "title": "데이터 백업 메모 100",
+   "content": "데이터 백업은 지난달에 새로 정했다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d101",
+   "scope": "global",
+   "title": "coffee machine note 101",
+   "content": "The coffee machine lives on the team wiki. Related item keeps a link to its doc.",
+   "target": false
+  },
+  {
+   "key": "d102",
+   "scope": "global",
+   "title": "브랜치 보호 메모 102",
+   "content": "브랜치 보호은 문서 링크를 남겨 둔다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d103",
+   "scope": "alpha",
+   "title": "meeting notes note 103",
+   "content": "The meeting notes was redefined last month. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d104",
+   "scope": "global",
+   "title": "데이터 백업 메모 104",
+   "content": "데이터 백업은 문서 링크를 남겨 둔다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d105",
+   "scope": "global",
+   "title": "build cache note 105",
+   "content": "The build cache has its own owner. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d106",
+   "scope": "alpha",
+   "title": "응답 캐시 메모 106",
+   "content": "응답 캐시은 매주 월요일에 확인한다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d107",
+   "scope": "alpha",
+   "title": "branch protection note 107",
+   "content": "The branch protection has its own owner. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d108",
+   "scope": "global",
+   "title": "로그 수집 메모 108",
+   "content": "로그 수집은 담당자가 따로 있다. 관련 항목은 팀 위키에 정리되어 있다.",
+   "target": false
+  },
+  {
+   "key": "d109",
+   "scope": "beta",
+   "title": "release notes note 109",
+   "content": "The release notes is checked every Monday. Related item has its own owner.",
+   "target": false
+  },
+  {
+   "key": "d110",
+   "scope": "alpha",
+   "title": "릴리즈 노트 메모 110",
+   "content": "릴리즈 노트은 팀 위키에 정리되어 있다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d111",
+   "scope": "global",
+   "title": "deploy pipeline note 111",
+   "content": "The deploy pipeline is reviewed every quarter. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d112",
+   "scope": "alpha",
+   "title": "편집기 플러그인 메모 112",
+   "content": "편집기 플러그인은 매주 월요일에 확인한다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d113",
+   "scope": "alpha",
+   "title": "coffee machine note 113",
+   "content": "The coffee machine is checked every Monday. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d114",
+   "scope": "alpha",
+   "title": "커피 머신 메모 114",
+   "content": "커피 머신은 팀 위키에 정리되어 있다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d115",
+   "scope": "alpha",
+   "title": "editor plugins note 115",
+   "content": "The editor plugins is reviewed every quarter. Related item has its own owner.",
+   "target": false
+  },
+  {
+   "key": "d116",
+   "scope": "global",
+   "title": "편집기 플러그인 메모 116",
+   "content": "편집기 플러그인은 담당자가 따로 있다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d117",
+   "scope": "alpha",
+   "title": "release notes note 117",
+   "content": "The release notes is checked every Monday. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d118",
+   "scope": "beta",
+   "title": "커피 머신 메모 118",
+   "content": "커피 머신은 매주 월요일에 확인한다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d119",
+   "scope": "beta",
+   "title": "notification settings note 119",
+   "content": "The notification settings is checked every Monday. Related item has its own owner.",
+   "target": false
+  },
+  {
+   "key": "d120",
+   "scope": "beta",
+   "title": "커피 머신 메모 120",
+   "content": "커피 머신은 매주 월요일에 확인한다. 관련 항목은 자동화 스크립트로 관리한다.",
+   "target": false
+  },
+  {
+   "key": "d121",
+   "scope": "beta",
+   "title": "data backups note 121",
+   "content": "The data backups changes are announced in the channel. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d122",
+   "scope": "global",
+   "title": "회의록 메모 122",
+   "content": "회의록은 지난달에 새로 정했다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d123",
+   "scope": "alpha",
+   "title": "log shipping note 123",
+   "content": "The log shipping was redefined last month. Related item has its own owner.",
+   "target": false
+  },
+  {
+   "key": "d124",
+   "scope": "alpha",
+   "title": "회의록 메모 124",
+   "content": "회의록은 문서 링크를 남겨 둔다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d125",
+   "scope": "global",
+   "title": "performance runs note 125",
+   "content": "The performance runs is checked every Monday. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d126",
+   "scope": "beta",
+   "title": "커피 머신 메모 126",
+   "content": "커피 머신은 자동화 스크립트로 관리한다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d127",
+   "scope": "global",
+   "title": "security audit note 127",
+   "content": "The security audit changes are announced in the channel. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d128",
+   "scope": "beta",
+   "title": "데이터 백업 메모 128",
+   "content": "데이터 백업은 문서 링크를 남겨 둔다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d129",
+   "scope": "global",
+   "title": "response cache note 129",
+   "content": "The response cache lives on the team wiki. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d130",
+   "scope": "alpha",
+   "title": "릴리즈 노트 메모 130",
+   "content": "릴리즈 노트은 팀 위키에 정리되어 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d131",
+   "scope": "beta",
+   "title": "response cache note 131",
+   "content": "The response cache lives on the team wiki. Related item has its own owner.",
+   "target": false
+  },
+  {
+   "key": "d132",
+   "scope": "alpha",
+   "title": "휴가 신청 메모 132",
+   "content": "휴가 신청은 담당자가 따로 있다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d133",
+   "scope": "global",
+   "title": "vacation requests note 133",
+   "content": "The vacation requests is reviewed every quarter. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d134",
+   "scope": "alpha",
+   "title": "브랜치 보호 메모 134",
+   "content": "브랜치 보호은 분기마다 다시 검토한다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d135",
+   "scope": "beta",
+   "title": "coffee machine note 135",
+   "content": "The coffee machine keeps a link to its doc. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d136",
+   "scope": "global",
+   "title": "편집기 플러그인 메모 136",
+   "content": "편집기 플러그인을 바꿀 때는 채널에 공지한다. 관련 항목은 분기마다 다시 검토한다.",
+   "target": false
+  },
+  {
+   "key": "d137",
+   "scope": "global",
+   "title": "build cache note 137",
+   "content": "The build cache is checked every Monday. Related item is managed by an automation script.",
+   "target": false
+  },
+  {
+   "key": "d138",
+   "scope": "global",
+   "title": "릴리즈 노트 메모 138",
+   "content": "릴리즈 노트은 팀 위키에 정리되어 있다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d139",
+   "scope": "beta",
+   "title": "dependency updates note 139",
+   "content": "The dependency updates is checked every Monday. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d140",
+   "scope": "beta",
+   "title": "응답 캐시 메모 140",
+   "content": "응답 캐시은 팀 위키에 정리되어 있다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d141",
+   "scope": "alpha",
+   "title": "release notes note 141",
+   "content": "The release notes has its own owner. Related item changes are announced in the channel.",
+   "target": false
+  },
+  {
+   "key": "d142",
+   "scope": "global",
+   "title": "API 문서 메모 142",
+   "content": "API 문서은 자동화 스크립트로 관리한다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d143",
+   "scope": "global",
+   "title": "performance runs note 143",
+   "content": "The performance runs is reviewed every quarter. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d144",
+   "scope": "global",
+   "title": "성능 측정 메모 144",
+   "content": "성능 측정은 팀 위키에 정리되어 있다. 관련 항목을 바꿀 때는 채널에 공지한다.",
+   "target": false
+  },
+  {
+   "key": "d145",
+   "scope": "alpha",
+   "title": "editor plugins note 145",
+   "content": "The editor plugins is managed by an automation script. Related item is reviewed every quarter.",
+   "target": false
+  },
+  {
+   "key": "d146",
+   "scope": "global",
+   "title": "응답 캐시 메모 146",
+   "content": "응답 캐시을 바꿀 때는 채널에 공지한다. 관련 항목은 지난달에 새로 정했다.",
+   "target": false
+  },
+  {
+   "key": "d147",
+   "scope": "global",
+   "title": "vacation requests note 147",
+   "content": "The vacation requests changes are announced in the channel. Related item lives on the team wiki.",
+   "target": false
+  },
+  {
+   "key": "d148",
+   "scope": "beta",
+   "title": "빌드 캐시 메모 148",
+   "content": "빌드 캐시은 지난달에 새로 정했다. 관련 항목은 담당자가 따로 있다.",
+   "target": false
+  },
+  {
+   "key": "d149",
+   "scope": "alpha",
+   "title": "vacation requests note 149",
+   "content": "The vacation requests keeps a link to its doc. Related item is checked every Monday.",
+   "target": false
+  },
+  {
+   "key": "d150",
+   "scope": "global",
+   "title": "코드 리뷰 메모 150",
+   "content": "코드 리뷰은 지난달에 새로 정했다. 관련 항목은 매주 월요일에 확인한다.",
+   "target": false
+  },
+  {
+   "key": "d151",
+   "scope": "global",
+   "title": "code review note 151",
+   "content": "The code review keeps a link to its doc. Related item keeps a link to its doc.",
+   "target": false
+  }
+ ],
+ "queries": [
+  {
+   "id": "k01:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "테스트 실행 명령",
+   "target": "k01"
+  },
+  {
+   "id": "k01:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "단위 검사는 어떤 커맨드로 돌려?",
+   "target": "k01"
+  },
+  {
+   "id": "k01:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "테스트를 실행하려면?",
+   "target": "k01"
+  },
+  {
+   "id": "k01:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "그럼 그건 뭘로 돌려?",
+   "target": "k01",
+   "previousTurns": [
+    "vitest 설정 파일은 어디 있어?",
+    "루트의 vitest.config.ts 입니다."
+   ]
+  },
+  {
+   "id": "k02:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "답변 언어",
+   "target": "k02"
+  },
+  {
+   "id": "k02:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "대답은 어느 나라 말로 해야 해?",
+   "target": "k02"
+  },
+  {
+   "id": "k02:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "한국어로 답해줘야 하나?",
+   "target": "k02"
+  },
+  {
+   "id": "k02:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "채팅 답은?",
+   "target": "k02",
+   "previousTurns": [
+    "커밋 메시지는 영어로 써?",
+    "네, 커밋 메시지는 영어입니다."
+   ]
+  },
+  {
+   "id": "k03:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "배포 승인 절차",
+   "target": "k03"
+  },
+  {
+   "id": "k03:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "프로덕션에 올리기 전에 누구 허락이 필요해?",
+   "target": "k03"
+  },
+  {
+   "id": "k03:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "배포는 누가 승인해?",
+   "target": "k03"
+  },
+  {
+   "id": "k03:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "운영은?",
+   "target": "k03",
+   "previousTurns": [
+    "스테이징에 올려도 돼?",
+    "네, 스테이징은 승인 없이 됩니다."
+   ]
+  },
+  {
+   "id": "k04:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "커피 취향",
+   "target": "k04"
+  },
+  {
+   "id": "k04:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "내가 좋아하는 음료 기억나?",
+   "target": "k04"
+  },
+  {
+   "id": "k04:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "커피를 사 갈 건데 뭐가 좋아?",
+   "target": "k04"
+  },
+  {
+   "id": "k04:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "뭐 마시면 좋을까?",
+   "target": "k04",
+   "previousTurns": [
+    "오후에 카페 갈 거야.",
+    "좋습니다."
+   ]
+  },
+  {
+   "id": "k05:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "데이터베이스 마이그레이션 규칙",
+   "target": "k05"
+  },
+  {
+   "id": "k05:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "스키마 변경 스크립트 고칠 때 주의할 점",
+   "target": "k05"
+  },
+  {
+   "id": "k05:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "마이그레이션을 고쳐도 돼?",
+   "target": "k05"
+  },
+  {
+   "id": "k05:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "기존 거 고치면 돼?",
+   "target": "k05",
+   "previousTurns": [
+    "users 테이블에 컬럼 추가하려고.",
+    "알겠습니다."
+   ]
+  },
+  {
+   "id": "k06:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "회의 시간 선호",
+   "target": "k06"
+  },
+  {
+   "id": "k06:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "미팅 잡을 때 피해야 할 때가 있어?",
+   "target": "k06"
+  },
+  {
+   "id": "k06:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "회의는 언제가 좋아?",
+   "target": "k06"
+  },
+  {
+   "id": "k06:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "아침 9시 괜찮아?",
+   "target": "k06",
+   "previousTurns": [
+    "다음 주 팀 미팅 잡아줘.",
+    "몇 시로 할까요?"
+   ]
+  },
+  {
+   "id": "k07:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "로그 레벨 설정",
+   "target": "k07"
+  },
+  {
+   "id": "k07:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "운영에서 출력 상세도를 어디까지 남겨?",
+   "target": "k07"
+  },
+  {
+   "id": "k07:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "로그를 어느 수준으로 남겨?",
+   "target": "k07"
+  },
+  {
+   "id": "k07:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "운영은 어떻게 둬?",
+   "target": "k07",
+   "previousTurns": [
+    "개발 환경 설정 확인 중이야.",
+    "네."
+   ]
+  },
+  {
+   "id": "k08:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "알레르기 정보",
+   "target": "k08"
+  },
+  {
+   "id": "k08:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "먹으면 안 되는 거 있었지?",
+   "target": "k08"
+  },
+  {
+   "id": "k08:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "땅콩이 들어간 과자 괜찮아?",
+   "target": "k08"
+  },
+  {
+   "id": "k08:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "디저트도 같이",
+   "target": "k08",
+   "previousTurns": [
+    "점심 메뉴 추천해줘.",
+    "어떤 종류가 좋으세요?"
+   ]
+  },
+  {
+   "id": "k09:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "브랜치 이름 규칙",
+   "target": "k09"
+  },
+  {
+   "id": "k09:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "새 작업 가지 만들 때 이름은 어떻게 지어?",
+   "target": "k09"
+  },
+  {
+   "id": "k09:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "브랜치를 만들 건데 뭐라고 하지?",
+   "target": "k09"
+  },
+  {
+   "id": "k09:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "뭐라고 부르면 돼?",
+   "target": "k09",
+   "previousTurns": [
+    "로그인 버그 고치려고.",
+    "알겠습니다."
+   ]
+  },
+  {
+   "id": "k10:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "휴가 일정",
+   "target": "k10"
+  },
+  {
+   "id": "k10:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "연말에 쉬는 날 언제였지?",
+   "target": "k10"
+  },
+  {
+   "id": "k10:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "휴가가 언제부터야?",
+   "target": "k10"
+  },
+  {
+   "id": "k10:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "그때 사무실에 있어?",
+   "target": "k10",
+   "previousTurns": [
+    "12월 26일에 리뷰 요청 보낼까?",
+    "확인해 보겠습니다."
+   ]
+  },
+  {
+   "id": "k11:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "API 응답 시간 목표",
+   "target": "k11"
+  },
+  {
+   "id": "k11:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "엔드포인트 지연은 얼마까지 허용돼?",
+   "target": "k11"
+  },
+  {
+   "id": "k11:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "응답이 얼마나 빨라야 해?",
+   "target": "k11"
+  },
+  {
+   "id": "k11:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "기준이 몇이었지?",
+   "target": "k11",
+   "previousTurns": [
+    "검색 기능이 좀 느린 것 같아.",
+    "측정해 볼까요?"
+   ]
+  },
+  {
+   "id": "k12:exact",
+   "type": "exact",
+   "lang": "ko",
+   "text": "선호 편집기",
+   "target": "k12"
+  },
+  {
+   "id": "k12:paraphrase",
+   "type": "paraphrase",
+   "lang": "ko",
+   "text": "내가 쓰는 코드 에디터가 뭐였지?",
+   "target": "k12"
+  },
+  {
+   "id": "k12:ko-particle",
+   "type": "ko-particle",
+   "lang": "ko",
+   "text": "편집기를 뭘 써?",
+   "target": "k12"
+  },
+  {
+   "id": "k12:follow-up",
+   "type": "follow-up",
+   "lang": "ko",
+   "text": "내가 쓰는 거 기준으로",
+   "target": "k12",
+   "previousTurns": [
+    "파일 빨리 찾는 법 알려줘.",
+    "어떤 도구에서요?"
+   ]
+  },
+  {
+   "id": "e01:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Test command",
+   "target": "e01"
+  },
+  {
+   "id": "e01:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "how do I run the unit checks",
+   "target": "e01"
+  },
+  {
+   "id": "e01:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "running tests",
+   "target": "e01"
+  },
+  {
+   "id": "e01:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "and how do I run it?",
+   "target": "e01",
+   "previousTurns": [
+    "where is the vitest config?",
+    "It is vitest.config.ts at the root."
+   ]
+  },
+  {
+   "id": "e02:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Reply tone",
+   "target": "e02"
+  },
+  {
+   "id": "e02:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "how should you talk to me",
+   "target": "e02"
+  },
+  {
+   "id": "e02:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "keep replying tersely",
+   "target": "e02"
+  },
+  {
+   "id": "e02:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "keep it how I like",
+   "target": "e02",
+   "previousTurns": [
+    "Write the release summary.",
+    "Sure, how long?"
+   ]
+  },
+  {
+   "id": "e03:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Deploy approval",
+   "target": "e03"
+  },
+  {
+   "id": "e03:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "who has to sign off before we ship to prod",
+   "target": "e03"
+  },
+  {
+   "id": "e03:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "deploying needs approving?",
+   "target": "e03"
+  },
+  {
+   "id": "e03:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "what about the live one?",
+   "target": "e03",
+   "previousTurns": [
+    "Can I push to staging?",
+    "Yes, staging needs no approval."
+   ]
+  },
+  {
+   "id": "e04:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Coffee preference",
+   "target": "e04"
+  },
+  {
+   "id": "e04:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "what drink do I enjoy",
+   "target": "e04"
+  },
+  {
+   "id": "e04:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "coffees I liked",
+   "target": "e04"
+  },
+  {
+   "id": "e04:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "what should I order?",
+   "target": "e04",
+   "previousTurns": [
+    "I'm heading to a cafe this afternoon.",
+    "Nice."
+   ]
+  },
+  {
+   "id": "e05:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Migration rule",
+   "target": "e05"
+  },
+  {
+   "id": "e05:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "can I change an old schema change script",
+   "target": "e05"
+  },
+  {
+   "id": "e05:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "editing migrations",
+   "target": "e05"
+  },
+  {
+   "id": "e05:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "can I just change the old file?",
+   "target": "e05",
+   "previousTurns": [
+    "I need to add a column to users.",
+    "Okay."
+   ]
+  },
+  {
+   "id": "e06:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Meeting hours",
+   "target": "e06"
+  },
+  {
+   "id": "e06:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "when should calls not be booked",
+   "target": "e06"
+  },
+  {
+   "id": "e06:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "scheduled meeting slots",
+   "target": "e06"
+  },
+  {
+   "id": "e06:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "is 9 fine?",
+   "target": "e06",
+   "previousTurns": [
+    "Set up the team sync next week.",
+    "What time?"
+   ]
+  },
+  {
+   "id": "e07:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Log level",
+   "target": "e07"
+  },
+  {
+   "id": "e07:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "how verbose should prod output be",
+   "target": "e07"
+  },
+  {
+   "id": "e07:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "logging levels",
+   "target": "e07"
+  },
+  {
+   "id": "e07:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "and in prod?",
+   "target": "e07",
+   "previousTurns": [
+    "I'm checking the dev config.",
+    "Okay."
+   ]
+  },
+  {
+   "id": "e08:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Allergy",
+   "target": "e08"
+  },
+  {
+   "id": "e08:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "is there anything I can't eat",
+   "target": "e08"
+  },
+  {
+   "id": "e08:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "allergies",
+   "target": "e08"
+  },
+  {
+   "id": "e08:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "dessert too",
+   "target": "e08",
+   "previousTurns": [
+    "Suggest a lunch spot.",
+    "What cuisine?"
+   ]
+  },
+  {
+   "id": "e09:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Branch naming",
+   "target": "e09"
+  },
+  {
+   "id": "e09:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "what should I call a new work line in git",
+   "target": "e09"
+  },
+  {
+   "id": "e09:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "named branches",
+   "target": "e09"
+  },
+  {
+   "id": "e09:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "what do I call it?",
+   "target": "e09",
+   "previousTurns": [
+    "I'm fixing the login bug.",
+    "Got it."
+   ]
+  },
+  {
+   "id": "e10:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Vacation dates",
+   "target": "e10"
+  },
+  {
+   "id": "e10:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "when am I off at year end",
+   "target": "e10"
+  },
+  {
+   "id": "e10:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "vacationing",
+   "target": "e10"
+  },
+  {
+   "id": "e10:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "will I be around then?",
+   "target": "e10",
+   "previousTurns": [
+    "Should I send the review request on Dec 26?",
+    "Let me check."
+   ]
+  },
+  {
+   "id": "e11:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "API latency target",
+   "target": "e11"
+  },
+  {
+   "id": "e11:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "how slow can an endpoint be",
+   "target": "e11"
+  },
+  {
+   "id": "e11:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "latencies targeted",
+   "target": "e11"
+  },
+  {
+   "id": "e11:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "what was the bar again?",
+   "target": "e11",
+   "previousTurns": [
+    "The search feature feels slow.",
+    "Shall I measure it?"
+   ]
+  },
+  {
+   "id": "e12:exact",
+   "type": "exact",
+   "lang": "en",
+   "text": "Editor",
+   "target": "e12"
+  },
+  {
+   "id": "e12:paraphrase",
+   "type": "paraphrase",
+   "lang": "en",
+   "text": "which code tool do I type in",
+   "target": "e12"
+  },
+  {
+   "id": "e12:en-inflection",
+   "type": "en-inflection",
+   "lang": "en",
+   "text": "editors",
+   "target": "e12"
+  },
+  {
+   "id": "e12:follow-up",
+   "type": "follow-up",
+   "lang": "en",
+   "text": "for what I use",
+   "target": "e12",
+   "previousTurns": [
+    "How do I jump to a file quickly?",
+    "In which tool?"
+   ]
+  }
+ ]
+}

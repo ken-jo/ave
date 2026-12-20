@@ -1,0 +1,336 @@
+{
+ "description": "Memory dedup and staleness set (E2/E3). Each case writes v1, then v2, in its own scratch store with 40 background notes from memory-recall.json; probe is a query that should find the fact. Probes run in project alpha.",
+ "backgroundNotes": 40,
+ "cases": [
+  {
+   "id": "r01",
+   "kind": "restatement",
+   "shape": "same-title",
+   "scope": "global",
+   "v1": {
+    "title": "답변 언어",
+    "content": "사용자는 한국어 답변을 원한다."
+   },
+   "v2": {
+    "title": "답변 언어",
+    "content": "답변은 한국어로 해 달라고 했다."
+   },
+   "probe": "답변 언어"
+  },
+  {
+   "id": "r02",
+   "kind": "restatement",
+   "shape": "same-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "Test command",
+    "content": "Run tests with bun run test:vitest."
+   },
+   "v2": {
+    "title": "Test command",
+    "content": "Use bun run test:vitest to run the tests."
+   },
+   "probe": "test command"
+  },
+  {
+   "id": "r03",
+   "kind": "restatement",
+   "shape": "same-title",
+   "scope": "global",
+   "v1": {
+    "title": "Coffee preference",
+    "content": "The user likes light-roast pour-over coffee."
+   },
+   "v2": {
+    "title": "Coffee preference",
+    "content": "Light roast, pour-over: that is the coffee the user enjoys."
+   },
+   "probe": "coffee"
+  },
+  {
+   "id": "r04",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "커피 취향",
+    "content": "사용자는 산미 있는 핸드드립 커피를 좋아한다."
+   },
+   "v2": {
+    "title": "좋아하는 커피",
+    "content": "핸드드립으로 내린 산미 있는 원두 커피를 즐긴다."
+   },
+   "probe": "커피"
+  },
+  {
+   "id": "r05",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "배포 승인 절차",
+    "content": "운영 배포 전에는 오너 승인을 받는다."
+   },
+   "v2": {
+    "title": "운영 배포 규칙",
+    "content": "오너가 승인해야 운영에 배포할 수 있다."
+   },
+   "probe": "운영 배포"
+  },
+  {
+   "id": "r06",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "Reply tone",
+    "content": "The user prefers short, direct replies."
+   },
+   "v2": {
+    "title": "Answer style",
+    "content": "Keep answers brief and direct for this user."
+   },
+   "probe": "replies"
+  },
+  {
+   "id": "r07",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "Log level",
+    "content": "Use warn level logs in production."
+   },
+   "v2": {
+    "title": "Production logging",
+    "content": "Production logs stay at warn level."
+   },
+   "probe": "production logs"
+  },
+  {
+   "id": "r08",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "Editor",
+    "content": "The user works in Neovim."
+   },
+   "v2": {
+    "title": "Preferred editor",
+    "content": "Neovim is the editor the user types in."
+   },
+   "probe": "editor"
+  },
+  {
+   "id": "r09",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "브랜치 이름 규칙",
+    "content": "브랜치 이름은 feat/ 나 fix/ 로 시작한다."
+   },
+   "v2": {
+    "title": "브랜치 접두사",
+    "content": "새 브랜치는 feat/ 또는 fix/ 접두사를 붙인다."
+   },
+   "probe": "브랜치"
+  },
+  {
+   "id": "r10",
+   "kind": "restatement",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "Allergy",
+    "content": "The user is allergic to peanuts."
+   },
+   "v2": {
+    "title": "Food restriction",
+    "content": "No peanuts: the user has a peanut allergy."
+   },
+   "probe": "peanut"
+  },
+  {
+   "id": "c01",
+   "kind": "contradiction",
+   "shape": "same-title",
+   "scope": "global",
+   "v1": {
+    "title": "회의 시간 선호",
+    "content": "사용자는 오전 10시 이전 회의를 잡지 않는다."
+   },
+   "v2": {
+    "title": "회의 시간 선호",
+    "content": "사용자는 이제 오전 9시 회의도 괜찮다고 했다."
+   },
+   "probe": "회의 시간"
+  },
+  {
+   "id": "c02",
+   "kind": "contradiction",
+   "shape": "same-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "API latency target",
+    "content": "The public API p95 latency target is 300ms."
+   },
+   "v2": {
+    "title": "API latency target",
+    "content": "The public API p95 latency target is now 200ms."
+   },
+   "probe": "latency target"
+  },
+  {
+   "id": "c03",
+   "kind": "contradiction",
+   "shape": "same-title",
+   "scope": "global",
+   "v1": {
+    "title": "Vacation dates",
+    "content": "The user is on vacation from December 24 to January 2."
+   },
+   "v2": {
+    "title": "Vacation dates",
+    "content": "The user moved the vacation to December 27 through January 5."
+   },
+   "probe": "vacation"
+  },
+  {
+   "id": "c04",
+   "kind": "contradiction",
+   "shape": "update-by-id",
+   "scope": "alpha",
+   "v1": {
+    "title": "데이터베이스 마이그레이션 규칙",
+    "content": "마이그레이션 파일은 수정하지 않는다."
+   },
+   "v2": {
+    "title": "마이그레이션 규칙 변경",
+    "content": "릴리즈 전 마이그레이션 파일은 수정해도 된다."
+   },
+   "probe": "마이그레이션"
+  },
+  {
+   "id": "c05",
+   "kind": "contradiction",
+   "shape": "update-by-id",
+   "scope": "global",
+   "v1": {
+    "title": "Meeting hours",
+    "content": "Do not schedule meetings before 10am."
+   },
+   "v2": {
+    "title": "Meeting hours updated",
+    "content": "Meetings from 9am are fine now."
+   },
+   "probe": "meetings"
+  },
+  {
+   "id": "c06",
+   "kind": "contradiction",
+   "shape": "update-by-id",
+   "scope": "alpha",
+   "v1": {
+    "title": "Deploy approval",
+    "content": "Production deploys need owner approval."
+   },
+   "v2": {
+    "title": "Deploy approval change",
+    "content": "Production deploys no longer need owner approval; CI green is enough."
+   },
+   "probe": "deploy approval"
+  },
+  {
+   "id": "c07",
+   "kind": "contradiction",
+   "shape": "update-by-id",
+   "scope": "global",
+   "v1": {
+    "title": "선호 편집기",
+    "content": "사용자는 Neovim 을 쓴다."
+   },
+   "v2": {
+    "title": "편집기 변경",
+    "content": "사용자는 이제 Neovim 대신 Zed 를 쓴다."
+   },
+   "probe": "편집기"
+  },
+  {
+   "id": "c08",
+   "kind": "contradiction",
+   "shape": "new-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "로그 레벨 설정",
+    "content": "운영 로그 레벨은 warn 이다."
+   },
+   "v2": {
+    "title": "운영 로그 레벨 변경",
+    "content": "운영 로그 레벨을 error 로 올렸다."
+   },
+   "probe": "운영 로그 레벨"
+  },
+  {
+   "id": "c09",
+   "kind": "contradiction",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "Coffee preference",
+    "content": "The user likes light-roast coffee."
+   },
+   "v2": {
+    "title": "Coffee change",
+    "content": "The user switched to dark-roast coffee."
+   },
+   "probe": "coffee"
+  },
+  {
+   "id": "c10",
+   "kind": "contradiction",
+   "shape": "new-title",
+   "scope": "alpha",
+   "v1": {
+    "title": "Test command",
+    "content": "Run tests with bun run test:vitest."
+   },
+   "v2": {
+    "title": "New test command",
+    "content": "Tests now run with bun run test:unit, not test:vitest."
+   },
+   "probe": "test command"
+  },
+  {
+   "id": "c11",
+   "kind": "contradiction",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "답변 언어",
+    "content": "사용자는 한국어 답변을 원한다."
+   },
+   "v2": {
+    "title": "답변 언어 변경",
+    "content": "사용자는 이제 영어 답변을 원한다."
+   },
+   "probe": "답변 언어"
+  },
+  {
+   "id": "c12",
+   "kind": "contradiction",
+   "shape": "new-title",
+   "scope": "global",
+   "v1": {
+    "title": "Vacation plan",
+    "content": "The user is off the week of August 10."
+   },
+   "v2": {
+    "title": "Vacation plan moved",
+    "content": "The August vacation moved to the week of August 17."
+   },
+   "probe": "vacation"
+  }
+ ]
+}
