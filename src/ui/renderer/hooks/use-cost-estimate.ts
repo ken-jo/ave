@@ -11,6 +11,7 @@ import { resolveModelPricing, type ModelPricingRoute } from "../../../shared/mod
 import { usePricingOverrides } from "./use-pricing-overrides.js";
 import {
   estimateOutgoingUserMessageTokens,
+  imageTokenRouteForVendor,
   toUserContentForEstimation,
 } from "../../../shared/multimodal-token-estimate.js";
 import type { ComposedOutgoing } from "../utils/compose.js";
@@ -83,10 +84,11 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
     const resolved = resolveModelPricing(llmVendor ?? "", llmModel ?? "", pricingOverrides, pricingRoute);
     const attachments = draft.attachments ?? [];
     const draftContent = toUserContentForEstimation(draft.text, attachments);
-    const draftTokens = estimateOutgoingUserMessageTokens(draft.text, attachments);
+    const imageRoute = imageTokenRouteForVendor(llmVendor);
+    const draftTokens = estimateOutgoingUserMessageTokens(draft.text, attachments, imageRoute);
     const estimated = contextCarrierTokens !== undefined
       ? { inputTokens: contextCarrierTokens + draftTokens, outputTokens: Math.max(0, maxOutputTokens) }
-      : estimateTurnTokens({ historySerialized, draft: draftContent, draftTokens, maxOutputTokens });
+      : estimateTurnTokens({ historySerialized, draft: draftContent, draftTokens, imageRoute, maxOutputTokens });
     if (resolved.source === "unknown") {
       return {
         ...estimated,

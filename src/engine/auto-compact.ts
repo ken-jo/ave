@@ -11,6 +11,7 @@ import { buildToolResultStrippedStub, buildToolResultTruncatedStub } from "../sh
 import {
   estimateMultimodalTokenOverhead,
   estimateUserMessageTokens,
+  imageTokenRouteForVendor,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
@@ -124,7 +125,8 @@ export function getRuntimePreflightOverride(): number | null {
 /** Estimate provider-wire content, retaining unknown-route signed reasoning conservatively.
  * Display-only thought does not count; live tool images count on every API-key route. */
 export function estimateMessageTokensForWire(message: GenericMessage, vendor?: LLMVendor): number {
-  if (message.role === "user") return estimateUserMessageTokens(message.content);
+  const imageRoute = imageTokenRouteForVendor(vendor);
+  if (message.role === "user") return estimateUserMessageTokens(message.content, imageRoute);
 
   // Count marked results as wire stubs while preserving their raw inspection content in memory.
   let total = estimateTokens(serializeMessageForWireEstimate(message, vendor));
@@ -140,7 +142,7 @@ export function estimateMessageTokensForWire(message: GenericMessage, vendor?: L
   ) {
     total += estimateMultimodalTokenOverhead([
       { type: "image", width: message.image.width, height: message.image.height },
-    ]);
+    ], imageRoute);
   }
   return total;
 }

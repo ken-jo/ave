@@ -52,7 +52,7 @@ import { DEFAULT_TOAST_TTL_MS } from "../constants.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { buildChatGroupActions } from "./PaneFrame.js";
 import { composeOutgoing as composeOutgoingUtil, type ComposedOutgoing } from "../utils/compose.js";
-import { estimateOutgoingUserMessageTokens } from "../../../shared/multimodal-token-estimate.js";
+import { estimateOutgoingUserMessageTokens, imageTokenRouteForVendor } from "../../../shared/multimodal-token-estimate.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { HEADER_BUTTON_CLASS } from "./PaneFrame.js";
 import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
@@ -530,8 +530,12 @@ export function ChatGroupSession({
       : { text: "", attachments: [] };
   }, [question, composeOutgoing]);
   const draftTokenEstimate = useMemo(
-    () => estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments),
-    [composedDraft],
+    () => estimateOutgoingUserMessageTokens(
+      composedDraft.text,
+      composedDraft.attachments,
+      imageTokenRouteForVendor(env.subscriptionRuntimeSelected ? undefined : env.llmVendor),
+    ),
+    [composedDraft, env.subscriptionRuntimeSelected, env.llmVendor],
   );
 
   const { usedTokens, contextBudget, effectiveBudget, contextOverflowPct, tpmLimit, tpmPct, isTpmOverflow } =

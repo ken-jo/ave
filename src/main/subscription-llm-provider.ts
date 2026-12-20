@@ -23,8 +23,13 @@ import {
   openAiLoginTypeOfRuntime,
   type SubscriptionChatRuntimeSelection,
   type SubscriptionImageAttachmentLimits,
+  type SubscriptionRuntimeId,
 } from "../shared/subscription-runtime.js";
-import { estimateMultimodalTokenOverhead } from "../shared/multimodal-token-estimate.js";
+import {
+  estimateMultimodalTokenOverhead,
+  type ImageTokenRoute,
+  type MultimodalTokenEstimatePart,
+} from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { isRecord } from "../shared/is-record.js";
 import {
@@ -371,7 +376,8 @@ export interface SerializedSubscriptionConversation {
   // Strict image payloads in the same order as envelope attachment indexes.
   readonly attachments: readonly SubscriptionPromptAttachment[];
   // Estimated pixels for the exact image selection sent with this envelope.
-  readonly imageTokens: number;
+  /** The images the request carries to the model, for the route's own image token estimate. */
+  readonly nativeImages: readonly MultimodalTokenEstimatePart[];
 }
 
 // Keep history and tool state in a text envelope while verified images use the native image channel, avoiding base64 expansion in history JSONL.
@@ -422,7 +428,7 @@ function buildSubscriptionConversationPayload(
   return Object.freeze({
     text,
     attachments: assertSubscriptionPromptAttachments(attachments, imageLimits),
-    imageTokens: estimateNativeImageTokens(messages),
+    nativeImages: nativeImageParts(messages),
   });
 }
 
@@ -447,7 +453,12 @@ export function serializeSubscriptionConversation(
 }
 
 // Count the newest user images and every tool image retained for this request.
-function estimateNativeImageTokens(messages: GenericMessage[]): number {
+// Claude Code sends images to Claude; the other runtimes keep the tile formula they used before.
+function subscriptionImageTokenRoute(runtime: SubscriptionRuntimeId): ImageTokenRoute {
+  return runtime === "claude-code" ? "anthropic" : "openai";
+}
+
+function nativeImageParts(messages: GenericMessage[]): MultimodalTokenEstimatePart[] {
   const latestUser = messages[latestUserPromptIndex(messages)];
   const images: Array<{ type: "image"; width?: number; height?: number }> = [];
   for (const message of messages) {
@@ -461,7 +472,7 @@ function estimateNativeImageTokens(messages: GenericMessage[]): number {
       }
     }
   }
-  return estimateMultimodalTokenOverhead(images);
+  return images;
 }
 
 // Counts only the tool schema shape the active transport can make model-visible. Codex receives bridge-normalized function definitions at thread/start;
@@ -528,7 +539,8 @@ export class SubscriptionLlmProvider implements LLMProvider {
       );
       if (toolSchemaTokens === undefined) return undefined;
       const messageTokens =
-        estimateTokens(payload.text) + payload.imageTokens;
+        estimateTokens(payload.text)
+        + estimateMultimodalTokenOverhead(payload.nativeImages, subscriptionImageTokenRoute(this.subscriptionRuntime.provider));
       return {
         // Subscription transports embed the system prompt in their controlled envelope, so this component intentionally represents the complete envelope rather
         // than pretending it was a separate provider field.

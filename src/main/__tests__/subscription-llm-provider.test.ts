@@ -169,7 +169,7 @@ describe("SubscriptionLlmProvider", () => {
     });
     const expectedNativeImageTokens = estimateMultimodalTokenOverhead([
       { type: "image", width: 1024, height: 512 },
-    ]);
+    ], "openai");
     const expectedToolSchemaTokens = estimateTokens(JSON.stringify({
       dynamicTools: [{
         type: "function",
@@ -424,7 +424,7 @@ describe("SubscriptionLlmProvider", () => {
     expect(envelope.messages[0].content).toContainEqual({ type: "image", mimeType: "image/png", attachmentIndex: 0 });
     expect(JSON.parse(envelope.messages[1].content.split("\n")[2]).reason).toBe(reason);
     expect(provider.projectRequestInput?.({ systemPrompt: params().systemPrompt, messages, toolSchemas: [] })?.messageTokens)
-      .toBe(estimateTokens(text) + estimateMultimodalTokenOverhead([{ type: "image" }]));
+      .toBe(estimateTokens(text) + estimateMultimodalTokenOverhead([{ type: "image" }], "openai"));
   });
 
   it("rejects an image whose declared MIME does not match its bytes", () => {
@@ -617,7 +617,7 @@ describe("SubscriptionLlmProvider", () => {
     };
     const payload = serializeSubscriptionConversationPayload(params({ ...input, messages: prepareMarkedToolResultsForWire(input.messages) }));
     expect(payload.attachments).toHaveLength(1);
-    const expectedTokens = estimateTokens(payload.text) + estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }]);
+    const expectedTokens = estimateTokens(payload.text) + estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }], "openai");
     expect(provider.projectRequestInput(input)).toMatchObject({ messageTokens: expectedTokens, totalTokens: expectedTokens });
   });
 
@@ -717,7 +717,7 @@ describe("SubscriptionLlmProvider", () => {
     const request = streamTurn.mock.calls[0]![0];
     expect(request).toContain("Earlier image omitted");
     expect(request).not.toContain("Image delivery failed");
-    expect(projection?.totalTokens).toBe(estimateTokens(request) + 5 * estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }]));
+    expect(projection?.totalTokens).toBe(estimateTokens(request) + 5 * estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }], "openai"));
     expect(messages).toEqual(before);
   });
 

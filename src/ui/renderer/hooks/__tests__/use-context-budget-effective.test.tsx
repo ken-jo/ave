@@ -90,7 +90,7 @@ describe("useContextBudget — effectiveBudget (Issue #912)", () => {
         height: 512,
       },
     ];
-    const draftTokenEstimate = estimateOutgoingUserMessageTokens("한글 초안", attachments);
+    const draftTokenEstimate = estimateOutgoingUserMessageTokens("한글 초안", attachments, "conservative");
     const { result } = renderHook(() =>
       useContextBudget({
         entries: [{ kind: "context_usage", tokensIn: 42_000, source: "compact-estimate" }],

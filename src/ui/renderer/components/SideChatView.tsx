@@ -37,7 +37,7 @@ import { parksConversationTurn, sessionOwnedBy } from "./chat-group-session-regi
 import { attachmentRejectionMessage, formatIpcError } from "../format-ipc-error.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { DEFAULT_PROCESSING_DISPLAY_LEVEL } from "../../../shared/processing-display-level.js";
-import { estimateOutgoingUserMessageTokens } from "../../../shared/multimodal-token-estimate.js";
+import { estimateOutgoingUserMessageTokens, imageTokenRouteForVendor } from "../../../shared/multimodal-token-estimate.js";
 import { useContextBudget } from "../hooks/use-context-budget.js";
 import { ComposerContextNotice } from "./ComposerContextNotice.js";
 import { useStatusNotices, type ToastItem } from "../hooks/use-status-bar.js";
@@ -389,7 +389,7 @@ function SideChatSession({
     entries,
     contextWindow: runtime?.llmContextWindow ?? 0,
     inputLimit: runtime?.llmInputLimit,
-    draftTokenEstimate: estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments),
+    draftTokenEstimate: estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments, imageTokenRouteForVendor(runtime?.llmVendor)),
     enabled: runtime?.usageAvailable !== false,
   });
 

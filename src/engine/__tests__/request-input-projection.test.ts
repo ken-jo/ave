@@ -53,7 +53,7 @@ describe("estimateRequestInputProjection", () => {
       toolSchemas: [],
     });
 
-    expect(projection.messageTokens).toBe(estimateUserMessageTokens(content));
+    expect(projection.messageTokens).toBe(estimateUserMessageTokens(content, "openai"));
     expect(projection.totalTokens).toBe(projection.messageTokens);
   });
   it("leaves the generic API-key estimator unchanged when transport flags are present", () => {

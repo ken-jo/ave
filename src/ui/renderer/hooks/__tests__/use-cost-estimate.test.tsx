@@ -30,7 +30,7 @@ describe("useCostEstimate", () => {
     const { result } = renderDraftCost({ entries });
 
     expect(result.current.costEstimate.inputTokens).toBe(
-      42_000 + estimateOutgoingUserMessageTokens("hi"),
+      42_000 + estimateOutgoingUserMessageTokens("hi", [], "openai"),
     );
     expect(result.current.costEstimate.inputTokens).toBeLessThan(50_000);
   });
@@ -68,7 +68,7 @@ describe("useCostEstimate", () => {
     const { result } = renderDraftCost({ entries, draft: { text: draft, attachments } });
 
     expect(result.current.costEstimate.inputTokens).toBe(
-      7_000 + estimateOutgoingUserMessageTokens(draft, attachments),
+      7_000 + estimateOutgoingUserMessageTokens(draft, attachments, "openai"),
     );
   });
 
@@ -158,7 +158,7 @@ describe("useCostEstimate — prices through the catalog, with provenance", () =
   });
 
   it("prices a prompt past a tier boundary at the tier's rates, input and output alike", () => {
-    const draftTokens = estimateOutgoingUserMessageTokens("");
+    const draftTokens = estimateOutgoingUserMessageTokens("", [], "openai");
     // Claude Haiku 5.5: $0.10 / $0.50 up to 100,000 prompt tokens, $0.50 / $2.50 above.
     const within = estimateFor("claude", "claude-haiku-5-5", atPrompt(100_000 - draftTokens), 10_000);
     const over = estimateFor("claude", "claude-haiku-5-5", atPrompt(100_001 - draftTokens), 10_000);
