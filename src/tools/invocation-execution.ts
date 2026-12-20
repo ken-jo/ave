@@ -34,8 +34,8 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
-import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
+import { browserActionToolOf, browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
+import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
 const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
   BROWSER_TOOL.click,
@@ -47,7 +47,6 @@ const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
   BROWSER_TOOL.wait,
 ]);
 
-const BROWSER_CODE_CALL_TOOLS: ReadonlySet<BrowserToolName> = new Set(Object.values(BROWSER_CODE_METHODS));
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
@@ -900,6 +899,7 @@ export async function executeAuthorizedToolInvocation(
           stepToolName: BrowserToolName,
           stepInput: Record<string, unknown>,
           stepLifecycleSignal?: AbortSignal,
+          browserAction?: Tool,
         ) => {
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
@@ -919,6 +919,7 @@ export async function executeAuthorizedToolInvocation(
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
+              ...(browserAction === undefined ? {} : { browserAction }),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
@@ -936,10 +937,12 @@ export async function executeAuthorizedToolInvocation(
         if (tool.name === BROWSER_TOOL.execute) {
           return {
             runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal) => {
-              if (!BROWSER_CODE_CALL_TOOLS.has(name)) {
+              // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
+              const action = browserActionToolOf(tool, name);
+              if (!action) {
                 throw new Error(`Tool ${name} is not allowed inside browser_execute`);
               }
-              return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal);
+              return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action);
             },
           };
         }

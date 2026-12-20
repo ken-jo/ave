@@ -612,7 +612,7 @@ export class SystemPromptBuilder {
           : toolRegistry.getToolSchemas(undefined, true);
         if (schemas.length === 0) return "";
         const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
-        const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.navigate)
+        const paneGuidance = this.activeSessionId && deps.getBrowserPaneGuidance && schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
           ? deps.getBrowserPaneGuidance(this.activeSessionId)
           : "";
         const isolationGuidance = schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
