@@ -3187,6 +3187,24 @@ describe("browser tools", () => {
       } finally { codeSandboxRuntime.active = Boolean(route); }
     });
 
+    it("returns an inner site-approval refusal as an unconfined run result with its disclosure, never as a rethrown approval error", async () => {
+      // An inner call's approval error ends inside that call's own pipeline, so the execute tool's approval-error rethrow
+      // is not reached from inner calls and the run result still carries the disclosure.
+      const h = harness({ mode: "strict", denySite: true });
+      const tab = await h.agentTab("https://app.example/");
+      codeSandboxRuntime.active = false;
+      try {
+        const result = await h.run(BROWSER_TOOL.execute, {
+          code: `try { await browser.navigate({ tabId: ${JSON.stringify(tab.handle)}, url: "https://elsewhere.example/" }); } catch {} return "kept going";`,
+        });
+        expect(h.cards.some((card) => card.browserSite)).toBe(true);
+        expect(result.isError).toBe(true);
+        expect(result.output).not.toContain("kept going");
+        expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice") });
+        expect(h.page.calls.some((c) => c.action === "navigate")).toBe(false);
+      } finally { codeSandboxRuntime.active = Boolean(route); }
+    });
+
     it.skipIf(process.platform === "win32")("executes multi-step browser scripts in a confined child process through the single invocation pipeline and preserves the untrusted fence", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/form");
