@@ -243,6 +243,8 @@ export class ConversationLoop {
   isCompacting: boolean = false;
 
   compactNum: number = 0;
+  /** The request size the next turn-boundary tool-result clear waits for (see clearAgedToolResults). */
+  toolResultClearArmedAbove = 0;
 
   contextErrorPending: boolean = false;
 

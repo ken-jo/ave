@@ -71,7 +71,7 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
         : isToolResultStrippedStub(msg.content)
           // An exact stub (e.g. restored from disk, where restore drops serializedStub) already carries the original length.
           ? msg.content
-          : buildToolResultStrippedStub(msg.toolName, msg.content.length);
+          : buildToolResultStrippedStub(msg.toolUseId, msg.toolName, msg.content.length);
       out.push({
         role: "tool_result",
         toolUseId: msg.toolUseId,

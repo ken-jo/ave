@@ -1424,6 +1424,9 @@ on. The prefix breaks only at these known points, each one deliberate:
 - **The tool set changes:** a `tool_search` promotion, a plugin activation, or
   a tool schema the provider refused rebuilds the tool list, which is the first
   block of the request. The harness keeps the tool list fixed.
+- **Tool-result clear:** at a turn start, after an idle gap past the cache
+  lifetime or where the preflight guard would otherwise compact, older large
+  tool results become a stub that names them (below), in one batch.
 - **Retry:** retrying a turn truncates history to the turn's start and sends it
   again.
 
@@ -1434,8 +1437,9 @@ boundary, a resume from disk, and compaction) through the real loop, replays
 every request through the API adapter on the Claude and the OpenAI-compatible
 wire, and fails on any break other than compaction and the image placeholder. It
 also covers a session that collects 25 schedule runs, a turn whose request fails
-after it was sent, and a screenshot turn that reaches the image bound with
-compaction off or ineffective.
+after it was sent, a screenshot turn that reaches the image bound with
+compaction off or ineffective, and a session whose tool-result clear breaks the
+prefix once, at the turn boundary it runs at.
 
 Recorded schedule runs follow the same rule. Each run enters the request once, in
 recorded order among the transcript rows, as a bounded data row, and stays there
@@ -1504,24 +1508,57 @@ recall for the skills loaded in the turn changes. Each write is spent at the
 round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
-Tool results are capped once, when they enter history, and never change after
-that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
+Tool results are capped once, when they enter history, and the cap never
+changes after that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
 `truncated` at append, and every request sends the same bounded head/tail stub
 with its original size and `toolUseId`; the full text stays recoverable through
 `read_tool_result_chunk` (below). VS Code Copilot caps a result at 50% of the
 window because it has no recovery path; Ave's cap is the existing preview budget
 because the chunk reader recovers the rest, and a small fixed cap keeps one
-large result from crowding out the turn. There is no later stubbing of older
-results inside a turn. Session files saved before this rule can hold
-`compactedAt` rows; they still serialize as the stub they were saved as, so a
-reload sends the same bytes.
+large result from crowding out the turn. Nothing stubs an older result inside a
+turn, where rounds follow each other within the cache lifetime.
 
-Compaction is the only other way history shrinks. It starts once the measured
+At a turn start, just before the preflight guard, older large results can be
+cleared in one batch (`clearAgedToolResults`). It runs only when automatic
+compaction is on, and only where the break it causes costs nothing or replaces
+a bigger one: after an idle gap longer than the provider cache lifetime
+(Anthropic's default is 5 minutes, refreshed on each hit), when the next request
+is uncached anyway, once the measured request reaches half the preflight
+threshold; or, with the cache warm, once it reaches the threshold itself, where
+the alternative is compaction now. A pass resets the calibrated context fill to
+the new projection, as compaction does, so the guard measures the cleared
+request; the next pass waits until the request grows by a quarter of the
+threshold. It takes results outside the three
+latest user turns and the turn just asked that are at least 400 tokens and still
+sent in full, never an error, an image, a skill read or a row carrying
+directory instructions, and only when the batch frees at least a tenth of the
+request. A warm pass that frees C tokens re-writes the R tokens after its first
+marked row once (1.25 x base input against 0.1 for a cache read, Anthropic's
+standard rates) and saves
+0.1 x C per later request, so on its own it would need about 11.5 x R / C
+requests to pay back; that is why a warm cache waits for the threshold. A cleared row is marked `compactedAt` through the metadata-only
+update, so the history does not treat it as new content; it keeps its text, the
+wire sends `[tool_result stripped: tool=…, origLen=…, toolUseId="…". …]`, which
+names the result and how to read it back through `read_tool_result_chunk`, and
+saving writes the text as an artifact, so it stays recoverable after a reload.
+A stub saved once keeps its bytes on every later save. Session files saved
+before stubs named their result hold the short `[tool_result stripped: tool=…,
+origLen=…]` form; it is kept as saved, so a reload sends the same bytes.
+
+`read_file` does not send a file's text again when the model still has it. A
+read whose file key, whole-file hash and window match the last read_file result
+that carried them returns a short line pointing at that result's `toolUseId`,
+but only while the loop still holds that result and sends it exactly as shown
+(not stubbed, cleared, compacted or rewritten); otherwise, and for workload
+reads that cannot prove unchanged bytes, the full text goes out again. The read
+is recorded for the edit gate either way.
+
+Compaction is the only summarizing way history shrinks. It starts once the measured
 request reaches the preflight threshold, 0.8 of the usable window (the same
 fill as VS Code's ~0.80 background-summarization threshold), runs through the
 existing structured compact path, and re-arms only after a quarter of the
 threshold of new growth when a pass could not shrink the request. There is no
-second summarizer and no pass below that threshold. The summarizer reads the
+second summarizer and no summary below that threshold. The summarizer reads the
 transcript and schedule runs without host parts, so host text is never
 summarized as something the user said.
 

@@ -73,6 +73,43 @@ export function forgetFileRead(sessionId: string, key: string): void {
 
 export function disposeSessionFileReads(sessionId: string): void {
   sessions.delete(sessionId);
+  shownReads.delete(sessionId);
+}
+
+/** The read_file result that last carried a file's text into the conversation: which bytes, which window, and a digest of
+ * exactly what it showed. It only names that result; whether the model still has it is checked against the history. */
+export interface ShownReadRecord {
+  readonly sha256: string;
+  readonly offset: number;
+  readonly limit: number | undefined;
+  readonly toolUseId: string;
+  readonly outputSha256: string;
+  readonly outputLength: number;
+}
+
+const shownReads = new Map<string, Map<string, ShownReadRecord>>();
+
+export function recordShownRead(sessionId: string, key: string, record: ShownReadRecord): void {
+  let records = shownReads.get(sessionId);
+  if (records) shownReads.delete(sessionId);
+  else records = new Map();
+  shownReads.set(sessionId, records);
+  while (shownReads.size > MAX_TRACKED_SESSIONS) {
+    const oldest = shownReads.keys().next().value;
+    if (oldest === undefined) break;
+    shownReads.delete(oldest);
+  }
+  records.delete(key);
+  records.set(key, record);
+  while (records.size > MAX_TRACKED_PATHS_PER_SESSION) {
+    const oldest = records.keys().next().value;
+    if (oldest === undefined) break;
+    records.delete(oldest);
+  }
+}
+
+export function lookupShownRead(sessionId: string, key: string): ShownReadRecord | undefined {
+  return shownReads.get(sessionId)?.get(key);
 }
 
 export function sha256Hex(bytes: Buffer | string): string {

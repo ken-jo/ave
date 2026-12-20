@@ -13,10 +13,12 @@ import type {
 import { compactWithBoundary, DEFAULT_PRESERVE_RECENT_TURNS, renderBoundaryAsPreamble, type CompactRecapReviewer } from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import {
+  clearAgedToolResults,
   estimateMessagesTokens,
   getModelPreflightThreshold,
   getModelPreflightThresholdSource,
   getModelUsableContext,
+  PROMPT_CACHE_LIFETIME_MS,
   type PreflightThresholdSource,
 } from "../auto-compact.js";
 import { t } from "../../i18n/index.js";
@@ -615,6 +617,49 @@ function tracePreflightGuard(
   self.tracer.step("PREFLIGHT_GUARD", { outcome, reason, ...extra });
 }
 
+/** Pair the local projection with the provider-calibrated context fill; cumulative billing is not context pressure. */
+function calibratedContextTokens(self: ConversationLoop, estimated: number): number {
+  const pendingInputDelta = self.lastContextInputProjectionTokens > 0
+    ? Math.max(0, estimated - self.lastContextInputProjectionTokens)
+    : 0;
+  return self.lastContextInputTokens > 0 ? self.lastContextInputTokens + pendingInputDelta : estimated;
+}
+
+/**
+ * The turn-boundary tool-result clear (see clearAgedToolResults), run just before the turn-start preflight guard so a
+ * pass that brings the request back under the threshold replaces a compaction. It is a context-management rewrite like
+ * compaction, so it follows the same switches, and it reads the same pressure the guard does. The provider cache counts as
+ * lapsed when the last model or tool row is older than its lifetime. After a pass the calibrated fill is reset to the new
+ * projection, as compaction does, so the guard does not compact on the last provider report from before the clear.
+ */
+export function clearAgedToolResultsAtTurnStart(
+  self: ConversationLoop,
+  projectionContext: RequestProjectionContext,
+  callbacks?: TurnCallbacks,
+): void {
+  if (!self.isAutoCompactEnabled() || self.deps.disableSessionPersistence || self.isCompacting) return;
+  const { preflight } = contextBudgetForCurrentRuntime(self);
+  if (preflight <= 0) return;
+  const estimated = projectionContext.estimateCurrent().totalTokens;
+  const lastActivity = self.history.getMessages().findLast((row) => row.role !== "user")?.meta?.createdAt;
+  const pass = clearAgedToolResults(self.history, {
+    requestTokens: Math.max(estimated, calibratedContextTokens(self, estimated)),
+    preflight,
+    armedAbove: self.toolResultClearArmedAbove,
+    cacheLapsed: typeof lastActivity === "number" && Date.now() - lastActivity > PROMPT_CACHE_LIFETIME_MS,
+  });
+  self.toolResultClearArmedAbove = pass.armedAbove;
+  if (pass.cleared === 0) return;
+  const after = projectionContext.estimateCurrent().totalTokens;
+  self.lastContextInputTokens = after;
+  self.lastContextInputProjectionTokens = after;
+  try {
+    callbacks?.onDecision?.({ kind: "tool_result.clear", branch: "turn-start", data: { cleared: pass.cleared, freedTokens: pass.freedTokens } });
+  } catch {
+    // Decision reporting is observational.
+  }
+}
+
 export async function runPreflightGuard(
   self: ConversationLoop,
     projectionContext: RequestProjectionContext,
@@ -680,13 +725,7 @@ export async function runPreflightGuard(
     const messagesBefore = self.history.getMessages();
     const requestProjection = projectionContext.estimateCurrent();
     const estimated = requestProjection.totalTokens;
-    // Pair local projection with provider-calibrated context fill; cumulative billing is not context pressure.
-    const pendingInputDelta = self.lastContextInputProjectionTokens > 0
-      ? Math.max(0, estimated - self.lastContextInputProjectionTokens)
-      : 0;
-    const contextTokensIn = self.lastContextInputTokens > 0
-      ? self.lastContextInputTokens + pendingInputDelta
-      : estimated;
+    const contextTokensIn = calibratedContextTokens(self, estimated);
     if (!forceRecover && !forceRateLimit && !forceImageCount && estimated < preflight && contextTokensIn < preflight) {
       tracePreflightGuard(self, "not-reached", "below-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,

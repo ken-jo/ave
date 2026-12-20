@@ -1,0 +1,128 @@
+// The turn-boundary clear: once a request passes half the preflight threshold, older large tool results are sent as a stub
+// that names them and how to read them back, in one batch, re-armed only after real growth. Rows are marked, never
+// rewritten: the history keeps the text, so the chunk reader still recovers it.
+import { describe, expect, it } from "vitest";
+
+import { ConversationHistory } from "../conversation-history.js";
+import {
+  clearAgedToolResults,
+  estimateMessagesTokens,
+  TOOL_RESULT_CLEAR_KEEP_TURNS,
+  TOOL_RESULT_CLEAR_MIN_TOKENS,
+} from "../auto-compact.js";
+import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
+import type { GenericMessage } from "../llm/types.js";
+
+const LARGE = "const value = compute(input); // a line of a source file\n".repeat(60);
+
+function session(turns: number, extra: (turn: number) => Array<Extract<GenericMessage, { role: "tool_result" }>> = () => []): ConversationHistory {
+  const history = new ConversationHistory();
+  for (let turn = 0; turn < turns; turn++) {
+    history.append({ role: "user", content: `turn ${turn}` });
+    const results = [
+      { role: "tool_result" as const, toolUseId: `toolu_${turn}`, toolName: "read_file", content: `${turn}\n${LARGE}` },
+      ...extra(turn),
+    ];
+    history.append({ role: "assistant", content: "", toolCalls: results.map((row) => ({ id: row.toolUseId, name: row.toolName ?? "x", input: {} })) });
+    for (const row of results) history.appendToolResult(row);
+    history.append({ role: "assistant", content: `done ${turn}` });
+  }
+  history.append({ role: "user", content: "next question" });
+  return history;
+}
+
+const tokens = (history: ConversationHistory) => estimateMessagesTokens(history.getMessages());
+const results = (history: ConversationHistory) =>
+  history.getMessages().filter((row): row is Extract<GenericMessage, { role: "tool_result" }> => row.role === "tool_result");
+
+describe("clearAgedToolResults", () => {
+  it("does nothing below half the preflight threshold", () => {
+    const history = session(8);
+    const requestTokens = tokens(history);
+    const pass = clearAgedToolResults(history, { requestTokens, preflight: requestTokens * 2 + 2, armedAbove: 0, cacheLapsed: true });
+    expect(pass.cleared).toBe(0);
+    expect(results(history).every((row) => row.meta?.compactedAt === undefined)).toBe(true);
+  });
+
+  it("marks older large results in one batch, keeps the recent turns, and sends a stub that names each result", () => {
+    const history = session(8);
+    const before = history.getMessages().map((row) => row.content);
+    const requestTokens = tokens(history);
+    const preflight = requestTokens;
+    const pass = clearAgedToolResults(history, { requestTokens, preflight, armedAbove: 0, cacheLapsed: true });
+    const cleared = results(history).filter((row) => row.meta?.compactedAt !== undefined).map((row) => row.toolUseId);
+    expect(cleared).toEqual(Array.from({ length: 8 - TOOL_RESULT_CLEAR_KEEP_TURNS }, (_, turn) => `toolu_${turn}`));
+    expect(pass.cleared).toBe(cleared.length);
+    expect(pass.freedTokens).toBe(requestTokens - tokens(history));
+    expect(pass.armedAbove).toBe(tokens(history) + Math.floor(preflight * 0.25));
+    // Marked, not rewritten: the history keeps every row's text for the chunk reader.
+    expect(history.getMessages().map((row) => row.content)).toEqual(before);
+    const wire = prepareMarkedToolResultsForWire(history.getMessages()).filter((row) => row.role === "tool_result");
+    expect(wire[0]?.content).toContain('toolUseId="toolu_0"');
+    expect(wire[0]?.content).toContain("read_tool_result_chunk");
+    expect(wire.at(-1)?.content).toContain(LARGE.slice(0, 40));
+  });
+
+  it("with the provider cache warm, clears only once the turn-start guard would otherwise compact", () => {
+    const history = session(8);
+    const requestTokens = tokens(history);
+    // Below the threshold a warm cache is worth more than the clear.
+    const held = clearAgedToolResults(history, { requestTokens, preflight: Math.ceil(requestTokens / 0.95), armedAbove: 0, cacheLapsed: false });
+    expect(held.cleared).toBe(0);
+    // At the threshold the alternative is compaction now, which breaks the whole prefix anyway.
+    const pass = clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: false });
+    expect(pass.cleared).toBe(8 - TOOL_RESULT_CLEAR_KEEP_TURNS);
+  });
+
+  it("after an idle gap past the cache lifetime, clears from half the threshold", () => {
+    const history = session(8);
+    const requestTokens = tokens(history);
+    const pass = clearAgedToolResults(history, { requestTokens, preflight: Math.ceil(requestTokens / 0.55), armedAbove: 0, cacheLapsed: true });
+    expect(pass.cleared).toBe(8 - TOOL_RESULT_CLEAR_KEEP_TURNS);
+  });
+
+  it("waits for the request to grow past the re-arm point after a pass", () => {
+    const history = session(8);
+    const requestTokens = tokens(history);
+    const first = clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
+    history.append({ role: "assistant", content: "more" });
+    for (let turn = 8; turn < 11; turn++) {
+      history.append({ role: "user", content: `turn ${turn}` });
+      history.append({ role: "assistant", content: "", toolCalls: [{ id: `toolu_${turn}`, name: "read_file", input: {} }] });
+      history.appendToolResult({ role: "tool_result", toolUseId: `toolu_${turn}`, toolName: "read_file", content: LARGE });
+    }
+    history.append({ role: "user", content: "again" });
+    const held = clearAgedToolResults(history, { requestTokens: first.armedAbove - 1, preflight: requestTokens, armedAbove: first.armedAbove, cacheLapsed: true });
+    expect(held).toEqual({ cleared: 0, freedTokens: 0, armedAbove: first.armedAbove });
+  });
+
+  it("does not break the prefix for a batch that frees little", () => {
+    const history = session(TOOL_RESULT_CLEAR_KEEP_TURNS + 1);
+    for (let i = 0; i < 40; i++) history.append({ role: "assistant", content: LARGE });
+    history.append({ role: "user", content: "long chat" });
+    const requestTokens = tokens(history);
+    const pass = clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
+    expect(pass.cleared).toBe(0);
+    expect(results(history).every((row) => toolResultContentReachesWire(row.meta))).toBe(true);
+  });
+
+  it("leaves small, failed, skill, image, directory-instruction and already-stubbed results as they are", () => {
+    const history = session(8, (turn) => turn === 0 ? [
+      { role: "tool_result", toolUseId: "toolu_small", toolName: "read_file", content: "short" },
+      { role: "tool_result", toolUseId: "toolu_error", toolName: "read_file", content: LARGE, isError: true },
+      { role: "tool_result", toolUseId: "toolu_skill", toolName: "skill", content: LARGE },
+      { role: "tool_result", toolUseId: "toolu_dir", toolName: "read_file", content: LARGE, meta: { directoryInstructions: [{ source: "AGENTS.md", bytes: 10 }] } },
+      { role: "tool_result", toolUseId: "toolu_big", toolName: "read_file", content: LARGE.repeat(20) },
+      { role: "tool_result", toolUseId: "toolu_image", toolName: "screenshot", content: LARGE, image: { data: "iVBORw0KGgo=", mimeType: "image/png", width: 8, height: 8 } },
+    ] : []);
+    expect(TOOL_RESULT_CLEAR_MIN_TOKENS).toBeGreaterThan(10);
+    const requestTokens = tokens(history);
+    clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
+    const byId = new Map(results(history).map((row) => [row.toolUseId, row]));
+    for (const id of ["toolu_small", "toolu_error", "toolu_skill", "toolu_dir", "toolu_image"]) expect(byId.get(id)?.meta?.compactedAt).toBeUndefined();
+    // Over the cap it is already sent as the size-cap stub, which the clear leaves alone.
+    expect(byId.get("toolu_big")?.meta?.truncated).toBeDefined();
+    expect(byId.get("toolu_big")?.meta?.compactedAt).toBeUndefined();
+    expect(byId.get("toolu_0")?.meta?.compactedAt).toBeDefined();
+  });
+});

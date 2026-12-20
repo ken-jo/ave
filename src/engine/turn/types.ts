@@ -78,6 +78,8 @@ export type TurnDecisionKind =
   | "progress.nudge"
   // At a turn boundary, images from earlier turns become a text placeholder.
   | "image.placeholder"
+  // At a turn boundary, older large tool results become a stub that names them, in one batch.
+  | "tool_result.clear"
   // In-turn preflight invokes summary compaction.
   | "compact.auto"
   | "early_exit";

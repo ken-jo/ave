@@ -7,13 +7,14 @@ import {
   getPreflightThreshold,
   resolveModelContextWindow,
 } from "../shared/context-budget.js";
-import { buildToolResultStrippedStub, buildToolResultTruncatedStub } from "../shared/tool-result-stub.js";
+import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
 import {
   estimateMultimodalTokenOverhead,
   estimateUserMessageTokens,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
+import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -167,7 +168,9 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   const content = message.meta?.truncated !== undefined
     ? buildToolResultTruncatedStub(message.toolUseId, message.toolName, message.meta.truncated, message.content)
     : message.meta?.compactedAt !== undefined
-      ? buildToolResultStrippedStub(message.toolName, message.content.length)
+      ? isToolResultStrippedStub(message.content)
+        ? message.content
+        : buildToolResultStrippedStub(message.toolUseId, message.toolName, message.content.length)
       : message.content;
 
   return serializeMessageForEstimation({
@@ -176,8 +179,79 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   });
 }
 
-// Sessions saved before tool results stopped being stubbed in-turn can still hold compactedAt rows; the wire and the
-// estimate keep serializing them as stubs. Nothing marks new rows.
+/** The turn-boundary clear starts once a request reaches this share of the preflight threshold (0.4 of the usable window). */
+const TOOL_RESULT_CLEAR_START = 0.5;
+/** Results from this many latest user turns, and the turn just asked, stay as they are. */
+export const TOOL_RESULT_CLEAR_KEEP_TURNS = 3;
+/** A result smaller than this costs little to keep and is left alone. */
+export const TOOL_RESULT_CLEAR_MIN_TOKENS = 400;
+/** With the provider cache still warm, the clear waits until the turn-start guard would otherwise compact, which breaks
+ * the whole prefix and replaces the history with a summary. */
+const TOOL_RESULT_CLEAR_WARM_START = 1;
+/** The provider prompt cache lifetime: Anthropic's default is 5 minutes, refreshed on every hit. An idle gap longer than
+ * this means the next request re-reads its whole prefix uncached, whatever the clear does. */
+export const PROMPT_CACHE_LIFETIME_MS = 5 * 60 * 1000;
+/** A batch must free this share of the request, or it is not worth breaking the cached prefix for. */
+const TOOL_RESULT_CLEAR_MIN_GAIN = 0.1;
+/** After a pass, the request must grow by this share of the preflight threshold before the next one, as compaction re-arms. */
+const TOOL_RESULT_CLEAR_REARM = 0.25;
+
+function oldestKeptTurnStart(rows: readonly GenericMessage[]): number {
+  let seen = 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row?.role !== "user" || row.meta?.compactBoundary === true || row.meta?.withinTurn === true) continue;
+    // The trailing row is the question just asked; the kept turns are the ones before it.
+    if (seen++ === TOOL_RESULT_CLEAR_KEEP_TURNS) return i + 1;
+  }
+  return 0;
+}
+
+function clearable(row: GenericMessage): row is Extract<GenericMessage, { role: "tool_result" }> {
+  if (row.role !== "tool_result" || row.isError === true || row.image !== undefined) return false;
+  const meta = row.meta;
+  // Already a stub on the wire (size cap, output capture, an earlier clear or a saved stub).
+  if (meta?.compactedAt !== undefined || meta?.truncated !== undefined || meta?.outputArtifact !== undefined
+    || meta?.outputArtifactUnavailable === true || meta?.serializedStub === true) return false;
+  // Skill instructions are pinned through compaction; a directory-instruction block would be attached again on next touch.
+  if (row.toolName === "skill" || isBoundedSkillReadResult(row) || meta?.directoryInstructions !== undefined) return false;
+  return estimateMessageTokensForWire(row) >= TOOL_RESULT_CLEAR_MIN_TOKENS;
+}
+
+/**
+ * Clear older large tool results at a turn start: each becomes the stripped stub that names it and how to read it back
+ * (`meta.compactedAt`), while the history keeps its text for read_tool_result_chunk and saving keeps it as an artifact.
+ *
+ * Every pass breaks the cached prefix at the first row it marks, so it runs in batches, not every turn, and only where the
+ * break costs nothing or replaces a bigger one: at the turn start, just before the preflight guard, either after an idle
+ * gap longer than the cache lifetime (the next request is uncached anyway, so a clear there is free) once the request
+ * reaches {@link TOOL_RESULT_CLEAR_START} of the preflight threshold, or with the cache warm only once it reaches the
+ * threshold itself, where the alternative is compaction now. A warm pass that frees C tokens re-writes the R tokens after
+ * its first marked row once, about (1.25 - 0.1) x R extra at Anthropic's standard rates (some models read cache cheaper),
+ * and saves 0.1 x C per later request, so it would need about 11.5 x R / C requests to pay back on its own; that is why a
+ * warm cache waits for the threshold. A pass also needs to free a tenth of the request, and the next one waits until the
+ * request grows by a quarter of the threshold. Rows are marked through the metadata-only update, so the history does not
+ * treat them as new content.
+ */
+export function clearAgedToolResults(
+  history: ConversationHistory,
+  input: { requestTokens: number; preflight: number; armedAbove: number; cacheLapsed: boolean; now?: string },
+): { cleared: number; freedTokens: number; armedAbove: number } {
+  const idle = { cleared: 0, freedTokens: 0, armedAbove: input.armedAbove };
+  const start = input.cacheLapsed ? TOOL_RESULT_CLEAR_START : TOOL_RESULT_CLEAR_WARM_START;
+  if (input.preflight <= 0 || input.requestTokens < input.preflight * start) return idle;
+  if (input.requestTokens < input.armedAbove) return idle;
+  const rows = history.getMessages();
+  const end = oldestKeptTurnStart(rows);
+  const targets = rows.slice(0, end).filter(clearable);
+  const compactedAt = input.now ?? new Date().toISOString();
+  const freed = targets.reduce((sum, row) => sum + estimateMessageTokensForWire(row)
+    - estimateMessageTokensForWire({ ...row, meta: { ...row.meta, compactedAt } }), 0);
+  if (targets.length === 0 || freed < input.requestTokens * TOOL_RESULT_CLEAR_MIN_GAIN) return idle;
+  for (const row of targets) history.updateRowMeta(row, { compactedAt });
+  const after = input.requestTokens - freed;
+  return { cleared: targets.length, freedTokens: freed, armedAbove: after + Math.floor(input.preflight * TOOL_RESULT_CLEAR_REARM) };
+}
 
 /** Drop the image of every tool result: the turn boundary rewrite. The row keeps its `imageShown` mark, so the wire sends
  * a text placeholder in the image's place, the same as for a row reloaded from disk, where image bytes are never stored. */

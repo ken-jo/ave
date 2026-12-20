@@ -553,8 +553,8 @@ export async function queryLoop(
     };
 
     // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
-    // Copilot's "[Image was previously shown to you.]"), the one host rewrite besides compaction. Images inside this
-    // turn are kept until it ends.
+    // Copilot's "[Image was previously shown to you.]"); with the tool-result clear before the turn-start preflight, the
+    // only host rewrites besides compaction. Images inside this turn are kept until it ends.
     {
       const { messages: withoutImages, dropped } = dropToolResultImages(self.history.getMessages());
       if (dropped > 0) {
