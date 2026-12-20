@@ -59,7 +59,7 @@ import { captureBrowserPage } from "../../main/browser/browser-capture.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
-import { fenceBrowserContent } from "../browser-tools-execute.js";
+import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
 import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
@@ -3550,6 +3550,20 @@ describe("browser tools", () => {
       expect(h.gate.pendingCount).toBe(0);
       expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
       expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("aborts a call that joins the run after a sibling's refusal stopped it, as in the gap before its start", () => {
+      const run = watchRunStop(1);
+      const refuser = run.begin();
+      // The sibling's refusal is fixed after a new call checked for a stop and before that call joined the run.
+      refuser.refused();
+      const late = run.begin();
+      expect(late.signal.aborted).toBe(true);
+      expect(refuser.signal.aborted).toBe(false);
+      late.end();
+      refuser.settled("refused");
+      refuser.end();
+      run.stop();
     });
 
     it("lets the dialog-opening click finish its press when a concurrent same-page write is stopped, and keeps the tab usable", async () => {

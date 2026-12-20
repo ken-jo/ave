@@ -203,7 +203,7 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
  * it through the child. A call's refusal stops the run when the host decides it, before the refused call returns, so a
  * sibling approved meanwhile never acts.
  */
-function watchRunStop(windowId: number): {
+export function watchRunStop(windowId: number): {
   readonly signal: AbortSignal;
   watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
   /**
@@ -251,6 +251,8 @@ function watchRunStop(windowId: number): {
     },
     begin() {
       const call: Call = { acting: false, abort: new AbortController() };
+      // A call that begins after the run stopped never acts.
+      if (stoppedBy !== undefined) call.abort.abort(new Error("this script was stopped"));
       inFlight.add(call);
       return {
         signal: call.abort.signal,
@@ -1154,8 +1156,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             if (refusedAtStart) return refusedAtStart;
             dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
             const invoke = async () => {
-              const refused = await stopped();
-              if (refused) return { content: refused.error, isError: true, hostRefused: true as const };
+              // Checking for a stop and joining the in-flight calls is one synchronous step: a stop that lands after the
+              // check finds this call in flight and aborts it.
+              const stop = dialogs.stopped();
+              if (stop) return { content: await stop, isError: true, hostRefused: true as const };
               const call = dialogs.begin();
               try {
                 const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]), call.acting, call.refused);
