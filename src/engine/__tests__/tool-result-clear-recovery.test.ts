@@ -17,7 +17,6 @@ import { SessionRepository } from "../../memory/session-repository.js";
 import { ReadFileTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../../tools/tool-result-chunk.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
-import { withholdReplayedThinkingAfter } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { makeConversationLoopDeps, makeConversationLoopMemoryManager } from "./conversation-loop-test-helpers.js";
@@ -111,7 +110,7 @@ describe("cleared tool results through the loop's own lookup", () => {
     const changed = loop.history.getMessages().find((message) => message.role === "tool_result");
     if (!changed) throw new Error("missing result");
     loop.history.updateRowMeta(changed, { compactedAt: "2026-12-21T00:00:00.000Z" });
-    expect(withholdReplayedThinkingAfter(loop.history, changed)).toBe(1);
+    expect(loop.history.withholdReplayedThinkingAfter(changed)).toBe(1);
 
     await repository.saveSession(loop.sessionId, loop.history.getMessages());
     const resumed = makeLoop(repository);

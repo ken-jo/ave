@@ -49,7 +49,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound, withholdReplayedThinkingAfter } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
@@ -583,7 +583,7 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        if (firstChanged) withholdReplayedThinkingAfter(self.history, firstChanged);
+        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged);
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });

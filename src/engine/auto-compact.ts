@@ -15,7 +15,6 @@ import {
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
-import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -208,17 +207,6 @@ function oldestKeptTurnStart(rows: readonly GenericMessage[]): number {
   return 0;
 }
 
-function clearable(row: GenericMessage): row is Extract<GenericMessage, { role: "tool_result" }> {
-  if (row.role !== "tool_result" || row.isError === true || row.image !== undefined) return false;
-  const meta = row.meta;
-  // Already a stub on the wire (size cap, output capture, an earlier clear or a saved stub).
-  if (meta?.compactedAt !== undefined || meta?.truncated !== undefined || meta?.outputArtifact !== undefined
-    || meta?.outputArtifactUnavailable === true || meta?.serializedStub === true) return false;
-  // Skill instructions are pinned through compaction; a directory-instruction block would be attached again on next touch.
-  if (row.toolName === "skill" || isBoundedSkillReadResult(row) || meta?.directoryInstructions !== undefined) return false;
-  return estimateMessageTokensForWire(row) >= TOOL_RESULT_CLEAR_MIN_TOKENS;
-}
-
 /**
  * Clear older large tool results at a turn start: each becomes the stripped stub that names it and how to read it back
  * (`meta.compactedAt`), while the history keeps its text for read_tool_result_chunk and saving keeps it as an artifact.
@@ -243,56 +231,17 @@ export function clearAgedToolResults(
   if (input.preflight <= 0 || input.requestTokens < input.preflight * start) return idle;
   if (input.requestTokens < input.armedAbove) return idle;
   const rows = history.getMessages();
-  const end = oldestKeptTurnStart(rows);
-  // A read_file result that stands in for an unchanged re-read points at an earlier result; the model must never be
-  // pointed at a stub. A result a kept pointer relies on stays; one only older pointers rely on is cleared with them.
-  const pointers = new Map<string, number[]>();
-  rows.forEach((row, index) => {
-    if (row.role !== "tool_result" || row.meta?.compactedAt !== undefined) return;
-    const target = row.meta?.readPointerTo;
-    if (target !== undefined) pointers.set(target, [...(pointers.get(target) ?? []), index]);
-  });
-  const targets: Array<Extract<GenericMessage, { role: "tool_result" }>> = [];
-  rows.slice(0, end).forEach((row) => {
-    if (!clearable(row)) return;
-    const pointedFrom = pointers.get(row.toolUseId) ?? [];
-    if (pointedFrom.some((index) => index >= end)) return;
-    targets.push(row);
-    for (const index of pointedFrom) {
-      const pointer = rows[index];
-      if (pointer?.role === "tool_result") targets.push(pointer);
-    }
-  });
-  targets.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
+  // Markable, not an error or image, not named by a kept read_file pointer (see ConversationHistory.stubCandidates),
+  // and large enough to be worth a cache break.
+  const targets = history.toolResultClearCandidates(oldestKeptTurnStart(rows))
+    .filter((row) => estimateMessageTokensForWire(row) >= TOOL_RESULT_CLEAR_MIN_TOKENS);
   const compactedAt = input.now ?? new Date().toISOString();
   const freed = targets.reduce((sum, row) => sum + estimateMessageTokensForWire(row)
     - estimateMessageTokensForWire({ ...row, meta: { ...row.meta, compactedAt } }), 0);
   if (targets.length === 0 || freed < input.requestTokens * TOOL_RESULT_CLEAR_MIN_GAIN) return idle;
-  for (const row of targets) history.updateRowMeta(row, { compactedAt });
-  const firstTarget = targets[0];
-  if (firstTarget) withholdReplayedThinkingAfter(history, firstTarget);
+  for (const row of targets) history.markToolResultStubbed(row, "turn-start-clear", compactedAt);
   const after = input.requestTokens - freed;
   return { cleared: targets.length, freedTokens: freed, armedAbove: after + Math.floor(input.preflight * TOOL_RESULT_CLEAR_REARM) };
-}
-
-/**
- * After the host rewrites `changed` (a tool-result clear or an image placeholder), stop sending the signed thinking of
- * every assistant row after it. On models with preserved thinking a block is bound to its whole prefix, so a block after
- * a changed row fails the provider's prefix check (a 400, or the reasoning dropped); blocks before the row stay valid.
- * The thinking sent stays one unbroken run, the oldest blocks, which the provider allows, and blocks produced later are
- * bound to the rewritten prefix. A metadata-only mark, so the history does not treat it as new content.
- */
-export function withholdReplayedThinkingAfter(history: ConversationHistory, changed: GenericMessage): number {
-  const rows = history.getMessages();
-  const from = rows.indexOf(changed);
-  if (from < 0) throw new Error("withholdReplayedThinkingAfter: the changed row is not held by this history");
-  let withheld = 0;
-  for (const row of rows.slice(from + 1)) {
-    if (row.role !== "assistant" || (row.thinkingBlocks?.length ?? 0) === 0 || row.meta?.replayedThinkingWithheld === true) continue;
-    history.updateRowMeta(row, { replayedThinkingWithheld: true });
-    withheld += 1;
-  }
-  return withheld;
 }
 
 /** Drop the image of every tool result: the turn boundary rewrite. The row keeps its `imageShown` mark, so the wire sends

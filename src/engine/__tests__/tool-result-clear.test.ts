@@ -14,7 +14,7 @@ import {
 import { PROMPT_CACHE_TTL_MS } from "../llm/vercel/prompt-cache.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { unchangedReadPointer } from "../../tools/file-read-state.js";
-import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
+import { orphanReadPointerText, prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
 import type { GenericMessage } from "../llm/types.js";
 
 const LARGE = "const value = compute(input); // a line of a source file\n".repeat(60);
@@ -110,11 +110,10 @@ describe("clearAgedToolResults", () => {
     expect(results(history).every((row) => toolResultContentReachesWire(row.meta))).toBe(true);
   });
 
-  it("leaves small, failed, skill, image, directory-instruction and already-stubbed results as they are", () => {
+  it("leaves small, failed, image and already-stubbed results as they are, and re-arms cleared directory instructions", () => {
     const history = session(8, (turn) => turn === 0 ? [
       { role: "tool_result", toolUseId: "toolu_small", toolName: "read_file", content: "short" },
       { role: "tool_result", toolUseId: "toolu_error", toolName: "read_file", content: LARGE, isError: true },
-      { role: "tool_result", toolUseId: "toolu_skill", toolName: "skill", content: LARGE },
       { role: "tool_result", toolUseId: "toolu_dir", toolName: "read_file", content: LARGE, meta: { directoryInstructions: [{ source: "AGENTS.md", bytes: 10 }] } },
       { role: "tool_result", toolUseId: "toolu_big", toolName: "read_file", content: LARGE.repeat(20) },
       { role: "tool_result", toolUseId: "toolu_image", toolName: "screenshot", content: LARGE, image: { data: "iVBORw0KGgo=", mimeType: "image/png", width: 8, height: 8 } },
@@ -123,7 +122,10 @@ describe("clearAgedToolResults", () => {
     const requestTokens = tokens(history);
     clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
     const byId = new Map(results(history).map((row) => [row.toolUseId, row]));
-    for (const id of ["toolu_small", "toolu_error", "toolu_skill", "toolu_dir", "toolu_image"]) expect(byId.get(id)?.meta?.compactedAt).toBeUndefined();
+    for (const id of ["toolu_small", "toolu_error", "toolu_image"]) expect(byId.get(id)?.meta?.compactedAt).toBeUndefined();
+    // Like every stub reason, the clear un-records the row's directory instructions, so they attach to the next result.
+    expect(byId.get("toolu_dir")?.meta?.compactedAt).toBeDefined();
+    expect(byId.get("toolu_dir")?.meta?.directoryInstructions).toBeUndefined();
     // Over the cap it is already sent as the size-cap stub, which the clear leaves alone.
     expect(byId.get("toolu_big")?.meta?.truncated).toBeDefined();
     expect(byId.get("toolu_big")?.meta?.compactedAt).toBeUndefined();
@@ -185,8 +187,8 @@ describe("clearAgedToolResults", () => {
 
   it.each([
     ["a kept turn", 6, false],
-    ["an older turn, which is cleared with it", 1, true],
-  ] as const)("never leaves a read_file pointer naming a cleared result: pointer in %s", (_label, pointerTurn, cleared) => {
+    ["an older turn, which then says the result was cleared", 1, true],
+  ] as const)("never sends a read_file pointer to a cleared result: pointer in %s", (_label, pointerTurn, cleared) => {
     const pointerTo = (id: string) => unchangedReadPointer("/work/src/module.ts", id, 1, 60, 60);
     const history = session(8, (turn) => turn === pointerTurn
       ? [{ role: "tool_result" as const, toolUseId: `toolu_pointer_${turn}`, toolName: "read_file", content: pointerTo("toolu_0"), meta: { readPointerTo: "toolu_0" } }]
@@ -195,7 +197,8 @@ describe("clearAgedToolResults", () => {
     expect(clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true }).cleared).toBeGreaterThan(0);
     const byId = (id: string) => results(history).find((row) => row.toolUseId === id);
     expect(byId("toolu_0")?.meta?.compactedAt !== undefined).toBe(cleared);
-    expect(byId(`toolu_pointer_${pointerTurn}`)?.meta?.compactedAt !== undefined).toBe(cleared);
+    // The pointer row itself is never stubbed; the wire rewrites it once its result is gone.
+    expect(byId(`toolu_pointer_${pointerTurn}`)?.meta?.compactedAt).toBeUndefined();
     // Other old results are still cleared.
     expect(byId("toolu_1")?.meta?.compactedAt).toBeDefined();
     // On the wire, no pointer names a result that is sent as a stub.
@@ -203,6 +206,8 @@ describe("clearAgedToolResults", () => {
     const stubbed = new Set(wire.flatMap((row) => row.role === "tool_result" && row.content.startsWith("[tool_result stripped") ? [row.toolUseId] : []));
     const pointed = wire.flatMap((row) => row.role === "tool_result" ? [/read_file result (\S+) earlier/.exec(row.content)?.[1]] : []).filter(Boolean);
     expect(pointed.every((id) => !stubbed.has(id as string))).toBe(true);
+    const pointerSent = wire.find((row) => row.role === "tool_result" && row.toolUseId === `toolu_pointer_${pointerTurn}`)?.content;
+    expect(pointerSent === orphanReadPointerText("toolu_0")).toBe(cleared);
   });
 
   it("treats a row as a read_file pointer by its mark, never by its text", () => {
@@ -213,5 +218,61 @@ describe("clearAgedToolResults", () => {
     const requestTokens = tokens(history);
     clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
     expect(results(history).find((row) => row.toolUseId === "toolu_0")?.meta?.compactedAt).toBeDefined();
+  });
+});
+
+describe("markToolResultStubbed: thinking and read_file pointers per reason", () => {
+  // Past the preview stub, under the per-result cap.
+  const BIG = "a line of a large source file, past the preview stub\n".repeat(100);
+  const sig = (label: string) => [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }];
+  function rounds(): ConversationHistory {
+    const history = new ConversationHistory();
+    history.append({ role: "user", content: "start" });
+    history.append({ role: "assistant", content: "", thinkingBlocks: sig("a"), toolCalls: [{ id: "toolu_a", name: "read_file", input: {} }] });
+    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_a", toolName: "read_file", content: BIG });
+    history.append({ role: "assistant", content: "", thinkingBlocks: sig("b"), toolCalls: [{ id: "toolu_b", name: "read_file", input: {} }] });
+    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_b", toolName: "read_file", content: "pointer", meta: { readPointerTo: "toolu_a" } });
+    history.append({ role: "assistant", content: "", thinkingBlocks: sig("c"), toolCalls: [{ id: "toolu_c", name: "read_file", input: {} }] });
+    history.noteRequestSent(history.getMessages());
+    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_c", toolName: "read_file", content: BIG });
+    return history;
+  }
+  const withheld = (history: ConversationHistory) => history.getMessages().flatMap((row) =>
+    row.role === "assistant" && row.meta?.replayedThinkingWithheld === true ? [row.thinkingBlocks?.[0]?.signature] : []);
+  const row = (history: ConversationHistory, id: string) => {
+    const found = history.getMessages().find((message) => message.role === "tool_result" && message.toolUseId === id);
+    if (!found) throw new Error(`missing ${id}`);
+    return found;
+  };
+
+  it("round-budget stubs a result not yet sent and withholds nothing", () => {
+    const history = rounds();
+    history.markToolResultStubbed(row(history, "toolu_c"), "round-budget");
+    expect(withheld(history)).toEqual([]);
+  });
+
+  it("compaction-fit withholds the thinking after a sent row, except the open tool round's", () => {
+    const history = rounds();
+    history.markToolResultStubbed(row(history, "toolu_a"), "compaction-fit");
+    // b follows the stubbed row; c is the open round, whose thinking must be sent back.
+    expect(withheld(history)).toEqual(["sig-b"]);
+  });
+
+  it("turn-start-clear withholds every block after the row", () => {
+    const history = rounds();
+    history.markToolResultStubbed(row(history, "toolu_a"), "turn-start-clear", "2026-12-21T00:00:00.000Z");
+    expect(withheld(history)).toEqual(["sig-b", "sig-c"]);
+  });
+
+  it("the compaction fit takes a result a read_file pointer names last", () => {
+    const history = rounds();
+    const order: string[] = [];
+    history.stubLargestToolResultsUntil(() => {
+      order.splice(0, order.length, ...history.getMessages().flatMap((message) =>
+        message.role === "tool_result" && message.meta?.truncated !== undefined ? [message.toolUseId] : []));
+      return order.length >= 1;
+    });
+    // toolu_a is as large as toolu_c and already sent, but a pointer names it, so toolu_c goes first.
+    expect(order).toEqual(["toolu_c"]);
   });
 });
