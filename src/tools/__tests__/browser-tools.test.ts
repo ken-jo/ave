@@ -334,7 +334,7 @@ describe("browser tools", () => {
     const history = new ConversationHistory();
     let seq = 0;
     /** Runs a model tool by name, or a browser action through the same binding browser_execute's inner calls use. */
-    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION) => {
+    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION, abortSignal?: AbortSignal) => {
       seq += 1;
       const browserAction = surface.actionTools.get(name as BrowserToolName);
       const toolUseId = `call-${seq}`;
@@ -352,6 +352,7 @@ describe("browser tools", () => {
             browserPreview = meta.browserPreview;
           } },
           ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(abortSignal ? { abortSignal } : {}),
           ...(browserAction ? { browserAction } : {}),
           executionCwd: dir,
           permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
@@ -1895,16 +1896,32 @@ describe("browser tools", () => {
   });
 
   // A takeover ends the control lifetime the pending site card waits on; the call reports the pause, not a bare cancellation.
-  it.each(["direct", "scripted"] as const)("reports the pause when the user takes over an agent tab during its site approval (%s)", async (kind) => {
-    let takeOver: (() => void) | undefined;
-    const h = harness({ onCard: (card) => { if (card.browserSite) takeOver?.(); } });
+  // Stop ends the invocation itself and keeps the generic cancellation. Only the text changes: the card's record does not.
+  it.each([
+    ["takeover", "direct"], ["takeover", "scripted"], ["stop", "direct"], ["stop", "scripted"],
+  ] as const)("names why a pending site card ended on %s (%s)", async (ending, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    let end: (() => void) | undefined;
+    const h = harness({ onCard: (card) => { if (card.browserSite) end?.(); } });
     const agent = await h.agentTab("https://a.example/");
-    takeOver = () => h.tabs.userInput(agent.guest.id);
+    end = ending === "takeover" ? () => h.tabs.userInput(agent.guest.id) : () => stop.abort();
     const input = { tabId: agent.handle, url: "https://b.example/next" };
-    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input) : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input));
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
     expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
-    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("browser control is paused; ask the user to resume this tab") });
-    expect(h.tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+    expect(capture.events.filter((event) => event.event === "approval_cancelled")).toHaveLength(1);
+    const cardRows = capture.events.filter((event) => event.event === "permission_decision" && event.decision === "deny");
+    const paused = "browser control is paused; ask the user to resume this tab";
+    if (ending === "takeover") {
+      expect(cardRows).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", trustOrigin: "unknown" })]);
+      expect(h.tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+      expect(result).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining(paused) });
+    } else {
+      expect(result).toMatchObject({ isError: true, output: expect.stringContaining(t("be_executor.toolExecutionCancelled")) });
+      expect(result.output).not.toContain(paused);
+    }
   });
 
   it("defaults to an owned background tab when none is shown", async () => {
