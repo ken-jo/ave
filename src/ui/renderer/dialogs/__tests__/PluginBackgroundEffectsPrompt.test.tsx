@@ -252,6 +252,20 @@ describe("the first-launch background effects card", () => {
     stop();
   });
 
+  it("raises no launch notice while it lists plugins, nor after Later", async () => {
+    const host = fakeHost({ reviews: [{ pluginId: ID, name: "Digest Plugin", reviewSha256: A, effects }] });
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={vi.fn()} />);
+    const dialog = await upgradeCard();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(notice).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "나중에" }));
+    await upgradeClosed();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(notice).not.toHaveBeenCalled();
+    expect(host.approvePluginBackgroundEffects).not.toHaveBeenCalled();
+  });
+
   it("holds per-plugin cards while it is open, and Later leaves each listed review to its Review row", async () => {
     const host = fakeHost({ reviews: [{ pluginId: ID, name: "Digest Plugin", reviewSha256: A, effects }] });
     render(<PluginBackgroundEffectsPrompt />);

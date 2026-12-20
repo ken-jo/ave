@@ -407,6 +407,19 @@ describe("plugin background effects IPC", () => {
     expect(deps.notificationService.fire).not.toHaveBeenCalled();
   });
 
+  it("restarts once for two Allows sent at the same time", async () => {
+    const { restartPlugin } = await running(["api.example.test"]);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    const request = { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 };
+    const answers = await Promise.all([
+      invoke("ave:plugins:background-effects:approve", request),
+      invoke("ave:plugins:background-effects:approve", request),
+    ]);
+    expect(answers).toEqual([{ ok: true, ...request }, { ok: true, ...request }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restartPlugin).toHaveBeenCalledTimes(1);
+  });
+
   it("re-asks when the same id now comes from another source", async () => {
     const { state } = await running(["api.example.test"]);
     const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
