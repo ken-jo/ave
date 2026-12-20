@@ -910,7 +910,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-windows-prepare-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: build
-    if: needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'
+    if: needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true' || needs.build.outputs.windows_native_capture_ui == 'true'
     # GitHub-hosted runner, as every job is; see workflow-runner-policy.ts.
     # The runner needs Git for Windows (bash), the pinned Rust toolchain and
     # the MSVC static CRT and Windows SDK libraries that the native helper

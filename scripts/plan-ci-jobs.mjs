@@ -103,8 +103,8 @@ const BACKGROUND_UI_TRIGGERS = [
 
 // The Windows native-capture UI job (Windows.Graphics.Capture on a hosted runner): the capture fixture and helper, the
 // browser UI specs and fixtures, and the browser UI source they exercise. Pull requests run it only on these paths, never
-// through the fail-closed fallbacks; nightly and manual runs always run it, and pushes never do. It restores the helpers
-// windows-native-preparation verified, so it also needs that job (platform checks): a renderer-only pull request runs it nightly.
+// through the fail-closed fallbacks; nightly and manual runs always run it, and pushes never do. Its selection also runs
+// windows-native-preparation, whose verified helpers it restores, including for renderer-only browser UI changes.
 const WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS = [
   "test/e2e/ui/native-window-capture",
   "test/e2e/ui/browser-ui-",
@@ -120,9 +120,9 @@ const WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS = [
 ];
 
 /** Selection for the Windows native-capture UI job; see {@link WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS}. */
-export function windowsNativeCaptureUiSelected({ eventName, changedPaths, platformChecks }) {
+export function windowsNativeCaptureUiSelected({ eventName, changedPaths }) {
   if (eventName === "schedule" || eventName === "workflow_dispatch") return true;
-  return eventName === "pull_request" && platformChecks && Array.isArray(changedPaths)
+  return eventName === "pull_request" && Array.isArray(changedPaths)
     && changedPaths.some(path => startsWithAny(path, WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS));
 }
 
@@ -220,7 +220,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       platformChecks,
       windowsTierTests,
     }),
-    windows_native_capture_ui: windowsNativeCaptureUiSelected({ eventName, changedPaths, platformChecks }),
+    windows_native_capture_ui: windowsNativeCaptureUiSelected({ eventName, changedPaths }),
   };
   const { reason, ...flags } = selection;
   const lines = Object.entries(flags).map(([key, value]) => `${key}=${String(value)}`);

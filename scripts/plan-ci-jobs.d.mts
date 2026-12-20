@@ -19,4 +19,4 @@ export function planCiJobs(input: {
   windowsTierTests: boolean;
 }): CiJobSelection;
 
-export function windowsNativeCaptureUiSelected(input: { eventName: string; changedPaths: readonly string[] | null; platformChecks: boolean }): boolean;
+export function windowsNativeCaptureUiSelected(input: { eventName: string; changedPaths: readonly string[] | null }): boolean;

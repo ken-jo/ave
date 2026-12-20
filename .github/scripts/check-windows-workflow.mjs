@@ -659,6 +659,8 @@ function checkJobRootProbeProvisioning(jobs) {
 }
 
 const TIER_SELECTION = "needs.build.outputs.windows_tier_tests == 'true'";
+// The native capture UI job restores the prepared helpers, so its selection (which covers renderer-only browser UI changes) also prepares.
+const NATIVE_CAPTURE_SELECTION = "needs.build.outputs.windows_native_capture_ui == 'true'";
 const TIER_SELECTION_OUTPUT = "${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}";
 const PLAN_UPLOAD_CONDITION = "steps.docs-impact.outputs.docs_only != 'true' && "
   + "(steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')";
@@ -725,10 +727,14 @@ export function checkWindowsWorkflow(workflow, inspect) {
   const job = jobs[CONTAINED_JOB];
   const platform = "needs.build.outputs.platform_checks == 'true'";
   const prepared = "needs.windows-native-preparation.result == 'success'";
-  if (jobs[PREPARATION_JOB]?.if !== `${platform} || ${TIER_SELECTION}` || jobs[PREPARATION_JOB]?.needs !== "build"
+  if (jobs[PREPARATION_JOB]?.if !== `${platform} || ${TIER_SELECTION} || ${NATIVE_CAPTURE_SELECTION}` || jobs[PREPARATION_JOB]?.needs !== "build"
     || job?.if !== `${platform} && ${prepared}`
     || JSON.stringify(job?.needs) !== JSON.stringify(["build", PREPARATION_JOB])) {
     throw new Error("Windows preparation and every shard must follow native platform selection");
+  }
+  if (jobs[NATIVE_CAPTURE_JOB]?.if !== `${NATIVE_CAPTURE_SELECTION} && ${prepared}`
+    || JSON.stringify(jobs[NATIVE_CAPTURE_JOB]?.needs) !== JSON.stringify(["build", PREPARATION_JOB])) {
+    throw new Error(`${NATIVE_CAPTURE_JOB}: must follow its own selection and the prepared helpers`);
   }
   const tierJob = jobs[TIER_JOB];
   checkTierSelection(jobs, `${TIER_SELECTION} && ${prepared}`);

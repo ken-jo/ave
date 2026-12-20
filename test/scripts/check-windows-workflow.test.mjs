@@ -1307,6 +1307,15 @@ for (const [name, change, expected] of [
   ["a platform-gated preparation", jobs => {
     jobs["windows-native-preparation"].if = "needs.build.outputs.platform_checks == 'true'";
   }, /follow native platform selection/u],
+  ["a preparation that skips renderer-only native capture selections", jobs => {
+    jobs["windows-native-preparation"].if = "needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'";
+  }, /follow native platform selection/u],
+  ["a native capture job without the prepared helpers", jobs => {
+    jobs["windows-native-capture-ui"].if = "needs.build.outputs.windows_native_capture_ui == 'true'";
+  }, /windows-native-capture-ui: must follow its own selection and the prepared helpers/u],
+  ["a platform-gated native capture job", jobs => {
+    jobs["windows-native-capture-ui"].if = "needs.build.outputs.platform_checks == 'true' && needs.windows-native-preparation.result == 'success'";
+  }, /windows-native-capture-ui: must follow its own selection and the prepared helpers/u],
   ["platform-gated tier shards", jobs => {
     const job = jobs["windows-tier-tests"];
     job.if = `needs.build.outputs.platform_checks == 'true' && ${job.if}`;
