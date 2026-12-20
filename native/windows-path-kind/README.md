@@ -491,3 +491,29 @@ entries in `ave-path-kind.exe.build.json` when built with `--fixture`, import
 only approved `SYSTEM_DLLS` (no `user32.dll` or `oleaut32.dll`), and stay under
 `src/main/browser/__tests__/browser-download-mutations.test.ts` with only
 `fn mark_delete_pending(` scoped in `PRIMITIVES`.
+
+# CI job-root probe
+
+`ave-job-root-probe.exe` (`src/job-root-probe.rs`, `src/job_root_probe/`) is the
+CI-only, read-only diagnostic behind `.github/scripts/job-root-diagnostic.mjs`.
+It accepts exactly `--mode <preflight|full> --root <path>` and writes one JSON
+record per CRLF line within the report's byte budgets: in full mode the
+surviving entries under the root (opened relative to pinned parent handles,
+never following links), their owner and deny rules, and the processes holding
+their files; in both modes the processes whose image, command-line operand or
+current directory lies under the root. Any other argument exits 2 with no
+output. CI builds it with `--job-root-probe` before isolating the job, pins its
+receipt and binary digests through job outputs, and verifies both before it
+runs.
+
+`ave-job-root-probe-fixture.exe` (`src/job-root-probe-fixture.rs`) is the same
+probe plus a closed, repeatable `--fault <spec>` option for the fail-closed
+tests. Its faults (`src/job_root_probe_faults.rs`) wrap the live process
+provider and filesystem hooks and replace one decoded OS value after the live
+read, so every comparison and reason stays in the shared probe code. Hook
+faults write `HOOK:<stage>` to stderr and wait for one stdin line. The pure
+probe never compiles the fault module.
+
+Both import only `advapi32.dll`, `kernel32.dll`, `ntdll.dll` and Rust's
+`api-ms-win-core-synch-l1-2-0.dll`, and neither is packaged into the
+application.

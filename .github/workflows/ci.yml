@@ -921,6 +921,9 @@ jobs:
       path_kind_sha256: ${{ steps.windows-path-kind-build.outputs.binary_sha256 }}
       path_kind_receipt_sha256: ${{ steps.windows-path-kind-build.outputs.receipt_sha256 }}
       path_kind_hold_fixture_sha256: ${{ steps.windows-path-kind-build.outputs.hold_fixture_sha256 }}
+      # The job-root probe digests; every contained job verifies the probe against them before isolation.
+      job_root_probe_receipt_sha256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
+      job_root_probe_sha256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
     env: &windows-validation-env
       # Keep bun's package cache and Electron's download cache in the
       # workspace, under the cache keys below.
@@ -981,12 +984,29 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         shell: bash
         run: node ave/.github/scripts/require-validated-git.mjs
+      - &windows-path-kind-rust
+        name: Install the pinned path helper toolchain
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        run: node .github/scripts/install-windows-path-kind-rust.mjs x64
+      # The job-root diagnostic runs this probe, so it is built before the job root exists.
+      - name: Build Windows job-root diagnostic probe
+        id: windows-job-root-probe-build
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: powershell
+        run: |
+          node scripts/build-windows-path-kind.mjs --arch x64 --job-root-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Native fixtures need system-volume aliases and trusted root ownership.
       # The unique job directory remains outside the account profile.
-      - &windows-home
+      - &windows-prep-home
         name: Isolate home and temp directories on the system volume
         if: steps.docs-impact.outputs.docs_only != 'true'
         shell: bash
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
         run: node ave/.github/scripts/isolate-job-home.mjs
       # node_modules first: the download cache is restored only on its miss
       # (see build-and-test).
@@ -1034,11 +1054,6 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: node scripts/fetch-uv.mjs
-      - &windows-path-kind-rust
-        name: Install the pinned path helper toolchain
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        run: node .github/scripts/install-windows-path-kind-rust.mjs x64
       - name: Generate the Windows preparation input manifest
         id: windows-preparation-key
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1152,8 +1167,20 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-native-test-fixture.exe
             ave/resources/windows-path-kind/x64/ave-argv-echo-fixture.exe
             ave/resources/windows-path-kind/x64/ave-mxc-kernel-objects-probe.exe
+            ave/resources/windows-path-kind/x64/ave-job-root-probe.exe
+            ave/resources/windows-path-kind/x64/ave-job-root-probe-fixture.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json
             ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the checked Windows job-root diagnostic probe
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-job-root-probe
+          path: |
+            ave/build-evidence/job-root-probe/x64/ave-job-root-probe.exe
+            ave/build-evidence/job-root-probe/x64/job-root-probe.build.json
           if-no-files-found: error
           retention-days: 1
       - name: Upload the interpreter mirror
@@ -1197,11 +1224,14 @@ jobs:
       # deletion or unlinked, so a successful cleanup does not prove that every
       # external holder has exited. Under this model deletion stays scoped to the
       # verified job root.
-      - &windows-cleanup
+      - &windows-prep-cleanup
         name: Remove isolated system-volume job directory
         id: windows-job-cleanup
         if: steps.docs-impact.outputs.docs_only != 'true' && always() && env.AVE_CI_JOB_ROOT != ''
         shell: powershell
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
         run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
       - name: Verify sealed Windows preparation outputs
         id: windows-preparation-publication
@@ -1257,7 +1287,30 @@ jobs:
         working-directory: ave
         run: git fetch --depth=2 --no-tags origin +refs/heads/main:refs/remotes/origin/main
       - *windows-bun
-      - *windows-home
+      - &windows-download-job-root-probe
+        name: Download the checked Windows job-root diagnostic probe
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-job-root-probe
+          path: ave/build-evidence/job-root-probe/x64
+      - &windows-verify-job-root-probe
+        name: Verify the Windows job-root diagnostic probe
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: bash
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_sha256 }}
+        run: node scripts/lib/windows-job-root-probe.mjs --verify
+      - &windows-downstream-home
+        name: Isolate home and temp directories on the system volume
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        shell: bash
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_sha256 }}
+        run: node ave/.github/scripts/isolate-job-home.mjs
       - *windows-modules
       - *windows-bun-cache
       - *windows-runtime-cache
@@ -1341,7 +1394,15 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
-      - *windows-cleanup
+      - &windows-downstream-cleanup
+        name: Remove isolated system-volume job directory
+        id: windows-job-cleanup
+        if: steps.docs-impact.outputs.docs_only != 'true' && always() && env.AVE_CI_JOB_ROOT != ''
+        shell: powershell
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_sha256 }}
+        run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
 
   # The plan's tier shards: the native tier, when the build job selected it.
   # build-and-test requires this job then.
@@ -1380,7 +1441,9 @@ jobs:
       - *windows-node
       - *windows-docs-impact
       - *windows-bun
-      - *windows-home
+      - *windows-download-job-root-probe
+      - *windows-verify-job-root-probe
+      - *windows-downstream-home
       - *windows-modules
       - *windows-bun-cache
       - *windows-runtime-cache
@@ -1444,7 +1507,7 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
-      - *windows-cleanup
+      - *windows-downstream-cleanup
 
   windows-nsis-smoke:
     name: Windows NSIS installer smoke
@@ -1567,7 +1630,9 @@ jobs:
       - *windows-node
       - *windows-docs-impact
       - *windows-bun
-      - *windows-home
+      - *windows-download-job-root-probe
+      - *windows-verify-job-root-probe
+      - *windows-downstream-home
       - *windows-modules
       - *windows-bun-cache
       - *windows-runtime-cache
@@ -1590,7 +1655,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .github/scripts/run-in-job.mjs bun run check:mxc-packaging
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - *windows-cleanup
+      - *windows-downstream-cleanup
 
   windows-script-tests:
     name: Windows script tests
@@ -1607,7 +1672,9 @@ jobs:
       - *windows-docs-impact
       - *windows-bun
       - *windows-validated-git
-      - *windows-home
+      - *windows-download-job-root-probe
+      - *windows-verify-job-root-probe
+      - *windows-downstream-home
       - *windows-modules
       - *windows-bun-cache
       - *windows-runtime-cache
@@ -1632,8 +1699,10 @@ jobs:
         working-directory: ave
         env:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ needs.windows-native-preparation.outputs.job_root_probe_sha256 }}
         run: node .github/scripts/run-in-job.mjs bun run test:scripts
-      - *windows-cleanup
+      - *windows-downstream-cleanup
 
   windows-dev-boot:
     name: Windows development build and boot smoke
@@ -1649,7 +1718,9 @@ jobs:
       - *windows-node
       - *windows-docs-impact
       - *windows-bun
-      - *windows-home
+      - *windows-download-job-root-probe
+      - *windows-verify-job-root-probe
+      - *windows-downstream-home
       - *windows-modules
       - *windows-bun-cache
       - *windows-runtime-cache
@@ -1676,7 +1747,7 @@ jobs:
         env:
           AVE_CI_REQUIRE_EMPTY_JOB: '1'
         run: node .github/scripts/run-in-job.mjs node scripts/smoke-windows-dev-boot.mjs
-      - *windows-cleanup
+      - *windows-downstream-cleanup
 
   windows-arm64-path-kind:
     name: Windows arm64 folder classification
@@ -1699,17 +1770,27 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           bun-version-file: ave/.bun-version
+      - name: Install the pinned path helper toolchain
+        working-directory: ave
+        shell: powershell
+        run: node .github/scripts/install-windows-path-kind-rust.mjs arm64
+      - name: Build Windows job-root diagnostic probe
+        id: windows-job-root-probe-build
+        working-directory: ave
+        shell: powershell
+        run: |
+          node scripts/build-windows-path-kind.mjs --arch arm64 --job-root-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Isolate home and temp directories on the system volume
         shell: bash
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
         run: node ave/.github/scripts/isolate-job-home.mjs
       - name: Install disk fixture and workflow parser dependencies
         working-directory: ave
         shell: powershell
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install the pinned path helper toolchain
-        working-directory: ave
-        shell: powershell
-        run: node .github/scripts/install-windows-path-kind-rust.mjs arm64
       - name: Build the native job launcher
         working-directory: ave
         shell: powershell
@@ -1736,6 +1817,9 @@ jobs:
       - name: Remove isolated system-volume job directory
         if: always() && env.AVE_CI_JOB_ROOT != ''
         shell: powershell
+        env:
+          AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
+          AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
         run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
 
   macos-permission-tests:

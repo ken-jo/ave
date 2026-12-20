@@ -6,6 +6,7 @@ import { lockWindowsExecutable, withVerifiedWindowsExecutable } from "./windows-
 import {
   verifyWindowsPathKindReceipt,
   windowsArgvEchoFixturePath,
+  windowsJobRootProbeFixturePath,
   windowsNativeTestFixturePath,
 } from "./windows-path-kind-build.mjs";
 
@@ -20,6 +21,10 @@ const FIXTURES = Object.freeze({
   argvEchoFixture: Object.freeze({
     path: windowsArgvEchoFixturePath,
     digestKey: "argvEchoFixtureSha256",
+  }),
+  jobRootProbeFixture: Object.freeze({
+    path: windowsJobRootProbeFixturePath,
+    digestKey: "jobRootProbeFixtureSha256",
   }),
 });
 
