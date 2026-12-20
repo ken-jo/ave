@@ -13,6 +13,7 @@ import {
   WINDOWS_PATH_KIND_PROFILE_SETTINGS, assertWindowsPeSystemImports, windowsPathKindCompiler,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
+import { buildWindowsJob } from "../../scripts/build-windows-job.mjs";
 
 const identity = {
   target: "x86_64-pc-windows-msvc", profile: "release", rustc: "C:\\rust\\bin\\rustc.exe",
@@ -96,6 +97,23 @@ describe("Windows job launcher build audit", () => {
     assert.equal(windowsJobPath("arm64"), join("resources", "windows-job", "arm64", "ave-job.exe"));
     assert.equal(windowsJobPath("x64", "ave-job-query-failure"), join("resources", "windows-job", "x64", "ave-job-query-failure.exe"));
     assert.throws(() => windowsJobPath("x64", "ave-path-kind"), /Unexpected Windows job launcher target/u);
+  });
+});
+
+describe("Windows job launcher build staging", { skip: process.platform !== "win32" }, () => {
+  it("refuses a staging TEMP path the linker would rewrite, before probing the toolchain", (t) => {
+    const staging = mkdtempSync(join(tmpdir(), "ave job %TEST% staging "));
+    const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+    t.after(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+      rmSync(staging, { recursive: true, force: true });
+    });
+    process.env.TEMP = staging;
+    process.env.TMP = staging;
+    assert.throws(() => buildWindowsJob({ root: join(staging, "missing checkout") }),
+      { message: `Rust/rust-lld cannot stage under a TEMP path containing '%': ${staging}` });
   });
 });
 

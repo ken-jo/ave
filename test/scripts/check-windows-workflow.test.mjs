@@ -899,8 +899,7 @@ const EXEMPTIONS = [
   "node .github/scripts/python-archive-cache.mjs",
   "node .github/scripts/install-windows-path-kind-rust.mjs x64",
   "node scripts/build-windows-path-kind.mjs --arch x64 --fixture",
-  ...["", " -FailureFixture", " -QueryFailureFixture", " -PolicyReaderFixture"]
-    .map(option => `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1${option}`),
+  "node scripts/build-windows-job.mjs --arch x64 --fixtures",
   "bun run check:plugin-host-protocol-schema",
   "node scripts/fetch-mxc.mjs --target win32-x64",
   "node .github/scripts/python-download-mirror.mjs",
@@ -1016,11 +1015,13 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.equal(isolate.run, "node ave/.github/scripts/isolate-job-home.mjs");
   assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts");
   assert.equal(rust.run, "node .github/scripts/install-windows-path-kind-rust.mjs arm64");
-  assert.equal(build.run, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64");
+  assert.equal(build.run, "node scripts/build-windows-job.mjs --arch arm64 --fixtures");
   assert.deepEqual(test.run.trimEnd().split("\n"), [
     "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs",
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "node .github/scripts/run-in-job.mjs node scripts/test-windows-job.mjs",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   ]);
@@ -1046,7 +1047,7 @@ it("reads the contained-step manifest without development-only packages", () => 
   assert.equal(result.status, 0, result.stderr);
 });
 
-it("registers both ARM64 disk test receipts in the manifest", async () => {
+it("registers every ARM64 disk test receipt in the manifest", async () => {
   const { containedStepManifest } = await import("../../.github/scripts/run-in-job.mjs");
   const manifest = await containedStepManifest(ARM64_JOB);
   assert.deepEqual(manifest, [{
@@ -1056,6 +1057,10 @@ it("registers both ARM64 disk test receipts in the manifest", async () => {
   }, {
     id: "verify-windows-folder-classification-2",
     receipt: "verify-windows-folder-classification-2.receipt",
+    invocation: "node scripts/test-windows-job.mjs",
+  }, {
+    id: "verify-windows-folder-classification-3",
+    receipt: "verify-windows-folder-classification-3.receipt",
     invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   }]);
   await assert.rejects(containedStepManifest("example"), /Unknown contained Windows job/u);
@@ -1115,6 +1120,14 @@ for (const [name, change, expected] of [
     const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
     step.run = step.run.replace(`${WRAPPER} `, "");
   }, /contained path-kind test/u],
+  ["a missing job launcher test", jobs => {
+    const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
+    step.run = step.run.replace(`${WRAPPER} node scripts/test-windows-job.mjs\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`, "");
+  }, /job test/u],
+  ["a launcher build without its fixtures", jobs => {
+    jobs[ARM64_JOB].steps.find(step => step.name === "Build the native job launcher").run
+      = "node scripts/build-windows-job.mjs --arch arm64";
+  }, /expected arm64 setup/u],
   ["cleanup without the job-root guard", jobs => {
     jobs[ARM64_JOB].steps.find(step => step.name === "Remove isolated system-volume job directory").if = "always()";
   }, /job-root cleanup/u],
@@ -1260,7 +1273,42 @@ for (const job of ["windows-permission-tests", "windows-tier-tests"]) {
       assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /must use the producing build's path helper digests/);
     }
   });
+
+  it(`${job} restores and runs the job launcher only against the producing job's digests`, () => {
+    for (const variable of ["AVE_WINDOWS_JOB_SHA256", "AVE_WINDOWS_JOB_RECEIPT_SHA256"]) {
+      const regressions = changedWorkflow((_steps, get) => {
+        delete get("Run Windows regressions").env[variable];
+      }, job);
+      assert.throws(() => checkWindowsWorkflow(regressions, parsedLines), /must use the producing build's job launcher digests/);
+      const restore = changedWorkflow(steps => {
+        delete steps.find(step => step.run?.trim() === "node .github/scripts/restore-windows-ci-inputs.mjs").env[variable];
+      }, job);
+      assert.throws(() => checkWindowsWorkflow(restore, parsedLines), /restoring helpers needs the producing build's job launcher digests/);
+    }
+  });
 }
+
+it("returns the launcher digests from the installed-helper check that runs on every preparation", () => {
+  for (const change of [
+    jobs => { jobs["windows-native-preparation"].outputs.job_sha256 = jobs["windows-native-preparation"].outputs.path_kind_sha256; },
+    jobs => { delete jobs["windows-native-preparation"].outputs.job_receipt_sha256; },
+    jobs => { delete jobs["windows-native-preparation"].steps.find(step => step.id === "windows-native-verify").id; },
+  ]) {
+    const parsed = parse(workflow);
+    change(parsed.jobs);
+    assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), /must return the launcher digests verified by the installed-helper check/);
+  }
+});
+
+it("keeps job launcher builds out of the shards that restore the verified launcher", () => {
+  const changed = changedWorkflow((steps, get) => {
+    steps.splice(steps.indexOf(get("Run script tests")), 0, {
+      name: "Build the launcher query-failure fixture", if: CONDITION, "working-directory": "ave", shell: "powershell",
+      run: "node scripts/build-windows-job.mjs --arch x64 --fixtures",
+    });
+  }, "windows-script-tests");
+  assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /windows-script-tests: Build the launcher query-failure fixture: only the preparation and arm64 jobs build the job launcher/);
+});
 
 it("requires the pinned path helper toolchain before building the Windows development desktop", () => {
   const changed = changedWorkflow((steps, get) => {

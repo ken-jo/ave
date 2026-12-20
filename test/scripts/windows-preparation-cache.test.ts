@@ -27,7 +27,7 @@ describe("Windows preparation inputs", () => {
     git("add", "native/helper.cpp", "bun.lock");
     const manifest = await windowsPreparationInputs(root, identity);
     const key = windowsPreparationKey(manifest);
-    expect(key).toMatch(/^ave-windows-native-helpers-v5-[a-f0-9]{64}$/u);
+    expect(key).toMatch(/^ave-windows-native-helpers-v6-[a-f0-9]{64}$/u);
     expect(Object.keys(manifest.files)).toEqual(["bun.lock", "native/helper.cpp"]);
     for (const changed of [
       { ...identity, imageVersion: "2" },

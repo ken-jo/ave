@@ -1,9 +1,9 @@
 // Artifacts come from the same workflow run and contain the prebuilt helpers
-// from this checkout. The path helper must match the producing build's job
-// outputs before it is moved into place. Normalize times for the local
-// stale-build check.
+// from this checkout. The path helper and job launcher must match the producing
+// build's job outputs before they are moved into place. Normalize times for the
+// local stale-build check.
 import { appendFileSync, mkdirSync, readdirSync, renameSync, statSync, utimesSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsArgvEchoFixturePath,
@@ -14,6 +14,7 @@ import {
   windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
+import { assertWindowsJobArtifactDigests, verifyWindowsJobReceipt } from "../../scripts/lib/windows-job-build.mjs";
 import { windowsJobBuildReceiptPath } from "../../scripts/lib/windows-job-package.mjs";
 
 const { RUNNER_TEMP: temp, GITHUB_ENV: env } = process.env;
@@ -46,6 +47,11 @@ assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
   gitArch: true,
   holdFixtureSha256: process.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256,
 });
+assertWindowsJobArtifactDigests(".windows-native-inputs", process.arch, {
+  jobSha256: process.env.AVE_WINDOWS_JOB_SHA256,
+  receiptSha256: process.env.AVE_WINDOWS_JOB_RECEIPT_SHA256,
+});
+verifyWindowsJobReceipt(process.cwd(), process.arch, { launcher: resolve(".windows-native-inputs", launcher), uploadedFixtures: true });
 for (const file of helpers) {
   const source = join(".windows-native-inputs", file);
   const stat = statSync(source);
@@ -55,6 +61,7 @@ for (const file of helpers) {
   renameSync(source, file);
 }
 verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true, uninstallDialogFixtures: true, fixture: true });
+verifyWindowsJobReceipt(process.cwd(), process.arch, { uploadedFixtures: true });
 const now = new Date();
 utimesSync(launcher, now, now);
 utimesSync(policyReaderFixture, now, now);

@@ -65,8 +65,8 @@ export function windowsJobSourceDigest(root, crateRoot = root) {
 }
 
 export function windowsJobCompilerCommand(identity, targetDir, metadata, name = "ave-job") {
-  const spec = WINDOWS_JOB_TARGETS[name];
   if (!Object.hasOwn(WINDOWS_JOB_TARGETS, name)) throw new Error("Unexpected Windows job launcher target");
+  const spec = WINDOWS_JOB_TARGETS[name];
   const { target, profile, rustc, rustflags, profileSettings } = identity;
   const deps = win32.join(targetDir, target, profile, "deps");
   const args = [
@@ -130,7 +130,12 @@ export function windowsJobReceipt(root, arch, build, binary, fixtures = {}) {
 export function verifyWindowsJobReceipt(root, arch, {
   launcher = join(root, windowsJobPath(arch)), fixtures = false, uploadedFixtures = false, expectedReceiptSha256,
 } = {}) {
-  const receiptBytes = readFileSync(`${launcher}.build.json`);
+  let receiptBytes;
+  try {
+    receiptBytes = readFileSync(`${launcher}.build.json`);
+  } catch (error) {
+    throw new Error("Cannot read the Windows job helper native-source fingerprint", { cause: error });
+  }
   if (expectedReceiptSha256 !== undefined && sha256(receiptBytes) !== expectedReceiptSha256) {
     throw new Error("Windows job launcher receipt changed after build");
   }

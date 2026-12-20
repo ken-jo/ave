@@ -910,17 +910,20 @@ jobs:
     needs: build
     if: needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'
     # GitHub-hosted runner, as every job is; see workflow-runner-policy.ts.
-    # The runner needs Git for Windows (bash) and the C++ build tools that
-    # scripts/build-windows-job.ps1 finds through vswhere. Pinned to
-    # windows-2025, the image the release matrix builds the installer on, so
-    # a windows-latest rollover cannot test one image and ship another.
+    # The runner needs Git for Windows (bash), the pinned Rust toolchain and
+    # the MSVC static CRT and Windows SDK libraries that the native helper
+    # builds link against. Pinned to windows-2025, the image the release
+    # matrix builds the installer on, so a windows-latest rollover cannot test
+    # one image and ship another.
     runs-on: windows-2025
-    # The path helper digests returned by this job's build; the shards check
-    # the downloaded helper against them before using it.
+    # The path helper and job launcher digests returned by this job's build;
+    # the shards check the downloaded helpers against them before using them.
     outputs:
       path_kind_sha256: ${{ steps.windows-path-kind-build.outputs.binary_sha256 }}
       path_kind_receipt_sha256: ${{ steps.windows-path-kind-build.outputs.receipt_sha256 }}
       path_kind_hold_fixture_sha256: ${{ steps.windows-path-kind-build.outputs.hold_fixture_sha256 }}
+      job_sha256: ${{ steps.windows-native-verify.outputs.job_sha256 }}
+      job_receipt_sha256: ${{ steps.windows-native-verify.outputs.job_receipt_sha256 }}
     env: &windows-validation-env
       # Keep bun's package cache and Electron's download cache in the
       # workspace, under the cache keys below.
@@ -1063,13 +1066,7 @@ jobs:
         working-directory: ave
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -FailureFixture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -QueryFailureFixture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -PolicyReaderFixture
+          node scripts/build-windows-job.mjs --arch x64 --fixtures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows path helper and fixture
         id: windows-path-kind-build
@@ -1080,6 +1077,7 @@ jobs:
           node scripts/build-windows-path-kind.mjs --arch x64 --fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native background process ownership
+        id: windows-native-verify
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         shell: powershell
@@ -1293,6 +1291,8 @@ jobs:
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
+          AVE_WINDOWS_JOB_SHA256: ${{ needs.windows-native-preparation.outputs.job_sha256 }}
+          AVE_WINDOWS_JOB_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_receipt_sha256 }}
         run: node .github/scripts/restore-windows-ci-inputs.mjs
       # Fetch the container runtime on each runner.
       - *windows-container-runtime
@@ -1337,6 +1337,8 @@ jobs:
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
+          AVE_WINDOWS_JOB_SHA256: ${{ needs.windows-native-preparation.outputs.job_sha256 }}
+          AVE_WINDOWS_JOB_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_receipt_sha256 }}
           UV_PYTHON_CACHE_DIR: ${{ runner.temp }}/python-archives
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1413,6 +1415,8 @@ jobs:
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
+          AVE_WINDOWS_JOB_SHA256: ${{ needs.windows-native-preparation.outputs.job_sha256 }}
+          AVE_WINDOWS_JOB_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_receipt_sha256 }}
         run: node .github/scripts/restore-windows-ci-inputs.mjs
       # Fetch the container runtime on each runner.
       - *windows-container-runtime
@@ -1440,6 +1444,8 @@ jobs:
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
+          AVE_WINDOWS_JOB_SHA256: ${{ needs.windows-native-preparation.outputs.job_sha256 }}
+          AVE_WINDOWS_JOB_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.job_receipt_sha256 }}
           UV_PYTHON_CACHE_DIR: ${{ runner.temp }}/python-archives
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1618,12 +1624,6 @@ jobs:
       - *windows-download-helpers
       - *windows-download-mirror
       - *windows-restore-inputs
-      # The script tests exercise the query-failure launcher fixture.
-      - name: Build the launcher query-failure fixture
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -QueryFailureFixture
       - *windows-container-runtime
       - *windows-path-kind-rust
       - *download-test-only-plan-after-docs-impact
@@ -1713,7 +1713,7 @@ jobs:
       - name: Build the native job launcher
         working-directory: ave
         shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64
+        run: node scripts/build-windows-job.mjs --arch arm64 --fixtures
       - name: Download the checked x64 helper for emulation
         if: needs.windows-native-preparation.result == 'success' && needs.windows-native-preparation.outputs.path_kind_receipt_sha256 != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1731,6 +1731,8 @@ jobs:
           node scripts/build-windows-path-kind.mjs --arch arm64 --fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node .github/scripts/run-in-job.mjs node scripts/test-windows-job.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64
       - name: Remove isolated system-volume job directory

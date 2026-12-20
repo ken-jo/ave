@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
-import { windowsJobLauncherPath, windowsJobSources } from "../prepare-windows-job.mjs";
-import { windowsPowerShellEnv } from "./windows-powershell-env.mjs";
+import { basename, dirname, join, resolve } from "node:path";
+import { buildWindowsJob } from "../build-windows-job.mjs";
+import { windowsJobLauncherPath } from "../prepare-windows-job.mjs";
+import { verifyWindowsJobReceipt } from "./windows-job-build.mjs";
 
 export const WINDOWS_JOB_BUNDLE_PIN = "__aveWindowsJobPin";
 export const WINDOWS_CONTAINED_JOB_LAUNCHER = "AVE_WINDOWS_CONTAINED_JOB_LAUNCHER";
@@ -21,22 +21,8 @@ export function windowsJobBuildReceiptPath(arch = process.arch) {
 const sha256Hex = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function readVerifiedLauncher(root, arch, launcher) {
-  let receipt;
-  try {
-    receipt = JSON.parse(readFileSync(`${launcher}.build.json`, "utf8"));
-  } catch (error) {
-    throw new Error("Cannot read the Windows job helper native-source fingerprint", { cause: error });
-  }
-  const sources = windowsJobSources(root).map(file => [
-    file.split(sep).join("/"), sha256Hex(readFileSync(join(root, file))),
-  ]);
-  if (receipt?.arch !== arch || Object.keys(receipt.sources ?? {}).length !== sources.length
-      || sources.some(([file, digest]) => receipt.sources?.[file] !== digest)) {
-    throw new Error("The Windows job helper native-source fingerprint does not match this checkout");
-  }
-  const sha256 = sha256Hex(readFileSync(launcher));
-  if (receipt.sha256 !== sha256) throw new Error("The staged Windows job helper does not match its build receipt");
-  return { sha256, sourceSha256: sha256Hex(JSON.stringify(sources)) };
+  const { sha256, sourceSha256 } = verifyWindowsJobReceipt(root, arch, { launcher });
+  return { sha256, sourceSha256 };
 }
 
 export function pinWindowsJob(root, arch = process.arch, { containedLauncher = process.env[WINDOWS_CONTAINED_JOB_LAUNCHER] } = {}) {
@@ -52,9 +38,7 @@ export function pinWindowsJob(root, arch = process.arch, { containedLauncher = p
   const output = mkdtempSync(join(dirname(launcher), "build-"));
   const built = join(output, basename(launcher));
   try {
-    execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-      join(root, "scripts", "build-windows-job.ps1"), "-Arch", arch, "-OutputDirectory", output],
-    { cwd: root, stdio: "inherit", env: windowsPowerShellEnv() });
+    buildWindowsJob({ root, arch, outDir: output });
     const pin = readVerifiedLauncher(root, arch, built);
     renameSync(built, launcher);
     renameSync(`${built}.build.json`, join(root, windowsJobBuildReceiptPath(arch)));
