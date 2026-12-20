@@ -73,17 +73,6 @@ export interface ToolExecutionContext {
   onBrowserSiteRevoked?: (urlOrOrigin: string, listener: () => void) => () => void;
   /** Host-built per-hop egress & network-rule check for read-only same-origin browser_fetch. */
   checkBrowserFetchTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
-  /** Host-built single-path invocation runner for browser_batch sub-actions (delegates to the standalone runToolInvocation pipeline). */
-  runBrowserBatchStep?: (
-    stepToolName: import("../shared/browser-tools.js").BrowserToolName,
-    stepInput: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
-  /** Host-built single-path invocation runner for a trailing browser_batch returnDelta snapshot. */
-  runBrowserBatchDeltaSnapshot?: (
-    tabId: string,
-    signal?: AbortSignal,
-  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
   /** Host-built single-path invocation runner for confined browser_execute SDK calls. */
   runBrowserCodeCall?: (
     targetToolName: import("../shared/browser-tools.js").BrowserToolName,

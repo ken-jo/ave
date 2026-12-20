@@ -32,7 +32,6 @@ export const TOOL_TIMEOUT_POLICY = {
   browserWaitMaxMs: 30_000,
   browserFocusMaxMs: 3_000,
   browserFocusReleaseMs: 1_000,
-  browserBatchMaxMs: 60_000,
   browserCodeMaxMs: 120_000,
   browserCodeStartupMs: 10_000,
   // Allow MXC admission and bootstrap before the worker-ready clock starts.

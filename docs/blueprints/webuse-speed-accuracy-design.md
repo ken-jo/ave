@@ -73,6 +73,8 @@ All changes across Stages 1–3 MUST uphold these invariants:
 **Scope**: Host-side isolated-world grounding, multi-step `browser_batch`, cross-frame/Shadow DOM resolution, and structured modal dialog abort semantics.
 
 ### 2.1 `browser_batch` Tool (`src/shared/browser-tools.ts`, `src/tools/browser-tools*.ts`, `src/main/browser/browser-actions.ts`)
+
+> Status (2026-12-20): `browser_batch` has been removed. Multi-step page work is a `browser_execute` script, where each `browser.*` call is classified and approved as a standalone action, and a page dialog stops the whole script.
 - Execute an ordered, bounded array of already-admitted interaction steps (`click`, `type`, `press_key`, `select`, `hover`, `scroll`, `wait`, max steps capped at e.g. 20) in a single tool invocation with `returnDelta?: boolean`.
 - **Approval & Guard Invariants**:
   - Uses the exact same `pageScope` / `unchangedSinceApproval` / `agentBrowser` / `userOwnedSurface` checks as the constituent single-action tools.

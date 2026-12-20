@@ -17,7 +17,6 @@ export const BROWSER_TOOL = {
   scroll: "browser_scroll",
   upload: "browser_upload",
   pressKey: "browser_press_key",
-  batch: "browser_batch",
   eval: "browser_eval",
   fetch: "browser_fetch",
   search: "browser_search",
@@ -37,9 +36,6 @@ export interface BrowserClickOptions {
   readonly button?: BrowserMouseButton;
   readonly clickCount?: 1 | 2;
 }
-
-export const BROWSER_BATCH_ACTIONS = ["click", "type", "press_key", "select", "hover", "scroll", "wait"] as const;
-export type BrowserBatchAction = (typeof BROWSER_BATCH_ACTIONS)[number];
 
 export type BrowserToolName = (typeof BROWSER_TOOL)[keyof typeof BROWSER_TOOL];
 
