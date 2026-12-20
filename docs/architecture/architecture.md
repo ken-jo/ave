@@ -2791,7 +2791,8 @@ Key boundaries:
   also passes the application-home floor, because extension storage sits in the
   app home and the host confines the path. Any other ask is denied. The card
   appears when an extension starts running unapproved after an install, update
-  or enable. Boot starts installed extensions without such an event, so the
+  or enable, so its startup work has already been denied; allowing it restarts
+  the running extension, whose startup then runs inside the approved scope. Boot starts installed extensions without such an event, so the
   first interactive launch of this version shows one card listing every enabled
   extension with a declared scope and no approval, each with its own Allow, and
   a Later that leaves the Review badge in its settings. Only the first window

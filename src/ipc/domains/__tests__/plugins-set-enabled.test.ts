@@ -350,6 +350,27 @@ describe("plugin background effects IPC", () => {
     expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true });
   });
 
+  it("restarts the running plugin once its scope is approved, so startup work denied before the card runs inside it", async () => {
+    const { deps, restartPlugin } = await running(["api.example.test"]);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: "c".repeat(64) }))
+      .toEqual({ ok: false, error: "background-effects-review-stale" });
+    expect(restartPlugin).not.toHaveBeenCalled();
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
+    await vi.waitFor(() => expect(restartPlugin).toHaveBeenCalledWith("plugin-config", { skipPreparation: true }));
+    expect(restartPlugin).toHaveBeenCalledTimes(1);
+
+    restartPlugin.mockClear();
+    deps.pluginBackgroundEffects.revoke("plugin-config");
+    deps.pluginRuntime.isPluginEnabled.mockReturnValue(false);
+    const disabled = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: disabled.reviewSha256 }))
+      .toMatchObject({ ok: true });
+    await Promise.resolve();
+    expect(restartPlugin).not.toHaveBeenCalled();
+  });
+
   it("re-asks when the same id now comes from another source", async () => {
     const { state } = await running(["api.example.test"]);
     const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };

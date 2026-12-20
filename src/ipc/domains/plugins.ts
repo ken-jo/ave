@@ -475,6 +475,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       log.error(`background effect approval failed (${pluginId}): %s`, errMessage(error));
       return { ok: false, error: "background-effects-update-failed" };
     }
+    // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
+    if (deps.pluginRuntime.isPluginEnabled(pluginId)) {
+      void Promise.resolve()
+        .then(() => deps.pluginRuntime.restartPlugin(pluginId, { skipPreparation: true }))
+        .then((result) => {
+          if (result === "failed") log.warn(`restart after background effect approval failed (${pluginId})`);
+        }, (error: unknown) => log.warn(`restart after background effect approval failed (${pluginId}): %s`, errMessage(error)));
+    }
     return { ok: true, pluginId, reviewSha256 };
   });
 
