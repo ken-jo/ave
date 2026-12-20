@@ -6,9 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { configureHostResources, getConfiguredHostResources } from "../../main/host-resources.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import {
-  assertMxcBootstrapDigest, mxcProbeHelperWarning, mxcStartProbeHelper, resolveMxcHolderBootstrap, resolveOptionalMxcProbeBootstrap, verifyMxcProbeBootstrap,
+  assertMxcBootstrapDigest, mxcProbeHelperPath, mxcProbeHelperWarning, mxcStartProbeHelper, resolveMxcHolderBootstrap, resolveOptionalMxcProbeBootstrap, verifyMxcProbeBootstrap,
 } from "../mxc-holder-bootstrap.js";
 import { protectedReadDenyCovering } from "../os-sandbox.js";
+import { resolveWindowsJobLauncher } from "../../main/windows-job-launcher.js";
 import { MxcImagePathUnverifiedError } from "../mxc-extension-errors.js";
 
 let root: string;
@@ -68,6 +69,38 @@ it.runIf(process.platform !== "win32")("refuses a symbolic link to the pinned he
   symlinkSync(helper, link);
   expect(verifyMxcProbeBootstrap(link, digest)).toEqual({ kind: "unverified", path: link, reason: "not an ordinary file" });
 });
+
+it("finds the start-probe helper where the host launches jobs from, in the packaged and the dev layout", () => {
+  expect(mxcProbeHelperPath({ resourcePath: "C:\\Program Files\\Ave\\resources", isPackaged: true }, "x64"))
+    .toBe("C:\\Program Files\\Ave\\resources\\windows-job\\x64\\ave-job.exe");
+  expect(mxcProbeHelperPath({ resourcePath: "D:\\src\\ave\\resources", isPackaged: false }, "arm64"))
+    .toBe("D:\\src\\ave\\resources\\windows-job\\arm64\\ave-job.exe");
+});
+
+it.runIf(process.platform === "win32" && /^(x64|arm64)$/u.test(process.arch))(
+  "verifies the dev checkout's job launcher against the pin, as in the packaged layout",
+  () => {
+    const previous = getConfiguredHostResources();
+    const resources = join(root, "checkout", "resources");
+    const launcher = join(resources, "windows-job", process.arch, "ave-job.exe");
+    mkdirSync(dirname(launcher), { recursive: true });
+    writeFileSync(launcher, bytes);
+    try {
+      for (const isPackaged of [false, true]) {
+        configureHostResources({ resourcePath: resources, isPackaged });
+        expect(resolveWindowsJobLauncher()).toBe(launcher);
+        vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", digest);
+        expect(resolveOptionalMxcProbeBootstrap()).toMatchObject({ kind: "verified", path: launcher });
+        vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", "0".repeat(64));
+        expect(resolveOptionalMxcProbeBootstrap()).toEqual({ kind: "unverified", path: launcher, reason: "digest mismatch" });
+        vi.unstubAllGlobals();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      if (previous !== undefined) configureHostResources(previous);
+    }
+  },
+);
 
 it("resolves no start-probe helper without a bundle pin", () => {
   vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", null);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { win32 as winPath } from "node:path";
-import { getConfiguredHostResources } from "../main/host-resources.js";
+import { getConfiguredHostResources, type HostResources } from "../main/host-resources.js";
 import { MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 declare const __AVE_WINDOWS_JOB_SHA256__: string | null;
 
@@ -80,8 +80,15 @@ export function verifyMxcProbeBootstrap(path: string, sha256: string): MxcProbeB
  * file the probe reports no capability evidence. */
 export function resolveOptionalMxcProbeBootstrap(): MxcProbeBootstrap {
   const sha256 = typeof __AVE_WINDOWS_JOB_SHA256__ === "undefined" ? null : __AVE_WINDOWS_JOB_SHA256__;
-  if (!sha256 || !/^(x64|arm64)$/u.test(process.arch) || !getConfiguredHostResources()) return ABSENT;
-  return verifyMxcProbeBootstrap(winPath.join(resolveMxcNativeResources(), "windows-job", process.arch, "ave-job.exe"), sha256);
+  const resources = getConfiguredHostResources();
+  if (!sha256 || !/^(x64|arm64)$/u.test(process.arch) || !resources) return ABSENT;
+  return verifyMxcProbeBootstrap(mxcProbeHelperPath(resources, process.arch), sha256);
+}
+
+/** The ave-job.exe the host already launches jobs with (`resolveWindowsJobLauncher`): the packaged resources, or
+ * the checkout's `resources` in a dev run. */
+export function mxcProbeHelperPath(resources: HostResources, arch: string): string {
+  return winPath.join(resources.resourcePath, "windows-job", arch, "ave-job.exe");
 }
 
 /** The single-file read grant for the start probe, withheld when a protected read deny covers either spelling or the
