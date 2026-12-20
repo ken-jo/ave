@@ -38,9 +38,9 @@ vi.mock("../../managed-child-processes.js", async (importOriginal) => {
 });
 
 import { armsBrowserCodeStandby, BrowserCodeHostRefusalError, runBrowserCodeInChild } from "../browser-code-sandbox-process.js";
-import { releaseBrowserCodeStandbys } from "../browser-code-standby.js";
+import { __resetBrowserCodeStandbysForTest, endBrowserCodeStandbySessions, releaseBrowserCodeStandbys } from "../browser-code-standby.js";
 import { getManagedChildProcessCount } from "../../managed-child-processes.js";
-import { setMacHolderCapability } from "../../../permissions/sandbox-capability.js";
+import { __resetMacExtensionPlanForTest, setMacHolderCapability } from "../../../permissions/sandbox-capability.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 
 const okResult = { ok: true as const, result: { ok: true, isError: false, header: { tabId: "tab-1" }, body: "page", raw: "", hasImage: false } };
@@ -85,7 +85,8 @@ describe.skipIf(process.platform === "win32")("browser code standby child", () =
   }, 60_000);
 
   afterEach(async () => {
-    releaseBrowserCodeStandbys(() => true);
+    __resetBrowserCodeStandbysForTest();
+    __resetMacExtensionPlanForTest();
     await until(() => getManagedChildProcessCount() === 0);
     runtime.offlineConfinement = false;
     runtime.spawns = [];
@@ -163,6 +164,45 @@ describe.skipIf(process.platform === "win32")("browser code standby child", () =
     await until(() => !alive(standby));
     const next = await run("session-a");
     expect(next.outcome).toMatchObject({ value: "page" });
+    await standbyStarted(4);
+  });
+
+  it("starts no standby for a session that ended while its run was starting", async () => {
+    const pending = run("session-a");
+    // The session ends before the run's child is ready; the run itself still finishes.
+    endBrowserCodeStandbySessions((key) => key === "session-a");
+    await expect(pending).resolves.toMatchObject({ outcome: { value: "page" } });
+    await new Promise((done) => setTimeout(done, 300));
+    expect(runtime.spawns).toHaveLength(1);
+    // A later conversation with another key still gets its standby.
+    await run("session-b");
+    await standbyStarted(3);
+  });
+
+  it("starts no standby for a run whose caller aborted before its child was ready", async () => {
+    const abort = new AbortController();
+    const pending = runBrowserCodeInChild({
+      code: "return 1;",
+      standbyKey: "session-a",
+      signal: abort.signal,
+      dispatch: async () => okResult,
+    });
+    await until(() => runtime.spawns.length === 1);
+    abort.abort();
+    await expect(pending).rejects.toThrow();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(runtime.spawns).toHaveLength(1);
+  });
+
+  it("ends a waiting standby on any sandbox status change, even when the confinement decision stays the same", async () => {
+    await run("session-a");
+    const standby = await standbyStarted(2);
+    // Still no offline holder: the decision is unchanged, but the status event alone releases the standby.
+    setMacHolderCapability({ state: "checking" });
+    await until(() => !alive(standby));
+    const next = await run("session-a");
+    expect(next.outcome).toMatchObject({ value: "page", confinement: "none" });
+    expect(next.spawnsBefore).toBe(2);
     await standbyStarted(4);
   });
 

@@ -5,13 +5,13 @@ import { approvalConversationRoot, dropSessionApprovals } from "./user-approval-
 import { releaseEgressSessions } from "./egress-runtime.js";
 import { releaseAgentTerminalObservationSessions } from "../tools/agent-terminal-observation.js";
 import { endAgentBrowserObservationSessions } from "../tools/agent-browser-observation.js";
-import { releaseBrowserCodeStandbys } from "../main/browser/browser-code-standby.js";
+import { endBrowserCodeStandbySessions } from "../main/browser/browser-code-standby.js";
 
 export function endSessionScopedPermissions(sessionId: string, permissionManager: PermissionManager | undefined): void {
   const root = approvalConversationRoot(sessionId);
   endAgentBrowserObservationSessions((held) => held === sessionId
     || (root === sessionId && approvalConversationRoot(held) === root));
-  releaseBrowserCodeStandbys((held) => held === sessionId
+  endBrowserCodeStandbySessions((held) => held === sessionId
     || (root === sessionId && approvalConversationRoot(held) === root));
   permissionManager?.endSession(sessionId);
   dropSessionApprovals(sessionId);

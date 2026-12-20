@@ -28,6 +28,10 @@ import {
   releaseBrowserCodeStandbys,
   takeBrowserCodeStandby,
   type BrowserCodeStandbyEntry,
+  beginBrowserCodeStandbyRun,
+  browserCodeStandbyRunMayArm,
+  finishBrowserCodeStandbyRun,
+  type BrowserCodeStandbyRun,
 } from "./browser-code-standby.js";
 import {
   BROWSER_CODE_LIMITS,
@@ -493,8 +497,9 @@ const NO_WINDOWS_STARTUP = { launchPending: () => {}, onOwned: () => () => "" };
  * earlier. It is released on the session's end, any sandbox status change, its idle bound, its own exit, or a hand-off
  * check that fails.
  */
-function armStandby(key: string, entryPath: string): void {
-  if (!armsBrowserCodeStandby() || hasBrowserCodeStandby(key)) return;
+function armStandby(run: BrowserCodeStandbyRun, entryPath: string): void {
+  const key = run.key;
+  if (!armsBrowserCodeStandby() || !browserCodeStandbyRunMayArm(run) || hasBrowserCodeStandby(key)) return;
   // A capability change can change which route a fresh child takes, so no standby outlives one.
   if (!standbyStatusWatched) {
     standbyStatusWatched = true;
@@ -620,7 +625,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   // A host refusal that waits for the calls still in flight before it ends the run.
   let refusal: Error | undefined;
 
-  return new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
+  const standbyRun = options.standbyKey === undefined ? undefined : beginBrowserCodeStandbyRun(options.standbyKey);
+  const run = new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
     const detachAbort = (): void => options.signal?.removeEventListener("abort", onExternalAbort);
     const cleanupTimers = (): void => {
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
@@ -766,7 +772,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         readyAt = performance.now();
         if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
         // This session's next run can start in a child launched while this script runs.
-        if (options.standbyKey !== undefined) armStandby(options.standbyKey, entryPath);
+        // Not for a run already stopping, nor once its session ended or the app is quitting.
+        if (standbyRun !== undefined && !combinedSignal.aborted) armStandby(standbyRun, entryPath);
         runSent = true;
         resumeBudget();
         sendToChild({ type: "run", code: options.code });
@@ -907,4 +914,6 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       }
     });
   });
+  if (standbyRun === undefined) return run;
+  return run.finally(() => finishBrowserCodeStandbyRun(standbyRun));
 }

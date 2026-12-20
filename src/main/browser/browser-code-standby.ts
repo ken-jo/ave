@@ -11,6 +11,34 @@ export interface BrowserCodeStandbyEntry {
 
 const standbys = new Map<string, BrowserCodeStandbyEntry>();
 
+/**
+ * A browser code run that may start its session's next standby once its child is ready. A session end that lands while
+ * the run is in flight marks it ended, so a late ready cannot leave a standby behind for a session that is gone.
+ */
+export interface BrowserCodeStandbyRun {
+  readonly key: string;
+  ended: boolean;
+}
+
+const liveRuns = new Set<BrowserCodeStandbyRun>();
+// Set at app quit: no standby starts after it.
+let closed = false;
+
+export function beginBrowserCodeStandbyRun(key: string): BrowserCodeStandbyRun {
+  const run: BrowserCodeStandbyRun = { key, ended: false };
+  liveRuns.add(run);
+  return run;
+}
+
+export function finishBrowserCodeStandbyRun(run: BrowserCodeStandbyRun): void {
+  liveRuns.delete(run);
+}
+
+/** Whether the run may still start a standby for its session. */
+export function browserCodeStandbyRunMayArm(run: BrowserCodeStandbyRun): boolean {
+  return !closed && !run.ended && liveRuns.has(run);
+}
+
 export function hasBrowserCodeStandby(key: string): boolean {
   return standbys.has(key);
 }
@@ -32,11 +60,29 @@ export function dropBrowserCodeStandby(key: string, entry: BrowserCodeStandbyEnt
   if (standbys.get(key) === entry) standbys.delete(key);
 }
 
-/** Ends the standbys of the sessions that match: on session end, a sandbox status change, or quit. */
+/** Ends the standbys of the sessions that match, on a sandbox status change; runs still in flight may arm again. */
 export function releaseBrowserCodeStandbys(matches: (key: string) => boolean): void {
   for (const [key, entry] of [...standbys]) {
     if (!matches(key)) continue;
     standbys.delete(key);
     entry.release();
   }
+}
+
+/** Session end: ends the sessions' standbys and stops their in-flight runs from starting new ones. */
+export function endBrowserCodeStandbySessions(ended: (key: string) => boolean): void {
+  for (const run of liveRuns) if (ended(run.key)) run.ended = true;
+  releaseBrowserCodeStandbys(ended);
+}
+
+/** App quit: ends every standby, and no standby starts after it. */
+export function closeBrowserCodeStandbys(): void {
+  closed = true;
+  releaseBrowserCodeStandbys(() => true);
+}
+
+export function __resetBrowserCodeStandbysForTest(): void {
+  releaseBrowserCodeStandbys(() => true);
+  liveRuns.clear();
+  closed = false;
 }

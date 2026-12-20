@@ -2309,9 +2309,12 @@ when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result, transcript and log disclose it.
 Each child runs one script. On macOS and Linux, a conversation's next script may start
 in a child launched while the previous script ran, with the same launch, flags and
-confinement. That child is released if the confinement decision changes, on any sandbox
-status change, when the session ends or after 30 idle seconds. Windows launches a child
-per script.
+confinement. Before that child gets the script, the confinement decision is checked when
+the run takes it and again once its launch has finished; if either differs from the
+decision it was launched under, it is released and the run launches its own child. It is
+also released on any sandbox status change, when the session ends, at app quit or after
+30 idle seconds. A run that is stopping, or whose session has ended, starts no such child.
+Windows launches a child per script.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and
