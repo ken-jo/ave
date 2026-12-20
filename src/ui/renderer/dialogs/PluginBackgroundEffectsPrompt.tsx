@@ -177,7 +177,8 @@ export function PluginBackgroundEffectsPrompt({ onNotice, onOpenPluginSettings }
       const { onNotice: show, onOpenPluginSettings: open } = notify.current;
       show?.({
         severity: "warning",
-        message: t("pluginBackgroundEffectsNotice.unapproved", { name: result.name }),
+        // An unpinned source can never be approved, so the notice asks for a reinstall instead of a review.
+        message: t(result.reviewSha256 === null ? "pluginBackgroundEffectsNotice.unpinned" : "pluginBackgroundEffectsNotice.unapproved", { name: result.name }),
         ...(open ? { action: { label: t("pluginConfigTab.backgroundEffectsReview"), run: () => open(card.id) } } : {}),
       });
     }

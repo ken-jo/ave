@@ -5103,6 +5103,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginBackgroundEffectsDialog.workers": "백그라운드에서 보조 프로세스 실행",
   "pluginBackgroundEffectsDialog.cancelButton": "취소",
   "pluginBackgroundEffectsDialog.allowButton": "허용",
+  "pluginBackgroundEffectsNotice.unpinned": "'{name}'이(가) 선언한 백그라운드 작업은 출처가 고정되지 않아 승인할 수 없습니다. 마켓플레이스에서 다시 설치하세요.",
   "pluginBackgroundEffectsNotice.unapproved": "'{name}'이(가) 선언한 백그라운드 작업이 승인되지 않아 검토하기 전까지 거부됩니다.",
   "pluginBackgroundEffectsNotice.restartFailedTitle": "'{name}'을(를) 다시 시작하지 못했습니다",
   "pluginBackgroundEffectsNotice.restartFailedBody": "백그라운드 작업은 허용되었고 다음 시작부터 적용됩니다.",

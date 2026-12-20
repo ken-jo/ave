@@ -28,10 +28,11 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     llm: false,
     saveError: null as string | null,
     loadStatus: "loaded",
+    unpinned: false,
   };
   const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => state.running
     ? {
-      ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: state.sha, declared: state.sha !== null,
+      ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: state.unpinned ? null : state.sha, declared: state.sha !== null,
       approved: state.sha !== null && state.approved.has(state.sha),
       effects: {
         ownStorage: true as const, networkDestinations: state.domains, alertKinds: [], suggestionSources: [], llm: state.llm, workers: state.llm,
@@ -359,6 +360,15 @@ describe("the launch notice for unapproved background effects", () => {
     await card();
     expect(notice).toHaveBeenCalledTimes(1);
     expect(host.approvePluginBackgroundEffects).not.toHaveBeenCalled();
+  });
+
+  it("tells an unpinned plugin to be reinstalled instead of reviewed", async () => {
+    const host = fakeHost({ reviews: [] });
+    host.state.unpinned = true;
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={vi.fn()} />);
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(1));
+    expect(notice.mock.calls[0]?.[0]).toMatchObject({ message: expect.stringContaining("마켓플레이스에서 다시 설치") });
   });
 
   it.each([

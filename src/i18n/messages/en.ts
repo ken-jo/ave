@@ -5101,6 +5101,7 @@ export const en = {
   "pluginBackgroundEffectsDialog.workers": "Run helper processes in the background",
   "pluginBackgroundEffectsDialog.cancelButton": "Cancel",
   "pluginBackgroundEffectsDialog.allowButton": "Allow",
+  "pluginBackgroundEffectsNotice.unpinned": "'{name}' declares background effects that cannot be approved because its source is not pinned. Reinstall it from the marketplace.",
   "pluginBackgroundEffectsNotice.unapproved": "'{name}' declares background effects you have not approved, so they are denied until you review them.",
   "pluginBackgroundEffectsNotice.restartFailedTitle": "'{name}' could not restart",
   "pluginBackgroundEffectsNotice.restartFailedBody": "Its background effects are allowed and apply at its next start.",
