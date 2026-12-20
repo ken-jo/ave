@@ -90,19 +90,45 @@ export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T
   return withPinnedWindowsHelper(binary, __AVE_WINDOWS_OWNER_CLAIM_SHA256__, launch);
 }
 
+// Digests of held helper images by held-handle identity: volume serial, file ID, last-write and change times, and size.
+const heldImageDigests = new Map<string, string>();
+const HELD_IMAGE_DIGEST_LIMIT = 8;
+
 function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T): T {
   let executable: ReturnType<typeof lockWindowsExecutable>;
   try {
-    executable = lockWindowsExecutable(binary);
+    executable = lockWindowsExecutable(binary, { deferBytes: true });
   } catch (error) {
     throw helperOpenFailure(error);
   }
   try {
-    assertBuiltHelper(executable.bytes, digest);
+    assertHeldHelper(executable, digest);
     return launch(executable.path, () => executable.identity());
   } finally {
     executable.close();
   }
+}
+
+/** A held image whose identity was hashed to the expected digest is not read again; any other image is read and hashed. */
+function assertHeldHelper(executable: ReturnType<typeof lockWindowsExecutable>, expected: string | null): void {
+  let fingerprint: string | undefined;
+  try {
+    fingerprint = executable.fingerprint();
+  } catch {
+    fingerprint = undefined;
+  }
+  if (fingerprint !== undefined && expected !== null && heldImageDigests.get(fingerprint) === expected) return;
+  let bytes: Buffer;
+  try {
+    bytes = executable.bytes;
+  } catch (error) {
+    throw helperOpenFailure(error);
+  }
+  assertBuiltHelper(bytes, expected);
+  if (fingerprint === undefined || expected === null) return;
+  heldImageDigests.delete(fingerprint);
+  heldImageDigests.set(fingerprint, expected);
+  if (heldImageDigests.size > HELD_IMAGE_DIGEST_LIMIT) heldImageDigests.delete(heldImageDigests.keys().next().value as string);
 }
 
 // Unbundled source modules under unit tests carry no pin.
