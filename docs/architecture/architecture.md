@@ -1556,12 +1556,18 @@ Compaction keeps the last five tool rounds of a turn verbatim, and five rounds
 that each fill the round budget reach the usable window by themselves. So when
 compaction (on a threshold hit or a forced recovery) leaves the request at or
 over the threshold, whether it summarized older rows or had nothing outside the
-protected rounds to summarize, the history stubs the largest results anywhere in
-it, sub-floor ones included, until the request is under the threshold. Each
+protected rounds to summarize, the history stubs results anywhere in it,
+sub-floor ones included, until the request is at or under 90% of the threshold,
+so the next request does not cross it and compact again. Results the model has
+already seen go first, largest first; results of the round the next request
+carries are stubbed only when those are not enough, since the model would need
+a chunk read to see them at all. Each
 stubbed row stays with its call and keeps its recovery id, so no pair is broken
 and nothing is dropped; a result no larger than its stub is left alone. Most of
 those rows were already sent, so this breaks the cache once, as the compaction
-that runs it does. A stubbed row no longer carries its directory instructions,
+that runs it does. The round budget and this fit both stub through one history
+entry point, `markToolResultStubbed(row, reason)`; the reason picks the mark. A
+stubbed row no longer carries its directory instructions,
 so they attach again to the next eligible result. Session files saved before this rule can hold
 `compactedAt` rows; they still serialize as the stub they were saved as, so a
 reload sends the same bytes.

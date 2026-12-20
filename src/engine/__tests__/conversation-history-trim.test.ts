@@ -329,6 +329,47 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     expect(prepareMarkedToolResultsForWire([...h.getMessages()])).toEqual(before);
   });
 
+  it("compaction's fit stubs results the model has seen before the round it has not, whatever their size", () => {
+    const build = () => {
+      const h = new ConversationHistory();
+      setCap(h, 25_000, 200_000);
+      callRound(h, ["a", "b", "c"]);
+      for (const id of ["a", "b", "c"]) result(h, id, "y".repeat(3_000 * 4));
+      h.noteRequestSent(h.getMessages());
+      // The round the next request carries: larger than any sent result, and not seen by the model yet.
+      callRound(h, ["d"]);
+      result(h, "d", "y".repeat(20_000 * 4));
+      return h;
+    };
+    const onWire = (h: ConversationHistory) => prepareMarkedToolResultsForWire([...h.getMessages()])
+      .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
+
+    const h = build();
+    const start = onWire(h);
+    // Two sent results free enough; the unseen 20K read stays whole.
+    expect(h.stubLargestToolResultsUntil(() => onWire(h) <= start - 4_000)).toEqual(["c", "b"]);
+    expect(h.getMessages().find((m) => m.role === "tool_result" && m.toolUseId === "d")?.meta?.truncated).toBeUndefined();
+
+    // Only when every sent result is a stub and the request still does not fit is the unseen one stubbed.
+    const tight = build();
+    expect(tight.stubLargestToolResultsUntil(() => onWire(tight) <= 5_000)).toEqual(["c", "b", "a", "d"]);
+  });
+
+  it("refuses to stub a row it does not hold, a non-result, or one that is already a stub", () => {
+    const h = new ConversationHistory();
+    setCap(h, 25_000, 200_000);
+    callRound(h, ["a"]);
+    result(h, "a", "y".repeat(3_000 * 4));
+    const row = h.getMessages().find((m) => m.role === "tool_result");
+    if (row === undefined) throw new Error("missing row");
+    expect(() => h.markToolResultStubbed({ ...row }, "compaction-fit")).toThrow(/not a tool result this history holds/);
+    expect(() => h.markToolResultStubbed(h.getMessages()[0] as GenericMessage, "compaction-fit")).toThrow(/not a tool result/);
+    h.markToolResultStubbed(row, "compaction-fit");
+    const marked = h.getMessages().find((m) => m.role === "tool_result");
+    expect(marked?.meta?.truncated).toBeDefined();
+    expect(() => h.markToolResultStubbed(marked as GenericMessage, "round-budget")).toThrow(/already a stub/);
+  });
+
   it("compaction's fit leaves results no larger than their stub, and does nothing when the request already fits", () => {
     const h = new ConversationHistory();
     setCap(h, 5_000, 5_000);

@@ -112,9 +112,9 @@ export class ConversationHistory {
     let total = rows.reduce((sum, row) => sum + cost(row), 0);
     const stubbed: string[] = [];
     if (total <= this.toolResultCaps.perRound) return stubbed;
-    for (const { row, tokens } of stubCandidates(rows).filter((candidate) => candidate.tokens > MIN_TOOL_RESULT_TOKENS)) {
+    for (const { row, tokens } of this.stubCandidates(rows).filter((candidate) => candidate.tokens > MIN_TOOL_RESULT_TOKENS)) {
       if (total <= this.toolResultCaps.perRound) break;
-      this.stubToolResult(row);
+      this.markToolResultStubbed(row, "round-budget");
       total -= tokens - TOOL_RESULT_STUB_TOKENS;
       stubbed.push(row.toolUseId);
     }
@@ -123,26 +123,54 @@ export class ConversationHistory {
 
   /**
    * Compaction's last step when summarizing could not bring the request under its target. The protected recent rounds
-   * are never summarized, so the largest results anywhere in the history become retrievable stubs (each row stays with
-   * its call; nothing is dropped) until `fits` holds or no result is larger than its stub. Most of those rows were
-   * already sent, so this breaks the cache once, as the compaction that runs it does.
+   * are never summarized, so results anywhere in the history become retrievable stubs (each row stays with its call;
+   * nothing is dropped) until `fits` holds or no result is larger than its stub. Results the model has already seen go
+   * first, largest first; results it has not seen yet (the round the next request carries) only when those are not
+   * enough, since stubbing one of those costs the model a chunk read to see it at all. The sent rows change, so this
+   * breaks the cache once, as the compaction that runs it does.
    */
   stubLargestToolResultsUntil(fits: () => boolean): string[] {
     const stubbed: string[] = [];
     if (fits()) return stubbed;
     const rows = this.messages.filter((row): row is ToolResultRow => row.role === "tool_result");
-    for (const { row } of stubCandidates(rows)) {
-      this.stubToolResult(row);
+    for (const { row } of this.stubCandidates(rows)) {
+      this.markToolResultStubbed(row, "compaction-fit");
       stubbed.push(row.toolUseId);
       if (fits()) break;
     }
     return stubbed;
   }
 
-  /** Mark a held result as a stub. Its directory instructions no longer reach the model, so they are un-recorded and
-   * attach again to the next eligible result. */
-  private stubToolResult(row: ToolResultRow): void {
-    this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
+  /**
+   * The one entry point that turns a held tool result into a stub on the wire; the full text stays in the row and is
+   * recoverable by toolUseId. The reason says why, and so which mark the row gets. Its directory instructions no longer
+   * reach the model, so they are un-recorded and attach again to the next eligible result. A row this history does not
+   * hold, a non-result, or one that is already a stub or must stay whole is a caller error.
+   */
+  markToolResultStubbed(row: GenericMessage, reason: ToolResultStubReason): void {
+    if (row.role !== "tool_result" || !this.messages.includes(row)) {
+      throw new Error(`tool result stub (${reason}): the row is not a tool result this history holds`);
+    }
+    if (!toolResultIsMarkable(row)) {
+      throw new Error(`tool result stub (${reason}): the row is already a stub or must stay whole`);
+    }
+    switch (reason) {
+      // Both keep a bounded head/tail preview, so the model sees what it was and its size.
+      case "round-budget":
+      case "compaction-fit":
+        this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
+        return;
+    }
+  }
+
+  /** Results the host may stub, in the order to stub them: rows already sent before rows not yet sent, then largest
+   * first, ties to the later row. Only results larger than their stub qualify, which is also what a restore keeps a
+   * mark for. */
+  private stubCandidates(rows: readonly ToolResultRow[]): Array<{ row: ToolResultRow; tokens: number }> {
+    return rows
+      .map((row, order) => ({ row, order, tokens: estimateTokens(row.content), unseen: this.wasSent(row) ? 0 : 1 }))
+      .filter(({ row }) => toolResultIsMarkable(row) && toolResultWorthStubbing(row.content))
+      .sort((a, b) => a.unseen - b.unseen || b.tokens - a.tokens || b.order - a.order);
   }
 
   append(message: GenericMessage, provenance?: HistoryAppendProvenance): StoredMessage {
@@ -616,14 +644,8 @@ export function normalizeToolPairInvariant(
 
 type ToolResultRow = Extract<GenericMessage, { role: "tool_result" }>;
 
-/** Results the host may stub, largest first; ties go to the later row. Only results larger than their stub qualify,
- * which is also what a restore keeps a mark for. */
-function stubCandidates(rows: readonly ToolResultRow[]): Array<{ row: ToolResultRow; tokens: number }> {
-  return rows
-    .map((row, order) => ({ row, order, tokens: estimateTokens(row.content) }))
-    .filter(({ row }) => toolResultIsMarkable(row) && toolResultWorthStubbing(row.content))
-    .sort((a, b) => b.tokens - a.tokens || b.order - a.order);
-}
+/** Why the host stubs a held tool result (see markToolResultStubbed). */
+type ToolResultStubReason = "round-budget" | "compaction-fit";
 
 /** Whether the wire sends a tool result as a stub (marked, compacted, artifact-backed, or already a persisted stub). */
 function toolResultIsStubbed(row: Extract<GenericMessage, { role: "tool_result" }>): boolean {
