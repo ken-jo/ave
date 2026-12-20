@@ -47,13 +47,26 @@ export function capturePersistedPolicyVersion(filePath: string, { withheld = fal
   }
 }
 
-// Verify the loaded digest against the same trust verdict used by the covered-input loader.
+// The digest of bytes the verifier handed out again for an unchanged file: one decision checks the same policy file several times.
+const bytesDigests = new WeakMap<Buffer, string>();
+
+function digestOf(bytes: Buffer): string {
+  let digest = bytesDigests.get(bytes);
+  if (digest === undefined) {
+    digest = sha256Hex(bytes);
+    bytesDigests.set(bytes, digest);
+  }
+  return digest;
+}
+
+// Verify the loaded digest against the same trust verdict used by the covered-input loader. The verifier runs in full on every
+// check; it reuses only the bytes of a file whose verified identity is unchanged since it last read it.
 export function isPersistedPolicyVersionCurrent({ filePath, digest, withheld }: Pick<PersistedPolicyVersion, "filePath" | "digest" | "withheld">): boolean {
   try {
-    const input = readAveHomeInputSync(filePath, { requireRegularFile: true });
-    if (withheld === true) return input.status === "untrusted" && sha256Hex(input.bytes) === digest;
+    const input = readAveHomeInputSync(filePath, { requireRegularFile: true, reuseUnchanged: true });
+    if (withheld === true) return input.status === "untrusted" && digestOf(input.bytes) === digest;
     return input.status === "absent" ? digest === null
-      : input.status === "trusted" && sha256Hex(input.bytes) === digest;
+      : input.status === "trusted" && digestOf(input.bytes) === digest;
   } catch {
     return false;
   }

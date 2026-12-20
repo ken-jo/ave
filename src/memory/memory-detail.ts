@@ -228,7 +228,11 @@ export async function readMemorySummaries(manager: MemoryManager, options: Proje
         ...(note.updatedAt ? { updatedAt: note.updatedAt } : {}),
       }];
     });
-    return { ok: true, notes, entries, scopeCounts, ...(usage.incomplete ? { incomplete: true } : {}), ...(usage.limited ? { limited: true } : {}) };
+    const heldOut = manager.listHeldOutMemoryNotes();
+    return {
+      ok: true, notes, entries, scopeCounts, ...(usage.incomplete ? { incomplete: true } : {}), ...(usage.limited ? { limited: true } : {}),
+      ...(heldOut.length > 0 ? { heldOut } : {}),
+    };
   } catch (error) {
     if (!isFilesystemError(error)) throw error;
     logBoundaryFailure(error, "summaries");

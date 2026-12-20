@@ -35,6 +35,9 @@
         "src/app-entry.ts",
         "src/main/windows-boot-path-facts-worker-main.ts",
         "src/cli/ave-cli-main.ts",
+        // The core protocol contract package. Its consumers (main's forwarders and the core entry) land in later
+        // changes; until then the index is its declared public surface, and its exports are the contract.
+        "src/core-protocol/index.ts",
         // Bundled by the native capture fixture and loaded by its host page.
         "test/e2e/ui/browser-capture-native/renderer.tsx",
         // Bundled separately and launched by the governed shell runtime.
@@ -59,8 +62,8 @@
         "scripts/smoke-live-model.mjs",
         // Informational hook-matcher benchmark, run by hand (see its header).
         "scripts/bench-hook-matchers.ts",
-        // Windows per-call host cost benchmark, run by hand (see its header).
-        "scripts/perf/bench-win-host-cost.ts",
+        // Perf-wave benchmarks, run by hand with `bun scripts/perf/bench-<item>.ts --json`.
+        "scripts/perf/bench-*.ts",
         "scripts/smoke-live-app.mjs",
         // Run by hand against a packaged Windows build.
         "scripts/smoke-packaged-cli.mjs",
