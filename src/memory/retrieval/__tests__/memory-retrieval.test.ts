@@ -21,6 +21,7 @@ const { MemoryManager } = await import("../../memory-manager.js");
 type Manager = InstanceType<typeof MemoryManager>;
 type SaveOptions = Parameters<Manager["saveMemory"]>[2];
 import type { MemoryEmbeddingProvider } from "../embedding-provider.js";
+import { QUERY_EMBEDDING_DEADLINE_MS } from "../memory-retrieval-index.js";
 
 const ALPHA = { projectRoot: "C:\\workspace\\alpha", projectName: "alpha" };
 const BETA = { projectRoot: "C:\\workspace\\beta", projectName: "beta" };
@@ -87,6 +88,23 @@ describe("memory retrieval — lexical index", () => {
       expect(() => memory.selectRelevantMemories(query)).not.toThrow();
     }
     expect(titles(memory.selectRelevantMemories('release" OR "x'))).toEqual(["Release NEAR deadline"]);
+  });
+
+  it("keeps every substring hit of the plain matcher in memory search, after the ranked hits, and out of injection", async () => {
+    const memory = manager();
+    const searched = (entries: ReadonlyArray<{ title: string }>) => entries.map((entry) => entry.title);
+    await save(memory, "Deploy pipeline", "The build uses typescript and a release-candidate tag.");
+    await save(memory, "배포 설정", "배포자동화 스크립트는 저장소 루트에 있다.");
+    await save(memory, "Script runner", "Every script runs through the task runner.");
+
+    // Part of a word, a word suffix, a 2-syllable Korean fragment and a hyphenated fragment: the plain matcher found these.
+    expect(searched(memory.searchModelVisibleMemories("ploy"))).toEqual(["Deploy pipeline"]);
+    expect(searched(memory.searchModelVisibleMemories("자동"))).toEqual(["배포 설정"]);
+    expect(searched(memory.searchModelVisibleMemories("release-cand"))).toEqual(["Deploy pipeline"]);
+    // A whole-word hit ranks first; the substring-only hit ("typescript") follows it.
+    expect(searched(memory.searchModelVisibleMemories("script"))).toEqual(["Script runner", "Deploy pipeline"]);
+    // Injection stays on whole words and stems.
+    expect(titles(memory.selectRelevantMemories("ploy"))).toEqual([]);
   });
 
   it("opens only the selected notes, not every note file", async () => {
@@ -243,6 +261,8 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
   return {
     id: "test-concepts@1",
     dimensions: CONCEPTS.length + 1,
+    // Notes sharing a concept with the query score near 1; the rest share only the small bias and score near 0.
+    minSimilarity: 0.5,
     embed: async (texts) => {
       calls.push([...texts]);
       return texts.map((text) => Float32Array.from([...CONCEPTS.map((concept) => (concept.test(text) ? 1 : 0)), 0.01]));
@@ -253,7 +273,7 @@ function conceptEmbedder(calls: string[][]): MemoryEmbeddingProvider {
 describe("memory retrieval — hybrid ranking", () => {
   it("fuses BM25 with cosine when embeddings are on, finding a paraphrase that shares no word", async () => {
     const calls: string[][] = [];
-    const memory = manager({ retrieval: { embeddings: { enabled: true, load: async () => conceptEmbedder(calls) } } });
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => conceptEmbedder(calls) } } });
     await save(memory, "Coffee preference", "Likes pour-over coffee.");
     await save(memory, "Deploy approval", "Production deploys need owner approval.");
     await save(memory, "What I enjoy", "Long walks in the evening.");
@@ -262,46 +282,112 @@ describe("memory retrieval — hybrid ranking", () => {
     // Lexically only "enjoy" matches; the coffee note shares no word with the query.
     expect(titles(memory.selectRelevantMemories(query))).toEqual(["What I enjoy"]);
 
+    // The turn embeds only its query and does not wait for the notes, so cosine has nothing to rank yet.
     await memory.prepareMemoryQuery(query);
+    await memory.startMemoryEmbeddingBackfill();
     const hybrid = titles(memory.selectRelevantMemories(query));
     expect(hybrid).toContain("Coffee preference");
     expect(hybrid[0]).toBe("What I enjoy");
-    // Notes are embedded once; a second prepare embeds only the query.
+    // Below the provider's similarity floor a note stays out, although its cosine is above 0.
+    expect(hybrid).not.toContain("Deploy approval");
+    // Notes are embedded once, in one background batch; a second prepare embeds only the query.
     await memory.prepareMemoryQuery(query);
-    expect(calls.map((texts) => texts.length)).toEqual([4, 1]);
+    await memory.startMemoryEmbeddingBackfill();
+    expect(calls.map((texts) => texts.length).sort()).toEqual([1, 1, 3]);
   });
 
   it("re-embeds a changed note and drops vectors when the embedder changes", async () => {
     const calls: string[][] = [];
     let provider = conceptEmbedder(calls);
-    const memory = manager({ retrieval: { embeddings: { enabled: true, load: async () => provider } } });
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
     await save(memory, "Editor", "Uses Neovim.");
-    await memory.prepareMemoryQuery("which tool");
+    await memory.startMemoryEmbeddingBackfill();
     await save(memory, "Editor", "Uses Helix editor.");
-    await memory.prepareMemoryQuery("which tool");
-    expect(calls.map((texts) => texts.length)).toEqual([2, 2]);
+    await memory.startMemoryEmbeddingBackfill();
+    await memory.startMemoryEmbeddingBackfill();
+    expect(calls.map((texts) => texts.length)).toEqual([1, 1]);
 
     calls.length = 0;
     provider = { ...conceptEmbedder(calls), id: "test-concepts@2" };
-    const reloaded = manager({ retrieval: { embeddings: { enabled: true, load: async () => provider } } });
-    await reloaded.prepareMemoryQuery("which tool");
-    expect(calls.map((texts) => texts.length)).toEqual([2]);
+    const reloaded = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+    await reloaded.startMemoryEmbeddingBackfill();
+    expect(calls.map((texts) => texts.length)).toEqual([1]);
   });
 
   it("ranks by BM25 alone and never loads the model when embeddings are off", async () => {
     const load = vi.fn(async () => conceptEmbedder([]));
-    const memory = manager({ retrieval: { embeddings: { enabled: false, load } } });
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => false, load } } });
     await save(memory, "Coffee preference", "Likes pour-over coffee.");
     await memory.prepareMemoryQuery("what beverage do I enjoy");
+    await memory.startMemoryEmbeddingBackfill();
     expect(titles(memory.selectRelevantMemories("what beverage do I enjoy"))).toEqual([]);
     expect(titles(memory.selectRelevantMemories("coffee"))).toEqual(["Coffee preference"]);
     expect(load).not.toHaveBeenCalled();
   });
 
   it("falls back to lexical ranking for the turn when the embedder fails", async () => {
-    const memory = manager({ retrieval: { embeddings: { enabled: true, load: async () => { throw new Error("model missing"); } } } });
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => { throw new Error("model missing"); } } } });
     await save(memory, "Coffee preference", "Likes pour-over coffee.");
     await expect(memory.prepareMemoryQuery("coffee")).resolves.toBeUndefined();
+    await expect(memory.startMemoryEmbeddingBackfill()).resolves.toBeUndefined();
     expect(titles(memory.selectRelevantMemories("coffee"))).toEqual(["Coffee preference"]);
+  });
+
+  it("never makes a turn wait for the note backfill", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const provider: MemoryEmbeddingProvider = {
+      id: "test-slow@1",
+      dimensions: 2,
+      minSimilarity: 0.5,
+      embed: async (texts) => {
+        if (texts.length > 1 || !texts[0]?.includes("coffee?")) await gate;
+        return texts.map(() => Float32Array.from([1, 0]));
+      },
+    };
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    await save(memory, "Tea preference", "Likes green tea.");
+    // The query embeds at once while the note batch is held; the turn still completes.
+    await memory.prepareMemoryQuery("coffee?");
+    expect(titles(memory.selectRelevantMemories("coffee?"))).toEqual(["Coffee preference"]);
+    release();
+    await memory.startMemoryEmbeddingBackfill();
+  });
+
+  it("aborts a query embedding past the deadline and ranks that turn lexically", async () => {
+    let queryAborted = false;
+    const provider: MemoryEmbeddingProvider = {
+      id: "test-stuck@1",
+      dimensions: 2,
+      minSimilarity: 0.5,
+      // Never answers, as a stuck inference child would.
+      embed: (_texts, signal) => new Promise<Float32Array[]>(() => {
+        signal?.addEventListener("abort", () => { queryAborted = true; });
+      }),
+    };
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => true, load: async () => provider } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const prepared = memory.prepareMemoryQuery("coffee");
+      await vi.advanceTimersByTimeAsync(QUERY_EMBEDDING_DEADLINE_MS);
+      await expect(prepared).resolves.toBeUndefined();
+      expect(queryAborted).toBe(true);
+      expect(titles(memory.selectRelevantMemories("coffee"))).toEqual(["Coffee preference"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops using vectors as soon as the setting is switched off", async () => {
+    let enabled = true;
+    const memory = manager({ retrieval: { embeddings: { isEnabled: () => enabled, load: async () => conceptEmbedder([]) } } });
+    await save(memory, "Coffee preference", "Likes pour-over coffee.");
+    await memory.prepareMemoryQuery("what beverage");
+    await memory.startMemoryEmbeddingBackfill();
+    expect(titles(memory.selectRelevantMemories("what beverage"))).toEqual(["Coffee preference"]);
+    enabled = false;
+    expect(titles(memory.selectRelevantMemories("what beverage"))).toEqual([]);
   });
 });

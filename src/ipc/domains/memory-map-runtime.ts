@@ -1,6 +1,7 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import type { IpcMainInvokeEvent } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { permissionSettingsPath } from '../../permissions/permission-settings-store.js';
@@ -11,7 +12,8 @@ import type { MemoryMapScope, MemoryEmbeddingSettings } from '../../shared/memor
 import type { z } from 'zod';
 import type { MemoryEmbeddingSettingsSchema, MemoryRetrievalSchema } from '../../shared/memory-map-validation.js';
 import { assertLocalEmbeddingRuntime } from '../../main/memory-map/local-runtime.js';
-import { LocalModelManager, MemoryModelError } from '../../main/memory-map/model-manager.js';
+import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager.js';
+import { runMemoryWorker } from '../../main/memory-map/worker-client.js';
 import { MemoryMapHost, MemoryMapHostError } from '../../main/memory-map/host.js';
 import { readGraphCatalog, memoryFacets, graphMemoryRevision, isGraphMemory, matchesGraphRecord, memoryMapScopeId, type ReadMemoryMapCatalog } from '../../main/memory-map/catalog.js';
 import { ProviderEmbeddings } from '../../main/memory-map/provider-embeddings.js';
@@ -49,6 +51,8 @@ export interface MemoryMapRuntime {
   settingsSet(input: MemoryEmbeddingSettingsInput): unknown;
   errorCode(error: unknown): string | undefined;
   readSource(id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined;
+  /** Memory retrieval's local embeddings: the same verified model and confined inference child as the memory map. */
+  embedForRetrieval(texts: string[], signal: AbortSignal): Promise<number[][]>;
 }
 
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
@@ -84,14 +88,15 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       throw error;
     }
   };
+  const validatedModelPath = () => {
+    assertLocalEmbeddingRuntime();
+    if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
+    return model.validatedPath();
+  };
   const host = new MemoryMapHost({
     provider,
     watchAuthority,
-    validatedModelPath: () => {
-      assertLocalEmbeddingRuntime();
-      if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
-      return model.validatedPath();
-    },
+    validatedModelPath,
     onProgress: progress => {
       if (buildEvent && validateHostRendererSender(buildEvent)) sendToWebContents(buildEvent.sender, CHANNELS.memoryMap.progress, progress);
     },
@@ -179,6 +184,13 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       return pending;
     },
     errorCode: error => error instanceof MemoryModelError || error instanceof MemoryMapHostError ? error.code : undefined,
+    embedForRetrieval: async (texts, signal) => {
+      const folder = await validatedModelPath();
+      const releaseModel = registerModelBuild(folder);
+      try {
+        return await runMemoryWorker<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal);
+      } finally { releaseModel(); }
+    },
     readSource: (id, rawScope, contentRevision) => {
       const result = resolveScope(rawScope);
       if (!result.ok || sourceIndex?.scopeId !== memoryMapScopeId(result.options)) return undefined;

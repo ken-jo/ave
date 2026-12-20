@@ -36,7 +36,11 @@ export function registerMemoryMapHandlers(deps: IpcDeps, resolveScope: MemoryMap
   handle(CHANNELS.memoryMap.modelUseExisting, z.undefined(), (current, _value, event) => current.modelUseExisting(event));
   handle(CHANNELS.memoryMap.settingsGet, z.undefined(), current => current.settingsGet());
   handle(CHANNELS.memoryMap.settingsSet, MemoryEmbeddingSettingsSchema, (current, input) => current.settingsSet(input));
-  // Before the first request no catalog has been read, so there is no source to locate.
-  return (id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined =>
-    runtime.current()?.readSource(id, rawScope, contentRevision);
+  return {
+    // Before the first request no catalog has been read, so there is no source to locate.
+    readSource: (id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined =>
+      runtime.current()?.readSource(id, rawScope, contentRevision),
+    embedForRetrieval: async (texts: string[], signal: AbortSignal): Promise<number[][]> =>
+      (await runtime.load()).embedForRetrieval(texts, signal),
+  };
 }

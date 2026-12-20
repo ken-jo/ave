@@ -1,8 +1,8 @@
 /**
  * Optional note embeddings for memory retrieval.
  *
- * Embeddings are off unless the caller passes `{ enabled: true, load }`. `load` is only called, once, the first time a
- * vector is needed with embeddings on, so a disabled setting never loads a model. The provider is an interface: the
+ * Embeddings are off unless the caller passes `{ isEnabled, load }` and `isEnabled()` is true. `load` is only called the first
+ * time a vector is needed with embeddings on, so a disabled setting never loads a model. The provider is an interface: the
  * retriever stores its vectors as float32 BLOBs keyed by `id` and `dimensions`, and drops them when either changes.
  */
 
@@ -10,12 +10,18 @@ export interface MemoryEmbeddingProvider {
   /** Stable id of the model and preprocessing; stored with the vectors. */
   readonly id: string;
   readonly dimensions: number;
+  /**
+   * The lowest cosine similarity at which a note joins the cosine ranking. Cosine scales differ per model (e5 puts almost
+   * every pair above 0.7), so the floor belongs to the model and is calibrated for it.
+   */
+  readonly minSimilarity: number;
   /** One unit-length or raw vector per text, in order. Cosine similarity is computed by the caller. */
   embed(texts: readonly string[], signal?: AbortSignal): Promise<Float32Array[]>;
 }
 
 export interface MemoryEmbeddingsOption {
-  readonly enabled: boolean;
+  /** Read on every use, so switching the setting off stops embedding without a restart. */
+  readonly isEnabled: () => boolean;
   readonly load: () => Promise<MemoryEmbeddingProvider>;
 }
 

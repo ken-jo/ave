@@ -1,5 +1,6 @@
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import type { IpcMainInvokeEvent } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { permissionSettingsPath } from '../../permissions/permission-settings-store.js';
@@ -12,9 +13,9 @@ import type { z } from 'zod';
 import type { WindowsMemoryEmbeddingSettingsSchema, MemoryRetrievalSchema } from '../../shared/memory-map-validation.js';
 import { assertLocalEmbeddingRuntime, bindLocalEmbeddingRuntime, refreshLocalInferenceAdmission } from '../../main/memory-map/local-runtime-win32.js';
 import type { WindowsBackgroundAdmission } from '../../permissions/windows-background-features.js';
-import { runMemoryWorker } from '../../main/memory-map/worker-client-win32.js';
+import { runMemoryWorker, type OnInferenceAdmission } from '../../main/memory-map/worker-client-win32.js';
 import { BuildRegistry } from '../../main/memory-map/build-registry-win32.js';
-import { LocalModelManager, MemoryModelError } from '../../main/memory-map/model-manager-win32.js';
+import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager-win32.js';
 import { downloadModelFile } from '../../main/memory-map/model-download-win32.js';
 import { ManagedExitUnconfirmedError } from '../../main/managed-child-processes.js';
 import { MxcProcessCleanupError } from '../../permissions/mxc-extension-errors.js';
@@ -61,6 +62,8 @@ export interface MemoryMapRuntime {
   settingsSet(input: MemoryEmbeddingSettingsInput): unknown;
   errorCode(error: unknown): string | undefined;
   readSource(id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined;
+  /** Memory retrieval's local embeddings: the same verified model, admission and inference route as the memory map. */
+  embedForRetrieval(texts: string[], signal: AbortSignal): Promise<number[][]>;
 }
 
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
@@ -114,6 +117,17 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       throw error;
     }
   };
+  const validatedModelPath = async (signal: AbortSignal, onAdmission?: OnInferenceAdmission) => {
+    const admission = await refreshLocalInferenceAdmission();
+    signal.throwIfAborted();
+    const { assertStillValid } = bindLocalEmbeddingRuntime(() => localRuntime(admission));
+    if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
+    const folder = await model.validatedPath();
+    signal.throwIfAborted();
+    assertStillValid();
+    onAdmission?.(assertStillValid);
+    return folder;
+  };
   const host = new MemoryMapHost({
     registry,
     provider,
@@ -121,17 +135,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     refreshLocalAdmission,
     runWorker: (folder, task, signal, onProgress, onAdmission, exit) =>
       runMemoryWorker(folder, task, signal, onProgress, onAdmission, exit, localInferencePreference),
-    validatedModelPath: async (signal, onAdmission) => {
-      const admission = await refreshLocalInferenceAdmission();
-      signal.throwIfAborted();
-      const { assertStillValid } = bindLocalEmbeddingRuntime(() => localRuntime(admission));
-      if (!deps.settingsService.get('memoryEmbedding')?.localModelPath) throw new MemoryMapHostError('model-unconfigured');
-      const folder = await model.validatedPath();
-      signal.throwIfAborted();
-      assertStillValid();
-      onAdmission?.(assertStillValid);
-      return folder;
-    },
+    validatedModelPath,
   });
   const cancelModel = () => { modelGeneration += 1; model.cancel(); };
   const assertCurrentModelRequest = (generation: number) => {
@@ -293,6 +297,19 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     errorCode: error => {
       if (error instanceof ManagedExitUnconfirmedError || error instanceof MxcProcessCleanupError) return 'local-runtime-unavailable';
       return error instanceof MemoryModelError || error instanceof MemoryMapHostError ? error.code : undefined;
+    },
+    embedForRetrieval: async (texts, signal) => {
+      const folder = await validatedModelPath(signal);
+      const releaseModel = registerModelBuild(folder);
+      try {
+        let assertInference: (() => void) | undefined;
+        const vectors = await runMemoryWorker<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal, undefined,
+          (assertStillValid) => { assertInference = assertStillValid; }, undefined, localInferencePreference);
+        // Vectors computed on a route that is no longer admitted are not kept, as for memory-map retrieval.
+        if (!assertInference) throw new MemoryMapHostError('local-runtime-unavailable');
+        assertInference();
+        return vectors;
+      } finally { releaseModel(); }
     },
     readSource: (id, rawScope, contentRevision) => {
       const result = resolveScope(rawScope);

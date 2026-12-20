@@ -496,6 +496,9 @@ export interface FeatureFlags {
   /** When true, idle IDLE_SCAN may send eligible active global and current explicit-project raw memories to the
    * configured LLM to update a derived long-term overview. Default false: manual consolidation remains available. */
   idleMemoryConsolidation?: boolean;
+  /** When true, memory recall adds cosine similarity from the local embedding model (the memory map's model, run in its
+   * inference child) to BM25. Default false: recall is lexical and the model is never loaded for it. */
+  memoryRetrievalEmbeddings?: boolean;
   /** Review verified skill invocations at task or session completion. */
   automaticSkillMemory?: boolean;
   /** Allow a separate model request for main chat follow-ups. */

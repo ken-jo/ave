@@ -1,8 +1,9 @@
-import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, watch, type FSWatcher } from "node:fs";
+import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
+import { AVE_HOME_TRUST_MANIFEST_NAME } from "../shared/windows-home-boundary.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
   AveHomeInputSizeLimitError,
@@ -46,12 +47,23 @@ import {
   type FileSnapshot,
   type SessionNamespace,
 } from "./session-repository.js";
-import { MemoryIndexUnavailableError, MemoryRetrievalIndex, type IndexedNote, type IndexedNoteMeta } from "./retrieval/memory-retrieval-index.js";
+import { MemoryIndexUnavailableError, MemoryRetrievalIndex, type IndexedNote, type IndexedNoteMeta, type RankOptions } from "./retrieval/memory-retrieval-index.js";
 import { createTextNormalizer, DEFAULT_TEXT_NORMALIZER_ID } from "./retrieval/text-normalizer.js";
 import type { MemoryEmbeddingsOption } from "./retrieval/embedding-provider.js";
 
 
 const log = createLogger("memory");
+
+/** Identity and change stamp of one file, or "absent"; nanosecond times so two writes within a millisecond still differ. */
+function fileSignature(path: string): string {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    if (isMissingPathError(error)) return "absent";
+    throw error;
+  }
+}
 
 /** A home document (AGENTS.md, user-preferences.md, memories/MEMORY.md) is read as one verified buffer: one
  * pending review in the home content trust manifest is not injected and reads as absent. Other paths read as before. */
@@ -105,7 +117,7 @@ export interface MemoryNoteReadmission {
 export interface MemoryManagerOptions {
   aveDir?: string;
   createSessionRepository?: (aveDir: string) => SessionRepository;
-  /** Retrieval settings; embeddings are off unless `embeddings.enabled` is true, and then load lazily. */
+  /** Retrieval settings; embeddings are off unless `embeddings.isEnabled()` is true, and then load lazily. */
   retrieval?: { embeddings?: MemoryEmbeddingsOption };
 }
 
@@ -491,6 +503,8 @@ export class MemoryManager implements PromptMemorySource {
   private persistentContextPollTimer: ReturnType<typeof setInterval> | undefined;
   private persistentContextFileState = new Map<string, number>();
 
+  /** The last reason the query vector was unavailable, so a recurring reason is logged once. */
+  private queryEmbeddingFailure: string | undefined;
   private agentsMd: string = "";
   private memoryIndex: string = "";
   private userPreferences: string = "";
@@ -507,6 +521,7 @@ export class MemoryManager implements PromptMemorySource {
       normalizer: createTextNormalizer(DEFAULT_TEXT_NORMALIZER_ID),
       isNoteFilename: isMemoryNoteFilename,
       readNote: (filename) => this.readIndexedNote(filename),
+      admissionSignature: () => fileSignature(join(this.aveDir, "config", AVE_HOME_TRUST_MANIFEST_NAME)),
       ...(options?.retrieval?.embeddings ? { embeddings: options.retrieval.embeddings } : {}),
     });
     this.preparePromptMemory(() => {
@@ -814,11 +829,29 @@ export class MemoryManager implements PromptMemorySource {
   async prepareMemoryQuery(query: string, options: Pick<MemorySelectionOptions, "previousTurns"> = {}, signal?: AbortSignal): Promise<void> {
     try {
       await this.retrieval.prepareQuery({ query, previousTurns: options.previousTurns }, signal);
+      this.queryEmbeddingFailure = undefined;
     } catch (error) {
       if (signal?.aborted) throw error;
-      // The embedder is an optional local model that can be missing or fail; selection then ranks by BM25 alone.
-      log.warn({ err: error }, "memory query vector unavailable; this turn's memory selection uses lexical ranking only");
+      // The embedder is an optional local model that can be missing, refused or slow; selection then ranks by BM25 alone.
+      // The same reason on every turn is logged once, until it changes or a turn succeeds.
+      const reason = error instanceof Error ? error.message : String(error);
+      if (reason === this.queryEmbeddingFailure) log.debug({ err: error }, "memory query vector unavailable again; lexical ranking only");
+      else log.warn({ err: error }, "memory query vector unavailable; this turn's memory selection uses lexical ranking only");
+      this.queryEmbeddingFailure = reason;
     }
+  }
+
+  /** Attach or replace the optional embeddings source after construction (boot wiring); `undefined` detaches it. */
+  setMemoryEmbeddings(embeddings: MemoryEmbeddingsOption | undefined): void {
+    this.retrieval.setEmbeddings(embeddings);
+  }
+
+  /**
+   * With embeddings on, embed the notes that have no vector yet, in the background; the promise settles when this pass
+   * ends. A failure is logged and the notes keep ranking lexically. Turns never wait for it.
+   */
+  startMemoryEmbeddingBackfill(): Promise<void> {
+    return this.retrieval.startBackfill();
   }
 
   /**
@@ -842,7 +875,9 @@ export class MemoryManager implements PromptMemorySource {
         String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? ""))
         || left.filename.localeCompare(right.filename));
     }
-    return [...this.rankPromptVisibleMemories(query, options, { includeUnmatchedPinned: false, pruneWeakMatches: false })];
+    // Search keeps every substring hit of the plain matcher it replaced (part of a word, a short Korean fragment) after the ranked hits.
+    const substring = { terms: memoryTextTerms(query), phrase: query.normalize("NFKC").trim().toLocaleLowerCase() };
+    return [...this.rankPromptVisibleMemories(query, options, { includeUnmatchedPinned: false, pruneWeakMatches: false, substring })];
   }
 
   private listPromptVisibleMemories(options: ProjectScopedMemoryOptions): NoteEntry[] {
@@ -861,7 +896,7 @@ export class MemoryManager implements PromptMemorySource {
   private rankPromptVisibleMemories(
     query: string,
     options: MemorySelectionOptions,
-    policy: { includeUnmatchedPinned: boolean; pruneWeakMatches: boolean },
+    policy: Pick<RankOptions, "includeUnmatchedPinned" | "pruneWeakMatches" | "substring">,
   ): Iterable<NoteEntry> {
     // Ranked eagerly, so an unavailable index throws here; read lazily, so unconsumed notes are never opened.
     const filenames = this.retrieval.rank(
@@ -870,9 +905,15 @@ export class MemoryManager implements PromptMemorySource {
         visible: (meta) => this.promptVisibility(meta, options),
         includeUnmatchedPinned: policy.includeUnmatchedPinned,
         pruneWeakMatches: policy.pruneWeakMatches,
+        ...(policy.substring ? { substring: policy.substring } : {}),
       },
     );
-    const read = (filename: string) => this.readMarkdownEntry(this.memoryDir, filename);
+    const read = (filename: string) => {
+      const entry = this.readMarkdownEntry(this.memoryDir, filename);
+      // Ranked but no longer readable (held out, deleted or invalid since it was indexed): drop its indexed text now.
+      if (entry === null) this.memoryNoteChanged(filename);
+      return entry;
+    };
     const visible = (entry: NoteEntry | null): entry is NoteEntry => entry !== null && this.isPromptVisibleMemory(entry, options);
     return {
       *[Symbol.iterator]() {

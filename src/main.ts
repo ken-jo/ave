@@ -7,6 +7,7 @@ import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { onLocaleChange } from "./i18n/index.js";
 import { registerIpcHandlers } from "./ipc-bridge.js";
+import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
 import { setPluginEnabledState, uninstallPluginAndBroadcast } from "./ipc/domains/plugins.js";
@@ -441,6 +442,12 @@ async function main() {
   );
   // Host model-list probes also write settings directly, without passing through settings IPC.
   const settingsService = services.settingsService;
+  // Optional semantic memory recall over the memory map's local model, default off; turning it on backfills note vectors in the background.
+  services.memoryManager.setMemoryEmbeddings(localMemoryEmbeddings(settingsService, ipcRegistration.embedMemoryForRetrieval));
+  void services.memoryManager.startMemoryEmbeddingBackfill();
+  registerShutdownHook("memory-retrieval-embeddings", settingsService.onChanged("features", () => {
+    void services.memoryManager.startMemoryEmbeddingBackfill();
+  }));
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);

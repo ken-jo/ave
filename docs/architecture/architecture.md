@@ -1685,16 +1685,27 @@ index at `search/memory-index.db` in the Ave home
 normalizer (default: `Intl.Segmenter` words, NFKC and case folding, light
 Korean particle and English inflection folding; adapters register by id). The
 current message and the three-turn text are ranked separately and fused by
-reciprocal rank. Optional note embeddings (off unless a provider is attached
-with `enabled: true`; the provider loads lazily) are stored as float32 BLOBs
-and add a cosine ranking to the fusion; if the embedder fails, that turn ranks
-lexically. The note files stay the source of truth: before every query the
-index is reconciled against the directory listing (names, sizes, mtimes, no
-opens), Ave's own memory writes update it directly (`memoryNoteChanged`), and
-a missing, corrupt, or differently built index is rebuilt from the files with
-a log line. The index decides nothing about scope: it filters with the same
-prompt-visibility rule as before, and each selected note is re-read and
-re-checked on disk, so only selected notes are opened. If the index cannot be
+reciprocal rank. Semantic recall is optional (`features.memoryRetrievalEmbeddings`,
+default off): when on, the memory map's local model (multilingual-e5-small)
+embeds notes and the query through the memory-map runtime, so the same
+inference route admission, model verification and inference child apply and
+main never loads the model. Note vectors are float32 BLOBs in the index,
+filled in the background; a turn waits at most 3 s for its query vector, and
+notes join the cosine ranking only above the model's calibrated similarity
+floor. A missing model, a refused route, a failure or the deadline makes that
+turn rank by BM25 alone, with a log line. `memory_search` adds, after the
+ranked hits, every note the earlier substring matcher would have found. The
+note files stay the source of truth: before every query the index is
+reconciled against the directory listing (names, sizes, mtimes, no opens), Ave's
+own memory writes update it directly (`memoryNoteChanged`), and a missing,
+corrupt, or differently built index is rebuilt from the files with a log line.
+Note provenance is checked in the one note read the index and the re-checks
+share, so a held-out note is never indexed, embedded or injected; when the
+provenance manifest changes (or after the one-shot re-admission) the next
+query re-reads every note, and a ranked note whose re-read fails is dropped
+from the index at once. The index decides nothing about scope: it filters with
+the same prompt-visibility rule as before, and each selected note is re-read
+and re-checked on disk, so only selected notes are opened. If the index cannot be
 opened at all, selection injects nothing and logs an error; note writes never
 fail because of it.
 

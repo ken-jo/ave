@@ -14,6 +14,7 @@ import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { runWithSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
+import type { EmbedForRetrieval } from './memory-retrieval-embeddings.js';
 import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
 import { readMemoryDetail, readMemorySummaries } from "../../memory/memory-detail.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -502,7 +503,12 @@ export function isConversationHeldByTurn(id: string): boolean {
   return conversationTurnHolder(id);
 }
 
-export function registerChatHandlers(deps: IpcDeps): void {
+/** What chat registration hands back to boot: the memory map's local embedder, for memory retrieval's optional embeddings. */
+export interface ChatRegistration {
+  embedMemoryForRetrieval: EmbedForRetrieval;
+}
+
+export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   const {
     conversationLoop,
     settingsService,
@@ -2178,7 +2184,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     branchContinuations.set(group, continuation);
     return { ...branched, branchContinuation: continuation.id };
   });
-  const readGraphSource = (process.platform === "win32" ? registerWindowsMemoryMapHandlers : registerMemoryMapHandlers)(deps, parseMemoryProjectOptions);
+  const memoryGraph = (process.platform === "win32" ? registerWindowsMemoryMapHandlers : registerMemoryMapHandlers)(deps, parseMemoryProjectOptions);
+  const readGraphSource = memoryGraph.readSource;
   const memoryConversationStores = () => {
     const runner = deps.getSubAgentRunner?.();
     const subagent = runner ? {
@@ -2529,4 +2536,5 @@ export function registerChatHandlers(deps: IpcDeps): void {
     });
     return accepted ? { ok: true } : { ok: false, error: "invalid-answer" };
   });
+  return { embedMemoryForRetrieval: memoryGraph.embedForRetrieval };
 }
