@@ -12,7 +12,7 @@ import { parse } from "yaml";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
 import { stageVerifiedWindowsFixture, withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
 import { assertNoJobRootWriters, diagnoseJobRoot, runJobRootQuery } from "../../.github/scripts/job-root-diagnostic.mjs";
-import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, validateJobHomeRoot } from "../../.github/scripts/isolate-job-home.mjs";
+import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, jobDirectories, validateJobHomeRoot } from "../../.github/scripts/isolate-job-home.mjs";
 import { JOB_RECEIPTS, runInJob } from "../../.github/scripts/run-in-job.mjs";
 
 describe("job home isolation", () => {
@@ -29,33 +29,45 @@ describe("job home isolation", () => {
       AVE_TEST_TMP_ROOT: "C:\\ave-ci-abc123\\home\\ave-test-tmp",
       LOCALAPPDATA: "C:\\ave-ci-abc123\\home\\local-app-data", APPDATA: "C:\\ave-ci-abc123\\home\\app-data",
       PSModulePath: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules",
-      PSModuleAnalysisCachePath: "C:\\ave-ci-abc123\\home\\local-app-data\\Microsoft\\Windows\\PowerShell\\ModuleAnalysisCache",
       AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "1:2:3",
     });
     assert.deepEqual(publish.mock.calls.map(call => call.arguments), [
       [{ AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "unknown" }], [values],
     ]);
+    assert.deepEqual(jobDirectories(values), ["C:\\ave-ci-abc123\\home", "C:\\ave-ci-abc123\\tmp",
+      "C:\\ave-ci-abc123\\home\\local-app-data", "C:\\ave-ci-abc123\\home\\app-data",
+      "C:\\ave-ci-abc123\\home\\AppData\\Local", `C:\\ave-ci-abc123\\${JOB_RECEIPTS}`]);
+    assert.deepEqual(jobDirectories({ AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "unknown" }), []);
   });
-  it("resolves built-in cmdlets from $PSHOME before any other module and keeps an absolute analysis cache",
+  it("resolves built-in cmdlets from $PSHOME before any other module and keeps a per-edition analysis cache inside the job root",
     { skip: process.platform !== "win32" }, async t => {
       const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "example-")));
       t.after(() => rmSync(parent, { recursive: true, force: true }));
       const systemRoot = process.env.SystemRoot;
-      const { PSModulePath, PSModuleAnalysisCachePath } = await isolationAssignments(
+      const values = await isolationAssignments(
         { platform: "win32", runnerTemp: tmpdir(), systemRoot }, () => join(parent, "ave-ci-abc123"), mock.fn(), () => "1:2:3");
+      for (const path of jobDirectories(values)) mkdirSync(path, { recursive: true });
+      const { PSModulePath, HOME: home } = values;
       const script = `
 $cache = [psobject].Assembly.GetType('System.Management.Automation.AnalysisCacheData').GetField('cacheStoreLocation', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
 $modules = 'Test-Path', 'Join-Path', 'Get-Process', 'ConvertTo-Json', 'Get-FileHash', 'Get-Acl' | ForEach-Object { (Get-Command $_).Module.Path }
 [Console]::Out.Write((@{ path = $env:PSModulePath; cache = $cache; modules = @($modules) } | ConvertTo-Json -Compress))`;
+      // Drop any ambient spelling of the variables the isolated values replace or must not carry.
+      const ambientEnv = Object.fromEntries(Object.entries(process.env)
+        .filter(([key]) => !/^(psmodulepath|psmoduleanalysiscachepath|userprofile|localappdata)$/iu.test(key)));
       const result = JSON.parse(execFileSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", script],
-        { encoding: "utf8", windowsHide: true, env: { ...windowsPowerShellEnv(process.env), PSModulePath, PSModuleAnalysisCachePath } }));
+        { encoding: "utf8", windowsHide: true, env: { ...ambientEnv, ...values } }));
       // 5.1 left the path as given: no Program Files entry was inserted ahead of $PSHOME.
       assert.equal(result.path, PSModulePath);
-      assert.equal(result.cache, PSModuleAnalysisCachePath);
+      // The edition-specific default under the isolated profile, absolute and inside the job root.
+      assert.equal(result.cache, win32.join(home, "AppData", "Local", "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"));
       assert.ok(win32.isAbsolute(result.cache));
-      assert.ok(result.cache.startsWith(`${join(parent, "ave-ci-abc123", "home")}\\`), result.cache);
       const builtIn = PSModulePath.split(";")[0].toLowerCase();
       for (const base of result.modules) assert.ok(base.toLowerCase().startsWith(`${builtIn}\\`), base);
+      // Spawns that rebuild their module path, such as the workflow parser, keep the same cache.
+      const rebuilt = JSON.parse(execFileSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", script],
+        { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...ambientEnv, ...values }) }));
+      assert.equal(rebuilt.cache, result.cache);
     });
   it("leaves room for socket paths before publishing environment changes", async () => {
     await assert.rejects(() => isolationAssignments({ platform: "darwin", runnerTemp: "/".padEnd(81, "a") }), /socket path/);

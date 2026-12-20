@@ -16,16 +16,22 @@ function systemVolume(systemRoot) {
 }
 
 // Windows PowerShell 5.1 resolves an autoloaded cmdlet by analyzing every module
-// listed before the one that exports it, and without a profile AppData\Local it
-// keeps that analysis under the current directory. List the built-in modules
-// first and pin the cache inside the job root. 5.1 inserts Program Files ahead
-// of $PSHOME unless the path already names it, so it is listed last.
-function windowsPowerShellModuleEnv(systemRoot, home) {
-  return {
-    PSModulePath: [win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules"),
-      win32.join(systemVolume(systemRoot), "Program Files", "WindowsPowerShell", "Modules")].join(";"),
-    PSModuleAnalysisCachePath: win32.join(home, "local-app-data", "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"),
-  };
+// listed before the one that exports it, so the built-in modules come first. 5.1
+// inserts Program Files ahead of $PSHOME unless the path already names it, so it
+// is listed last.
+function windowsPowerShellModulePath(systemRoot) {
+  return [win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules"),
+    win32.join(systemVolume(systemRoot), "Program Files", "WindowsPowerShell", "Modules")].join(";");
+}
+
+// Each PowerShell edition keeps its own module analysis cache under the profile's
+// AppData\Local, which must exist or the cache falls back to the current
+// directory. PSModuleAnalysisCachePath would make both editions share one file.
+export function jobDirectories(assignments) {
+  const receipts = assignments.HOME && assignments.AVE_CI_JOB_ROOT && win32.join(assignments.AVE_CI_JOB_ROOT, JOB_RECEIPTS);
+  const profileLocal = assignments.LOCALAPPDATA && win32.join(assignments.HOME, "AppData", "Local");
+  return [assignments.HOME, assignments.TEMP, assignments.LOCALAPPDATA, assignments.APPDATA, profileLocal, receipts]
+    .filter(Boolean);
 }
 
 function runJobRootCommand(command, args, options) {
@@ -115,7 +121,7 @@ export async function isolationAssignments(
         LOCALAPPDATA: paths.join(home, "local-app-data"), APPDATA: paths.join(home, "app-data"),
         // Native command fixtures need plain drive-path components.
         AVE_TEST_TMP_ROOT: paths.join(home, "ave-test-tmp"),
-        ...windowsPowerShellModuleEnv(systemRoot, home),
+        PSModulePath: windowsPowerShellModulePath(systemRoot),
         AVE_CI_JOB_ROOT: root, AVE_CI_JOB_ROOT_IDENTITY: identity,
       } : {}),
     };
@@ -386,10 +392,7 @@ async function main() {
   if (!runnerTemp || !githubEnv) throw new Error("RUNNER_TEMP and GITHUB_ENV must be set");
   const values = await isolationAssignments({ platform: process.platform, runnerTemp, systemRoot },
     mkdtempSync, hardenWindowsJobRoot, readJobRootIdentity, assignments => {
-      const receipts = assignments.HOME && assignments.AVE_CI_JOB_ROOT && win32.join(assignments.AVE_CI_JOB_ROOT, JOB_RECEIPTS);
-      for (const path of [assignments.HOME, assignments.TEMP, assignments.LOCALAPPDATA, assignments.APPDATA, receipts]) {
-        if (path) mkdirSync(path, { recursive: true });
-      }
+      for (const path of jobDirectories(assignments)) mkdirSync(path, { recursive: true });
       appendFileSync(githubEnv, Object.entries(assignments).map(([name, value]) => `${name}=${value}\n`).join(""));
     });
   for (const [name, value] of Object.entries(values)) console.log(`${name} = ${value}`);
