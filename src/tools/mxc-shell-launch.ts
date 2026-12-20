@@ -132,7 +132,7 @@ export interface PrepareMxcShellLaunchInput {
   /** Host-side policy evidence for the contained payload. Parser children do not request this scan. */
   readonly protectedReadScan?: MxcProtectedReadScan;
   readonly preparedReadPolicy?: ReturnType<typeof observeMxcShellFilesystem>;
-  /** Keep one warm path-facts session across the seal's synchronous build and verifies. Every pin still runs. */
+  /** Keep one warm path-facts session across the seal's synchronous build, the dispatch checks and the release verifies. Every pin still runs. Parser launches set it together with rowScope. */
   readonly holdPathFactsSession?: boolean;
 }
 
@@ -368,7 +368,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
         || JSON.stringify(preparedReadPolicy.observation.gitDiscovery) !== JSON.stringify(input.gitDiscovery)) {
       throw new Error("Contained read policy no longer matches the launch");
     }
-    pathFacts(() => preparedReadPolicy.seal.verify());
+    preparedReadPolicy.seal.verify();
   }
   const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined
@@ -400,7 +400,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   if (accepted !== undefined && input.gitDiscovery !== undefined && hostSupportsVacantGitRows()
     && enclosingRepositoryFitsWrites(accepted, input.gitDiscovery.project, input.filesystem.allowWrite)) {
     try {
-      const candidate = pathFacts(() => observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome));
+      const candidate = observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome);
       const candidateRequest = requestFor(candidate, accepted);
       if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
         // Each hold pins every named ancestor, including the linked carrier and common directory.
@@ -411,7 +411,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
           holds.push(hold);
         }
         accepted.verify();
-        pathFacts(() => candidate.seal.verify());
+        candidate.seal.verify();
         if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
         selected = candidate;
         request = candidateRequest;
