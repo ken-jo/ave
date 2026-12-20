@@ -1619,7 +1619,12 @@ sent as a line saying so, so no request points the model at a stub.
 A model with preserved thinking binds each signed thinking block to everything
 before it, so a host rewrite of an earlier, already sent row makes every block
 after that row fail the provider's prefix check, with a 400 error or the
-reasoning dropped. Each reason has its own rule. `round-budget` stubs results the
+reasoning dropped. A summary that applies replaces everything before the rows it
+keeps, so it strips their signed thinking; it keeps the open tool round's only on
+an extended-thinking route (`claudeThinkingIsAdaptive` false), which checks no
+prefix but needs the last assistant turn to open with thinking. A prefix-checked
+or unknown route keeps none, since adaptive thinking needs no block at the start
+of a turn. Each stub reason has its own rule. `round-budget` stubs results the
 next request carries for the first time: nothing sent follows them, so nothing is
 withheld, and the open round's call keeps its thinking, which must be sent back.
 `turn-start-clear` runs before the turn's first request with no round open, and

@@ -291,6 +291,9 @@ export interface CompactWithBoundaryArgs {
   keepRecentScheduleRuns?: number;
   /** When offered, the summary request follows the cached prefix; otherwise, or if that request fails, it is the digest alone. */
   cachedPrefix?: CompactionCachedPrefix;
+  /** Whether the chat route binds replayed thinking to everything before it (adaptive or unknown; see
+   * claudeThinkingIsAdaptive). Decides whether the open tool round keeps its thinking (withoutReplayedReasoning). */
+  prefixCheckedThinking: boolean;
 }
 
 /** The newest schedule runs compaction keeps verbatim: the size of the window the request used to show. */
@@ -465,6 +468,7 @@ export async function compactWithBoundary(
     summaryInputTokens,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
+    prefixCheckedThinking,
   } = args;
 
   const { messages: workingMessages, truncatedCount, truncatedDir: perMessageTruncDir } =
@@ -667,8 +671,8 @@ export async function compactWithBoundary(
   };
   // Signed reasoning on retained rows was produced with the pre-summary history
   // as its prefix, so it no longer matches the conversation it would be replayed
-  // in. Text and tool calls stay; only an open tool round keeps its reasoning.
-  let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve)];
+  // in. Text and tool calls stay; only an open tool round on an extended-thinking route keeps its reasoning.
+  let newHistory: GenericMessage[] = [stubMessage, ...withoutReplayedReasoning(toPreserve, prefixCheckedThinking)];
   let estimatedAfter = estimateMessagesTokens(newHistory);
 
   // If summarized history still exceeds budget, archive an older preserve slice while protecting recent turns.
@@ -688,7 +692,7 @@ export async function compactWithBoundary(
         compactNum,
         "forced-drop",
       );
-      newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve)];
+      newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve, prefixCheckedThinking)];
       estimatedAfter = estimateMessagesTokens(newHistory);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;
@@ -1027,10 +1031,20 @@ function makeToolLedger(messages: GenericMessage[], k: number): ToolCallSummary[
   return entries.slice(-k);
 }
 
-/** Strip signed reasoning from retained assistant rows, except the tool round still open at the tail.
- * The round stays open while no sent assistant row follows it: mid-turn guidance or a stored re-prompt may sit
- * after its results, and an empty or reasoning-only row is never sent once its reasoning is stripped. */
-function withoutReplayedReasoning(rows: GenericMessage[]): GenericMessage[] {
+/** Strip signed reasoning from retained assistant rows. The summary replaced everything before them, so every block's
+ * prefix changed. A prefix-checked route (adaptive thinking, or unknown) would fail such a block, and adaptive thinking
+ * needs no block at the start of a turn, so it keeps none. An extended-thinking route checks no prefix but needs the last
+ * assistant turn to open with thinking, so it keeps the tool round still open at the tail. The round stays open while no
+ * sent assistant row follows it: mid-turn guidance or a stored re-prompt may sit after its results, and an empty or
+ * reasoning-only row is never sent once its reasoning is stripped. */
+function withoutReplayedReasoning(rows: GenericMessage[], prefixCheckedThinking: boolean): GenericMessage[] {
+  if (prefixCheckedThinking) {
+    return rows.map((row) => {
+      if (row.role !== "assistant" || row.thinkingBlocks === undefined) return row;
+      const { thinkingBlocks: _signedReasoning, ...rest } = row;
+      return rest;
+    });
+  }
   const lastAssistantIndex = rows.findLastIndex((row) =>
     row.role === "assistant" && assistantRowReachesWire({ ...row, thinkingBlocks: undefined }));
   const lastAssistant = rows[lastAssistantIndex];

@@ -418,6 +418,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         preflightTokens: preflight,
         summaryInputTokens: compactionInputBudget(self, preflight),
         ...withCachedPrefix(compactionCachedPrefix(self)),
+        prefixCheckedThinking: routePrefixChecksThinking(self),
         abortSignal,
         ...(callbacks?.focus !== undefined ? { focus: callbacks.focus } : {}),
       });
@@ -719,16 +720,22 @@ const STUB_FIT_TARGET_SHARE = 0.9;
  * and nothing is dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is
  * stubbed.
  */
+/**
+ * Whether the current route binds replayed thinking to everything before it: the last request's reasoning control, if it
+ * went to the current route. Unknown counts as checked: keeping a block back costs reasoning, a broken prefix fails the
+ * request.
+ */
+function routePrefixChecksThinking(self: ConversationLoop): boolean {
+  const last = self.lastRequestReasoning;
+  const kind = last?.identity === contextBudgetForCurrentRuntime(self).identity ? last.kind : undefined;
+  return claudeThinkingIsAdaptive(kind) !== false;
+}
+
 function stubToolResultsToFit(self: ConversationLoop, projectionContext: RequestProjectionContext, threshold: number): string[] {
   if (threshold <= 0 || projectionContext.estimateCurrent().totalTokens < threshold) return [];
   const target = Math.floor(threshold * STUB_FIT_TARGET_SHARE);
-  // The last request's reasoning control, if it went to the current route. Unknown counts as checked: holding back a stub
-  // costs tokens, a broken prefix fails the request.
-  const last = self.lastRequestReasoning;
-  const kind = last?.identity === contextBudgetForCurrentRuntime(self).identity ? last.kind : undefined;
-  const prefixCheckedThinking = claudeThinkingIsAdaptive(kind) !== false;
   const stubbed = self.history.stubLargestToolResultsUntil(
-    () => projectionContext.estimateCurrent().totalTokens <= target, { prefixCheckedThinking },
+    () => projectionContext.estimateCurrent().totalTokens <= target, { prefixCheckedThinking: routePrefixChecksThinking(self) },
   );
   if (stubbed.length === 0) return stubbed;
   const after = projectionContext.estimateCurrent().totalTokens;
@@ -870,6 +877,7 @@ export async function runPreflightGuard(
         preflightTokens: preflight,
         summaryInputTokens: compactionInputBudget(self, preflight),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
+        prefixCheckedThinking: routePrefixChecksThinking(self),
         ...(abortSignal !== undefined && { abortSignal }),
       });
 

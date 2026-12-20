@@ -500,18 +500,20 @@ describe("preflight compaction fit inside a turn, per route (compaction changed 
     return {
       stubbed: history.getMessages().flatMap((row) => row.role === "tool_result" && row.meta?.truncated !== undefined ? [row.toolUseId] : []),
       thinkingSent: wire.flatMap((row) => row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []),
+      // The same route rule decides what a summary that did apply keeps (withoutReplayedReasoning).
+      summaryPrefixChecked: vi.mocked(compactWithBoundary).mock.calls.at(-1)?.[0].prefixCheckedThinking,
     };
   }
 
   it("on an adaptive route, stubs the result not yet sent and keeps every block's prefix", async () => {
-    expect(await fitOnce("anthropic-adaptive")).toEqual({ stubbed: ["toolu_a2"], thinkingSent: ["sig-a1", "sig-a2"] });
+    expect(await fitOnce("anthropic-adaptive")).toEqual({ stubbed: ["toolu_a2"], thinkingSent: ["sig-a1", "sig-a2"], summaryPrefixChecked: true });
   });
 
   it("on a numeric (extended) route, stubs the sent result and keeps the open round's thinking", async () => {
-    expect(await fitOnce("anthropic-numeric")).toEqual({ stubbed: ["toolu_a1"], thinkingSent: ["sig-a1", "sig-a2"] });
+    expect(await fitOnce("anthropic-numeric")).toEqual({ stubbed: ["toolu_a1"], thinkingSent: ["sig-a1", "sig-a2"], summaryPrefixChecked: false });
   });
 
   it("treats a control the last request sent to another route as unknown, and so as prefix-checked", async () => {
-    expect(await fitOnce("anthropic-numeric", false)).toEqual({ stubbed: ["toolu_a2"], thinkingSent: ["sig-a1", "sig-a2"] });
+    expect(await fitOnce("anthropic-numeric", false)).toEqual({ stubbed: ["toolu_a2"], thinkingSent: ["sig-a1", "sig-a2"], summaryPrefixChecked: true });
   });
 });
