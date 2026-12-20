@@ -3380,6 +3380,7 @@ async function runToolInvocationAttempt(
       replayRootBinding: opts.replayRootBinding,
       approvedInvocation: opts.approvedInvocation,
       refreshApprovedInvocation: opts.refreshApprovedInvocation,
+      onBrowserActionActing: opts.onBrowserActionActing,
       fileTargetSeal,
       imageTargetPath: isWindows && tool.name === "view_image" ? canonicalTargets[0]?.runtimePath : undefined,
       abortSignal,

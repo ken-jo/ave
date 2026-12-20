@@ -217,6 +217,7 @@ export interface ExecutionStageContext {
   replayRootBinding?: ReplayRootBinding;
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
+  onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
@@ -890,6 +891,7 @@ export async function executeAuthorizedToolInvocation(
           stepInput: Record<string, unknown>,
           stepLifecycleSignal: AbortSignal | undefined,
           browserAction: Tool,
+          onActing: (() => void) | undefined,
         ) => {
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
@@ -910,6 +912,7 @@ export async function executeAuthorizedToolInvocation(
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
               browserAction,
+              ...(onActing ? { onBrowserActionActing: onActing } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
@@ -925,7 +928,7 @@ export async function executeAuthorizedToolInvocation(
           };
         };
         return {
-          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal) => {
+          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void) => {
             // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
             const action = browserActionToolOf(tool, name);
             if (!action) {
@@ -937,7 +940,7 @@ export async function executeAuthorizedToolInvocation(
               if (!method) throw new Error(`Browser action ${name} has no browser method`);
               return { content: t("be_browserTools.actionOutOfScope", { method }), isError: true, hostRefused: true as const };
             }
-            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action);
+            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing);
           },
         };
       })() : {}),
@@ -1473,8 +1476,12 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
-                  // A browser_execute inner call stopped after its approval (a dialog on another page) never acts.
-                  if (isBrowserActionTool(tool)) signal?.throwIfAborted();
+                  // A browser_execute inner call stopped after its approval (a page dialog) never acts; once past this point
+                  // it is acting, and a dialog opening now lets it finish.
+                  if (isBrowserActionTool(tool)) {
+                    signal?.throwIfAborted();
+                    context.onBrowserActionActing?.();
+                  }
                   return tool.execute(finalInput, ctx);
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);

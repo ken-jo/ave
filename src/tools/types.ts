@@ -78,6 +78,8 @@ export interface ToolExecutionContext {
     targetToolName: import("../shared/browser-tools.js").BrowserToolName,
     targetInput: Record<string, unknown>,
     signal?: AbortSignal,
+    /** Called right before the action executes, after its approval; a call not yet acting is stopped by a page dialog. */
+    onActing?: () => void,
   ) => Promise<{ content: string; isError: boolean; hostRefused?: true; image?: ToolResultImage }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and

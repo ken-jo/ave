@@ -170,6 +170,8 @@ export interface ExecuteOptions {
   /** The browser action API tool an inner browser_execute call runs. Bound by object, never resolved by name; set only by
    * browser_execute's dispatcher. */
   browserAction?: import("./base.js").Tool;
+  /** Called once, right before the bound browser action executes (after its approval), unless it was aborted first. */
+  onBrowserActionActing?: () => void;
   /** Final model-facing result, after invocation cleanup; awaited before ordered execution continues. */
   onToolResult?: (result: ToolResult) => void | Promise<void>;
   sessionId?: string;

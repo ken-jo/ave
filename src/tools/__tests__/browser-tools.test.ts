@@ -3391,6 +3391,40 @@ describe("browser tools", () => {
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
 
+    it("stops a same-page write waiting on its card when the click beside it opens a dialog, even once approved", async () => {
+      let typeCardShown!: () => void;
+      const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
+      let clickReturned!: () => void;
+      const returned = new Promise<void>((resolve) => { clickReturned = resolve; });
+      // Every card on the user's page is answered allow; the write's card only after the click opened the dialog.
+      const h = harness({ mode: "strict", onCard: async (card) => {
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardShown();
+        await returned;
+      } });
+      const tab = h.userTab("https://bank.example/");
+      let clicked = false;
+      h.page.actions.click = async (target) => {
+        await typeCard;
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+        clicked = true;
+        clickReturned();
+      };
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(tab.handle, tab.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(result.output).not.toContain("finished");
+      // The click that opened the dialog acted; the write on the same page never did, and its card was withdrawn.
+      expect(clicked).toBe(true);
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+      expect(h.cards.map((card) => card.toolName).sort()).toEqual([BROWSER_TOOL.click, BROWSER_TOOL.type].sort());
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards.find((card) => card.toolName === BROWSER_TOOL.type)?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
     it("never runs a concurrent write whose card is answered after another page opened a dialog", async () => {
       let cardShown!: () => void;
       const shown = new Promise<void>((resolve) => { cardShown = resolve; });

@@ -196,21 +196,21 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
 }
 
 /**
- * Dialog watch over every tab a browser_execute run touches; the first dialog noted stops the run. Only a call on the
- * page that opened the dialog may finish (the page has already dismissed it, so its own press or navigation settles);
- * every other call in flight is aborted, which withdraws a card it waits on, and no further call starts.
+ * Dialog watch over every tab a browser_execute run touches; the first dialog noted stops the run. Only a call already
+ * acting may finish (the one whose press or navigation opened the dialog, whose page has already dismissed it); every
+ * call not yet acting, on any page, is aborted, which withdraws a card it waits on, and no further call starts.
  */
 function watchRunDialogs(windowId: number): {
   readonly signal: AbortSignal;
   watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
-  /** Around each browser call on a page (guest id): its signal aborts when a dialog opens on another page. */
-  begin(guestId: number | undefined): { readonly signal: AbortSignal; end(): void };
+  /** Around each browser call: its signal aborts when a dialog opens before the call reports it is acting. */
+  begin(): { readonly signal: AbortSignal; acting(): void; end(): void };
   opened(): { type: string; message: string } | undefined;
   stop(): void;
 } {
   const abort = new AbortController();
   const stops = new Map<number, () => void>();
-  const inFlight = new Set<{ guestId: number | undefined; abort: AbortController }>();
+  const inFlight = new Set<{ acting: boolean; abort: AbortController }>();
   let opened: { type: string; message: string } | undefined;
   const stopRun = () => {
     if (opened && inFlight.size === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
@@ -224,16 +224,17 @@ function watchRunDialogs(windowId: number): {
         if (opened) return;
         opened = dialog;
         for (const call of inFlight) {
-          if (call.guestId !== guestId) call.abort.abort(new DialogOpenError(dialog.type, dialog.message));
+          if (!call.acting) call.abort.abort(new DialogOpenError(dialog.type, dialog.message));
         }
         stopRun();
       }));
     },
-    begin(guestId) {
-      const call = { guestId, abort: new AbortController() };
+    begin() {
+      const call = { acting: false, abort: new AbortController() };
       inFlight.add(call);
       return {
         signal: call.abort.signal,
+        acting() { if (!call.abort.signal.aborted) call.acting = true; },
         end() { inFlight.delete(call); stopRun(); },
       };
     },
@@ -1109,15 +1110,14 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             const stopped = () => dialogs.opened() ? { ok: false, error: "a page dialog stopped this script", hostRefused: true } as const : undefined;
             const refusedAtStart = stopped();
             if (refusedAtStart) return refusedAtStart;
-            const callTab = policy.resolveTab(args, sessionId)?.tab;
-            dialogs.watch(callTab);
+            dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
             const invoke = async () => {
               const refused = stopped();
               if (refused) return { content: refused.error, isError: true, hostRefused: true as const };
-              const call = dialogs.begin(callTab?.windowId === scope.windowId ? callTab.guest?.id : undefined);
+              const call = dialogs.begin();
               try {
-                const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]));
-                // A call a dialog on another page aborted is refused whatever its pipeline returned.
+                const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]), call.acting);
+                // A call a dialog stopped before it acted is refused whatever its pipeline returned.
                 return call.signal.aborted ? { content: "a page dialog stopped this script", isError: true, hostRefused: true as const } : inner;
               } finally { call.end(); }
             };
