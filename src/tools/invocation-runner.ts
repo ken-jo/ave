@@ -586,6 +586,10 @@ async function runToolInvocationAttempt(
       }
     };
     let denialRecorded = false;
+    // A deny row this invocation writes while returning a plain error rather than a host refusal.
+    let denialIsNotRefusal = false;
+    // The refusal's model-facing text where its audit text differs; the run stop must not show the audit text.
+    let refusalContent: string | undefined;
     // The invocation's own row writers, one per kind a deny row records: its permission denials, and the
     // cancellations (a user abort or the host's stop of a call no permission refused).
     const auditToolCallAs = (kind: TerminalDenyKind) => async (...args: AuditToolCallArgs): Promise<void> => {
@@ -601,6 +605,12 @@ async function runToolInvocationAttempt(
       if (before !== "open" || terminal.state === "open") return written;
       written.catch(() => {});
       const denied = args[8];
+      // The refusal is decided once its row is claimed: a browser_execute run stops its other calls now, before the
+      // awaits below (Recently denied history), so a sibling approved while they run never acts. The refused result
+      // follows. For a browser action, a denied, erroring row is the refusal its result reports as hostRefused.
+      if (terminal.denyKind === "denied" && denied?.decision === "deny" && args[6] === true && !denialIsNotRefusal) {
+        opts.onBrowserActionRefused?.(refusalContent ?? args[5]);
+      }
       if (terminal.denyKind !== undefined && args[14] !== "user-abort" && args[14] !== "host-shutdown") {
         observeShellRefusal(args[4], terminal.denyKind);
       }
@@ -688,6 +698,7 @@ async function runToolInvocationAttempt(
     resolvedTool = tool;
     if (!tool) {
       const durationMs = Date.now() - startTime;
+      refusalContent = t("be_executor.toolNotFound", { name: toolUse.name });
       await auditCurrentToolCall(sessionId, toolUse.name, "builtin", "high", toolUse.input, t("be_executor.toolNotFoundAudit"), true, startTime, { decision: "deny", reason: t("be_executor.toolNotFoundAudit"), provenance: RULE_PROVENANCE }, Infinity, permissionContext, undefined, executionCwd);
       callbacks?.onToolEnd?.(toolUse.name, t("be_executor.toolNotFound", { name: toolUse.name }), true, meta, undefined, durationMs);
       return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: t("be_executor.toolNotFound", { name: toolUse.name }), is_error: true, hostRefused: true, durationMs });
@@ -874,6 +885,7 @@ async function runToolInvocationAttempt(
           decision: "deny", provenance: RULE_PROVENANCE,
           reason: `model-hidden tool '${toolUse.name}' is not model-callable (origin: ${invocationOrigin ?? "model"})`,
           };
+        refusalContent = modelFacing;
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, toolUse.input, deny.reason, true, startTime, deny, Infinity, permissionContext, invocationCategory, executionCwd);
         callbacks?.onToolEnd?.(toolUse.name, modelFacing, true, meta, undefined, durationMs);
         return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: modelFacing, is_error: true, hostRefused: true, durationMs });
@@ -1315,6 +1327,8 @@ async function runToolInvocationAttempt(
     const returnExecutionRouteFailure = async (error: unknown): Promise<ToolResult> => {
       const reason = `Execution route unavailable: ${errorMessage(error)}`;
       const durationMs = Date.now() - startTime;
+      // A plain error, not a host refusal.
+      denialIsNotRefusal = true;
       emitToolStart(callbacks, toolUse.name, finalInput, meta);
       callbacks?.onToolEnd?.(toolUse.name, reason, true, meta, undefined, durationMs);
       await auditCurrentToolCall(
@@ -1425,6 +1439,8 @@ async function runToolInvocationAttempt(
       callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
       // Never reached a permission decision, and the same call would fail the same way: nothing to rerun from Recently denied.
       denialRecorded = true;
+      // An unavailable tool is a plain error, not a host refusal.
+      denialIsNotRefusal = unavailable;
       await auditCurrentToolCall(
         sessionId,
         toolUse.name,
@@ -3381,6 +3397,7 @@ async function runToolInvocationAttempt(
       approvedInvocation: opts.approvedInvocation,
       refreshApprovedInvocation: opts.refreshApprovedInvocation,
       onBrowserActionActing: opts.onBrowserActionActing,
+      onBrowserActionRefused: opts.onBrowserActionRefused,
       fileTargetSeal,
       imageTargetPath: isWindows && tool.name === "view_image" ? canonicalTargets[0]?.runtimePath : undefined,
       abortSignal,

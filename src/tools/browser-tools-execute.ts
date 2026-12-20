@@ -199,13 +199,15 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
  * The stop of a browser_execute run. A host refusal of any call, or the first page dialog on a tab the run touches,
  * stops it: only a call already acting may finish (past approval, inside its handler, such as the press that opened a
  * dialog); every call not yet acting, on any page, is aborted, which withdraws a card it waits on; no further call
- * starts. A dialog also ends the run once no call is in flight; a refusal ends it through the child.
+ * starts. A dialog also ends the run once no call is in flight; a refusal ends it through the child. A call's refusal
+ * stops the run when the host decides it, before the refused call returns, so a sibling approved meanwhile never acts.
  */
 function watchRunStop(windowId: number): {
   readonly signal: AbortSignal;
   watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
-  /** Around each browser call: its signal aborts when the run stops before the call reports it is acting. */
-  begin(): { readonly signal: AbortSignal; acting(): void; end(): void };
+  /** Around each browser call: its signal aborts when the run stops before the call reports it is acting. `refused`
+   * stops the run for the host's refusal of this call, leaving the refused call itself to return its refusal. */
+  begin(): { readonly signal: AbortSignal; acting(): void; refused(reason: string): void; end(): void };
   /** Stop the run for a host refusal of one of its calls. */
   refused(reason: string): void;
   /** Why the run stopped, if it did. */
@@ -221,12 +223,12 @@ function watchRunStop(windowId: number): {
   const endAfterDialog = () => {
     if (opened && inFlight.size === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
   };
-  // The one stop path for both triggers.
-  const stopRun = (reason: string, cause: Error) => {
+  // The one stop path for both triggers. A refused call is not aborted by its own refusal.
+  const stopRun = (reason: string, cause: Error, refusedCall?: { acting: boolean; abort: AbortController }) => {
     if (stoppedBy !== undefined) return;
     stoppedBy = reason;
     for (const call of inFlight) {
-      if (!call.acting) call.abort.abort(cause);
+      if (!call.acting && call !== refusedCall) call.abort.abort(cause);
     }
   };
   return {
@@ -247,6 +249,7 @@ function watchRunStop(windowId: number): {
       return {
         signal: call.abort.signal,
         acting() { if (!call.abort.signal.aborted) call.acting = true; },
+        refused(reason) { stopRun(reason, new Error(reason), call); },
         end() { inFlight.delete(call); endAfterDialog(); },
       };
     },
@@ -1136,7 +1139,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
               if (refused) return { content: refused.error, isError: true, hostRefused: true as const };
               const call = dialogs.begin();
               try {
-                const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]), call.acting);
+                const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]), call.acting, call.refused);
                 // A call the run stop aborted before it acted is refused whatever its pipeline returned.
                 const result = call.signal.aborted
                   ? { content: dialogs.stopped() ?? "this script was stopped", isError: true, hostRefused: true as const } : inner;

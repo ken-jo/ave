@@ -3443,13 +3443,20 @@ describe("browser tools", () => {
       const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
       let clickDenied!: () => void;
       const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
-      // The write's card is answered allow only after the hook refused the click and that refusal reached the run.
+      let releaseHistory!: () => void;
+      const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
+      // The write's card is answered allow after the hook refused the click, while the refused click is still writing its
+      // Recently denied entry: the run must stop on the refusal as the host decides it, not when the refused call returns.
       const h = harness({ mode: "strict", onCard: async (card) => {
         if (card.toolName !== BROWSER_TOOL.type) return;
         typeCardShown();
         await denied;
         await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releaseHistory, 100);
       } });
+      const history = h.manager.getRecentlyDenied()!;
+      const append = history.append.bind(history);
+      history.append = async (...entry) => { await historyHeld; return append(...entry); };
       const opener = await h.agentTab("https://app.example/form");
       const user = h.userTab("https://bank.example/");
       h.hooks.registerPreHook("deny-click-after-card", async ({ toolName }) => {

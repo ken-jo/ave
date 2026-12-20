@@ -218,6 +218,7 @@ export interface ExecutionStageContext {
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
   onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
+  onBrowserActionRefused?: ExecuteOptions["onBrowserActionRefused"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
@@ -892,6 +893,7 @@ export async function executeAuthorizedToolInvocation(
           stepLifecycleSignal: AbortSignal | undefined,
           browserAction: Tool,
           onActing: (() => void) | undefined,
+          onRefused: ((reason: string) => void) | undefined,
         ) => {
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
@@ -913,6 +915,7 @@ export async function executeAuthorizedToolInvocation(
               abortSignal: stepSignal,
               browserAction,
               ...(onActing ? { onBrowserActionActing: onActing } : {}),
+              ...(onRefused ? { onBrowserActionRefused: onRefused } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
@@ -928,7 +931,7 @@ export async function executeAuthorizedToolInvocation(
           };
         };
         return {
-          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void) => {
+          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void, onRefused?: (reason: string) => void) => {
             // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
             const action = browserActionToolOf(tool, name);
             if (!action) {
@@ -940,7 +943,7 @@ export async function executeAuthorizedToolInvocation(
               if (!method) throw new Error(`Browser action ${name} has no browser method`);
               return { content: t("be_browserTools.actionOutOfScope", { method }), isError: true, hostRefused: true as const };
             }
-            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing);
+            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing, onRefused);
           },
         };
       })() : {}),
@@ -2026,6 +2029,9 @@ export async function executeAuthorizedToolInvocation(
   const auditedPermissionResult = authorizationRequired || effectNoApprover
     ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
     : permissionResult;
+  const hostRefused = isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny");
+  // A handler's refusal stops a browser_execute run's other calls before the final audit awaits.
+  if (hostRefused) context.onBrowserActionRefused?.(content);
   await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, displayContent, isError, startTime, auditedPermissionResult, rateResult.remaining, invocationPermissionContext, invocationCategory, executionCwd, targetFilePath, terminationReason, successHookChain);
   if (rationaleResumeContext?.started) {
     rationaleResumeContext.terminalizationAttempted = true;
@@ -2070,8 +2076,7 @@ export async function executeAuthorizedToolInvocation(
     tool_use_id: toolUse.id,
     content,
     ...(isError && { is_error: true }),
-    ...(isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny")
-      && { hostRefused: true }),
+    ...(hostRefused && { hostRefused: true }),
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(image && { image }),
