@@ -2307,6 +2307,11 @@ that names browser_execute alone reaches every action. A refused call or a page
 dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result, transcript and log disclose it.
+Each child runs one script. On macOS and Linux, a conversation's next script may start
+in a child launched while the previous script ran, with the same launch, flags and
+confinement. That child is released if the confinement decision changes, on any sandbox
+status change, when the session ends or after 30 idle seconds. Windows launches a child
+per script.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and

@@ -1113,6 +1113,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       try {
         const outcome = await runBrowserCodeInChild({
           code: input.code,
+          // This conversation's next script can start in a child launched while this one runs.
+          ...(sessionId ? { standbyKey: sessionId } : {}),
           onConfinement: (confinement) => { unconfined = confinement === "none"; },
           signal: ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, dialogs.signal]) : dialogs.signal,
           executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs,

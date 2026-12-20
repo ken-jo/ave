@@ -73,7 +73,7 @@ vi.mock("../../../lib/logger.js", async importOriginal => {
     createCompactLogger: (name: string) => {
       if (name !== "browser-code-sandbox") return actual.createCompactLogger(name);
       warn.mockImplementation(record => compactCapture.warn(record));
-      return { warn };
+      return { warn, debug: vi.fn() };
     },
     createLogger: (name: string, bestEffort?: boolean) =>
       name === "browser-code-sandbox" ? { warn } : actual.createLogger(name, bestEffort),
@@ -170,6 +170,7 @@ import {
 } from "../browser-code-sandbox-process.js";
 import { encodeCodeSandboxFrame } from "../browser-code-sandbox-protocol.js";
 import { getManagedChildProcessCount } from "../../managed-child-processes.js";
+import { releaseBrowserCodeStandbys } from "../browser-code-standby.js";
 
 describe("browser-code-sandbox child process confinement", () => {
   let route: Awaited<ReturnType<typeof browserCodeHolderFixture>>;
@@ -581,6 +582,31 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(args.at(-1)).toBe(join(bundleDir, CODE_SANDBOX_CHILD_FILE));
 
     await expect.poll(getManagedChildProcessCount, { timeout: 5_000 }).toBe(0);
+  });
+
+  it.skipIf(process.platform === "win32")("starts a session's standby in the same offline holder, with the same flags, and runs one script in it", async () => {
+    const dispatch = async () => ({
+      ok: true as const,
+      result: { ok: true, isError: false, header: { tabId: "tab-7" }, body: "button Ok", raw: "", hasImage: false },
+    });
+    const code = "const snap = await browser.snapshot({ interactive: true }); return snap.body;";
+    try {
+      const first = await runBrowserCodeInChild({ code, dispatch, standbyKey: "holder-session" });
+      expect(first.confinement).toBe(process.platform === "darwin" ? "macos-seatbelt" : "linux-container");
+      // The run's own holder and the session's standby, launched by the same holder route with identical arguments.
+      await expect.poll(() => runtime.spawnArgs.length, { timeout: 10_000 }).toBe(2);
+      expect(runtime.spawnArgs[1]).toEqual(runtime.spawnArgs[0]);
+      expect(runtime.unconfinedSpawns).toEqual([]);
+
+      const second = await runBrowserCodeInChild({ code, dispatch, standbyKey: "holder-session" });
+      expect(second).toMatchObject({ value: "button Ok", confinement: first.confinement });
+      // The second run took the standby: the only new holder is the next standby.
+      await expect.poll(() => runtime.spawnArgs.length, { timeout: 10_000 }).toBe(3);
+      expect(runtime.seatbeltCalls + runtime.linuxCalls).toBe(3);
+    } finally {
+      releaseBrowserCodeStandbys(() => true);
+    }
+    await expect.poll(getManagedChildProcessCount, { timeout: 10_000 }).toBe(0);
   });
 
   it("limits the packaged child to its native bundle and archive paths", () => {

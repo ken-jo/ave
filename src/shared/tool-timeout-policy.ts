@@ -36,6 +36,8 @@ export const TOOL_TIMEOUT_POLICY = {
   browserCodeStartupMs: 10_000,
   // Allow MXC admission and bootstrap before the worker-ready clock starts.
   browserCodeMxcLaunchMs: 30_000,
+  // A conversation's standby browser code child, started ahead of its next script, ends after this long unused.
+  browserCodeStandbyIdleMs: 30_000,
   browserEvalMs: 10_000,
   browserFetchMs: 15_000,
   // A browser download file helper that says nothing for this long (holding its folders, between copy progress lines, or ending
