@@ -1097,8 +1097,14 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             if (!targetTool) {
               return { ok: false, error: `Unknown browser method ${method}` };
             }
+            // After a dialog no new call starts, also for calls a script issued concurrently or a queued capture.
+            const stopped = () => dialogs.opened() ? { ok: false, error: "a page dialog stopped this script", hostRefused: true } as const : undefined;
+            const refusedAtStart = stopped();
+            if (refusedAtStart) return refusedAtStart;
             dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
             const invoke = async () => {
+              const refused = stopped();
+              if (refused) return { content: refused.error, isError: true, hostRefused: true as const };
               dialogs.begin();
               try { return await runBrowserCodeCall(targetTool, args, callSignal); } finally { dialogs.end(); }
             };

@@ -3259,6 +3259,36 @@ describe("browser tools", () => {
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
 
+    it("starts no further call after a dialog while the call that opened it is still running", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      const other = await h.agentTab("https://app.example/other");
+      let dialogNoted!: () => void;
+      const noted = new Promise<void>((resolve) => { dialogNoted = resolve; });
+      h.page.actions.click = async (target) => {
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "alert", "Pay now?");
+        dialogNoted();
+        // The opening click stays in flight while the script issues more calls.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      };
+      const snapshot = h.page.actions.snapshot;
+      h.page.actions.snapshot = async (...args) => { await noted; return snapshot(...args); };
+      const handle = JSON.stringify(tab.handle);
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          const pending = browser.click({ tabId: ${handle}, ref: "e1" });
+          await browser.snapshot({ tabId: ${handle} });
+          try { await browser.type({ tabId: ${JSON.stringify(other.handle)}, ref: "e2", text: "never-runs" }); } catch {}
+          await pending;
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "alert", message: "Pay now?" } });
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
     it.skipIf(process.platform === "win32")("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
       // PreToolUse hook denying inner click halts script even inside try/catch.
       const hHook = harness({ mode: "allow" });
