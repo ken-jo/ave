@@ -161,10 +161,19 @@ describe("ToolExecutor parallel read-only calls", () => {
     const registry = new ToolRegistry();
     const tool = new ReadFileTool();
     const execute = tool.execute.bind(tool);
+    // Every handler waits until all four have started, so overlap does not depend on how long admission takes on
+    // the host (slow Windows path pins let a short timer end before the last call starts). A serial executor never
+    // fills the barrier; the bounded wait then lets it finish with a peak of 1, which the assert below rejects.
+    let started = 0;
+    let releaseAll: () => void = () => {};
+    const allStarted = new Promise<void>((resolve) => { releaseAll = resolve; });
     // Later calls finish first: the slowest is the first.
     Object.defineProperty(tool, "execute", {
       value: async (input: { path: string }, ctx: Parameters<typeof execute>[1]) => {
         events.push({ kind: "start", id: input.path, at: Date.now() });
+        started += 1;
+        if (started === 4) releaseAll();
+        await Promise.race([allStarted, new Promise((resolve) => setTimeout(resolve, 5000))]);
         const index = Number(/file-(\d)/.exec(input.path)?.[1]);
         await new Promise((resolve) => setTimeout(resolve, 40 * (4 - index)));
         events.push({ kind: "end", id: input.path, at: Date.now() });
