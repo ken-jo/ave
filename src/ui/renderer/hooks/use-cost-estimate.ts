@@ -11,6 +11,7 @@ import { resolveModelPricing, type ModelPricingRoute } from "../../../shared/mod
 import { usePricingOverrides } from "./use-pricing-overrides.js";
 import {
   estimateOutgoingUserMessageTokens,
+  type ImageTokenRoute,
   toUserContentForEstimation,
 } from "../../../shared/multimodal-token-estimate.js";
 import type { ComposedOutgoing } from "../utils/compose.js";
@@ -23,6 +24,8 @@ type CostEstimateParams = {
   llmVendor?: string;
   /** Omit when the active runtime has no verified billing contract. */
   llmModel?: string;
+  /** How the route counts images (`UseSettingsResult.llmImageTokenRoute`). */
+  imageRoute: ImageTokenRoute;
   /** The route's configured endpoint and its own price report (`resolveModelPricing`'s route), projected before any request is sent. */
   pricingRoute?: ModelPricingRoute;
   /** The route's effective output limit: the most a reply may cost in output. */
@@ -44,7 +47,7 @@ export function useCostEstimate(params: CostEstimateParams & { enabled: boolean 
 /** Memoize history serialization separately from draft changes so typing in long sessions does not reserialize the
  * transcript. */
 export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate | DisabledCostEstimate {
-  const { entries, draft, llmVendor, llmModel, pricingRoute, maxOutputTokens, outputLimitSource, enabled = true } = params;
+  const { entries, draft, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, outputLimitSource, enabled = true } = params;
   const pricingOverrides = usePricingOverrides();
 
   const contextCarrierTokens = useMemo(() => {
@@ -83,10 +86,10 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
     const resolved = resolveModelPricing(llmVendor ?? "", llmModel ?? "", pricingOverrides, pricingRoute);
     const attachments = draft.attachments ?? [];
     const draftContent = toUserContentForEstimation(draft.text, attachments);
-    const draftTokens = estimateOutgoingUserMessageTokens(draft.text, attachments);
+    const draftTokens = estimateOutgoingUserMessageTokens(draft.text, attachments, imageRoute);
     const estimated = contextCarrierTokens !== undefined
       ? { inputTokens: contextCarrierTokens + draftTokens, outputTokens: Math.max(0, maxOutputTokens) }
-      : estimateTurnTokens({ historySerialized, draft: draftContent, draftTokens, maxOutputTokens });
+      : estimateTurnTokens({ historySerialized, draft: draftContent, draftTokens, imageRoute, maxOutputTokens });
     if (resolved.source === "unknown") {
       return {
         ...estimated,
@@ -103,7 +106,7 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
       pricingKnown: true,
       pricingSource: resolved.source,
     };
-  }, [enabled, contextCarrierTokens, historySerialized, draft.text, draft.attachments, llmVendor, llmModel, pricingRoute, maxOutputTokens, pricingOverrides]);
+  }, [enabled, contextCarrierTokens, historySerialized, draft.text, draft.attachments, llmVendor, llmModel, imageRoute, pricingRoute, maxOutputTokens, pricingOverrides]);
   // What this conversation's turns have produced, not the most a turn may: the limit is the upper end of the range, never
   // the tier on its own.
   const completedTurnOutputs = useMemo(() => {

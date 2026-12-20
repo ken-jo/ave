@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 /** Wire loop-dependent services late; retain the event-bridge disposer for refresh and shutdown. */
@@ -235,17 +236,24 @@ export async function wireConversation(
   const { sideChatMemoryManager, subAgentMemoryManager } = isolatedMemoryManagers;
 
   // Resolve the active provider when queued memory review runs, not when it is queued.
+  const memoryReviewChatOneShot = () => {
+    const call = lateBinding.llmCallerRef.fn;
+    return call ? withCallClass(call, MODEL_CALL_FUNCTION_IDS.memoryReview) : call;
+  };
   const memoryReviewer = new MemoryReviewerService({
-    resolveActiveChatOneShot: () => lateBinding.llmCallerRef.fn,
+    resolveActiveChatOneShot: () => memoryReviewChatOneShot(),
     // The Settings-selected memory manager model, resolved per call like the compaction and permission reviewer models.
     resolveMemoryManagerOneShot: createMemoryManagerOneShotResolver({
       readLlmSettings: () => settingsService.get("llm"),
-      chatOneShot: () => lateBinding.llmCallerRef.fn,
+      chatOneShot: () => memoryReviewChatOneShot(),
       resolveSelected: async (model) => {
         const route = await resolveSystemSubagentRoute(
           { settingsService, llmFetch, networkFetch: singleHopNetworkFetch, subscriptionProviderFactory }, model);
         return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
-          options.signal, options.maxTokens === undefined ? undefined : { outputTokenLimit: options.maxTokens });
+          options.signal, {
+            functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
+            ...(options.maxTokens === undefined ? {} : { outputTokenLimit: options.maxTokens }),
+          });
       },
     }),
   });
@@ -630,7 +638,7 @@ export async function wireConversation(
   const workBoardReporter: WorkBoardReporter = createWorkBoardReporter({
     store: workBoardStore,
     storage: workBoardStorage,
-    callLlm: lateBinding.llmCallerRef.fn,
+    callLlm: lateBinding.llmCallerRef.fn && withCallClass(lateBinding.llmCallerRef.fn, MODEL_CALL_FUNCTION_IDS.workReport),
     emit: emitEvent,
   });
 
@@ -642,4 +650,12 @@ export async function wireConversation(
   ctx.memoryMaintenanceCoordinator = memoryMaintenanceCoordinator;
   ctx.workBoardEngine = workBoardEngine;
   ctx.workBoardReporter = workBoardReporter;
+}
+
+/** Bind one consumer's call class onto the shared late-bound one-shot caller. */
+function withCallClass<O extends { functionId?: ModelCallFunctionId }>(
+  call: (prompt: string, opts?: O) => Promise<string>,
+  functionId: ModelCallFunctionId,
+): (prompt: string, opts?: O) => Promise<string> {
+  return (prompt, opts) => call(prompt, { ...opts, functionId } as O);
 }

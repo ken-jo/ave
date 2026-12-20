@@ -135,8 +135,8 @@ describe("composeOutgoing", () => {
     const raw = "compare [File #2] with [Pasted text #3 +3 lines]";
     const r = compose(raw, [file2, paste3]);
 
-    expect(estimateOutgoingUserMessageTokens(r.text, r.attachments))
-      .toBeGreaterThan(estimateOutgoingUserMessageTokens(raw, r.attachments));
+    expect(estimateOutgoingUserMessageTokens(r.text, r.attachments, { kind: "conservative" }))
+      .toBeGreaterThan(estimateOutgoingUserMessageTokens(raw, r.attachments, { kind: "conservative" }));
   });
   it("preserves literal $ sequences in pasted text (no regex backreference mutation)", () => {
     // String.prototype.replace's STRING form interprets `$&`, `$1`, `$$`, etc. as backreference tokens. Use a replacer

@@ -197,6 +197,7 @@ describe("runPreflightGuard — estimate-based trigger", () => {
     // The compact boundary carries the summary in post-compact history.
     expect(contextTokensAfter).toBe(
       estimateRequestInputProjection({
+        imageTokenRoute: { kind: "openai" },
         systemPrompt: "system",
         messages: checkpointProjectionMessages,
         toolSchemas: [],
@@ -318,6 +319,7 @@ describe("runPreflightGuard — context-token secondary trigger", () => {
     ];
     const baselineEstimate = estimateMessagesTokens(shortHistory);
     const baselineProjection = estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "system",
       messages: shortHistory,
       toolSchemas: [],
@@ -886,6 +888,7 @@ describe("round-loop token preflight — a turn that grows its own context", () 
     expect(compactWithBoundary).toHaveBeenCalledTimes(1);
     const compactInput = vi.mocked(compactWithBoundary).mock.calls[0]![0];
     const projectionInput = {
+      imageTokenRoute: { kind: "openai" } as const,
       ...rePromptRequest,
       toolSchemas: rePromptRequest.tools ?? [],
     };

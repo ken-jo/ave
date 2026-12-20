@@ -21,6 +21,7 @@ import { DEFAULT_PROCESSING_DISPLAY_LEVEL } from "../../../../shared/processing-
 
 /** The pane chat's model readiness: a configured API-key model, settings loaded. */
 const CHAT_RUNTIME: SideChatRuntime = {
+  llmImageTokenRoute: { kind: "openai" } as const,
   hasApiKey: true, settingsLoaded: true, onOpenSettings: () => {},
   llmVendor: "openai", llmModel: "test-model", llmRouteModalities: undefined,
   processingDisplayLevel: DEFAULT_PROCESSING_DISPLAY_LEVEL, usageAvailable: true,
