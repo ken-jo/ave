@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
-import { planCiJobs } from "../../scripts/plan-ci-jobs.mjs";
+import { planCiJobs, windowsNativeCaptureUiSelected } from "../../scripts/plan-ci-jobs.mjs";
 
 const UNRELATED_TEST = "src/engine/__tests__/auto-compact.test.ts";
 const affected = (tests: string[] = [UNRELATED_TEST], tracedEvent: unknown = "pull_request") => ({
@@ -196,5 +196,20 @@ describe("CI job path selection", () => {
       windows_dev_boot: false,
       linux_confinement_x64: false,
     });
+  });
+
+  it("runs the Windows native-capture UI job nightly, on dispatch and on its paths only, never on pushes or other pull requests", () => {
+    for (const eventName of ["schedule", "workflow_dispatch"]) expect(windowsNativeCaptureUiSelected({ eventName, changedPaths: [], platformChecks: false })).toBe(true);
+    expect(windowsNativeCaptureUiSelected({ eventName: "push", changedPaths: ["test/e2e/ui/browser-ui-layer.spec.ts"], platformChecks: true })).toBe(false);
+    for (const path of ["test/e2e/ui/native-window-capture-win32.ts", "test/e2e/ui/browser-ui-toast.spec.ts", "native/windows-window-capture/src/main.rs",
+      "scripts/build-windows-window-capture.mjs", "src/main/browser/browser-capture.ts", "src/ui/renderer/components/BrowserWorkspacePanel.tsx"]) {
+      expect(windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths: [path], platformChecks: true }), path).toBe(true);
+    }
+    // It restores the helpers windows-native-preparation verified, which runs only with platform checks.
+    expect(windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths: ["src/ui/renderer/preview/PreviewPane.tsx"], platformChecks: false })).toBe(false);
+    // The fail-closed fallbacks that run every other job (global infra, unresolved diffs) do not select it.
+    for (const changedPaths of [["package.json"], [".github/workflows/ci.yml"], ["src/engine/auto-compact.ts"], [], null]) {
+      expect(windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths, platformChecks: true }), String(changedPaths)).toBe(false);
+    }
   });
 });

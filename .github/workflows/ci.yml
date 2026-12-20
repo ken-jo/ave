@@ -56,6 +56,8 @@ jobs:
       windows_script_tests: ${{ steps.jobs.outputs.windows_script_tests || 'false' }}
       windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
       background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
+      # Path-filtered on pull requests (scripts/plan-ci-jobs.mjs), always nightly and on dispatch, never on pushes.
+      windows_native_capture_ui: ${{ steps.jobs.outputs.windows_native_capture_ui || 'false' }}
       linux_confinement_x64: ${{ steps.jobs.outputs.linux_confinement_x64 || 'false' }}
       packaged_smoke_linux: >-
         ${{ (github.event_name == 'pull_request' && steps.docs-impact.outputs.docs_only != 'true' &&
@@ -1823,6 +1825,82 @@ jobs:
           AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
           AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
         run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
+
+  windows-native-capture-ui:
+    # The browser UI specs that compare real composited pixels, captured with Windows.Graphics.Capture. Not part of
+    # build-and-test, so it never blocks a merge; a runner without WGC fails here loudly instead of skipping.
+    name: Windows native capture UI
+    concurrency:
+      group: ci-platform-${{ github.workflow }}-windows-native-capture-ui-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    needs: [build, windows-native-preparation]
+    if: needs.build.outputs.windows_native_capture_ui == 'true' && needs.windows-native-preparation.result == 'success'
+    runs-on: windows-2025
+    env: *windows-validation-env
+    steps:
+      - *windows-checkout
+      - *windows-node
+      - *windows-docs-impact
+      - *windows-path-kind-rust
+      - name: Build the native window capture helper
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: bash
+        run: node scripts/build-windows-window-capture.mjs --fetch
+      - name: Require Windows.Graphics.Capture on this runner
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p test-results/native-window-capture
+          status=0
+          output=$(.cache/windows-window-capture/target/x86_64-pc-windows-msvc/release/ave-window-capture.exe --preflight 2>&1) || status=$?
+          printf '%s\n' "$output" | tee test-results/native-window-capture/preflight.json
+          if [ "$status" -ne 0 ] || ! grep -Fq '"graphicsCaptureSupported":true' test-results/native-window-capture/preflight.json; then
+            echo "::error::WGC unavailable: Windows.Graphics.Capture is not supported on this runner (exit $status: $output)"
+            exit 1
+          fi
+      - *windows-bun
+      - *windows-download-job-root-probe
+      - *windows-verify-job-root-probe
+      - *windows-downstream-home
+      - *windows-modules
+      - *windows-bun-cache
+      - *windows-runtime-cache
+      - *windows-electron-cache
+      - *windows-install
+      - *windows-validate-commands
+      - *windows-uv
+      - *windows-download-helpers
+      - *windows-download-mirror
+      - *windows-restore-inputs
+      - *windows-container-runtime
+      - name: Build Windows development desktop
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 8
+        env:
+          AVE_BUILD_MINIFIER: esbuild
+        run: node .github/scripts/run-in-job.mjs bun run build
+      # The same step timeout as the Linux background UI run.
+      - name: Verify native capture browser UI
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 5
+        env:
+          AVE_E2E_OS_FOCUS: '0'
+        run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/native-window-capture-win32.spec.ts ui/browser-ui-app-card.spec.ts ui/browser-ui-chrome.spec.ts ui/browser-ui-decisions.spec.ts ui/browser-ui-interactions.spec.ts ui/browser-ui-layer.spec.ts ui/browser-ui-overlays.spec.ts ui/browser-ui-page-preview.spec.ts ui/browser-ui-system-alert.spec.ts ui/browser-ui-system-alert-prefix.spec.ts ui/browser-ui-toast.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/cases
+      # Playwright traces, failure screenshots and videos, the captured PNGs with their native state, and the preflight output.
+      - name: Upload native capture evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-native-capture-ui-results
+          path: ave/test-results/native-window-capture
+          if-no-files-found: warn
+          retention-days: 7
+      - *windows-downstream-cleanup
 
   macos-permission-tests:
     name: macOS permission path tests (${{ matrix.shard }})
