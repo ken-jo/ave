@@ -192,7 +192,7 @@ describe("policy-store", () => {
       expect(durationMs).toBeGreaterThanOrEqual(0);
       steps.push(step);
     });
-    expect(steps).toEqual(["policy-resolve", "policy-user-read", "policy-admin-read", "policy-overlay"]);
+    expect(steps).toEqual(["policy-resolve", "policy-user-read", "policy-admin-sync", "policy-admin-read", "policy-overlay"]);
     expect(result).toEqual({ ...(await loadPolicy(USER_PATH, ADMIN_PATH)), updatedAt: result.updatedAt });
   });
 

@@ -183,15 +183,18 @@ export async function loadPolicy(
 }
 
 /** Boot timing only: each read is reported once it returns. */
-export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-read" | "policy-admin-read" | "policy-overlay", durationMs: number) => void;
+export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-read" | "policy-admin-sync" | "policy-admin-read" | "policy-overlay", durationMs: number) => void;
 
 async function loadPolicySources(userPath: string, adminPath: string, onStep?: PolicyLoadStep): Promise<LoadedPolicy> {
   // The user file is read synchronously, so its time is taken before the admin read starts.
   const userStarted = performance.now();
   const userPending = readPolicyFile(userPath);
   onStep?.("policy-user-read", performance.now() - userStarted);
+  // On Windows the admin read's native snapshot is synchronous and only its absence probe awaits, so the two are timed apart.
   const adminStarted = performance.now();
-  const [userRead, adminRead] = await Promise.all([userPending, readPolicyFile(adminPath, true)]);
+  const adminPending = readPolicyFile(adminPath, true);
+  onStep?.("policy-admin-sync", performance.now() - adminStarted);
+  const [userRead, adminRead] = await Promise.all([userPending, adminPending]);
   onStep?.("policy-admin-read", performance.now() - adminStarted);
   const userFile = userRead.status === "valid" ? userRead.fields : null;
   const diagnostic = adminRead.status === "invalid" ? { adminStatus: "invalid" as const, adminReason: adminRead.reason } : {};
