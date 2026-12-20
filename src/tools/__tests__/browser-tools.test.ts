@@ -2946,6 +2946,34 @@ describe("browser tools", () => {
     }
   });
 
+  it("lists every browser.* method signature in the browser_execute description, so a script needs no browser_search round", async () => {
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const first = harness().modelTools;
+        const execute = first.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        for (const method of Object.keys(BROWSER_CODE_METHODS)) {
+          expect(execute, `${locale} ${method}`).toMatch(new RegExp(`(^|\\n)${method}\\(\\{ `, "u"));
+        }
+        // The call shape the measured model got wrong, the result shape scripts read, and one working flow.
+        expect(execute).toContain("tabNew({ url: string })");
+        expect(execute).toContain("header.tabId");
+        expect(execute).toContain("JSON.parse(r.body)");
+        expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
+        // Static text: the description is part of the cached prompt prefix.
+        const again = harness().modelTools.map(tool => tool.description);
+        expect(again).toEqual(first.map(tool => tool.description));
+        const search = first.find(tool => tool.name === BROWSER_TOOL.search)?.description ?? "";
+        expect(search).not.toMatch(/before writing a script/u);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+  });
+
   it("requires the exact option value from the snapshot in both select descriptions", async () => {
     const prev = getLocale();
     try {
