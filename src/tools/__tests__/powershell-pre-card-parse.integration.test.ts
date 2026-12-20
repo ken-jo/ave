@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { build } from "esbuild";
+import { createRequire } from "node:module";
+import type * as Ffi from "koffi";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -29,7 +30,7 @@ vi.mock("../../main/runtime-paths.js", async (importOriginal) => {
 });
 
 // Every helper process a warm session starts, and every one-shot helper run, across the whole file.
-const helperUse = vi.hoisted(() => ({ sessions: [] as unknown[], oneShots: 0 }));
+const helperUse = vi.hoisted(() => ({ sessions: [] as Array<{ handles: { process: number | bigint } }>, oneShots: 0 }));
 vi.mock("../../shared/windows-boot-path-facts-job.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../shared/windows-boot-path-facts-job.js")>();
   return { ...actual, startWindowsBootPathFactsProcess: (...args: Parameters<typeof actual.startWindowsBootPathFactsProcess>) => {
@@ -129,15 +130,17 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse before 
   });
 });
 
-// Ends this checkout's warm path-facts helpers from outside, as a crash would. The helper is started under an
-// intermediate parent, so it is found by its own image path and session flag, not by parent id.
-function killSessionHelpers(helper: string): number {
-  const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const image = helper.slice(2).replaceAll("'", "''");
-  const script = `Get-CimInstance Win32_Process -Filter "Name='ave-path-kind.exe'" | Where-Object { $_.CommandLine.Contains('${image}') -and $_.CommandLine.EndsWith('--boot-path-facts') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_ } | Measure-Object | ForEach-Object Count`;
-  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`could not end the session helpers: ${result.stderr}`);
-  return Number(result.stdout.trim());
+// Ends the live session helper this file started, as a crash would, through the process handle its session holds.
+// A new session starts only after the previous one failed, so the newest recorded one is the live one.
+const killedSessions = new Set<unknown>();
+function killSessionHelper(): number {
+  const session = helperUse.sessions.at(-1);
+  if (session === undefined || killedSessions.has(session)) return 0;
+  killedSessions.add(session);
+  const ffi: typeof Ffi = createRequire(import.meta.url)("koffi");
+  const terminate = ffi.load("kernel32.dll").func("bool __stdcall TerminateProcess(uintptr_t process, uint32 code)");
+  if (!terminate(session.handles.process, 9)) throw new Error("could not end the session helper");
+  return 1;
 }
 
 describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a warm path-facts session", () => {
@@ -223,12 +226,14 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     const openPipe = policyPipe.openMxcPolicyPipe;
     // After the seal build and its dispatch check, before the verifies at each policy release: end every session helper.
     vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation((...args) => {
-      killed += killSessionHelpers(helper);
+      killed += killSessionHelper();
       return openPipe(...args);
     });
+    const oneShotsFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
     expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
-    expect(helperUse.sessions.length).toBeGreaterThan(0);
+    // The killed session's requests replayed as one-shot runs.
+    expect(helperUse.oneShots).toBeGreaterThan(oneShotsFrom);
   });
 
   it("parses exactly as without the session when its helper dies before a working-directory check", TIMEOUT, async (testContext) => {
@@ -240,11 +245,13 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     let killed = 0;
     const matches = cwdIdentity.matchesShellWorkingDirectoryIdentity;
     vi.spyOn(cwdIdentity, "matchesShellWorkingDirectoryIdentity").mockImplementation((...args) => {
-      killed += killSessionHelpers(helper);
+      killed += killSessionHelper();
       return matches(...args);
     });
+    const oneShotsFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
     expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
+    expect(helperUse.oneShots).toBeGreaterThan(oneShotsFrom);
   });
 
   it("observes a directory replaced between two checks in one warm session", async () => {
