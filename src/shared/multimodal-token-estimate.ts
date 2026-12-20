@@ -51,22 +51,19 @@ export function estimateOutgoingUserMessageTokens(
   return content === undefined ? 0 : estimateUserMessageTokens(content, route);
 }
 
-/**
- * Which provider's image tokenizer applies. `conservative` is for a custom endpoint, whose wire may
- * be either protocol: it takes the larger of the two, so its context pressure is never undercounted.
- */
-export type ImageTokenRoute = "anthropic" | "openai" | "conservative";
+/** A Claude model's image resolution tier; `resolveImageTokenRoute` in `context-budget.ts` picks it from the catalog. */
+export type ClaudeImageTier = keyof typeof ANTHROPIC_IMAGE_TIERS;
 
 /**
- * Map a route's vendor slot to its image tokenizer. Kept on plain strings so the renderer can import it.
- * Routes other than Claude and custom endpoints, and callers that name no route (compaction's internal
- * bookkeeping), keep the tile formula they used before route-aware estimates.
+ * Which provider's image tokenizer applies, and on Claude which resolution tier. `conservative` is for a
+ * custom endpoint, whose wire may be either protocol: it takes the larger of the high-resolution patch
+ * count and the tile count, so its context pressure is never undercounted. Resolve it per route with
+ * `resolveImageTokenRoute` (`context-budget.ts`); this module stays free of the model catalog.
  */
-export function imageTokenRouteForVendor(vendor: string | undefined): ImageTokenRoute {
-  if (vendor === "claude") return "anthropic";
-  if (vendor === "openai-compatible") return "conservative";
-  return "openai";
-}
+export type ImageTokenRoute =
+  | { readonly kind: "anthropic"; readonly tier: ClaudeImageTier }
+  | { readonly kind: "openai" }
+  | { readonly kind: "conservative" };
 
 export function estimateMultimodalTokenOverhead(parts: readonly MultimodalTokenEstimatePart[], route: ImageTokenRoute): number {
   return parts.reduce((sum, part) => {
@@ -79,10 +76,8 @@ export function estimateMultimodalTokenOverhead(parts: readonly MultimodalTokenE
 function estimateImageTokens(part: MultimodalTokenEstimatePart, route: ImageTokenRoute): number {
   const width = normalizeMultimodalTokenEstimateDimension(part.width) ?? 1024;
   const height = normalizeMultimodalTokenEstimateDimension(part.height) ?? 1024;
-  // Current Claude chat models (4.7 and later) are on the high-resolution tier; on an older
-  // standard-tier model this overcounts only images above about 1.2 megapixels.
-  if (route === "anthropic") return anthropicImageTokens(width, height, "high-resolution");
-  if (route === "openai") return openAiTileImageTokens(width, height);
+  if (route.kind === "anthropic") return anthropicImageTokens(width, height, route.tier);
+  if (route.kind === "openai") return openAiTileImageTokens(width, height);
   return Math.max(anthropicImageTokens(width, height, "high-resolution"), openAiTileImageTokens(width, height));
 }
 
@@ -115,7 +110,7 @@ function roundTiesToEven(value: number): number {
 }
 
 /** Visual tokens for one image on a Claude tier, following the documented reference resize. */
-export function anthropicImageTokens(width: number, height: number, tier: keyof typeof ANTHROPIC_IMAGE_TIERS): number {
+export function anthropicImageTokens(width: number, height: number, tier: ClaudeImageTier): number {
   const { maxEdge, maxTokens } = ANTHROPIC_IMAGE_TIERS[tier];
   const fits = (w: number, h: number) =>
     Math.ceil(w / ANTHROPIC_PATCH) * ANTHROPIC_PATCH <= maxEdge

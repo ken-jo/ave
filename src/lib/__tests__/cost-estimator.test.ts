@@ -13,7 +13,7 @@ describe("cost-estimator", () => {
     const out = estimateTurnTokens({
       historySerialized: ["{\"role\":\"user\",\"content\":\"hi\"}"],
       draft: "hello world",
-      imageRoute: "openai",
+      imageRoute: { kind: "openai" },
       maxOutputTokens: 1000,
     });
     expect(out.inputTokens).toBeGreaterThan(0);
@@ -24,7 +24,7 @@ describe("cost-estimator", () => {
     const out = estimateTurnTokens({
       historySerialized: [],
       draft: "",
-      imageRoute: "openai",
+      imageRoute: { kind: "openai" },
       maxOutputTokens: 0,
     });
     expect(out.inputTokens).toBe(0);

@@ -1478,6 +1478,7 @@ export function App() {
     autoCompactEnabled,
     llmRoutePricing,
     llmRouteModalities,
+    llmImageTokenRoute,
     enableThinkingChat,
     processingDisplayLevel,
     busyEnterMode,
@@ -2367,7 +2368,7 @@ export function App() {
 
   /** Tiles share window-scoped dependencies through one environment object. */
   const chatGroupEnvironment = useMemo<ChatGroupEnvironment>(() => ({
-    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, settingsLoaded,
+    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, llmImageTokenRoute, settingsLoaded,
     subscriptionRuntimeSelected, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
@@ -2412,7 +2413,7 @@ export function App() {
     onProjectError: handleProjectError,
     pendingAnswers,
   }), [
-    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, settingsLoaded, subscriptionRuntimeSelected, subscriptionRuntimePolicy,
+    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, llmImageTokenRoute, settingsLoaded, subscriptionRuntimeSelected, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
     apiUsageProjectionAvailable, activeSubscriptionRuntime,
@@ -2437,14 +2438,14 @@ export function App() {
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode,
+    llmVendor, llmModel, llmRouteModalities, llmImageTokenRoute, processingDisplayLevel, busyEnterMode,
     usageAvailable: apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   }), [
     effectiveLlmReady, settingsLoaded, onOpenSettings, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,
+    llmVendor, llmModel, llmRouteModalities, llmImageTokenRoute, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   ]);
 

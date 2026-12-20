@@ -51,7 +51,10 @@ export function estimateRequestInputProjection(
     ? estimateTokens(JSON.stringify({ role: "system", content: input.systemPrompt }))
     : 0;
   // Independent transports own projection; shared API estimates count live images, never compacted stubs.
-  const messageTokens = estimateMessagesTokens(input.messages, provider?.vendor);
+  const messageTokens = estimateMessagesTokens(input.messages, {
+    ...(provider?.vendor !== undefined ? { vendor: provider.vendor } : {}),
+    imageRoute: input.imageTokenRoute,
+  });
   const toolSchemaTokens = input.toolSchemas.length > 0
     ? estimateTokens(JSON.stringify({ tools: input.toolSchemas }))
     : 0;

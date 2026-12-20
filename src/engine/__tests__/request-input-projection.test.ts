@@ -21,6 +21,7 @@ describe("estimateRequestInputProjection", () => {
     ];
 
     const projection = estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "You are Ave.",
       messages,
       toolSchemas,
@@ -48,16 +49,18 @@ describe("estimateRequestInputProjection", () => {
     ];
     const messages: GenericMessage[] = [{ role: "user", content }];
     const projection = estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "",
       messages,
       toolSchemas: [],
     });
 
-    expect(projection.messageTokens).toBe(estimateUserMessageTokens(content, "openai"));
+    expect(projection.messageTokens).toBe(estimateUserMessageTokens(content, { kind: "openai" }));
     expect(projection.totalTokens).toBe(projection.messageTokens);
   });
   it("leaves the generic API-key estimator unchanged when transport flags are present", () => {
     const input = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "system",
       messages: [{ role: "user" as const, content: "hello" }],
       toolSchemas: [],
@@ -73,6 +76,7 @@ describe("estimateRequestInputProjection", () => {
 
   it("falls back when an optional provider projection throws or violates the token contract", () => {
     const input = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "system",
       messages: [{ role: "user" as const, content: "hello" }],
       toolSchemas: [],
@@ -109,6 +113,7 @@ describe("estimateRequestInputProjection", () => {
     ];
 
     const projection = estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "",
       messages,
       toolSchemas: [],

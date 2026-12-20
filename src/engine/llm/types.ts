@@ -711,6 +711,8 @@ export interface ProviderRequestInputProjectionParams {
   systemPrompt: string;
   messages: GenericMessage[];
   toolSchemas: ToolSchema[];
+  /** The image tokenizer of the route this request goes to (`resolveImageTokenRoute`). */
+  imageTokenRoute: import("../../shared/multimodal-token-estimate.js").ImageTokenRoute;
   continuationPrefill?: boolean;
   enableThinking?: boolean;
   thinkingBudgetTokens?: number;

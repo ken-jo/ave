@@ -1,4 +1,5 @@
 // Only governed conversation input reaches the main-owned subscription transport; credentials stay outside API-key adapters.
+import { resolveSubscriptionImageTokenRoute } from "../shared/context-budget.js";
 import type {
   GenericMessage,
   LLMProvider,
@@ -23,11 +24,9 @@ import {
   openAiLoginTypeOfRuntime,
   type SubscriptionChatRuntimeSelection,
   type SubscriptionImageAttachmentLimits,
-  type SubscriptionRuntimeId,
 } from "../shared/subscription-runtime.js";
 import {
   estimateMultimodalTokenOverhead,
-  type ImageTokenRoute,
   type MultimodalTokenEstimatePart,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
@@ -453,11 +452,6 @@ export function serializeSubscriptionConversation(
 }
 
 // Count the newest user images and every tool image retained for this request.
-// Claude Code sends images to Claude; the other runtimes keep the tile formula they used before.
-function subscriptionImageTokenRoute(runtime: SubscriptionRuntimeId): ImageTokenRoute {
-  return runtime === "claude-code" ? "anthropic" : "openai";
-}
-
 function nativeImageParts(messages: GenericMessage[]): MultimodalTokenEstimatePart[] {
   const latestUser = messages[latestUserPromptIndex(messages)];
   const images: Array<{ type: "image"; width?: number; height?: number }> = [];
@@ -540,7 +534,7 @@ export class SubscriptionLlmProvider implements LLMProvider {
       if (toolSchemaTokens === undefined) return undefined;
       const messageTokens =
         estimateTokens(payload.text)
-        + estimateMultimodalTokenOverhead(payload.nativeImages, subscriptionImageTokenRoute(this.subscriptionRuntime.provider));
+        + estimateMultimodalTokenOverhead(payload.nativeImages, resolveSubscriptionImageTokenRoute(this.subscriptionRuntime));
       return {
         // Subscription transports embed the system prompt in their controlled envelope, so this component intentionally represents the complete envelope rather
         // than pretending it was a separate provider field.

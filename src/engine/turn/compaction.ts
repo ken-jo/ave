@@ -29,6 +29,7 @@ import {
   llmRouteCatalogAddress,
   resolveContextWindowForRoute,
   resolveModelContextWindow,
+  resolveSubscriptionImageTokenRoute,
   type ContextWindowSource,
   type ResolvedOutputTokenLimit,
   type RouteContextWindow,
@@ -39,6 +40,7 @@ import {
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
 
 const log = createLogger("ave");
 
@@ -64,6 +66,8 @@ interface RuntimeContextBudget
   readonly contextWindow?: number;
   // API output controls record requested, model ceiling, and effective limit; subscriptions own theirs.
   readonly output?: ResolvedOutputTokenLimit;
+  /** How this runtime's model counts images, for every estimate of what it is sent. */
+  readonly imageTokenRoute: ImageTokenRoute;
 }
 
 // Warn once per route; repeated preflight evaluations must not flood long-turn logs.
@@ -171,6 +175,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
     const model = subscriptionRuntime.model ?? "default";
+    const imageTokenRoute = resolveSubscriptionImageTokenRoute(subscriptionRuntime);
     if (subscriptionRuntime.provider === "codex" && subscriptionRuntime.model) {
       if (hasPendingCodexProfileFallback(self, subscriptionRuntime)) {
         return {
@@ -178,6 +183,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
           usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
           identity: `subscription:codex/${model}`,
+          imageTokenRoute,
           thresholdSource: "subscription-fallback",
           contextWindowSource: "subscription-fallback",
         };
@@ -203,6 +209,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           ? Math.min(catalogUsableContext, reportedBudget.usableContext)
           : catalogUsableContext,
         identity: `subscription:codex/${model}`,
+        imageTokenRoute,
         thresholdSource: reportedIsTighter
           ? "reported-context-window"
           : getModelPreflightThresholdSource("openai", model),
@@ -216,6 +223,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
       preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
       usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
       identity: `subscription:${subscriptionRuntime.provider}/${model}`,
+      imageTokenRoute,
       thresholdSource: "subscription-fallback",
       contextWindowSource: "subscription-fallback",
     };
@@ -255,6 +263,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
     ...(route.inputModalities !== undefined ? { inputModalities: route.inputModalities } : {}),
     ...(route.toolCall !== undefined ? { toolCall: route.toolCall } : {}),
     ...(route.reasoning !== undefined ? { reasoning: route.reasoning } : {}),
+    imageTokenRoute: route.imageTokenRoute,
     ...(route.reportedPricing !== undefined ? { reportedPricing: route.reportedPricing } : {}),
     ...(route.reportedPricingEndpoint !== undefined ? { reportedPricingEndpoint: route.reportedPricingEndpoint } : {}),
   };

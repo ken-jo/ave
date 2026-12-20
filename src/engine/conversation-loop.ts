@@ -75,7 +75,7 @@ import {
   type WorkspaceRootRevocationResult,
   type SessionProjectContext,
 } from "./turn/session.js";
-import { manualCompact, runPreflightGuard, applyBoundaryToSession, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
+import { manualCompact, runPreflightGuard, applyBoundaryToSession, contextBudgetForCurrentRuntime, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
 import { withholdToolResultImages } from "./llm/vendor-capabilities.js";
 import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
@@ -614,12 +614,14 @@ export class ConversationLoop {
     }
   }
 
-  projectProviderRequestInput(input: RequestInputProjectionInput): RequestInputProjection {
+  projectProviderRequestInput(input: Omit<RequestInputProjectionInput, "imageTokenRoute">): RequestInputProjection {
     // Host parts are part of what is sent; projection is idempotent, so already-projected rows pass unchanged.
     const projected = projectHostParts(input.messages);
     // Count tool-result images as the marker the transport sends on a route that cannot take them.
     const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
-    return estimateRequestInputProjection({ ...input, messages }, this.provider ?? undefined);
+    // Images count on the tier of the model this runtime sends to.
+    const { imageTokenRoute } = contextBudgetForCurrentRuntime(this);
+    return estimateRequestInputProjection({ ...input, messages, imageTokenRoute }, this.provider ?? undefined);
   }
 
   /** The turn-context items for this conversation; the turn writes the ones that changed into history (see host-parts). */

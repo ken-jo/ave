@@ -7,6 +7,7 @@ import { genericToModelMessages, VercelUnifiedProvider } from "../llm/vercel/ada
 import { estimateRequestInputProjection } from "../request-input-projection.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { noRetirementEvidence } from "../llm/model-wire-gate.js";
+import { resolveImageTokenRoute } from "../../shared/context-budget.js";
 
 const IMAGE_ROW: GenericMessage = {
   role: "tool_result",
@@ -24,6 +25,7 @@ const PLACEHOLDER_ROW: GenericMessage = {
 };
 
 const NO_SCHEMAS: ToolSchema[] = [];
+const CUSTOM_ROUTE = { vendor: "openai-compatible", imageRoute: { kind: "conservative" } } as const;
 const NATIVE_IMAGE_VENDORS: LLMVendor[] = ["claude"];
 const DERIVED_GOOGLE_IMAGE_VENDORS: LLMVendor[] = ["gemini", "vertex-ai"];
 
@@ -269,8 +271,9 @@ describe("tool_result image wire gate — actual request and estimates", () => {
 
   it("charges every live image route and not a compacted image stub", () => {
     for (const vendor of ["claude", "openai", "openai-compatible"] as LLMVendor[]) {
-      expect(estimateMessagesTokens([IMAGE_ROW], vendor)).toBeGreaterThan(
-        estimateMessagesTokens([PLACEHOLDER_ROW], vendor) + 500,
+      const route = { vendor, imageRoute: resolveImageTokenRoute({ vendor, model: "" }) };
+      expect(estimateMessagesTokens([IMAGE_ROW], route)).toBeGreaterThan(
+        estimateMessagesTokens([PLACEHOLDER_ROW], route) + 500,
       );
     }
     const compacted = prepareMarkedToolResultsForWire([{
@@ -278,15 +281,15 @@ describe("tool_result image wire gate — actual request and estimates", () => {
       meta: { compactedAt: "2026-09-10T00:00:00.000Z" },
     }]);
     expect(compacted[0]).not.toHaveProperty("image");
-    expect(estimateMessagesTokens(compacted, "openai-compatible")).toBeGreaterThan(0);
+    expect(estimateMessagesTokens(compacted, CUSTOM_ROUTE)).toBeGreaterThan(0);
   });
 
   it("keeps the input projection equal to the provider-aware message estimate", () => {
     const projection = estimateRequestInputProjection(
-      { systemPrompt: "", messages: [IMAGE_ROW], toolSchemas: NO_SCHEMAS },
+      { systemPrompt: "", messages: [IMAGE_ROW], toolSchemas: NO_SCHEMAS, imageTokenRoute: CUSTOM_ROUTE.imageRoute },
       { vendor: "openai-compatible" } as never,
     );
-    expect(projection.messageTokens).toBe(estimateMessagesTokens([IMAGE_ROW], "openai-compatible"));
+    expect(projection.messageTokens).toBe(estimateMessagesTokens([IMAGE_ROW], CUSTOM_ROUTE));
     expect(projection.totalTokens).toBe(
       projection.systemPromptTokens + projection.messageTokens + projection.toolSchemaTokens,
     );

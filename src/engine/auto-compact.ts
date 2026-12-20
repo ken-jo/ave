@@ -11,7 +11,7 @@ import { buildToolResultStrippedStub, buildToolResultTruncatedStub } from "../sh
 import {
   estimateMultimodalTokenOverhead,
   estimateUserMessageTokens,
-  imageTokenRouteForVendor,
+  type ImageTokenRoute,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
@@ -122,10 +122,19 @@ export function getRuntimePreflightOverride(): number | null {
 
 // Message estimation stays in engine because wire shapes and stubbing depend on engine types.
 
+/** The route an estimate counts for: its vendor (which reasoning replays) and its image tokenizer
+ * (`resolveImageTokenRoute`). A caller that knows no route counts both conservatively. */
+export interface WireEstimateRoute {
+  readonly vendor?: LLMVendor;
+  readonly imageRoute: ImageTokenRoute;
+}
+
+const UNKNOWN_WIRE_ROUTE: WireEstimateRoute = { imageRoute: { kind: "conservative" } };
+
 /** Estimate provider-wire content, retaining unknown-route signed reasoning conservatively.
  * Display-only thought does not count; live tool images count on every API-key route. */
-export function estimateMessageTokensForWire(message: GenericMessage, vendor?: LLMVendor): number {
-  const imageRoute = imageTokenRouteForVendor(vendor);
+export function estimateMessageTokensForWire(message: GenericMessage, route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE): number {
+  const { vendor, imageRoute } = route;
   if (message.role === "user") return estimateUserMessageTokens(message.content, imageRoute);
 
   // Count marked results as wire stubs while preserving their raw inspection content in memory.
@@ -147,8 +156,8 @@ export function estimateMessageTokensForWire(message: GenericMessage, vendor?: L
   return total;
 }
 
-export function estimateMessagesTokens(messages: GenericMessage[], vendor?: LLMVendor): number {
-  return messages.reduce((total, message) => total + estimateMessageTokensForWire(message, vendor), 0);
+export function estimateMessagesTokens(messages: GenericMessage[], route?: WireEstimateRoute): number {
+  return messages.reduce((total, message) => total + estimateMessageTokensForWire(message, route), 0);
 }
 
 function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVendor): string {

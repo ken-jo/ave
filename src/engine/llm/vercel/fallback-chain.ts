@@ -1,4 +1,5 @@
 import type { CustomProviderWire } from "../../../shared/custom-provider.js";
+import { resolveImageTokenRoute } from "../../../shared/context-budget.js";
 // Retry transient pre-stream failures only; auth, validation, cancellation, and partial output cannot fall back.
 import type {
   GenericMessage,
@@ -272,7 +273,13 @@ export class FallbackProvider implements LLMProvider {
     let projection = estimateRequestInputProjection(input, this.primary);
     for (const entry of routes) {
       // Projection must not construct fallback providers or read their credentials.
-      const candidate = estimateRequestInputProjection(input, { vendor: entry.provider });
+      // Each route counts images on its own model's tier.
+      const imageTokenRoute = resolveImageTokenRoute({
+        vendor: entry.provider,
+        model: entry.model,
+        ...(entry.baseUrl !== undefined ? { baseUrl: entry.baseUrl } : {}),
+      });
+      const candidate = estimateRequestInputProjection({ ...input, imageTokenRoute }, { vendor: entry.provider });
       if (candidate.totalTokens > projection.totalTokens) projection = candidate;
     }
     return projection;
