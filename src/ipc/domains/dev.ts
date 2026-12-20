@@ -8,7 +8,7 @@ import {
   getRuntimePreflightOverride,
   getModelPreflightThreshold,
 } from "../../engine/auto-compact.js";
-import { getIsPackaged } from "../../boot/dev-flags.js";
+import { getIsPackaged, isE2eTestRuntime } from "../../boot/dev-flags.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
@@ -58,4 +58,13 @@ export function registerDevHandlers(deps: IpcDeps): void {
       model,
     } as const;
   });
+
+  // The renderer -> main IPC round-trip bench (core-split design §7.1 M3). Registered only under the E2E runtime, so
+  // a normal or packaged run has no handler at all. The sender check stays: every real handler pays it.
+  if (isE2eTestRuntime()) {
+    ipcMain.handle(CHANNELS.dev.perfNoop, (e) => {
+      if (!admitHostRendererSender(e, CHANNELS.dev.perfNoop)) return UNAUTHORIZED_FRAME;
+      return { ok: true } as const;
+    });
+  }
 }

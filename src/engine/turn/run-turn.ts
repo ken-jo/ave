@@ -643,18 +643,16 @@ async function runTurnInSpan(
 
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
     if (self.provider && !self.deps.disableSessionPersistence) {
-      await self.runPreflightGuard(
-        self.createRequestProjectionContext(
-          scope,
-          options?.originSource ?? null,
-          options?.rolePrompt,
-          initialToolSchemas,
-          effectiveSessionId,
-          memoryQuery,
-        ),
-        turnSignal,
-        callbacks,
+      const projectionContext = self.createRequestProjectionContext(
+        scope,
+        options?.originSource ?? null,
+        options?.rolePrompt,
+        initialToolSchemas,
+        effectiveSessionId,
+        memoryQuery,
       );
+      self.clearAgedToolResultsAtTurnStart(projectionContext, callbacksForLoop);
+      await self.runPreflightGuard(projectionContext, turnSignal, callbacks);
     }
 
     // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes

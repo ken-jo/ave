@@ -116,6 +116,7 @@ describe("provider factory request ownership", () => {
     });
     const input = request();
     const projection = provider.projectRequestInput({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: input.systemPrompt,
       messages: input.messages,
       toolSchemas: input.tools!,

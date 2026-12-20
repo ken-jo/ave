@@ -1,3 +1,5 @@
+import type { GenerateTextOptions } from "../../engine/turn/provider.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../../engine/telemetry/model-call-ids.js";
 import { redactForLLM } from "../../audit/dlp-filter.js";
 import type { UsageSessionSource, UsageSummary, UsageTotals } from "../../engine/usage-stats.js";
 
@@ -118,7 +120,7 @@ function buildDailySummaryPrompt(input: unknown): string {
 }
 
 export async function handleUsageDailySummary(
-  conversationLoop: { generateText: (prompt: string, systemPrompt?: string, abortSignal?: AbortSignal) => Promise<string> },
+  conversationLoop: { generateText: (prompt: string, systemPrompt?: string, abortSignal?: AbortSignal, options?: GenerateTextOptions) => Promise<string> },
   input: unknown,
 ): Promise<UsageDailySummaryResult> {
   try {
@@ -126,6 +128,8 @@ export async function handleUsageDailySummary(
     const summary = (await conversationLoop.generateText(
       prompt,
       "You are Ave Insights. Produce a concise, factual daily work summary from structured app telemetry only.",
+      undefined,
+      { functionId: MODEL_CALL_FUNCTION_IDS.usageSummary },
     )).replace(/\s+/g, " ").trim().slice(0, MAX_SUMMARY_CHARS);
     if (!summary) return { ok: false, error: "empty-summary" };
     return { ok: true, summary, generatedAt: new Date().toISOString() };

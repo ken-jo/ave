@@ -1424,6 +1424,9 @@ on. The prefix breaks only at these known points, each one deliberate:
 - **The tool set changes:** a `tool_search` promotion, a plugin activation, or
   a tool schema the provider refused rebuilds the tool list, which is the first
   block of the request. The harness keeps the tool list fixed.
+- **Tool-result clear:** at a turn start, after an idle gap past the cache
+  lifetime or where the preflight guard would otherwise compact, older large
+  tool results become a stub that names them (below), in one batch.
 - **Retry:** retrying a turn truncates history to the turn's start and sends it
   again.
 
@@ -1434,8 +1437,9 @@ boundary, a resume from disk, and compaction) through the real loop, replays
 every request through the API adapter on the Claude and the OpenAI-compatible
 wire, and fails on any break other than compaction and the image placeholder. It
 also covers a session that collects 25 schedule runs, a turn whose request fails
-after it was sent, and a screenshot turn that reaches the image bound with
-compaction off or ineffective.
+after it was sent, a screenshot turn that reaches the image bound with
+compaction off or ineffective, and a session whose tool-result clear breaks the
+prefix once, at the turn boundary it runs at.
 
 Recorded schedule runs follow the same rule. Each run enters the request once, in
 recorded order among the transcript rows, as a bounded data row, and stays there
@@ -1505,7 +1509,8 @@ round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
 Tool results are capped once, when they enter history, and do not change after
-that except at a window shrink (below). The limits are set per turn from the
+that except where the host stubs a held result (a window shrink, the round
+budget, the compaction fit and the turn-start clear, all below). The limits are set per turn from the
 route's window (`toolResultCaps`). The room between the compaction threshold and
 the usable window bounds both one result and one round's results together, so a
 round that starts under the threshold still fits the usable window however many
@@ -1565,21 +1570,136 @@ a chunk read to see them at all. Each
 stubbed row stays with its call and keeps its recovery id, so no pair is broken
 and nothing is dropped; a result no larger than its stub is left alone. Most of
 those rows were already sent, so this breaks the cache once, as the compaction
-that runs it does. The round budget and this fit both stub through one history
-entry point, `markToolResultStubbed(row, reason)`; the reason picks the mark. A
-stubbed row no longer carries its directory instructions,
-so they attach again to the next eligible result. Session files saved before this rule can hold
-`compactedAt` rows; they still serialize as the stub they were saved as, so a
-reload sends the same bytes.
+that runs it does.
 
-Compaction is the only other way history shrinks. It starts once the measured
+At a turn start, just before the preflight guard, older large results can be
+cleared in one batch (`clearAgedToolResults`, the `turn-start-clear` reason). This
+replaces the earlier rule that a result never changes after it enters history
+(owner decision 2026-12-21). It runs only when automatic
+compaction is on, and only where the break it causes costs nothing or replaces
+a bigger one: once the provider cache has lapsed, when the next request is
+uncached anyway, once the measured request reaches half the preflight
+threshold; or, with the cache warm, once it reaches the threshold itself, where
+the alternative is compaction now. The cache counts as lapsed when the last
+request the provider reported cache use for was sent longer ago than the cache
+lifetime (the TTL the request's cache breakpoints ask for, `PROMPT_CACHE_TTL_MS`
+in `prompt-cache.ts`: Anthropic's default 5 minutes, refreshed on each hit), or
+when no request since the session started or resumed reported any. A pass resets the calibrated context fill to
+the new projection, as compaction does, so the guard measures the cleared
+request; the next pass waits until the request grows by a quarter of the
+threshold. It takes results outside the three
+latest user turns and the turn just asked that are at least 400 tokens and still
+sent in full, never an error, an image, a skill read or a row carrying directory
+instructions (clearing it would attach them again on every turn), and only when the batch
+frees at least a tenth of the request. A warm pass that frees C tokens re-writes the R tokens after its first
+marked row once (1.25 x base input against 0.1 for a cache read, Anthropic's
+standard rates) and saves
+0.1 x C per later request, so on its own it would need about 11.5 x R / C
+requests to pay back; that is why a warm cache waits for the threshold. A cleared
+row is marked `compactedAt`; it keeps its text, the wire sends `[tool_result stripped: tool=…, origLen=…, toolUseId="…". …]`, which
+names the result and how to read it back through `read_tool_result_chunk`, and
+saving writes the text as an artifact, so it stays recoverable after a reload.
+A stub saved once keeps its bytes on every later save. Session files saved
+before stubs named their result hold the short `[tool_result stripped: tool=…,
+origLen=…]` form; it is kept as saved, so a reload sends the same bytes.
+
+All four stub through one history entry point, `markToolResultStubbed(row,
+reason)`, a metadata-only update, so the history does not treat the row as new
+content. The reason picks the mark: `round-budget` and `compaction-fit` keep the
+bounded head/tail preview (`truncated`), `turn-start-clear` the short named stub
+(`compactedAt`). A stubbed row no longer carries its directory instructions, so
+they attach again to the next eligible result. The candidates come from one
+place (`stubCandidates`): markable results larger than their stub, already sent
+before not yet sent, then unpinned before pinned, largest first. A result a
+`read_file` pointer (below) names is pinned: the clear never takes one a kept row
+names, and the other reasons take a pinned sent result after the other sent ones
+but before any not yet sent. A pointer whose result is stubbed or summarized anyway is
+sent as a line saying so, so no request points the model at a stub.
+
+A model with preserved thinking binds each signed thinking block to everything
+before it, so a host rewrite of an earlier, already sent row makes every block
+after that row fail the provider's prefix check, with a 400 error or the
+reasoning dropped. A summary that applies replaces everything before the rows it
+keeps, so it strips their signed thinking; it keeps the open tool round's only on
+an extended-thinking route (`claudeThinkingIsAdaptive` false), which checks no
+prefix but needs the last assistant turn to open with thinking. A prefix-checked
+or unknown route keeps none, since adaptive thinking needs no block at the start
+of a turn. Each stub reason has its own rule. `round-budget` stubs results the
+next request carries for the first time: nothing sent follows them, so nothing is
+withheld, and the open round's call keeps its thinking, which must be sent back.
+`turn-start-clear` runs before the turn's first request with no round open, and
+the turn-boundary image placeholder rewrites rows at the same point: the
+assistant rows after the first rewritten row are marked
+`replayedThinkingWithheld` (metadata-only). `compaction-fit` runs inside a turn,
+also when compaction itself changed nothing, and its rule follows the route the
+last request went to (`claudeThinkingIsAdaptive`). A route with prefix checks
+(adaptive thinking, and any route whose control is unknown) first stubs only
+results no sendable thinking follows, which changes no block's prefix; if that
+does not fit, before each sent result it then stubs it leaves out the thinking
+after that result, the open round's included: those are the newest blocks, which
+the provider allows leaving out (never one in between), and adaptive thinking
+needs no block at the start of the open turn. The older run keeps its prefix. An extended-thinking route without prefix checks keeps
+only the turn in progress, so it withholds after a sent row except the open
+tool round's thinking, which must be sent back. The wire
+leaves out withheld thinking while keeping the rows' text and tool calls. The thinking still sent is the
+unbroken run of oldest blocks, which the provider allows; blocks produced later
+are bound to the rewritten prefix (each block sent after the first must follow
+the same block it followed when produced, and a withheld block was never sent
+before them). A reasoning-only row whose thinking is withheld is not sent at
+all, like any empty assistant row. The in-turn image bound below is not covered:
+it rewrites rows inside an open tool round, whose thinking an extended-thinking
+route must be sent back, so withholding cannot keep that request valid there; it runs at most once per ten images.
+
+`read_file` does not send a file's text again when the model still has it. A
+read whose file key, whole-file hash and window match the last read_file result
+that carried them returns a short line pointing at that result's `toolUseId`,
+but only while the loop still holds that result and sends it exactly as shown
+(not stubbed, cleared, compacted or rewritten); otherwise, and for workload
+reads that cannot prove unchanged bytes, the full text goes out again. The read
+is recorded for the edit gate either way. The loop marks a pointer row with the
+result it names (`meta.readPointerTo`, from what read_file recorded, never parsed
+from text). A pointer whose result is no longer sent in full, because compaction
+summarized it away or it is sent as a stub, goes out as a line saying so and
+asking for a fresh read.
+
+Compaction is the only summarizing way history shrinks. It starts once the measured
 request reaches the preflight threshold, 0.8 of the usable window (the same
 fill as VS Code's ~0.80 background-summarization threshold), runs through the
 existing structured compact path, and re-arms only after a quarter of the
 threshold of new growth when a pass could not shrink the request. There is no
-second summarizer and no pass below that threshold. The summarizer reads the
+second summarizer and no summary below that threshold. The summarizer reads the
 transcript and schedule runs without host parts, so host text is never
 summarized as something the user said.
+
+When the last chat request can still be served from the provider's prompt
+cache, the summary request repeats it byte for byte as a cached prefix (its
+system prompt, tools, model, thinking and output controls, cache key and
+messages) and appends one user message: the summarizer's instructions, a line
+telling it where the summarized part ends inside that prefix (the first row
+that stays verbatim, quoted), the summary template, and digest lines only for
+summarized rows the prefix did not carry, so each summarized row is read once.
+The text inside `<turn-context>` blocks is named host context. This applies only
+when the provider reported cache use for that request and the primary route
+answered it (not a fallback model), compaction runs on the same chat provider,
+route and cache key (no separate compaction model, which can never share the
+chat cache), within the cache lifetime, every history row the request carried is
+still unchanged, neither forced recovery nor a rate-limit compaction is running
+(neither may spend a second large request), the request fits the route, and the
+appended message keeps the request's thinking in context. Claude models that
+keep only the turn in progress strip every earlier thinking block once a user
+message that is not a tool result follows, so the prefix would miss from the
+first thinking block of the request's open turn. Adaptive thinking runs only on
+models that keep all prior turns, so on any other Claude route a request whose
+open turn sent signed thinking uses the digest. The request is sent on the
+primary route alone, without the finished turn's callbacks, retries or fallback
+chain, and the cache use it reports is traced (`COMPACTION_CACHED_PREFIX`), with
+a warning when it read nothing from the cache. The loop keeps the recorded
+request only for the cache lifetime, and drops it at once when the turn-boundary
+image placeholder changes rows it carried, so its image bytes are not held
+longer than the cache that could use them. Otherwise, or when that request fails or its reply is
+not a full 12-section summary, the summary request is the digest alone, as
+above. Both go through the shared reviewer queue, where a summary runs ahead of
+queued background memory work.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
@@ -5594,17 +5714,13 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   is the protection by design. A loader
   parses exactly the one no-follow buffer it hashed. A reader that only derives
   from the bytes (the policy-version currency check, saved-approval lookups) may
-  be handed the buffer and digest read before, while the file's pinned entry
-  keeps the device, inode, size, modification and change time of the handle it
-  was read through and had last changed two seconds before that read; the link
-  walk, owner and trust verdict still run on every read. On an NFS or SMB home
-  the reuse skips the open that revalidates attributes, and the pinned lstat may
-  return cached attributes (up to the client's attribute cache, typically 60 s),
-  so a reused read may be that stale; its digest and verdict stay consistent.
-  On Linux a shared-mapping write to an already dirty page does not move the
-  modification or change time until writeback, so such an edit to a trusted
-  file may keep the old trusted bytes in use until then: detection is delayed,
-  nothing is injected. An absent, unreadable or
+  be handed the buffer and digest of its last read, but every read compares
+  bytes: the link walk, the no-follow open and read, owner and trust verdict
+  run each time, and only bytes equal to the last read reuse its buffer and
+  digest. No file metadata stands in for the comparison, since an in-place edit
+  can restore size, modification and change time where the change time is
+  settable (NTFS, and SMB, FUSE or WSL routes onto it) or is the modification
+  time (FAT, exFAT). An absent, unreadable or
   mismatching manifest or entry means untrusted, and untrusted reads as absent
   apart from the closed restriction overlay above (marketplace revocations also
   still apply). A link anywhere below the home, a POSIX file owned by another

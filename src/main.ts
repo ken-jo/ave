@@ -5,6 +5,7 @@ import { app, net, powerMonitor } from "electron";
 import { applyAppZoomLevel, configureAppZoom } from "./main/app-zoom.js";
 import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
+import { join } from "node:path";
 import { onLocaleChange } from "./i18n/index.js";
 import { registerIpcHandlers } from "./ipc-bridge.js";
 import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
@@ -25,8 +26,9 @@ import {
   decideAveProtocolClientRegistration,
   getPackagedWindowsProtocolMarkerState,
 } from "./main/ave-protocol-registration.js";
-import { setIsPackaged } from "./boot/dev-flags.js";
+import { readDevelopmentEnvVar, setIsPackaged } from "./boot/dev-flags.js";
 import { createLogger } from "./lib/logger.js";
+import { installTurnEventLoopTrace } from "./lib/event-loop-trace.js";
 import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
 import { projectRoot } from "./main/main-paths.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
@@ -312,6 +314,14 @@ async function main() {
   // One host-owned source for every main-conversation surface. It outlives the
   // opt-in Local API transport so Electron remains the canonical producer.
   const conversationSurfaceRuntime = createConversationSurfaceRuntime();
+  // Developer flag only (design §7.1 M1): with AVE_PERF_TRACE unset no histogram exists.
+  installTurnEventLoopTrace({
+    enabled: readDevelopmentEnvVar("AVE_PERF_TRACE") === "1",
+    process: "main",
+    outputFile: join(app.getPath("userData"), "perf-trace", "event-loop-main.jsonl"),
+    activity: conversationSurfaceRuntime.activity,
+    onWriteError: (error) => log.warn({ err: error }, "perf trace: event-loop dump failed"),
+  });
 
   // Commands, like events, have one host-owned entrypoint. Surface adapters
   // receive this instance rather than recreating their own send path.

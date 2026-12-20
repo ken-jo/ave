@@ -88,6 +88,8 @@ import {
   type RouteModelCapabilities,
 } from "../../../shared/context-budget.js";
 import { supportsVision, withholdToolResultImages } from "../vendor-capabilities.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../../telemetry/model-call-ids.js";
+import { recordModelCallUsage } from "../../telemetry/model-call-usage.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
 import { assistantRowReachesWire, selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
@@ -419,15 +421,21 @@ export class VercelUnifiedProvider implements LLMProvider {
         ...(slot === "claude" ? { providerOptions: { anthropic: { structuredOutputMode: "outputFormat" } } }
           : responses ? { providerOptions: { [slot === "azure-foundry" ? "azure" : "openai"]: { store: false } } }
           : {}),
-        telemetry: { recordInputs: false, recordOutputs: false, functionId: "ave.suggested-replies" },
-        onStepEnd: ({ usage }) => request.onUsage({
-          inputTokens: usage.inputTokens ?? 0,
-          outputTokens: usage.outputTokens ?? 0,
-          cacheReadTokens: usage.inputTokenDetails?.cacheReadTokens,
-          cacheWriteTokens: usage.inputTokenDetails?.cacheWriteTokens,
-          reasoningTokens: usage.outputTokenDetails?.reasoningTokens,
-          ...(served === undefined ? {} : { servedRoute: served }),
-        }),
+        telemetry: { recordInputs: false, recordOutputs: false, functionId: request.functionId },
+        onStepEnd: ({ usage }) => {
+          const tokenUsage = {
+            inputTokens: usage.inputTokens ?? 0,
+            outputTokens: usage.outputTokens ?? 0,
+            cacheReadTokens: usage.inputTokenDetails?.cacheReadTokens,
+            cacheWriteTokens: usage.inputTokenDetails?.cacheWriteTokens,
+            reasoningTokens: usage.outputTokenDetails?.reasoningTokens,
+          };
+          recordModelCallUsage({
+            functionId: request.functionId, vendor: slot, model: request.model,
+            systemPrompt: request.systemPrompt, tools: undefined, usage: tokenUsage,
+          });
+          request.onUsage({ ...tokenUsage, ...(served === undefined ? {} : { servedRoute: served }) });
+        },
       });
       return result.finishReason === "stop" ? result.output : undefined;
     } catch (error) {
@@ -480,11 +488,11 @@ export class VercelUnifiedProvider implements LLMProvider {
         messages = toModelMessages(requestMessages);
       }
       const toolSchemas = capabilities.toolCall?.supported === false ? undefined : params.tools;
-      const builtTools = buildTools(
-        useOpenAIResponsesAliases
-          ? remapToolSchemasForOpenAIResponses(toolSchemas)
-          : toolSchemas,
-      );
+      // The tool definitions in the order and form the request carries them; the usage record digests these.
+      const sentToolSchemas = useOpenAIResponsesAliases
+        ? remapToolSchemasForOpenAIResponses(toolSchemas)
+        : toolSchemas;
+      const builtTools = buildTools(sentToolSchemas);
       const tools = markCacheBreakpoints ? withCachedToolList(builtTools) : builtTools;
       const hasTools = Boolean(tools && Object.keys(tools).length > 0);
 
@@ -733,6 +741,12 @@ export class VercelUnifiedProvider implements LLMProvider {
         }, STREAM_IDLE_CEILING_MS);
       };
 
+      // The system text the request carries; the usage record digests it.
+      const sentSystemPrompt = useOpenAIResponsesAliases
+        ? remapSystemPromptForOpenAIResponses(params.systemPrompt)
+        : params.systemPrompt;
+      const functionId = params.functionId ?? MODEL_CALL_FUNCTION_IDS.unclassified;
+
       // Wrap streamText() in try/catch to also capture synchronous construction
       // errors (e.g. APICallError thrown pre-stream), not just mid-stream errors.
       let fullStream: AsyncIterable<Record<string, unknown> & { type: string }>;
@@ -743,12 +757,10 @@ export class VercelUnifiedProvider implements LLMProvider {
           // (`system` remains a deprecated fallback). The Ave messages array
           // never carries a system-role message, so the prompt flows solely
           // through this top-level option.
-          instructions: useOpenAIResponsesAliases
-            ? remapSystemPromptForOpenAIResponses(params.systemPrompt)
-            // An empty block cannot carry a breakpoint; the provider rejects it.
-            : markCacheBreakpoints && params.systemPrompt.length > 0
-              ? cachedSystemPrompt(params.systemPrompt)
-              : params.systemPrompt,
+          // An empty block cannot carry a breakpoint; the provider rejects it.
+          instructions: markCacheBreakpoints && !useOpenAIResponsesAliases && sentSystemPrompt.length > 0
+            ? cachedSystemPrompt(sentSystemPrompt)
+            : sentSystemPrompt,
           messages,
           ...(tools ? { tools } : {}),
           ...(transform ? { experimental_transform: transform } : {}),
@@ -774,7 +786,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           telemetry: {
             recordInputs: false,
             recordOutputs: false,
-            functionId: "ave.turn",
+            functionId,
           },
         });
         // v7 renamed the full event stream `fullStream` → `stream`
@@ -805,6 +817,13 @@ export class VercelUnifiedProvider implements LLMProvider {
         for await (const event of restoredEvents) {
           if (params.abortSignal?.aborted) return;
           idleController.signal.throwIfAborted();
+          if (event.type === "message_complete" && event.usage !== undefined) {
+            recordModelCallUsage({
+              functionId, vendor: this.vendor, model: params.model,
+              systemPrompt: sentSystemPrompt, tools: sentToolSchemas, usage: event.usage,
+              ...(params.usageContext === undefined ? {} : { context: params.usageContext }),
+            });
+          }
           yield event.type === "message_complete" && event.usage !== undefined && servedRoute !== undefined
             ? { ...event, usage: { ...event.usage, servedRoute } }
             : event;

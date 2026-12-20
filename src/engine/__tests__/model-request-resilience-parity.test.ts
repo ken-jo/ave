@@ -128,7 +128,7 @@ async function viaReviewer(wire: typeof fetch): Promise<{ text: string }> {
   } as unknown as Parameters<typeof createSystemSubagentProviderPlan>[0], "deepseek");
   const provider = plan?.build("fixture-key");
   assert(provider);
-  return new LlmReviewerProviderAdapter(provider).complete({ model: "deepseek-flash", systemPrompt: "sys", userPrompt: "review" });
+  return new LlmReviewerProviderAdapter(provider, "ave.reviewer").complete({ model: "deepseek-flash", systemPrompt: "sys", userPrompt: "review" });
 }
 
 class PlanSecrets implements ChatGptPlanSecretStore {

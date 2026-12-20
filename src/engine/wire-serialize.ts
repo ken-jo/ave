@@ -42,20 +42,33 @@ export function toolResultContentReachesWire(meta: GenericMessage["meta"]): bool
   return !toolResultIsMarkedForWireStub(meta) && meta.serializedStub !== true;
 }
 
+/** What a read_file pointer sends once the result it named is no longer shown in full. */
+export function orphanReadPointerText(targetToolUseId: string): string {
+  return `[read_file: this re-read returned no text because the file was unchanged since the read_file result ${targetToolUseId}, ` +
+    "but that result has since been summarized or cleared from this conversation. Read the file again if you need its text.]";
+}
+
+function thinkingWithheld(msg: GenericMessage): boolean {
+  return msg.role === "assistant" && msg.meta?.replayedThinkingWithheld === true && msg.thinkingBlocks !== undefined;
+}
+
 export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): GenericMessage[] {
-  let firstEligibleIdx = -1;
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (msg.role !== "tool_result") continue;
-    if (msg.meta === undefined) continue;
-    firstEligibleIdx = i;
-    break;
-  }
+  const firstEligibleIdx = messages.findIndex((msg) =>
+    (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
   if (firstEligibleIdx === -1) return messages;
 
+  // read_file results whose text this request still sends in full: a pointer may name only one of them.
+  const shownInFull = new Set(messages.flatMap((msg) =>
+    msg.role === "tool_result" && msg.isError !== true && toolResultContentReachesWire(msg.meta) ? [msg.toolUseId] : []));
   const out: GenericMessage[] = messages.slice(0, firstEligibleIdx);
   for (let i = firstEligibleIdx; i < messages.length; i++) {
     const msg = messages[i];
+    if (msg.role === "assistant" && thinkingWithheld(msg)) {
+      // Its signed thinking no longer matches the rows before it (see MessageMeta.replayedThinkingWithheld).
+      const { thinkingBlocks: _withheld, ...rest } = msg;
+      out.push(rest);
+      continue;
+    }
     if (msg.role !== "tool_result" || msg.meta === undefined) {
       out.push(msg);
       continue;
@@ -71,7 +84,7 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
         : isToolResultStrippedStub(msg.content)
           // An exact stub (e.g. restored from disk, where restore drops serializedStub) already carries the original length.
           ? msg.content
-          : buildToolResultStrippedStub(msg.toolName, msg.content.length);
+          : buildToolResultStrippedStub(msg.toolUseId, msg.toolName, msg.content.length);
       out.push({
         role: "tool_result",
         toolUseId: msg.toolUseId,
@@ -82,7 +95,10 @@ export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): Gen
     } else {
       // Exclude host-only tool metadata from both request projection and provider payloads.
       const { meta: _meta, ...wireMessage } = msg;
-      out.push({ ...wireMessage, content: toolResultWireText(msg, msg.content) } as GenericMessage);
+      // A pointer whose result was summarized away or is sent as a stub must not send the model to it.
+      const pointerTo = msg.meta.readPointerTo;
+      const content = pointerTo !== undefined && !shownInFull.has(pointerTo) ? orphanReadPointerText(pointerTo) : msg.content;
+      out.push({ ...wireMessage, content: toolResultWireText(msg, content) } as GenericMessage);
     }
   }
   return out;

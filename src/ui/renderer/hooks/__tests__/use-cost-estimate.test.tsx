@@ -9,7 +9,7 @@ import { costTier } from "../../../../lib/cost-estimator.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 
 function renderDraftCost(overrides: Partial<Omit<Parameters<typeof useCostEstimate>[0], "enabled">> = {}) {
-  return renderHook(() => useCostEstimate({
+  return renderHook(() => useCostEstimate({ imageRoute: { kind: "openai" },
     entries: [],
     draft: { text: "hi" },
     llmVendor: "azure-foundry",
@@ -30,7 +30,7 @@ describe("useCostEstimate", () => {
     const { result } = renderDraftCost({ entries });
 
     expect(result.current.costEstimate.inputTokens).toBe(
-      42_000 + estimateOutgoingUserMessageTokens("hi"),
+      42_000 + estimateOutgoingUserMessageTokens("hi", [], { kind: "openai" }),
     );
     expect(result.current.costEstimate.inputTokens).toBeLessThan(50_000);
   });
@@ -68,7 +68,7 @@ describe("useCostEstimate", () => {
     const { result } = renderDraftCost({ entries, draft: { text: draft, attachments } });
 
     expect(result.current.costEstimate.inputTokens).toBe(
-      7_000 + estimateOutgoingUserMessageTokens(draft, attachments),
+      7_000 + estimateOutgoingUserMessageTokens(draft, attachments, { kind: "openai" }),
     );
   });
 
@@ -87,7 +87,7 @@ describe("useCostEstimate", () => {
 
   it("does not derive an API cost estimate when the runtime has no verified billing contract", () => {
     const { result } = renderHook(() =>
-      useCostEstimate({
+      useCostEstimate({ imageRoute: { kind: "openai" },
         entries: [],
         draft: { text: "subscription runtime draft" },
         // These deliberately stale API values must be ignored.
@@ -109,7 +109,7 @@ describe("useCostEstimate — the output limit is the range's upper end, not the
     { kind: "context_usage", tokensIn: 2_000, source: "compact-estimate" },
   ];
   const estimate = (vendor: string, model: string, outputs: number[]) =>
-    renderHook(() => useCostEstimate({ entries: carrier(outputs), draft: { text: "" }, llmVendor: vendor, llmModel: model, maxOutputTokens: 32_000 })).result.current;
+    renderHook(() => useCostEstimate({ imageRoute: { kind: "openai" }, entries: carrier(outputs), draft: { text: "" }, llmVendor: vendor, llmModel: model, maxOutputTokens: 32_000 })).result.current;
 
   it.each([
     // [vendor, model, most a turn may cost, tier before (from the most)]
@@ -147,7 +147,7 @@ function costTierClassFor(total: number): string {
 describe("useCostEstimate — prices through the catalog, with provenance", () => {
   const atPrompt = (tokensIn: number): ChatEntry[] => [{ kind: "context_usage", tokensIn, source: "compact-estimate" }];
   const estimateFor = (vendor: string, model: string, entries: ChatEntry[], maxOutputTokens = 0) =>
-    renderHook(() => useCostEstimate({ entries, draft: { text: "" }, llmVendor: vendor, llmModel: model, maxOutputTokens })).result.current.costEstimate;
+    renderHook(() => useCostEstimate({ imageRoute: { kind: "openai" }, entries, draft: { text: "" }, llmVendor: vendor, llmModel: model, maxOutputTokens })).result.current.costEstimate;
 
   afterEach(async () => {
     await syncPricingOverrides({ getPricingOverrides: async () => [] });
@@ -158,7 +158,7 @@ describe("useCostEstimate — prices through the catalog, with provenance", () =
   });
 
   it("prices a prompt past a tier boundary at the tier's rates, input and output alike", () => {
-    const draftTokens = estimateOutgoingUserMessageTokens("");
+    const draftTokens = estimateOutgoingUserMessageTokens("", [], { kind: "openai" });
     // Claude Haiku 5.5: $0.10 / $0.50 up to 100,000 prompt tokens, $0.50 / $2.50 above.
     const within = estimateFor("claude", "claude-haiku-5-5", atPrompt(100_000 - draftTokens), 10_000);
     const over = estimateFor("claude", "claude-haiku-5-5", atPrompt(100_001 - draftTokens), 10_000);
@@ -180,7 +180,7 @@ describe("useCostEstimate — prices through the catalog, with provenance", () =
   });
 
   it("prices from the route's own price report where the catalog cannot", () => {
-    const { result } = renderHook(() => useCostEstimate({
+    const { result } = renderHook(() => useCostEstimate({ imageRoute: { kind: "openai" },
       entries: atPrompt(1_000_000), draft: { text: "" }, llmVendor: "openrouter", llmModel: "lab/unlisted-reasoner", maxOutputTokens: 1_000_000,
       pricingRoute: { reported: { prompt: "0.000001", completion: "0.000002" }, reportedAt: "https://openrouter.ai/api/v1/models" },
     }));
@@ -189,7 +189,7 @@ describe("useCostEstimate — prices through the catalog, with provenance", () =
   });
 
   it("shows no price from a model list read at another address than the route it is filed under", () => {
-    const { result } = renderHook(() => useCostEstimate({
+    const { result } = renderHook(() => useCostEstimate({ imageRoute: { kind: "openai" },
       entries: atPrompt(1_000_000), draft: { text: "" }, llmVendor: "openrouter", llmModel: "lab/unlisted-reasoner", maxOutputTokens: 1_000_000,
       pricingRoute: { reported: { prompt: "0.000001", completion: "0.000002" }, reportedAt: "https://proxy.invalid/v1/models" },
     }));

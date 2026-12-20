@@ -20,6 +20,7 @@ function request(model: string, catalogModel?: string): StructuredOutputRequest 
     outputTokenLimit: 1024,
     abortSignal: new AbortController().signal,
     onUsage: vi.fn(),
+    functionId: "ave.suggested-replies",
   };
 }
 

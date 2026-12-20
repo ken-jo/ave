@@ -1,0 +1,36 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CHANNELS } from "../../contract/app-contract.js";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("electron", () => ({ ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn(), sendSync: vi.fn() } }));
+vi.mock("../browser-native-input.js", () => ({ installBrowserNativeInput: vi.fn() }));
+import { buildInternalApiSurface } from "../internal-api-surface.js";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  invoke.mockReset();
+});
+
+describe("dev preload surface: IPC round-trip bench", () => {
+  it("omits perfNoop outside the E2E runtime", () => {
+    vi.stubEnv("AVE_E2E", "");
+    const dev = buildInternalApiSurface().dev;
+    expect(Object.keys(dev).sort()).toEqual(["getPreflightStatus", "setPreflightOverride"]);
+    expect("perfNoop" in dev).toBe(false);
+  });
+
+  it("omits perfNoop when AVE_E2E is set without the test NODE_ENV", () => {
+    vi.stubEnv("AVE_E2E", "1");
+    vi.stubEnv("NODE_ENV", "production");
+    expect("perfNoop" in buildInternalApiSurface().dev).toBe(false);
+  });
+
+  it("exposes perfNoop in the E2E runtime and sends it on the bench channel with no arguments", async () => {
+    vi.stubEnv("AVE_E2E", "1");
+    vi.stubEnv("NODE_ENV", "test");
+    invoke.mockResolvedValueOnce({ ok: true });
+    const dev = buildInternalApiSurface().dev as { perfNoop?: () => Promise<unknown> };
+    await expect(dev.perfNoop?.()).resolves.toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledWith(CHANNELS.dev.perfNoop);
+  });
+});

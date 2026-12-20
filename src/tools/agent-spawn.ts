@@ -115,6 +115,15 @@ export interface AgentSpawnToolDeps {
   _onBackgroundCompletionForTest?: (completion: Promise<void>) => void;
 }
 
+/** Whether a spawn with this execution metadata runs in the background: only when results can reach the parent,
+ * keeping parent-child messaging live. Stage spawns and windowless owners keep children inline so authorization
+ * terminal control can settle before the next parent round. */
+function agentSpawnRunsInBackground(metadata: Readonly<Record<string, unknown>>): boolean {
+  const depth = typeof metadata.spawnDepth === "number" ? metadata.spawnDepth : 0;
+  const stageSpawn = depth === 1 && metadata.stageSubAgents === true;
+  return !stageSpawn && metadata.supportsA2AParentDelivery === true && metadata.approvalSurface !== "unavailable";
+}
+
 export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
   return createDynamicTool({
     name: "agent_spawn",
@@ -124,7 +133,10 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
     source: "builtin",
     category: "meta",
     decisionOverride: "ask",
-    parallelSafe: true,
+    // A background spawn returns a run handle at once and its child's cards come later on their own turn. A foreground
+    // spawn (a stage spawn, or an owner with no window) runs the child inside the handler, where the child's cards would
+    // open while a sibling decides, so it stays ordered.
+    parallelSafe: ({ metadata }) => agentSpawnRunsInBackground(metadata),
     // Scale the ceiling with the uncapped user round budget; without a runner, retain the minimum bound.
     resolveHostCeilingMs: () =>
       resolveSubAgentCeilingMs(
@@ -185,8 +197,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
       const a = (rawInput ?? {}) as Record<string, unknown>;
       // Use background execution only when results can reach the parent, keeping parent-child messaging live.
       // Windowless owners keep children inline so authorization terminal control can settle before the next parent round.
-      const background = !stageSpawn && ctx.metadata?.supportsA2AParentDelivery === true
-        && ctx.metadata?.approvalSurface !== "unavailable";
+      const background = agentSpawnRunsInBackground(ctx.metadata ?? {});
       if (!runner) {
         return spawnFailure("agent_spawn runner not configured", "error");
       }
