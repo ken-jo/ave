@@ -83,6 +83,8 @@ struct Bitmap {
     height: u32,
     /// Tightly packed BGRA rows.
     pixels: Vec<u8>,
+    /// Whether the OS accepted capturing without the on-screen yellow border (it never appears in the frames).
+    borderless: bool,
 }
 
 fn capture(hwnd: HWND) -> windows::core::Result<Option<Bitmap>> {
@@ -100,7 +102,7 @@ fn capture(hwnd: HWND) -> windows::core::Result<Option<Bitmap>> {
     let session = pool.CreateCaptureSession(&item)?;
     // Both are optional OS features; a capture without them is still the window's own composited image.
     let _ = session.SetIsCursorCaptureEnabled(false);
-    let _ = session.SetIsBorderRequired(false);
+    let borderless = session.SetIsBorderRequired(false).is_ok();
     session.StartCapture()?;
     let started = Instant::now();
     let frame = loop {
@@ -148,7 +150,7 @@ fn capture(hwnd: HWND) -> windows::core::Result<Option<Bitmap>> {
         pixels[y * row..(y + 1) * row].copy_from_slice(source);
     }
     unsafe { context.Unmap(&staging, 0) };
-    Ok(Some(Bitmap { width, height, pixels }))
+    Ok(Some(Bitmap { width, height, pixels, borderless }))
 }
 
 fn write_png(path: &str, bitmap: &Bitmap) -> windows::core::Result<()> {
@@ -247,7 +249,7 @@ fn main() {
     println!(
         "{{\"windowId\":{window_id},\"ownerPid\":{owner_pid},\"width\":{},\"height\":{},\"requestedDip\":{{\"width\":{width},\"height\":{height}}},\
 \"dpi\":{dpi},\"scale\":{},\"frame\":{},\"client\":{},\"frontmostBefore\":{frontmost_before},\"frontmostAfter\":{frontmost_after},\
-\"targetActivatedDuringCapture\":{},\"onScreen\":{on_screen}}}",
-        bitmap.width, bitmap.height, f64::from(dpi) / 96.0, rect_json(&frame), rect_json(&client), TARGET_ACTIVATED.load(Ordering::SeqCst),
+\"targetActivatedDuringCapture\":{},\"onScreen\":{on_screen},\"borderless\":{}}}",
+        bitmap.width, bitmap.height, f64::from(dpi) / 96.0, rect_json(&frame), rect_json(&client), TARGET_ACTIVATED.load(Ordering::SeqCst), bitmap.borderless,
     );
 }

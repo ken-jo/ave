@@ -1,6 +1,6 @@
 //! A plain window with known colour regions, for proving the capture helper standalone (never packaged).
 //!
-//!   ave-window-capture-test-window [--unaware] [--cover] <seconds>
+//!   ave-window-capture-test-window [--unaware] [--cover] [--frameless] <seconds>
 //!
 //! The client area is red with a green rectangle at CSS (40,30) 100x50 and a blue one at CSS (200,120) 60x40. A per-monitor
 //! aware window draws them at CSS x scale physical pixels; with `--unaware` the window draws at 100% and DWM stretches it by
@@ -16,12 +16,13 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MSG, PostQuitMessage,
     HWND_TOPMOST, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WINDOW_EX_STYLE, WM_DESTROY, WM_NCCALCSIZE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::w;
 
 static mut UNAWARE: bool = false;
 static mut FIELD: u32 = 0x0000_00FF;
+static mut FRAMELESS: bool = false;
 
 fn scale(hwnd: HWND) -> f64 {
     if unsafe { UNAWARE } { 1.0 } else { f64::from(unsafe { GetDpiForWindow(hwnd) }) / 96.0 }
@@ -58,6 +59,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
+        // `--frameless` mirrors Chromium's frameless window (Ave's Windows main window): the thick frame stays, the client area is the whole window.
+        WM_NCCALCSIZE if wparam.0 != 0 && unsafe { FRAMELESS } => LRESULT(0),
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -72,6 +75,7 @@ fn main() {
     let seconds: u32 = args.last().and_then(|value| value.parse().ok()).unwrap_or(30);
     unsafe {
         UNAWARE = unaware;
+        FRAMELESS = args.iter().any(|arg| arg == "--frameless");
         // `--cover` paints the whole field grey, for a window placed over another to prove occluded capture.
         if args.iter().any(|arg| arg == "--cover") {
             FIELD = 0x0080_8080;
@@ -86,7 +90,9 @@ fn main() {
         let dpi = if unaware { 96 } else { GetDpiForWindow(hwnd) };
         let s = f64::from(dpi) / 96.0;
         let mut outer = RECT { left: 0, top: 0, right: (400.0 * s).round() as i32, bottom: (300.0 * s).round() as i32 };
-        let _ = AdjustWindowRectExForDpi(&mut outer, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi);
+        if !FRAMELESS {
+            let _ = AdjustWindowRectExForDpi(&mut outer, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi);
+        }
         let _ = SetWindowPos(hwnd, None, 0, 0, outer.right - outer.left, outer.bottom - outer.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if FIELD != 0x0000_00FF {
