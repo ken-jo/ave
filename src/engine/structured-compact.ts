@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { errorMessage } from "../shared/error-message.js";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { GenericMessage } from "./llm/types.js";
@@ -559,7 +560,7 @@ export async function compactWithBoundary(
         }
       } catch (error) {
         if (abortSignal?.aborted) throw error;
-        log.warn(`compact: cached-prefix summary failed (${error instanceof Error ? error.message : String(error)}); sending the digest alone`);
+        log.warn(`compact: cached-prefix summary failed (${errorMessage(error)}); sending the digest alone`);
       }
     }
   }

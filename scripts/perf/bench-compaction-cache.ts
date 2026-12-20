@@ -36,10 +36,17 @@ const { createDynamicTool } = await import("../../src/tools/base.js");
 const { PermissionManager } = await import("../../src/permissions/permission-manager.js");
 const { SessionRepository } = await import("../../src/memory/session-repository.js");
 const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-builder.js");
-const { fakeLlmSettings } = await import("../../src/shared/__tests__/fake-llm-settings.js");
+const { freshAllVendorBlocks } = await import("../../src/shared/llm-vendor-defaults.js");
 const { mintUserKeyboardIntent } = await import("../../src/shared/chat-origin.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
 const { SUMMARY_TEMPLATE_HEADERS_V1 } = await import("../../src/engine/structured-compact.js");
+
+/** LLM settings for one Claude route, no fallback chain. */
+function benchLlmSettings() {
+  const vendors = freshAllVendorBlocks();
+  vendors.claude.model = "claude-sonnet-4-5";
+  return { provider: "claude" as const, vendors, streamSmoothing: "none" as const, fallbackChain: [], modelListCache: {} };
+}
 const { FallbackProvider } = await import("../../src/engine/llm/vercel/fallback-chain.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type StreamTurnParams = import("../../src/engine/llm/types.js").StreamTurnParams;
@@ -127,7 +134,7 @@ function settings() {
   return {
     get: (key: string) => {
       if (key === "chat") return { systemPrompt: "", autoCompact: false, progressNudgeRounds: 0 };
-      if (key === "llm") return fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-5" });
+      if (key === "llm") return benchLlmSettings();
       return {};
     },
     getAll: () => ({}), patch: () => undefined, getSecret: () => null, setSecret: () => undefined, deleteSecret: () => undefined,
