@@ -2044,13 +2044,43 @@
         },
         "properties": {
           "kind": {
-            "type": "string"
+            "$ref": "#/$defs/types/CoreConversationEventKind"
           }
         },
         "required": [
           "kind"
         ],
         "type": "object"
+      },
+      "CoreConversationEventKind": {
+        "enum": [
+          "turn.started",
+          "user.message",
+          "assistant.reasoning.delta",
+          "assistant.text.delta",
+          "assistant.text.replaced",
+          "assistant.round.completed",
+          "tool.started",
+          "tool.completed",
+          "tool.output.delta",
+          "permission.reviewed",
+          "turn.error",
+          "permission.mode.changed",
+          "compaction.started",
+          "compaction.failed",
+          "compaction.recovery.exhausted",
+          "compaction.completed",
+          "usage.reported",
+          "model.status",
+          "model.fallback",
+          "guidance.applied",
+          "guidance.dropped",
+          "loop.decision",
+          "suggestions.updated",
+          "turn.completed",
+          "privacy.redacted"
+        ],
+        "type": "string"
       },
       "CoreCorpCa": {
         "additionalProperties": false,

@@ -171,12 +171,43 @@ export interface TurnCancelParams extends CoreRequestParams {
 }
 
 /**
- * One canonical conversation event. The engine's conversation platform
- * protocol owns the kinds and their fields; the contract fixes only the
- * discriminant.
+ * Every kind of canonical conversation event. The engine's conversation
+ * platform protocol owns the kinds; a drift test fails until a kind it adds
+ * is listed here too.
+ */
+export type CoreConversationEventKind =
+  | "turn.started"
+  | "user.message"
+  | "assistant.reasoning.delta"
+  | "assistant.text.delta"
+  | "assistant.text.replaced"
+  | "assistant.round.completed"
+  | "tool.started"
+  | "tool.completed"
+  | "tool.output.delta"
+  | "permission.reviewed"
+  | "turn.error"
+  | "permission.mode.changed"
+  | "compaction.started"
+  | "compaction.failed"
+  | "compaction.recovery.exhausted"
+  | "compaction.completed"
+  | "usage.reported"
+  | "model.status"
+  | "model.fallback"
+  | "guidance.applied"
+  | "guidance.dropped"
+  | "loop.decision"
+  | "suggestions.updated"
+  | "turn.completed"
+  | "privacy.redacted";
+
+/**
+ * One canonical conversation event. The contract fixes the discriminant; the
+ * engine's conversation platform protocol owns each kind's fields.
  */
 export interface CoreConversationEvent {
-  readonly kind: string;
+  readonly kind: CoreConversationEventKind;
   readonly [field: string]: JsonValue;
 }
 
