@@ -1846,7 +1846,7 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         shell: bash
-        run: node scripts/build-windows-window-capture.mjs --fetch
+        run: node scripts/build-windows-window-capture.mjs --fetch --test-builds
       - name: Require Windows.Graphics.Capture on this runner
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1879,7 +1879,6 @@ jobs:
       - name: Build Windows development desktop
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
-        timeout-minutes: 8
         env:
           AVE_BUILD_MINIFIER: esbuild
         run: node .github/scripts/run-in-job.mjs bun run build

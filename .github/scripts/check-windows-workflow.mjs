@@ -30,6 +30,7 @@ const ARM64_JOB = "windows-arm64-path-kind";
 const PACKAGING_JOB = "windows-payload-packaging";
 const SCRIPT_TEST_JOB = "windows-script-tests";
 const DEV_BOOT_JOB = "windows-dev-boot";
+const NATIVE_CAPTURE_JOB = "windows-native-capture-ui";
 const VALIDATION_JOBS = {
   [PACKAGING_JOB]: { output: "windows_payload_packaging", selection: "WINDOWS_PACKAGING", result: "WINDOWS_PACKAGING_RESULT" },
   [SCRIPT_TEST_JOB]: { output: "windows_script_tests", selection: "WINDOWS_SCRIPTS", result: "WINDOWS_SCRIPTS_RESULT" },
@@ -45,6 +46,7 @@ const CONTAINED_CONDITIONS = new Map([
   [PACKAGING_JOB, REGRESSION_CONDITION], // Contains both payload packaging commands and their child processes.
   [SCRIPT_TEST_JOB, REGRESSION_CONDITION], // Contains the script test suite and its child processes.
   [DEV_BOOT_JOB, REGRESSION_CONDITION], // Contains the development build and desktop boot smoke.
+  [NATIVE_CAPTURE_JOB, REGRESSION_CONDITION], // Contains the development build and the native capture UI specs.
 ]);
 const CONTAINED_JOBS = [...CONTAINED_CONDITIONS.keys()];
 const WINDOWS_PLAN_PATH = "${{ runner.temp }}/windows-ci/windows-plan.json";
