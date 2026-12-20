@@ -9,6 +9,7 @@ export function SettingsInlineView({
   initialTab,
   sectionTarget = null,
   pluginTarget = null,
+  onPluginTargetApplied,
   requireSectionVisibility,
   onSectionApplied,
   onSaved,
@@ -25,6 +26,7 @@ export function SettingsInlineView({
   sectionTarget?: string | null;
   /** A plugin whose settings were asked for; settings opens with it selected. */
   pluginTarget?: { pluginId: string } | null;
+  onPluginTargetApplied?: () => void;
   requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
   onSaved: () => void;
@@ -47,6 +49,7 @@ export function SettingsInlineView({
       initialTab={initialTab}
       sectionTarget={sectionTarget}
       pluginTarget={pluginTarget}
+      onPluginTargetApplied={onPluginTargetApplied}
       requireSectionVisibility={requireSectionVisibility}
       onSectionApplied={onSectionApplied}
       onTabChange={onTabChange}

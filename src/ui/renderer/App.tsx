@@ -1720,6 +1720,8 @@ export function App() {
     setPluginSettingsRequest({ pluginId });
     onOpenSettings("plugin-config");
   }, [onOpenSettings]);
+  // One-shot like section targets, so a later visit to settings does not select the plugin again.
+  const clearPluginSettingsRequest = useCallback(() => setPluginSettingsRequest(null), []);
   // Updates install only through marketplace review.
   const reviewMarketplaceUpdates = useCallback((updates: PackageUpdateView[]) => {
     requestUpdateReview(updates);
@@ -2643,6 +2645,7 @@ export function App() {
           initialTab={settingsTab}
           sectionTarget={target?.section}
           pluginTarget={pluginSettingsRequest}
+          onPluginTargetApplied={clearPluginSettingsRequest}
           requireSectionVisibility={target?.onVisible !== undefined}
           onSectionApplied={handleSettingsSectionApplied}
           onSaved={handleInlineSettingsSaved}

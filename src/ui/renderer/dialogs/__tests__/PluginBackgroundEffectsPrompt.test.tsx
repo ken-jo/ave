@@ -57,7 +57,7 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     value: {
       getPluginBackgroundEffects,
       approvePluginBackgroundEffects,
-      listPluginCards: vi.fn(async () => [{ id: ID, name: "Digest Plugin", loadStatus: state.loadStatus }]),
+      listPluginCards: vi.fn(async () => [{ id: ID, name: "Digest Plugin", loadStatus: state.loadStatus, active: state.loadStatus === "loaded" }]),
       ...(upgrade === undefined ? {} : { getPluginBackgroundEffectsUpgrade, finishPluginBackgroundEffectsUpgrade }),
       onPluginRuntimeUpdated: subscribe(runtime),
       onPluginEnabledChanged: subscribe(enabled),

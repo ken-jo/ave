@@ -143,3 +143,33 @@ it("filters settings in place and announces how many sections match", async () =
   await waitFor(() => expect(announcement.textContent).toBe(t("settingsContent.searchEmpty")));
   expect([...container.querySelectorAll<HTMLElement>("[data-settings-section]")].every((section) => section.hidden)).toBe(true);
 });
+
+describe("plugin settings target", () => {
+  it("opens plugin settings with the asked plugin selected and reports the one-shot target as applied", async () => {
+    const card = (id: string) => ({ id, name: id, description: "", sampleTools: [], capabilities: [], tools: [], loadStatus: "loaded", active: true });
+    const { api } = makeMockAveApi({ pluginCards: [card("first-plugin"), card("second-plugin")] });
+    vi.stubGlobal("ave", makeMockAveNamespace().ns);
+    vi.stubGlobal("aveApi", api);
+    (window as unknown as { aveApi: typeof api }).aveApi = api;
+    const { SettingsInlineView } = await import("../../src/ui/renderer/SettingsInlineView.js");
+    const { TooltipProvider } = await import("../../src/components/ui/tooltip.js");
+    const applied = vi.fn();
+    const { findByTestId, queryByTestId } = render(
+      <ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>
+        {withGettingStarted(
+          <SettingsInlineView
+            api={api as never}
+            onSaved={() => {}}
+            initialTab="plugin-config"
+            onTabChange={() => {}}
+            pluginTarget={{ pluginId: "second-plugin" }}
+            onPluginTargetApplied={applied}
+          />,
+        )}
+      </TooltipProvider></ThemeProvider>,
+    );
+    expect(await findByTestId("plugin-config:enabled-toggle:second-plugin")).toBeInTheDocument();
+    expect(queryByTestId("plugin-config:enabled-toggle:first-plugin")).toBeNull();
+    expect(applied).toHaveBeenCalledTimes(1);
+  });
+});

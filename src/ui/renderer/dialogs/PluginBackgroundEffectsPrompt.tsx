@@ -170,7 +170,7 @@ export function PluginBackgroundEffectsPrompt({ onNotice, onOpenPluginSettings }
   const noticeUnapproved = useCallback(async (api: ReturnType<typeof getApi>): Promise<void> => {
     const cards = await Promise.resolve().then(() => api.listPluginCards()).catch(() => []);
     for (const card of cards) {
-      if (card.loadStatus === "disabled" || noticed.current.has(card.id) || current.current?.pluginId === card.id) continue;
+      if (card.active !== true || noticed.current.has(card.id) || current.current?.pluginId === card.id) continue;
       const result = await Promise.resolve().then(() => api.getPluginBackgroundEffects(card.id)).catch(() => null);
       if (!result?.ok || !result.declared || result.approved || noticed.current.has(card.id)) continue;
       noticed.current.add(card.id);

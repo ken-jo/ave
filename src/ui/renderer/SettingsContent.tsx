@@ -138,6 +138,7 @@ export function SettingsContent({
   initialTab = "llm",
   sectionTarget = null,
   pluginTarget = null,
+  onPluginTargetApplied,
   requireSectionVisibility = false,
   onSectionApplied,
   onTabChange,
@@ -160,6 +161,7 @@ export function SettingsContent({
   sectionTarget?: string | null;
   /** A plugin whose settings were asked for; settings opens with it selected. */
   pluginTarget?: { pluginId: string } | null;
+  onPluginTargetApplied?: () => void;
   /** Clear transient filters and report arrival once the destination intersects the viewport. */
   requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
@@ -183,7 +185,11 @@ export function SettingsContent({
   const filterActive = searchQuery.trim().length > 0 || modifiedOnly;
   const [tab, setTab] = useState(() => normalizeSettingsTab(initialTab));
   const [pluginSettingsTarget, setPluginSettingsTarget] = useState<string | null>(null);
-  useEffect(() => { if (pluginTarget) setPluginSettingsTarget(pluginTarget.pluginId); }, [pluginTarget]);
+  useEffect(() => {
+    if (!pluginTarget) return;
+    setPluginSettingsTarget(pluginTarget.pluginId);
+    onPluginTargetApplied?.();
+  }, [pluginTarget, onPluginTargetApplied]);
   const [marketplaceKind, setMarketplaceKind] = useState<PackageKind | null>(null);
   const [recentlyDeniedCount, setRecentlyDeniedCount] = useState(0);
 
