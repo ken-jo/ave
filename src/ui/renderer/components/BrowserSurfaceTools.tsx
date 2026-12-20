@@ -40,7 +40,7 @@ export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, pa
     <BrowserControlHeader api={api} tabId={tabId} />
     </div>
     {/* The Browser guide is laid out here, between the tools and the Library, so the page below gives up its height. */}
-    <div className="empty:hidden" {...guideDock("browser")} />
+    <div className="px-2 pb-2 empty:hidden" data-tab-id={tabId} {...guideDock("browser")} />
     {open && api.browserWorkspace && api.browserTabs ? <div id={panelId} className="max-h-80 overflow-auto">
       <BrowserWorkspacePanel api={api.browserWorkspace} browserTabs={api.browserTabs}
         activeTabId={tabId} visible onOpenUrl={onOpenUrl} findFocus={findFocus} />

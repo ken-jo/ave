@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+import "../../../../../test/renderer/setup.js";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BrowserTabControlState } from "../../../../shared/browser-surface.js";
+import { DEFAULT_TOUR_STATE } from "../../../../shared/tour-contract.js";
+import { SIDE_PANEL_MIN_WIDTH } from "../../../../shared/side-panel.js";
+import { browserControlFixture } from "../../../../__tests__/support/browser-control-fixture.js";
+import { nativeSurfaceFixture } from "../../../../__tests__/support/native-browser-surface.js";
+import { TooltipProvider } from "../../../../components/ui/tooltip.js";
+import { GuideCue } from "../../onboarding/GuideCue.js";
+import { guideAnchor } from "../../onboarding/surface-guides.js";
+import { ApprovalSurfaceProvider } from "../../hooks/use-approval.js";
+import { useWorkspaceTabs, type WorkspaceTabsStore } from "../../preview/workspace-tabs.js";
+import { __resetBrowserTabBridgeForTest, registerBrowserTabHost } from "../../preview/agent-browser-bridge.js";
+import { setNativeBrowserTabIds } from "../../preview/web-surfaces.js";
+import type { AveApi } from "../../types.js";
+import { BrowserSurfaceTools } from "../BrowserSurfaceTools.js";
+import { ChatSidePanel } from "../ChatSidePanel.js";
+import { SurfaceGuideHost, type SurfaceGuideHostProps } from "../SurfaceGuide.js";
+import { WebSurfaceLayer } from "../WebSurfaceLayer.js";
+import { makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
+import { approvalSurfaceStub, autoTipControls, emptyToolActivity, flushOnboardingWork as flush, openSurfaceGuide as card } from "../../../../../test/renderer/helpers.js";
+
+const DOCK_HEIGHT = 172;
+
+/** jsdom draws nothing: every element gets a box (the dock a taller one) unless it sits in a hidden subtree. */
+function stubLayout() {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const hidden = this.closest("[hidden]") !== null;
+    const height = hidden ? 0 : this.hasAttribute("data-guide-dock") ? DOCK_HEIGHT : 24;
+    const width = hidden ? 0 : 320;
+    return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect;
+  });
+}
+
+let emitControl: (state: BrowserTabControlState) => void = () => undefined;
+let unregister: (() => void) | undefined;
+
+/** Browser tools with their Library toggle, and the host's control state for the window's tabs. */
+function makeApi({ workspace = true }: { workspace?: boolean } = {}): AveApi {
+  const native = nativeSurfaceFixture();
+  const api = {
+    openExternalUrl: vi.fn(async () => ({ ok: true })),
+    getSettings: vi.fn(async () => ({}) as never),
+    updateSettings: vi.fn(async () => ({ ok: true }) as never),
+    setActiveSurface: vi.fn(async () => ({ ok: true as const })),
+    ...(workspace ? { browserWorkspace: {
+      onPageShortcut: () => () => undefined, onFindResult: () => () => undefined, onChanged: () => () => undefined,
+      onAttachBlocked: () => () => undefined,
+      getState: async () => ({ ok: false, error: "operation-failed" }),
+    } } : {}),
+    browserTabs: {
+      ...native.api,
+      bindTab: vi.fn(async () => ({ ok: true as const })),
+      pause: vi.fn(async () => ({ ok: true as const })),
+      resume: vi.fn(async () => ({ ok: true as const })),
+      stop: vi.fn(async () => ({ ok: true as const })),
+      getState: vi.fn(async () => ({ revision: 0, tabs: [] })),
+      onTabOp: vi.fn(() => () => undefined),
+      onControl: (handler: (state: BrowserTabControlState) => void) => {
+        emitControl = handler;
+        return () => undefined;
+      },
+    },
+  } as unknown as AveApi;
+  unregister = registerBrowserTabHost(api, { sessionId: () => "fixture-session", hasTab: () => true, selectTab: vi.fn(), closeTab: vi.fn() });
+  return api;
+}
+
+/** A browser pane as the main pane lays it out: address row, tools, then the page. */
+function BrowserPane({ api, tabId = "tab-0", backgroundTab = false, dock = true }: {
+  api: AveApi; tabId?: string; backgroundTab?: boolean; dock?: boolean;
+}) {
+  return (
+    <div className="flex flex-col" data-testid="pane">
+      <GuideCue lesson="browser-tab-v1" shown surfaceKey={tabId} />
+      {backgroundTab ? (
+        <div hidden data-testid="background-tab">
+          <BrowserSurfaceTools api={api} tabId="background-tab" onOpenUrl={vi.fn()} />
+        </div>
+      ) : null}
+      <form {...guideAnchor("browser-address")} />
+      {dock
+        ? <BrowserSurfaceTools api={api} tabId={tabId} onOpenUrl={vi.fn()} />
+        : <div data-testid="browser-control-toolbar" {...guideAnchor("browser-tools")} />}
+      <div data-testid="page" />
+    </div>
+  );
+}
+
+/** The real side panel, as App mounts it, with its tab store handed out. */
+function SidePanel({ api, onStore }: { api: AveApi; onStore: (store: WorkspaceTabsStore) => void }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const workspaceTabs = useWorkspaceTabs();
+  onStore(workspaceTabs);
+  return (
+    <ApprovalSurfaceProvider value={approvalSurfaceStub()}>
+      <ChatSidePanel api={api} sessionId="s1" targets={[]} files={[]} selectedId={selectedId} onSelect={setSelectedId}
+        workspaceTabs={workspaceTabs} subAgentSpawns={[]} width={SIDE_PANEL_MIN_WIDTH} onWidthChange={vi.fn()}
+        onWidthCommit={vi.fn()} onClose={vi.fn()} activity={emptyToolActivity()} />
+      <WebSurfaceLayer api={api} />
+    </ApprovalSurfaceProvider>
+  );
+}
+
+function setup(children: ReactNode, overrides: Partial<SurfaceGuideHostProps> = {}) {
+  const props: SurfaceGuideHostProps = {
+    tourState: DEFAULT_TOUR_STATE, autoReady: true, replay: null, autoTip: autoTipControls(),
+    record: vi.fn(), onOpenDestination: vi.fn(), ...overrides,
+  };
+  render(<TooltipProvider><main>{children}</main><SurfaceGuideHost {...props} /></TooltipProvider>);
+  return props;
+}
+
+const settle = async () => { await flush(); await flush(); };
+
+/** The card is part of its tab's chrome, in flow, and the chrome comes before the page in the same column. */
+function expectDockedBefore(page: Element) {
+  const guide = card();
+  if (!guide) throw new Error("No guide card");
+  expect(guide.closest("[data-radix-popper-content-wrapper]")).toBeNull();
+  const dock = guide.parentElement;
+  expect(dock?.hasAttribute("data-guide-dock")).toBe(true);
+  const chrome = dock?.parentElement;
+  const column = chrome?.parentElement;
+  if (!dock || !chrome || !column) throw new Error("The dock is not in a chrome column");
+  expect(screen.getAllByTestId("browser-control-toolbar").some((toolbar) => chrome.contains(toolbar))).toBe(true);
+  for (let node: HTMLElement | null = guide; node && node !== column; node = node.parentElement) {
+    expect(node.className).not.toMatch(/\b(absolute|fixed|sticky)\b/);
+    expect(node.style.position).toBe("");
+  }
+  expect(column.contains(page)).toBe(true);
+  expect(chrome.contains(page)).toBe(false);
+  expect(chrome.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+}
+
+beforeEach(() => {
+  stubLayout();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
+
+afterEach(() => {
+  cleanup();
+  unregister?.();
+  unregister = undefined;
+  __resetBrowserTabBridgeForTest();
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+describe("Browser surface guide dock", () => {
+  it("lays the card out in the tab's chrome above the page, never in a floating layer", async () => {
+    const api = makeApi();
+    setup(<BrowserPane api={api} />);
+    await settle();
+    expect(card()?.getAttribute("data-guide-lesson")).toBe("browser-tab-v1");
+    // A labelled section: an in-flow region, not a dialog.
+    expect(card()?.tagName).toBe("SECTION");
+    expect(card()?.getAttribute("role")).toBeNull();
+    expect(card()?.getAttribute("aria-labelledby")).toBeTruthy();
+    expectDockedBefore(screen.getByTestId("page"));
+  });
+
+  it("docks above the page slot in the real side panel", async () => {
+    const api = makeApi({ workspace: false });
+    setNativeBrowserTabIds([]);
+    const previousAve = window.ave;
+    (window as unknown as { ave: unknown }).ave = makeMockAveNamespace().ns;
+    let store: WorkspaceTabsStore | null = null;
+    try {
+      setup(<SidePanel api={api} onStore={(next) => { store = next; }} />);
+      await act(async () => { (store as WorkspaceTabsStore | null)?.openAgentBrowserTab("https://a.example/", "browser-op-dock", true, "s1"); });
+      await settle();
+      expectDockedBefore(screen.getByTestId("web-surface-slot"));
+    } finally {
+      (window as unknown as { ave: unknown }).ave = previousAve;
+    }
+  });
+
+  it("docks in the tab on screen, not in a background tab's chrome in the same surface", async () => {
+    setup(<BrowserPane api={makeApi()} backgroundTab />);
+    await settle();
+    const guide = card();
+    expect(guide?.closest("[data-guide-dock]")).not.toBeNull();
+    expect(screen.getByTestId("background-tab").contains(guide)).toBe(false);
+  });
+
+  it("waits while its surface has no dock: nothing floats, nothing is claimed or recorded", async () => {
+    const props = setup(<BrowserPane api={makeApi()} dock={false} />);
+    await settle();
+    expect(card()).toBeNull();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
+    expect(props.record).not.toHaveBeenCalled();
+  });
+
+  it("does not open on a tab an agent owns or an action holds", async () => {
+    const api = makeApi();
+    const owned = browserControlFixture(["tab-0"], "human");
+    act(() => emitControl({ ...owned, tabs: owned.tabs.map((tab) => ({ ...tab, lease: null })) }));
+    const props = setup(<BrowserPane api={api} />);
+    await settle();
+    expect(card()).toBeNull();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
+    act(() => emitControl(browserControlFixture(["tab-0"], "agent-active", 2)));
+    await settle();
+    expect(card()).toBeNull();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
+  });
+
+  it("pins its dock while an action holds the tab, through a step change and a close, and lets go after", async () => {
+    const api = makeApi();
+    setup(<BrowserPane api={api} />);
+    await settle();
+    const dock = card()?.parentElement;
+    if (!dock) throw new Error("No dock");
+    expect(dock.style.height).toBe("");
+    act(() => emitControl(browserControlFixture(["tab-0"], "agent-active")));
+    await settle();
+    expect(card()).not.toBeNull();
+    expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
+    fireEvent.click(screen.getByTestId("surface-guide:next"));
+    await settle();
+    expect(card()?.getAttribute("data-guide-step")).toBe("1");
+    expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
+    fireEvent.click(screen.getByTestId("surface-guide:close"));
+    await settle();
+    expect(card()).toBeNull();
+    expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
+    expect(dock.style.display).toBe("block");
+    const released = browserControlFixture(["tab-0"], "human", 2);
+    act(() => emitControl({ ...released, tabs: released.tabs.map((tab) => ({ ...tab, lease: null, owner: null })) }));
+    await settle();
+    expect(dock.style.height).toBe("");
+    expect(dock.style.display).toBe("");
+  });
+
+  it("returns focus to the tools after Done from the keyboard", async () => {
+    setup(<BrowserPane api={makeApi()} />);
+    await settle();
+    const next = screen.getByTestId("surface-guide:next");
+    next.focus();
+    fireEvent.click(next);
+    await settle();
+    const done = screen.getByTestId("surface-guide:next");
+    done.focus();
+    fireEvent.click(done);
+    await settle();
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("browser-workspace-toggle"));
+  });
+});
