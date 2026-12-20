@@ -114,7 +114,7 @@ async function runScenario(scenario: Scenario) {
   return {
     scenario: scenario.name,
     calls: scenario.calls,
-    fakeDelayMs: scenario.delayMs,
+    handlerDelayMs: scenario.delayMs,
     iterations: ITERATIONS,
     medianMs: Number(quantile(sorted, 0.5).toFixed(1)),
     p90Ms: Number(quantile(sorted, 0.9).toFixed(1)),
