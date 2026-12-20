@@ -1519,10 +1519,13 @@ large result from crowding out the turn. Nothing stubs an older result inside a
 turn, where rounds follow each other within the cache lifetime.
 
 At a turn start, just before the preflight guard, older large results can be
-cleared in one batch (`clearAgedToolResults`). It runs only when automatic
+cleared in one batch (`clearAgedToolResults`). This replaces the earlier rule
+that a result never changes after it enters history (owner decision
+2026-12-21). It runs only when automatic
 compaction is on, and only where the break it causes costs nothing or replaces
 a bigger one: after an idle gap longer than the provider cache lifetime
-(Anthropic's default is 5 minutes, refreshed on each hit), when the next request
+(the TTL the request's cache breakpoints ask for, `PROMPT_CACHE_TTL_MS` in
+`prompt-cache.ts`: Anthropic's default 5 minutes, refreshed on each hit), when the next request
 is uncached anyway, once the measured request reaches half the preflight
 threshold; or, with the cache warm, once it reaches the threshold itself, where
 the alternative is compaction now. A pass resets the calibrated context fill to
@@ -1545,6 +1548,16 @@ A stub saved once keeps its bytes on every later save. Session files saved
 before stubs named their result hold the short `[tool_result stripped: tool=…,
 origLen=…]` form; it is kept as saved, so a reload sends the same bytes.
 
+A model with preserved thinking binds each signed thinking block to everything
+before it, so a host rewrite of an earlier row (this clear, or the turn-boundary
+image placeholder below) makes every block after that row fail the provider's
+prefix check, with a 400 error or the reasoning dropped. After either rewrite the
+assistant rows after the first rewritten row are marked
+`replayedThinkingWithheld` (metadata-only), and the wire leaves out their
+thinking while keeping their text and tool calls. The thinking still sent is the
+unbroken run of oldest blocks, which the provider allows; blocks produced later
+are bound to the rewritten prefix.
+
 `read_file` does not send a file's text again when the model still has it. A
 read whose file key, whole-file hash and window match the last read_file result
 that carried them returns a short line pointing at that result's `toolUseId`,
@@ -1561,6 +1574,7 @@ threshold of new growth when a pass could not shrink the request. There is no
 second summarizer and no summary below that threshold. The summarizer reads the
 transcript and schedule runs without host parts, so host text is never
 summarized as something the user said.
+
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a

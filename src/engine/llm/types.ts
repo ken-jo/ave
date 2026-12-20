@@ -143,6 +143,13 @@ export interface MessageMeta {
 
   compactedAt?: string;
   /**
+   * On an assistant row: its signed thinking is no longer sent. A model with preserved thinking binds each thinking block
+   * to everything before it, so once the host rewrites an earlier row (the turn-start tool-result clear, the turn-boundary
+   * image placeholder), the blocks after that row fail the provider's prefix check. Leaving out the newest blocks is
+   * allowed; the row's text and tool calls stay.
+   */
+  replayedThinkingWithheld?: true;
+  /**
    * The tool result carried an image when it was appended. Once the image is gone (the turn boundary, or a reload,
    * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
    */

@@ -42,20 +42,24 @@ export function toolResultContentReachesWire(meta: GenericMessage["meta"]): bool
   return !toolResultIsMarkedForWireStub(meta) && meta.serializedStub !== true;
 }
 
+function thinkingWithheld(msg: GenericMessage): boolean {
+  return msg.role === "assistant" && msg.meta?.replayedThinkingWithheld === true && msg.thinkingBlocks !== undefined;
+}
+
 export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): GenericMessage[] {
-  let firstEligibleIdx = -1;
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (msg.role !== "tool_result") continue;
-    if (msg.meta === undefined) continue;
-    firstEligibleIdx = i;
-    break;
-  }
+  const firstEligibleIdx = messages.findIndex((msg) =>
+    (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
   if (firstEligibleIdx === -1) return messages;
 
   const out: GenericMessage[] = messages.slice(0, firstEligibleIdx);
   for (let i = firstEligibleIdx; i < messages.length; i++) {
     const msg = messages[i];
+    if (msg.role === "assistant" && thinkingWithheld(msg)) {
+      // Its signed thinking no longer matches the rows before it (see MessageMeta.replayedThinkingWithheld).
+      const { thinkingBlocks: _withheld, ...rest } = msg;
+      out.push(rest);
+      continue;
+    }
     if (msg.role !== "tool_result" || msg.meta === undefined) {
       out.push(msg);
       continue;

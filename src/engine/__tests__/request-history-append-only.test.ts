@@ -350,6 +350,38 @@ describe("request history is append-only", () => {
     expect(vi.mocked(compactWithBoundary)).not.toHaveBeenCalled();
   });
 
+  it("stops replaying signed thinking after the row the turn-boundary image placeholder rewrites", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const thinkingRound = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    provider.script.push(thinkingRound(toolCall("toolu_read", "small"), "read"), thinkingRound(answer("read"), "read-answer"));
+    await loop.runTurn("read first", undefined, undefined, { ...userKeyboardTurn() });
+    provider.script.push(
+      thinkingRound(toolCall("toolu_shot", "shot"), "shot"),
+      thinkingRound(toolCall("toolu_after", "small"), "after"),
+      thinkingRound(answer("seen"), "shot-answer"),
+    );
+    await loop.runTurn("take a screenshot", undefined, undefined, { ...userKeyboardTurn() });
+    provider.script.push(answer("ok"));
+    await loop.runTurn("thanks", undefined, undefined, { ...userKeyboardTurn() });
+
+    const last = provider.requests.at(-1) as Recorded;
+    const shotResult = last.messages.findIndex((row) => row.role === "tool_result" && row.toolUseId === "toolu_shot");
+    const withThinking = last.messages.flatMap((row, index) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0 ? [index] : []);
+    // The placeholder rewrote the screenshot result: the round after it no longer sends its thinking, while the older run
+    // (through the call that asked for the screenshot) still does.
+    const after = last.messages.findIndex((row) => row.role === "assistant" && row.toolCalls?.some((call) => call.id === "toolu_after"));
+    expect(after).toBeGreaterThan(shotResult);
+    expect(withThinking.length).toBe(2);
+    expect(withThinking.every((index) => index < shotResult)).toBe(true);
+    // The turn before the placeholder sent it: the rewrite is what stopped it.
+    const before = provider.requests.at(-2) as Recorded;
+    expect(before.messages.some((row) => row.role === "assistant" && row.thinkingBlocks?.some((block) => block.signature === "sig-after"))).toBe(true);
+  });
+
   it("compacts a turn whose images reach the per-request bound, below the token threshold", async () => {
     const repository = new SessionRepository({ aveDir: dir });
     const provider = new RecordingProvider();

@@ -10,6 +10,8 @@ import { SessionRepository } from "../../memory/session-repository.js";
 import { ReadFileTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../../tools/tool-result-chunk.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
+import { withholdReplayedThinkingAfter } from "../auto-compact.js";
+import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { makeConversationLoopDeps, makeConversationLoopMemoryManager } from "./conversation-loop-test-helpers.js";
 
@@ -90,5 +92,26 @@ describe("cleared tool results through the loop's own lookup", () => {
     const reloaded = resumed.history.getMessages().find((message) => message.role === "tool_result" && message.toolUseId === "toolu_first");
     expect(reloaded?.content).toContain('toolUseId="toolu_first"');
     expect(await chunk(resumed, "toolu_first")).toContain("value59");
+  });
+
+  it("keeps withholding replayed thinking after a resume", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const loop = makeLoop(repository);
+    await loop.resetAndResume(SESSION_ID);
+    loop.history.append({ role: "user", content: "read the module" });
+    await readFile(loop, "toolu_first");
+    loop.history.append({ role: "assistant", content: "read it", thinkingBlocks: [{ thinking: "about the module", signature: "sig" }] });
+    const changed = loop.history.getMessages().find((message) => message.role === "tool_result");
+    if (!changed) throw new Error("missing result");
+    loop.history.updateRowMeta(changed, { compactedAt: "2026-12-21T00:00:00.000Z" });
+    expect(withholdReplayedThinkingAfter(loop.history, changed)).toBe(1);
+
+    await repository.saveSession(loop.sessionId, loop.history.getMessages());
+    const resumed = makeLoop(repository);
+    await resumed.resetAndResume(loop.sessionId);
+    const answer = resumed.history.getMessages().find((message) => message.role === "assistant" && message.content === "read it");
+    expect(answer?.meta?.replayedThinkingWithheld).toBe(true);
+    const wire = prepareMarkedToolResultsForWire(resumed.history.getMessages());
+    expect(wire.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0)).toBe(false);
   });
 });

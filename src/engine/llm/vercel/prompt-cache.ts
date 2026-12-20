@@ -6,7 +6,15 @@
 // Keep the system block whole so bounded lookback can reach earlier cached content.
 import type { ModelMessage, SystemModelMessage, tool } from "ai";
 
-const EPHEMERAL_BREAKPOINT = { anthropic: { cacheControl: { type: "ephemeral" } } } as const;
+// The cache lifetime every breakpoint below asks for. Unset, Anthropic's ephemeral cache lives 5 minutes, refreshed on
+// each hit. The host reads PROMPT_CACHE_TTL_MS to judge when a cached prefix has lapsed (the turn-start tool-result clear,
+// compaction's cached prefix), so a breakpoint that asks for a longer TTL must change it here, in one place.
+const PROMPT_CACHE_TTL = "5m" as "5m" | "1h";
+/** The longest lifetime any breakpoint this module writes asks for. */
+export const PROMPT_CACHE_TTL_MS = PROMPT_CACHE_TTL === "1h" ? 60 * 60 * 1000 : 5 * 60 * 1000;
+const EPHEMERAL_BREAKPOINT = {
+  anthropic: { cacheControl: PROMPT_CACHE_TTL === "5m" ? { type: "ephemeral" } : { type: "ephemeral", ttl: PROMPT_CACHE_TTL } },
+} as const;
 
 type SdkTool = ReturnType<typeof tool>;
 

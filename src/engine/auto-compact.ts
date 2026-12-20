@@ -1,3 +1,4 @@
+import { PROMPT_CACHE_TTL_MS } from "./llm/vercel/prompt-cache.js";
 import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
@@ -155,7 +156,7 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
     return serializeMessageForEstimation({
       ...message,
       thought: undefined,
-      thinkingBlocks: selectAssistantWireThinkingBlocks(message.thinkingBlocks, vendor),
+      thinkingBlocks: message.meta?.replayedThinkingWithheld === true ? [] : selectAssistantWireThinkingBlocks(message.thinkingBlocks, vendor),
     });
   }
   if (message.role !== "tool_result") {
@@ -188,9 +189,9 @@ export const TOOL_RESULT_CLEAR_MIN_TOKENS = 400;
 /** With the provider cache still warm, the clear waits until the turn-start guard would otherwise compact, which breaks
  * the whole prefix and replaces the history with a summary. */
 const TOOL_RESULT_CLEAR_WARM_START = 1;
-/** The provider prompt cache lifetime: Anthropic's default is 5 minutes, refreshed on every hit. An idle gap longer than
- * this means the next request re-reads its whole prefix uncached, whatever the clear does. */
-export const PROMPT_CACHE_LIFETIME_MS = 5 * 60 * 1000;
+/** The provider prompt cache lifetime, the one the request's cache breakpoints ask for (see prompt-cache.ts). An idle gap
+ * longer than this means the next request re-reads its whole prefix uncached, whatever the clear does. */
+export const PROMPT_CACHE_LIFETIME_MS = PROMPT_CACHE_TTL_MS;
 /** A batch must free this share of the request, or it is not worth breaking the cached prefix for. */
 const TOOL_RESULT_CLEAR_MIN_GAIN = 0.1;
 /** After a pass, the request must grow by this share of the preflight threshold before the next one, as compaction re-arms. */
@@ -249,8 +250,30 @@ export function clearAgedToolResults(
     - estimateMessageTokensForWire({ ...row, meta: { ...row.meta, compactedAt } }), 0);
   if (targets.length === 0 || freed < input.requestTokens * TOOL_RESULT_CLEAR_MIN_GAIN) return idle;
   for (const row of targets) history.updateRowMeta(row, { compactedAt });
+  const firstTarget = targets[0];
+  if (firstTarget) withholdReplayedThinkingAfter(history, firstTarget);
   const after = input.requestTokens - freed;
   return { cleared: targets.length, freedTokens: freed, armedAbove: after + Math.floor(input.preflight * TOOL_RESULT_CLEAR_REARM) };
+}
+
+/**
+ * After the host rewrites `changed` (a tool-result clear or an image placeholder), stop sending the signed thinking of
+ * every assistant row after it. On models with preserved thinking a block is bound to its whole prefix, so a block after
+ * a changed row fails the provider's prefix check (a 400, or the reasoning dropped); blocks before the row stay valid.
+ * The thinking sent stays one unbroken run, the oldest blocks, which the provider allows, and blocks produced later are
+ * bound to the rewritten prefix. A metadata-only mark, so the history does not treat it as new content.
+ */
+export function withholdReplayedThinkingAfter(history: ConversationHistory, changed: GenericMessage): number {
+  const rows = history.getMessages();
+  const from = rows.indexOf(changed);
+  if (from < 0) throw new Error("withholdReplayedThinkingAfter: the changed row is not held by this history");
+  let withheld = 0;
+  for (const row of rows.slice(from + 1)) {
+    if (row.role !== "assistant" || (row.thinkingBlocks?.length ?? 0) === 0 || row.meta?.replayedThinkingWithheld === true) continue;
+    history.updateRowMeta(row, { replayedThinkingWithheld: true });
+    withheld += 1;
+  }
+  return withheld;
 }
 
 /** Drop the image of every tool result: the turn boundary rewrite. The row keeps its `imageShown` mark, so the wire sends

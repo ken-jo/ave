@@ -47,7 +47,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
-import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
+import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound, withholdReplayedThinkingAfter } from "../auto-compact.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
@@ -556,10 +556,14 @@ export async function queryLoop(
     // Copilot's "[Image was previously shown to you.]"); with the tool-result clear before the turn-start preflight, the
     // only host rewrites besides compaction. Images inside this turn are kept until it ends.
     {
-      const { messages: withoutImages, dropped } = dropToolResultImages(self.history.getMessages());
+      const withImages = self.history.getMessages();
+      const { messages: withoutImages, dropped } = dropToolResultImages(withImages);
       if (dropped > 0) {
         self.history.clear();
         self.history.restore(withoutImages, "image-placeholder");
+        // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
+        const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
+        if (firstChanged) withholdReplayedThinkingAfter(self.history, firstChanged);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }

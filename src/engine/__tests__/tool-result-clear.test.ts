@@ -1,4 +1,4 @@
-// The turn-boundary clear: once a request passes half the preflight threshold, older large tool results are sent as a stub
+// The turn-start clear: once a request passes half the preflight threshold, older large tool results are sent as a stub
 // that names them and how to read them back, in one batch, re-armed only after real growth. Rows are marked, never
 // rewritten: the history keeps the text, so the chunk reader still recovers it.
 import { describe, expect, it } from "vitest";
@@ -9,7 +9,9 @@ import {
   estimateMessagesTokens,
   TOOL_RESULT_CLEAR_KEEP_TURNS,
   TOOL_RESULT_CLEAR_MIN_TOKENS,
+  PROMPT_CACHE_LIFETIME_MS,
 } from "../auto-compact.js";
+import { PROMPT_CACHE_TTL_MS } from "../llm/vercel/prompt-cache.js";
 import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
 import type { GenericMessage } from "../llm/types.js";
 
@@ -124,5 +126,36 @@ describe("clearAgedToolResults", () => {
     expect(byId.get("toolu_big")?.meta?.truncated).toBeDefined();
     expect(byId.get("toolu_big")?.meta?.compactedAt).toBeUndefined();
     expect(byId.get("toolu_0")?.meta?.compactedAt).toBeDefined();
+  });
+
+  it("stops replaying the signed thinking after the first cleared row, keeping the older run and the text", () => {
+    const history = new ConversationHistory();
+    const thinking = (turn: number) => [{ thinking: `reasoning ${turn}`, signature: `sig-${turn}` }];
+    for (let turn = 0; turn < 8; turn++) {
+      history.append({ role: "user", content: `turn ${turn}` });
+      history.append({ role: "assistant", content: "", thinkingBlocks: thinking(turn), toolCalls: [{ id: `toolu_${turn}`, name: "read_file", input: {} }] });
+      // Turn 0's result is small, so the first cleared row is turn 1's and turn 0's thinking stays valid.
+      history.appendToolResult({ role: "tool_result", toolUseId: `toolu_${turn}`, toolName: "read_file", content: turn === 0 ? "short" : `${turn}\n${LARGE}` });
+      history.append({ role: "assistant", content: `done ${turn}`, thinkingBlocks: thinking(100 + turn) });
+    }
+    history.append({ role: "user", content: "next question" });
+    const requestTokens = tokens(history);
+    const pass = clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
+    expect(pass.cleared).toBeGreaterThan(0);
+
+    const wire = prepareMarkedToolResultsForWire(history.getMessages());
+    const firstCleared = wire.findIndex((row) => row.role === "tool_result" && row.toolUseId === "toolu_1");
+    const sent = wire.flatMap((row, index) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0 ? [index] : []);
+    // No thinking block is sent at or after the first rewritten row; the blocks before it are sent, an unbroken oldest run.
+    expect(sent.every((index) => index < firstCleared)).toBe(true);
+    // Turn 0's two rows and turn 1's tool call, which precedes the cleared result it asked for.
+    expect(sent).toEqual([1, 3, 5]);
+    // The rows keep their thinking in history, and their text and tool calls on the wire.
+    expect(history.getMessages().filter((row) => row.role === "assistant").every((row) => (row.thinkingBlocks?.length ?? 0) === 1)).toBe(true);
+    expect(wire.filter((row) => row.role === "assistant").map((row) => row.content)).toContain("done 7");
+  });
+
+  it("judges a lapsed cache by the TTL the cache breakpoints ask for", () => {
+    expect(PROMPT_CACHE_LIFETIME_MS).toBe(PROMPT_CACHE_TTL_MS);
   });
 });
