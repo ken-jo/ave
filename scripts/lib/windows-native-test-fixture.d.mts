@@ -1,4 +1,4 @@
-export type WindowsNativeTestFixtureTarget = "nativeTestFixture" | "argvEchoFixture";
+export type WindowsNativeTestFixtureTarget = "nativeTestFixture" | "argvEchoFixture" | "jobRootProbeFixture";
 
 export interface WindowsNativeTestFixtureOptions {
   root?: string;

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
+import { once } from "node:events";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -13,13 +14,16 @@ import {
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
 import {
-  windowsArgvEchoFixturePath, windowsGitArchPath, windowsMxcKernelObjectsProbePath,
+  assertSystemImports, windowsArgvEchoFixturePath, windowsGitArchPath, windowsJobRootProbeDir,
+  windowsJobRootProbeFixturePath, windowsJobRootProbePath, windowsJobRootProbeReceiptPath, windowsMxcKernelObjectsProbePath,
   windowsNativeTestFixturePath, windowsNotificationCleanupPath, windowsOwnerFlowProbeFixturePath,
   windowsPathKindPath, windowsPathKindReceipt, windowsPathKindReceiptPath,
   windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
   windowsUninstallDialogToolsDir, windowsUninstallDialogToolsReceiptPath,
   verifyWindowsPathKindReceipt,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { resolveJobRootProbe } from "../../scripts/lib/windows-job-root-probe.mjs";
+import { withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
 import { resolveUninstallDialogTool, stageFilteredUninstallDialogProbe } from "../../scripts/lib/windows-uninstall-dialog-tools.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
 import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "../../scripts/lib/windows-notification-recovery.mjs";
@@ -441,6 +445,8 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
       ["ave-native-test-fixture", "nativeTestFixture", "nativeTestFixtureSha256", windowsNativeTestFixturePath],
       ["ave-argv-echo-fixture", "argvEchoFixture", "argvEchoFixtureSha256", windowsArgvEchoFixturePath],
       ["ave-mxc-kernel-objects-probe", "mxcKernelObjectsProbe", "mxcKernelObjectsProbeSha256", windowsMxcKernelObjectsProbePath],
+      ["ave-job-root-probe", "jobRootProbe", "jobRootProbeSha256", windowsJobRootProbePath],
+      ["ave-job-root-probe-fixture", "jobRootProbeFixture", "jobRootProbeFixtureSha256", windowsJobRootProbeFixturePath],
     ]) {
       assert.equal(verifiedFixtures[digestKey], fixtureReceipt[key].binarySha256);
       for (const [pe, dll] of [[user32Pe, "user32\\.dll"], [oleaut32Pe, "oleaut32\\.dll"]]) {
@@ -460,6 +466,120 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
       } finally {
         writeFileSync(binPath, originalBytes);
       }
+    }
+
+    // Without a standalone build, a local run uses the fixture build's probe only while it matches the receipt.
+    const local = resolveJobRootProbe({ root, arch: process.arch, env: {} });
+    assert.equal(local.path, join(root, windowsJobRootProbePath(process.arch)));
+    assert.equal(local.binarySha256, fixtureReceipt.jobRootProbe.binarySha256);
+    const probePath = join(root, windowsJobRootProbePath(process.arch));
+    const probeBytes = readFileSync(probePath);
+    writeFileSync(probePath, Buffer.concat([probeBytes, Buffer.from("tampered")]));
+    try {
+      assert.throws(() => resolveJobRootProbe({ root, arch: process.arch, env: {} }), /build inputs or binary changed/u);
+    } finally {
+      writeFileSync(probePath, probeBytes);
+    }
+  });
+
+  it("builds the standalone job-root probe and runs it only against its pins", { timeout: 120_000 }, (t) => {
+    const { root, runScript } = pathKindBuildFixture(t);
+    const arch = process.arch;
+    const rejected = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]);"
+      + "buildWindowsPathKind({ root: process.argv[2], jobRootProbe: true, outDir: process.argv[2] });");
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /jobRootProbe cannot be combined with outDir or uninstallDialogTools/u);
+    const built = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]);"
+      + "console.log(JSON.stringify(buildWindowsPathKind({ root: process.argv[2], jobRootProbe: true })));");
+    assert.equal(built.status, 0, built.stderr);
+    const probe = JSON.parse(built.stdout.trim().split(/\r?\n/u).at(-1));
+    const probePath = join(root, windowsJobRootProbeDir(arch), "ave-job-root-probe.exe");
+    const receiptPath = join(root, windowsJobRootProbeReceiptPath(arch));
+    assert.equal(probe.probe, probePath);
+    assert.equal(probe.receiptPath, receiptPath);
+    assert.equal(createHash("sha256").update(readFileSync(receiptPath)).digest("hex"), probe.receiptSha256);
+    assert.equal(createHash("sha256").update(readFileSync(probePath)).digest("hex"), probe.binarySha256);
+    const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+    assert.deepEqual(Object.keys(receipt).sort(), ["identity", "jobRootProbe", "targetDir"]);
+    assert.equal(existsSync(join(root, windowsJobRootProbePath(arch))), false);
+    assert.equal(existsSync(join(root, windowsPathKindPath(arch))), false);
+
+    const pins = { AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: probe.receiptSha256, AVE_CI_JOB_ROOT_PROBE_SHA256: probe.binarySha256 };
+    const onActions = (env) => resolveJobRootProbe({ root, arch, env: { GITHUB_ACTIONS: "true", ...env } });
+    assert.deepEqual(onActions(pins), { path: probePath, binarySha256: probe.binarySha256, receiptSha256: probe.receiptSha256 });
+    assert.throws(() => onActions({}), /receipt digest is missing or invalid/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: "" }), /receipt digest is missing or invalid/u);
+    assert.throws(() => onActions({ AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: probe.receiptSha256 }), /binary digest is missing or invalid/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_SHA256: "" }), /binary digest is missing or invalid/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: "0".repeat(64) }), /receipt does not match the producing build/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_SHA256: "0".repeat(64) }), /not the output of the producing build/u);
+
+    assert.equal(resolveJobRootProbe({ root, arch, env: {} }).path, probePath);
+    const probeBytes = readFileSync(probePath);
+    writeFileSync(probePath, Buffer.concat([probeBytes, Buffer.from("tampered")]));
+    try {
+      assert.throws(() => resolveJobRootProbe({ root, arch, env: {} }), /build inputs or binary changed/u);
+      assert.throws(() => onActions(pins), /build inputs or binary changed/u);
+    } finally {
+      writeFileSync(probePath, probeBytes);
+    }
+
+    for (const name of ["ave-job-root-probe", "ave-job-root-probe-fixture"]) {
+      for (const dll of ["KERNEL32.dll", "ntdll.dll", "ADVAPI32.dll", "api-ms-win-core-synch-l1-2-0.dll"]) {
+        const pe = pathKindPe(dll, false);
+        if (arch === "arm64") pe.writeUInt16LE(0xaa64, 68);
+        assert.doesNotThrow(() => assertSystemImports(pe, name), `${name} ${dll}`);
+      }
+      for (const dll of ["ws2_32.dll", "ole32.dll", "shell32.dll", "user32.dll", "rstrtmgr.dll", "bcrypt.dll"]) {
+        const pe = pathKindPe(dll, dll === "user32.dll");
+        if (arch === "arm64") pe.writeUInt16LE(0xaa64, 68);
+        assert.throws(() => assertSystemImports(pe, name), new RegExp(`unapproved DLL: ${dll.replace(".", "\\.")}`, "u"), `${name} ${dll}`);
+      }
+    }
+  });
+});
+
+describe("Windows job-root probe wire", { skip: process.platform !== "win32" }, () => {
+  // The legacy query left an unconvertible creation time off the match and failed the scan with this reason.
+  it("omits an unconvertible creation time from the process match and fails the scan", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-job-root-created-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const child = spawn(process.execPath, ["-e", "console.log('ready'); process.stdin.resume();", "--", join(root, "example.log")],
+      { cwd: tmpdir(), windowsHide: true, stdio: "pipe" });
+    const exited = once(child, "exit");
+    try {
+      const [ready] = await Promise.race([once(child.stdout, "data"), exited.then(() => { throw new Error("Process fixture exited early"); })]);
+      assert.equal(ready.toString().trim(), "ready");
+      const query = (...faults) => withVerifiedWindowsFixture("jobRootProbeFixture", executable => spawnSync(executable,
+        ["--mode", "preflight", "--root", root, ...faults.flatMap(fault => ["--fault", fault])],
+        { encoding: "utf8", windowsHide: true, env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR } }));
+      const records = (result) => {
+        assert.equal(result.status, 0, result.stderr);
+        const lines = result.stdout.split("\r\n");
+        assert.equal(lines.pop(), "");
+        return lines;
+      };
+      const match = (lines) => lines.filter(line => line.startsWith(`{"kind":"process","pid":${child.pid},`));
+      const status = (lines) => JSON.parse(lines.at(-1));
+
+      // Working control: the live creation time is a round-trip UTC timestamp.
+      const live = records(query());
+      assert.equal(match(live).length, 1, live.join("\n"));
+      assert.match(JSON.parse(match(live)[0]).created, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u);
+      assert.equal(status(live).failed, false, live.at(-1));
+
+      const faulted = records(query(`invalid-created=${child.pid}`));
+      assert.deepEqual(match(faulted), [JSON.stringify({
+        kind: "process", pid: child.pid, reason: "argument", unresolvedParentPid: process.pid, image: process.execPath,
+      })]);
+      assert.equal(status(faulted).kind, "processes");
+      assert.equal(status(faulted).failed, true);
+      assert.equal(status(faulted).reason, "process match metadata unavailable");
+    } finally {
+      child.stdin.end();
+      await exited;
     }
   });
 });

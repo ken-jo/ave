@@ -11,7 +11,7 @@ import { describe, it, mock } from "node:test";
 import { parse } from "yaml";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
 import { stageVerifiedWindowsFixture, withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
-import { assertNoJobRootWriters, diagnoseJobRoot } from "../../.github/scripts/job-root-diagnostic.mjs";
+import { assertNoJobRootWriters, diagnoseJobRoot, runJobRootQuery } from "../../.github/scripts/job-root-diagnostic.mjs";
 import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, validateJobHomeRoot } from "../../.github/scripts/isolate-job-home.mjs";
 import { JOB_RECEIPTS, runInJob } from "../../.github/scripts/run-in-job.mjs";
 
@@ -132,12 +132,15 @@ function queryRecords({
   ];
   return `${rows.map(row => JSON.stringify(row)).join("\n")}\n`;
 }
-const QUERY_VARIABLE = "AVE_CI_JOB_ROOT_QUERY";
-function isPreflightQuery(options) {
-  return /^\$preflight = \$true$/m.test(options.env[QUERY_VARIABLE]);
+function isPreflightQuery(args) {
+  return args[0] === "--mode" && args[1] === "preflight";
+}
+function probeEnv(env = process.env) {
+  const value = name => Object.entries(env).find(([key]) => key.toLowerCase() === name)?.[1];
+  return { SystemRoot: value("systemroot"), WINDIR: value("windir") };
 }
 function queryResult(result) {
-  return mock.fn((_command, _args, options, done) => done(null, queryRecords({ ...result, preflight: isPreflightQuery(options) })));
+  return mock.fn((_command, args, _options, done) => done(null, queryRecords({ ...result, preflight: isPreflightQuery(args) })));
 }
 async function cleanupWindowsJobRoot(root, { remove = rmSync, ...options } = {}) {
   try { await diagnoseCleanupFailure(root, () => remove(root, { recursive: true, force: true }), options); }
@@ -166,11 +169,52 @@ function runFixtureQuery(executable, args, { env, encoding, windowsHide }, done)
   child.once("close", code => done(code === 0 ? null : new Error("Fixture query failed")));
   return child;
 }
-function runInjectedQuery(injection, transform = script => script) {
-  return (_command, args, options, done) => {
-    const env = { ...options.env, [QUERY_VARIABLE]: `${injection}\n${transform(options.env[QUERY_VARIABLE])}` };
-    return runFixtureQuery(windowsPowerShellPath(), args, { ...options, env }, done);
-  };
+// Hook stages pause the fixture on stderr until the test has changed the tree and answered on stdin.
+function runHookedFixtureQuery(executable, args, { env, encoding, windowsHide }, hooks, done) {
+  const child = spawn(executable, args, { env, windowsHide, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdout.setEncoding(encoding);
+  child.stderr.setEncoding("utf8");
+  child.stdin.on("error", () => {});
+  let pending = "";
+  child.stderr.on("data", chunk => {
+    const lines = (pending + chunk).split("\n");
+    pending = lines.pop();
+    for (const line of lines) {
+      const stage = /^HOOK:(.+)$/u.exec(line)?.[1];
+      if (!stage) continue;
+      hooks.stages.push(stage);
+      try { hooks.onHook(stage); }
+      catch (error) { hooks.errors.push(error); }
+      finally { child.stdin.write("\n"); }
+    }
+  });
+  child.once("error", done);
+  child.once("close", code => {
+    child.stdin.destroy();
+    done(code === 0 ? null : new Error("Fixture query failed"));
+  });
+  return child;
+}
+function withQueryRoot(args, root) {
+  const index = args.indexOf("--root");
+  assert.ok(index >= 0 && index + 1 < args.length, args.join(" "));
+  return args.toSpliced(index + 1, 1, root);
+}
+// The attested probe through the default runner, scanning another root.
+function probeAt(root) {
+  return (command, args, options, done) => runJobRootQuery(command, withQueryRoot(args, root), options, done);
+}
+// The verified fault fixture with the given faults, optionally scanning another root.
+function faultQuery(faults, { root: queryRoot, hooks } = {}) {
+  return (_command, args, options, done) => withVerifiedWindowsFixture("jobRootProbeFixture", executable => {
+    const queryArgs = [...(queryRoot ? withQueryRoot(args, queryRoot) : args), ...faults.flatMap(fault => ["--fault", fault])];
+    return hooks
+      ? runHookedFixtureQuery(executable, queryArgs, options, hooks, done)
+      : runFixtureQuery(executable, queryArgs, options, done);
+  });
+}
+function fixtureHooks(onHook) {
+  return { stages: [], errors: [], onHook };
 }
 async function diagnoseFixtureJobRoot(root, diagnostic, run) {
   let waitForClose;
@@ -209,14 +253,6 @@ it("waits for a timed-out fixture query to release its filesystem handles", asyn
   }
 });
 
-// Replace the native process rows the query scans with the given PowerShell statements.
-const PROCESS_ROWS_CALL = "  ReadProcessRows | ForEach-Object {";
-function processRows(rows) {
-  return script => {
-    assert.ok(script.includes(PROCESS_ROWS_CALL), "process row call site");
-    return script.replace(PROCESS_ROWS_CALL, () => `  & {\n${rows}\n  } | ForEach-Object {`);
-  };
-}
 async function within(promise, ms, message) {
   const timer = new AbortController();
   try {
@@ -401,11 +437,11 @@ describe("Windows job root writer precondition", () => {
   }
 
   function scans(...outcomes) {
-    return mock.fn((_command, _args, options, done) => {
+    return mock.fn((_command, args, _options, done) => {
       const outcome = outcomes.shift();
       if (outcome === "incomplete") return done(new Error("Query unavailable"));
       return done(null, queryRecords({
-        preflight: isPreflightQuery(options), processes: outcome === "writer" ? [PROCESS_DETAILS] : [],
+        preflight: isPreflightQuery(args), processes: outcome === "writer" ? [PROCESS_DETAILS] : [],
         holders: outcome === "holder" ? [HOLDER_DETAILS] : [], limited: outcome === "bounded",
       }));
     });
@@ -456,7 +492,7 @@ describe("Windows job root writer precondition", () => {
     await cleanupJobRoot(root, { ...job.options, run, rename, diagnostic });
     assert.equal(rename.mock.callCount(), 2);
     // The writer scan, then the full holder inspection and a new writer scan before the retry.
-    assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[2])), [true, false, true]);
+    assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[1])), [true, false, true]);
     assert.deepEqual(readdirSync(job.parent), ["shared"]);
     assert.match(output({ diagnostic }),
       /^Cleanup rename attempt 1 of 3 failed with EPERM; an exhaustive inspection and a new writer scan found no holder or writer$/m);
@@ -492,7 +528,7 @@ describe("Windows job root writer precondition", () => {
       });
       await nextTurn();
       assert.equal(rename.mock.callCount(), 1);
-      assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[2])), [true, false]);
+      assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[1])), [true, false]);
       const lines = output({ diagnostic });
       assert.match(lines, /^Job root cleanup failed: code="EPERM" syscall="rename"/m);
       assert.match(lines, /^Cleanup rename attempt 1 of 3 failed with EPERM; the inspection was not exhaustive or found a holder or writer$/m);
@@ -523,7 +559,7 @@ describe("Windows job root writer precondition", () => {
     });
     assert.equal(rename.mock.callCount(), 3);
     // An inspection and a rescan before each retry, then one post-failure diagnostic.
-    assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[2])), [true, false, true, false, true, false]);
+    assert.deepEqual(run.mock.calls.map(call => isPreflightQuery(call.arguments[1])), [true, false, true, false, true, false]);
     job.assertPreserved();
   });
 
@@ -545,7 +581,7 @@ describe("Windows job root writer precondition", () => {
   });
 
   it("terminates a query at its deadline and leaves no descendants", { skip: process.platform !== "win32" }, async () => {
-    const stalled = runInjectedQuery("", processRows("  Start-Sleep -Seconds 30"));
+    const stalled = faultQuery(["process-stall=30000"]);
     let child;
     let exited;
     await assert.rejects(assertNoJobRootWriters(root, (...args) => {
@@ -560,22 +596,11 @@ describe("Windows job root writer precondition", () => {
   });
 
   it("accepts a near-capacity writer scan with or without progress", { skip: process.platform !== "win32" }, async t => {
-    const unreadable = { kind: "processUnreadable", pid: 42, reason: "x".repeat(256) };
+    const unreadable = { kind: "processUnreadable", pid: 42, reason: "cwd exceeds 4096 bytes" };
     const rows = Math.floor((64 * 1024 - 1024 - 2048 - 64) / (Buffer.byteLength(JSON.stringify(unreadable)) + 2));
     for (const reportProgress of [false, true]) {
       const job = fixture(t);
-      const run = runInjectedQuery("", script => script.replace("  FindJobProcesses | ForEach-Object {", [
-        "  & {",
-        `    if ($${reportProgress}) {`,
-        "      foreach ($i in @(1) + @(32, 64, 96, 128, 160, 192, 224, 256)) {",
-        "        @{ kind = 'processProgress'; inspected = $i }",
-        "      }",
-        "    }",
-        `    for ($i = 0; $i -lt ${rows}; $i++) {`,
-        "      @{ kind = 'processUnreadable'; pid = 42; reason = 'x' * 256 }",
-        "    }",
-        "  } | ForEach-Object {",
-      ].join("\n")));
+      const run = faultQuery([`near-capacity=${rows}:${reportProgress ? 1 : 0}`]);
       const diagnostic = mock.fn();
       await cleanupJobRoot(root, { ...job.options, diagnostic, run });
       assert.equal(output({ diagnostic }).split("\n").filter(line => line.startsWith("process unreadable")).length, rows);
@@ -820,10 +845,7 @@ describe("Windows job root writer precondition", () => {
     const done = runInJob(process.execPath, args, { root: job.localRoot, identity: job.options.identity, manifest, launcher });
     return { receipts, pidFile, done };
   }
-  const scanLocalRoot = (job, rows = "") => runInjectedQuery("", script => {
-    script = script.replace(`$root = ${powerShellLiteral(root)}`, `$root = ${powerShellLiteral(job.localRoot)}`);
-    return rows ? processRows(rows)(script) : script;
-  });
+  const scanLocalRoot = (job, faults = []) => (faults.length ? faultQuery(faults, { root: job.localRoot }) : probeAt(job.localRoot));
 
   function wrapperJob(t) {
     const job = fixture(t);
@@ -867,8 +889,10 @@ describe("Windows job root writer precondition", () => {
         visit(new URL(specifier, url));
       }
     };
-    visit(new URL("../../.github/scripts/isolate-job-home.mjs", import.meta.url));
-    assert.ok(seen.size >= 5, [...seen].join("\n"));
+    // The job-root probe is installed, built and verified before isolation, so its scripts load no packages either.
+    for (const entry of ["../../.github/scripts/isolate-job-home.mjs", "../../.github/scripts/install-windows-path-kind-rust.mjs",
+      "../../scripts/build-windows-path-kind.mjs", "../../scripts/lib/windows-job-root-probe.mjs"]) visit(new URL(entry, import.meta.url));
+    assert.ok(seen.size >= 8, [...seen].join("\n"));
   });
 
   if (process.platform === "win32") {
@@ -931,29 +955,18 @@ describe("Windows job root writer precondition", () => {
 
   if (process.platform === "win32") {
     const processCases = [
-      { name: "an invalid OpenProcess handle", nativeFailure: "OpenProcess failed" },
-      { name: "a failed NtQueryInformationProcess call", nativeFailure: "NtQueryInformationProcess failed" },
-      { name: "a failed ReadProcessMemory call", nativeFailure: "ReadProcessMemory failed" },
-      { name: "a cwd over the byte limit", nativeFailure: "cwd exceeds 4096 bytes" },
-      { name: "a missing image path", field: "ExecutablePath", value: "$null", reason: "missing process image path" },
-      { name: "a missing command line", field: "CommandLine", value: "$null", reason: "missing process command line" },
-      { name: "a path conversion error", field: "ExecutablePath", value: '"C:\\example`0.exe"', reason: "path conversion failed (image)" },
+      { name: "an invalid OpenProcess handle", fault: "cwd-error=%:open-process", reason: "OpenProcess failed" },
+      { name: "a failed NtQueryInformationProcess call", fault: "cwd-error=%:nt-query", reason: "NtQueryInformationProcess failed" },
+      { name: "a failed ReadProcessMemory call", fault: "cwd-error=%:rpm", reason: "ReadProcessMemory failed" },
+      { name: "a cwd over the byte limit", fault: "cwd-error=%:cwd-too-long", reason: "cwd exceeds 4096 bytes" },
+      { name: "a missing image path", fault: "clear-field=%:image", reason: "missing process image path" },
+      { name: "a missing command line", fault: "clear-field=%:cmdline", reason: "missing process command line" },
+      { name: "a path conversion error", fault: "invalid-image=%", reason: "path conversion failed (image)" },
     ];
-    for (const { name, nativeFailure, field, value, reason = nativeFailure } of processCases) {
+    for (const { name, fault, reason } of processCases) {
       it(`reports ${name} without refusing cleanup`, async t => {
         const job = fixture(t);
-        const run = runInjectedQuery("", script => {
-          script = script.replace(`$root = ${powerShellLiteral(root)}`, `$root = ${powerShellLiteral(job.localRoot)}`);
-          if (nativeFailure) {
-            return script.replace("function ReadCurrentDirectory($id) {", `$&
-  if ($id -eq ${process.pid}) { return @{ reason = ${powerShellLiteral(nativeFailure)} } }`);
-          }
-          return script.replace("    $row = $_", `$&
-    if ($row.ProcessId -eq ${process.pid}) {
-      $row = $row | Select-Object -Property *
-      $row.${field} = ${value}
-    }`);
-        });
+        const run = scanLocalRoot(job, [fault.replace("%", String(process.pid))]);
         const diagnostic = mock.fn();
         await cleanupJobRoot(root, { ...job.options, run, diagnostic });
         assert.equal(existsSync(job.localRoot), false);
@@ -965,19 +978,12 @@ describe("Windows job root writer precondition", () => {
     }
 
     // Negative controls: a broken native read must leave the scan incomplete on every attempt.
-    for (const [name, transform, reason] of [
-      ["an unreadable query-process command line", script => script.replace("    $row = $_", `$&
-    if ($row.ProcessId -eq $PID) {
-      $row = $row | Select-Object -Property *
-      $row.CommandLine = $null
-    }`), "query process image or command line unreadable"],
-      ["a snapshot walk that ends with an error", script => {
-        assert.ok(script.includes("$walkError = $marshal::GetLastWin32Error()"));
-        return script.replace("$walkError = $marshal::GetLastWin32Error()", "$walkError = 5");
-      }, "process snapshot walk failed with error 5"],
+    for (const [name, fault, reason] of [
+      ["an unreadable query-process command line", "self-cmdline-null", "query process image or command line unreadable"],
+      ["a snapshot walk that ends with an error", "walk-error=5", "process snapshot walk failed with error 5"],
     ]) {
       it(`refuses cleanup on every attempt with ${name}`, async () => {
-        const query = runInjectedQuery("", transform);
+        const query = faultQuery([fault]);
         const run = mock.fn(query);
         await assert.rejects(assertNoJobRootWriters(root, run), error => {
           assert.match(error.message, /writer evidence is incomplete/);
@@ -991,13 +997,7 @@ describe("Windows job root writer precondition", () => {
 
     it("refuses cleanup when a process row has no ProcessId", async t => {
       const job = fixture(t);
-      const run = runInjectedQuery("", script => script
-        .replace(`$root = ${powerShellLiteral(root)}`, `$root = ${powerShellLiteral(job.localRoot)}`)
-        .replace("    $row = $_", `$&
-    if ($row.ProcessId -eq ${process.pid}) {
-      $row = $row | Select-Object -Property *
-      $row.ProcessId = $null
-    }`));
+      const run = scanLocalRoot(job, [`clear-field=${process.pid}:pid`]);
       await assert.rejects(cleanupJobRoot(root, { ...job.options, run }), error => {
         assertReportedRoot(error, root);
         assert.match(error.message, /writer evidence is incomplete/);
@@ -1012,9 +1012,7 @@ describe("Windows job root writer precondition", () => {
       const job = fixture(t);
       const setupError = new Error("DACL readback failed");
       const diagnostic = mock.fn();
-      const run = runInjectedQuery("", script => script
-        .replace("function ReadCurrentDirectory($id) {", `$&
-  if ($id -eq ${process.pid}) { return @{ reason = 'OpenProcess failed' } }`));
+      const run = faultQuery([`cwd-error=${process.pid}:open-process`]);
       await assert.rejects(isolationAssignments({ platform: "win32", systemRoot }, () => job.localRoot,
         () => { throw setupError; }, fixtureIdentity, undefined, run, diagnostic), error => error === setupError);
       assert.deepEqual(readdirSync(job.parent), ["shared"]);
@@ -1026,9 +1024,7 @@ describe("Windows job root writer precondition", () => {
     it("refuses rollback when the real process scan reaches its limit", async t => {
       const job = fixture(t);
       const setupError = new Error("DACL readback failed");
-      const run = runInjectedQuery("", script => script
-        .replace("kind = 'processes'; failed = $script:processFailed; limited = $script:processLimited",
-          "kind = 'processes'; failed = $script:processFailed; limited = $true"));
+      const run = faultQuery(["force-processes-limited"]);
       await assert.rejects(isolationAssignments({ platform: "win32", systemRoot }, () => job.localRoot,
         () => { throw setupError; }, fixtureIdentity, undefined, run), error => {
         assert.ok(error instanceof AggregateError);
@@ -1041,11 +1037,7 @@ describe("Windows job root writer precondition", () => {
       job.assertPreserved();
     });
 
-    const NEWER_IDLE_ROWS = [
-      "  1..600 | ForEach-Object { [pscustomobject]@{ ProcessId = 0; CreationDate = [datetime]::MaxValue } }",
-      "  ReadProcessRows",
-    ].join("\n");
-    for (const [reference, injection] of [["cwd", ""], ["image", ""], ["cwd", NEWER_IDLE_ROWS]]) {
+    for (const [reference, injection] of [["cwd", ""], ["image", ""], ["cwd", "prepend-idle=600"]]) {
       const behind = injection ? " behind 600 newer idle rows" : "";
       it(`refuses cleanup while an uncontained process has its ${reference} under the root${behind}`, async t => {
         const job = fixture(t);
@@ -1061,7 +1053,7 @@ describe("Windows job root writer precondition", () => {
             once(child.stdout, "data"), exited.then(() => { throw new Error("Reference fixture exited early"); }),
           ]);
           assert.equal(ready.toString().trim(), "ready");
-          await assert.rejects(cleanupJobRoot(root, { ...job.options, run: scanLocalRoot(job, injection) }), error => {
+          await assert.rejects(cleanupJobRoot(root, { ...job.options, run: scanLocalRoot(job, injection ? [injection] : []) }), error => {
             assertReportedRoot(error, root);
             assert.match(error.message, /live processes can still access the job root/);
             const lines = error.message.split("\n");
@@ -1084,11 +1076,7 @@ describe("Windows job root writer precondition", () => {
 
     it("sees the query process after the process match limit", async t => {
       const job = fixture(t);
-      const matches = [
-        `  1..21 | ForEach-Object { [pscustomobject]@{ ProcessId = 900000 + $_; ExecutablePath = ${powerShellLiteral(join(job.localRoot, "example.exe"))} } }`,
-        "  ReadProcessRows",
-      ].join("\n");
-      await assert.rejects(cleanupJobRoot(root, { ...job.options, run: scanLocalRoot(job, matches) }), error => {
+      await assert.rejects(cleanupJobRoot(root, { ...job.options, run: scanLocalRoot(job, ["prepend-matches=21"]) }), error => {
         assertReportedRoot(error, root);
         assert.match(error.message, /live processes can still access the job root/);
         assert.match(error.message, /^Cleanup process scan exceeded 20 process matches$/m);
@@ -1187,11 +1175,7 @@ describe("Windows job root writer precondition", () => {
           ]);
           assert.equal(ready.toString().trim(), "ready");
           const setupError = new Error("Could not publish job environment");
-          const run = invalidCreationTime ? runInjectedQuery("", script => script.replace("    $row = $_", `$&
-    if ($row.ProcessId -eq ${child.pid}) {
-      $row = $row | Select-Object -Property *
-      $row.CreationDate = 'invalid timestamp'
-    }`)) : undefined;
+          const run = invalidCreationTime ? faultQuery([`invalid-created=${child.pid}`]) : undefined;
           await assert.rejects(isolationAssignments({ platform: "win32", systemRoot }, () => job.localRoot,
             () => {}, fixtureIdentity, assignments => { if (assignments.HOME) throw setupError; }, run), error => {
             assert.ok(error instanceof AggregateError);
@@ -1237,10 +1221,8 @@ describe("Windows job root writer precondition", () => {
             once(holder.stdout, "data"), exited.then(() => { throw new Error("Holder exited before opening the file"); }),
           ]);
           assert.equal(ready.toString().trim(), "ready");
-          const inspect = runInjectedQuery("", script => script.replace(
-            `$root = ${powerShellLiteral(root)}`, `$root = ${powerShellLiteral(job.localRoot)}`,
-          ));
-          const run = (command, args, options, done) => options.env[QUERY_VARIABLE].includes(`$root = ${powerShellLiteral(root)}`)
+          const inspect = probeAt(job.localRoot);
+          const run = (command, args, options, done) => args[args.indexOf("--root") + 1] === root
             ? inspect(command, args, options, done) : done(new Error("Unexpected post-removal query"));
           const setupError = new Error("Could not publish job environment");
           const diagnostic = mock.fn();
@@ -1383,14 +1365,11 @@ describe("Windows job root cleanup diagnostics", () => {
     assert.equal(seams.run.mock.callCount(), 1);
     assert.equal(seams.remove.mock.callCount(), 1);
     const [command, args, options] = seams.run.mock.calls[0].arguments;
-    assert.equal(command, "powershell.exe");
-    assert.deepEqual(args.slice(0, -1), ["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
-    assert.ok(Buffer.from(args.at(-1), "base64").toString("utf16le").includes(QUERY_VARIABLE));
-    const { [QUERY_VARIABLE]: script, ...env } = options.env;
-    assert.ok(script.includes(root));
-    assert.equal(options.timeout, 20_000);
-    assert.deepEqual({ ...options, timeout: undefined, env }, {
-      encoding: "utf8", windowsHide: true, timeout: undefined, maxBuffer: 64 * 1024 + 512, env: windowsPowerShellEnv(),
+    assert.equal(command, "ave-job-root-probe.exe");
+    assert.deepEqual(args, ["--mode", "full", "--root", root]);
+    assert.deepEqual(options, {
+      encoding: "utf8", windowsHide: true, timeout: 20_000, maxBuffer: 64 * 1024 + 512,
+      env: probeEnv(),
     });
     assert.match(output(seams), /process pid=4000 unresolved-parent-pid=2000 image=.*holder\.exe.*match=argument.*created="2026-01-02T03:04:05.0000000Z"/);
     assert.doesNotMatch(output(seams), /diagnostic failed/);
@@ -1502,10 +1481,10 @@ describe("Windows job root cleanup diagnostics", () => {
         const before = snapshot();
         const error = Object.assign(blockedRemoval(), { path: join(root, "blocked-original.txt") });
         const seams = cleanupSeams(error);
-        seams.run = mock.fn((_command, args, options, done) => {
+        seams.run = mock.fn((command, args, options, done) => {
           renameSync(root, saved); symlinkSync(target, root, "junction"); swapped = true;
           if (processQuery === "unavailable" || process.platform !== "win32") return done(new Error("Query unavailable"));
-          return runFixtureQuery(windowsPowerShellPath(), args, options, done);
+          return runJobRootQuery(command, args, options, done);
         });
         await assert.rejects(cleanupWindowsJobRoot(root, seams), caught => caught === error);
         assert.equal(swapped, true);
@@ -1585,21 +1564,14 @@ describe("Windows job root cleanup diagnostics", () => {
       mkdirSync(target);
       writeFileSync(sentinel, "preserve");
       symlinkSync(target, staged, "junction");
-      seams.run = (_command, args, options, done) => {
-        const script = options.env[QUERY_VARIABLE];
-        const beforeOpen = "    $handle = if ($canList)";
-        assert.ok(script.includes(beforeOpen));
-        const swap = [
-          `    if ($next.path -eq ${powerShellLiteral(child)}) {`,
-          `      [IO.Directory]::Move(${powerShellLiteral(child)}, ${powerShellLiteral(saved)})`,
-          `      [IO.Directory]::Move(${powerShellLiteral(staged)}, ${powerShellLiteral(child)})`,
-          "    }",
-        ].join("\n");
-        const env = { ...options.env, [QUERY_VARIABLE]: script.replace(beforeOpen, `${swap}\n${beforeOpen}`) };
-        return runFixtureQuery(windowsPowerShellPath(),
-          args, { ...options, env }, done);
-      };
+      const hooks = fixtureHooks(() => {
+        renameSync(child, saved);
+        renameSync(staged, child);
+      });
+      seams.run = faultQuery([`hook-before-open=${child}`], { hooks });
       await assert.rejects(cleanupWindowsJobRoot(root, seams), caught => caught === error);
+      assert.deepEqual(hooks.stages, ["before-open"]);
+      assert.deepEqual(hooks.errors, []);
       assert.ok(lstatSync(saved).isDirectory());
       assert.ok(lstatSync(child).isSymbolicLink());
       const lines = output(seams);
@@ -1728,37 +1700,29 @@ describe("Windows job root cleanup diagnostics", () => {
         writeFileSync(file, "original");
         const probe = join(fixture, "probe.txt");
         if (stage === "during the query") writeFileSync(join(root, "bob.log"), "other candidate");
-        const run = runInjectedQuery("", script => {
-          const processScan = "  FindJobProcesses | ForEach-Object {";
-          assert.ok(script.includes(processScan));
-          script = script.replace(processScan, "  & {} | ForEach-Object {");
-          if (stage === "during the query") {
-            const marker = "    $rows = @(ReadFileHolders $pin $file.path)";
-            assert.ok(script.includes(marker));
-            return script.replace(marker, [
-              `    if ($file.path -eq ${powerShellLiteral(file)}) {`,
-              `      [IO.File]::WriteAllText(${powerShellLiteral(probe)}, 'query entered')`,
-              `      try { [IO.File]::Move(${powerShellLiteral(file)}, ${powerShellLiteral(join(fixture, "saved.log"))}) }`,
-              "      catch [IO.IOException] {}",
-              "    }",
-              "    $rows = @()",
-            ].join("\n"));
+        const saved = join(fixture, "saved.log");
+        const hooks = fixtureHooks(() => {
+          if (stage !== "during the query") {
+            renameSync(file, saved);
+            writeFileSync(file, "replacement");
+            return;
           }
-          const marker = "  $pin = OpenRelative $file.parent $file.name ($readData -bor $readAttributes) $shareWithoutDelete";
-          assert.ok(script.includes(marker));
-          const swap = [
-            `    [IO.File]::Move(${powerShellLiteral(file)}, ${powerShellLiteral(join(fixture, "saved.log"))})`,
-            `    [IO.File]::WriteAllText(${powerShellLiteral(file)}, 'replacement')`,
-            "",
-          ].join("\n");
-          // Simulate a candidate whose metadata can be opened but whose data access cannot be pinned.
-          return script.replace(marker, swap + (stage === "when pinning is unavailable" ? "  $pin = $null" : marker));
+          writeFileSync(probe, "query entered");
+          // The pin shares no delete access, so the move must fail while the holder query runs.
+          try { renameSync(file, saved); }
+          catch (error) { if (!["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error; }
         });
+        const faults = stage === "during the query" ? [`hook-during-holder-query=${file}`] : [`hook-before-pin=${file}`];
+        // Simulate a candidate whose metadata can be opened but whose data access cannot be pinned.
+        if (stage === "when pinning is unavailable") faults.push(`unpinnable=${file}`);
+        const run = faultQuery(["skip-process-scan", ...faults], { hooks });
         const diagnostic = mock.fn();
         await diagnoseFixtureJobRoot(root, diagnostic, run);
+        assert.deepEqual(hooks.stages, [stage === "during the query" ? "during-holder-query" : "before-pin"]);
+        assert.deepEqual(hooks.errors, []);
         if (stage === "during the query") {
           assert.equal(readFileSync(probe, "utf8"), "query entered");
-          assert.equal(existsSync(join(fixture, "saved.log")), false);
+          assert.equal(existsSync(saved), false);
           assert.equal(readFileSync(file, "utf8"), "original");
         } else {
           assert.equal(readFileSync(file, "utf8"), "replacement");
@@ -1802,7 +1766,7 @@ describe("Windows job root cleanup diagnostics", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
-  for (const [mode, action] of [["failed", "throw 'SYNTHETIC-PRIVATE'"], ["stalled", "Start-Sleep -Seconds 30"]]) {
+  for (const [mode, fault] of [["failed", "process-throw"], ["stalled", "process-stall=30000"]]) {
     it(`keeps real file timestamps when the process scan ${mode}`, { skip: process.platform !== "win32" }, async () => {
       const root = mkdtempSync(join(tmpdir(), "ave-job-process-incomplete-"));
       try {
@@ -1813,7 +1777,7 @@ describe("Windows job root cleanup diagnostics", () => {
         const { birthtimeMs } = statSync(file);
         const error = blockedRemoval();
         const seams = cleanupSeams(error);
-        seams.run = runInjectedQuery("", processRows(`  ${action}`));
+        seams.run = faultQuery([fault]);
         await assert.rejects(cleanupWindowsJobRoot(root, seams), caught => caught === error);
         const lines = output(seams);
         const candidate = lines.split("\n").find(line => line.startsWith(`candidate path=${JSON.stringify(file)} `));
@@ -1839,18 +1803,28 @@ describe("Windows job root query", () => {
     assert.ok(!source.toLowerCase().includes(libraryName));
   });
 
-  it("keeps registry-backed holder APIs out of the diagnostic module", () => {
-    const source = readFileSync(new URL("../../.github/scripts/job-root-diagnostic.mjs", import.meta.url), "utf8");
-    assert.equal(source.match(registryBackedHolderQuery)?.[0], undefined);
+  const probeSources = () => {
+    const native = new URL("../../native/windows-path-kind/src/", import.meta.url);
+    const files = ["job-root-probe.rs", "job-root-probe-fixture.rs", "job_root_probe_faults.rs",
+      ...readdirSync(new URL("job_root_probe/", native)).filter(name => name.endsWith(".rs")).map(name => `job_root_probe/${name}`)];
+    return new Map(files.map(file => [file, readFileSync(new URL(file, native), "utf8")]));
+  };
+
+  it("keeps registry-backed holder APIs and runtime-compiled interop out of the diagnostic and the probe", () => {
+    const sources = new Map([
+      ["job-root-diagnostic.mjs", readFileSync(new URL("../../.github/scripts/job-root-diagnostic.mjs", import.meta.url), "utf8")],
+      ...probeSources(),
+    ]);
+    assert.ok(sources.size >= 10, [...sources.keys()].join(","));
+    for (const [file, source] of sources) {
+      assert.equal(source.match(registryBackedHolderQuery)?.[0], undefined, file);
+      assert.equal(source.match(/Reflection\.Emit|Add-Type|powershell\.exe/iu)?.[0], undefined, file);
+    }
   });
 
-  it("generates a registry-free holder query", async () => {
-    const run = queryResult();
-    await diagnoseJobRoot("C:\\fixture", () => {}, run);
-    assert.equal(run.mock.callCount(), 1);
-    const script = run.mock.calls[0].arguments[2].env[QUERY_VARIABLE];
-    assert.equal(script.match(registryBackedHolderQuery)?.[0], undefined);
-    assert.match(script, /NtQueryInformationFile\(\$handle, \$ioStatus, \$info, \$info.Length, 47\)/);
+  it("queries file holders through the registry-free handle class", () => {
+    const walk = probeSources().get("job_root_probe/fs_walk.rs");
+    assert.match(walk, /NtQueryInformationFile\(handle\.raw\(\), &mut status, info\.as_mut_ptr\(\)\.cast\(\), bytes as u32, 47\)/);
   });
 
   it("caps process and path counts and projects only requested fields", async () => {
@@ -1874,15 +1848,18 @@ describe("Windows job root query", () => {
     assert.match(output({ diagnostic }), /Cleanup path scan reached its inspection or reporting limit/);
     assert.match(output({ diagnostic }), /Cleanup process scan reached its inspection or reporting limit/);
     assert.doesNotMatch(output({ diagnostic }), /SYNTHETIC|secret|CommandLine|env|entry-20|pid=4020/);
-    const [, , options] = run.mock.calls[0].arguments;
-    const script = options.env[QUERY_VARIABLE];
-    assert.ok(script.includes("$root = 'C:\\fixture''s'"));
-    assert.match(script, /CreateToolhelp32Snapshot\(2, 0\)/);
-    assert.ok(script.split("\n").includes(PROCESS_ROWS_CALL));
-    assert.doesNotMatch(script, /Get-CimInstance|Win32_Process/);
-    assert.match(script, /NtQueryDirectoryFile\(\$handle,/);
-    assert.match(script, /NtQuerySecurityObject\(\$handle,/);
-    assert.doesNotMatch(script, /Get-ChildItem|Set-Acl|SetAttributes|icacls|takeown|Stop-Process|Remove-Item|-Recurse|Environment/i);
+    const [, args] = run.mock.calls[0].arguments;
+    assert.deepEqual(args, ["--mode", "full", "--root", "C:\\fixture's"]);
+    const sources = probeSources();
+    assert.match(sources.get("job_root_probe/process.rs"), /CreateToolhelp32Snapshot\(SNAPSHOT_PROCESSES, 0\)/);
+    assert.match(sources.get("job_root_probe/win32.rs"), /^pub\(crate\) const SNAPSHOT_PROCESSES: u32 = 2;$/m);
+    assert.match(sources.get("job_root_probe/fs_walk.rs"), /\bNtQueryDirectoryFile\(/);
+    assert.match(sources.get("job_root_probe/fs_walk.rs"), /Descriptor::read_owner_dacl\(handle\.raw\(\)\)/);
+    // Only the fault fixture may read stdin; no probe file reads the environment, the registry or WMI, or starts a process.
+    for (const [file, source] of sources) {
+      assert.doesNotMatch(source, /Win32_Process|Wbem|CreateProcess|RegOpenKey|GetEnvironmentStrings|env::var/u, file);
+      if (file !== "job_root_probe_faults.rs") assert.doesNotMatch(source, /\bstdin\b/u, file);
+    }
   });
   it("reserves byte budget for native file holder output after long Unicode file rows", async () => {
     const diagnostic = mock.fn();
@@ -1932,17 +1909,17 @@ describe("Windows job root hardening", () => {
       const harden = commandRunner(), query = queryResult();
       hardenWindowsJobRoot("C:\\ave-ci-abc123", harden);
       await diagnoseJobRoot("C:\\ave-ci-abc123", mock.fn(), query);
-      for (const run of [harden, query]) {
-        const calls = run.mock.calls.filter(call => call.arguments[0] === "powershell.exe");
-        assert.equal(calls.length, 1);
-        for (const { arguments: [, , options] } of calls) {
-          assert.ok(options.env);
-          const { [QUERY_VARIABLE]: script, ...env } = options.env;
-          assert.equal(typeof script, run === query ? "string" : "undefined");
-          assert.deepEqual(env, expectedEnv);
-          assert.equal(Object.keys(options.env).some(key => /^psmodulepath$/i.test(key)), false);
-        }
+      const hardenCalls = harden.mock.calls.filter(call => call.arguments[0] === "powershell.exe");
+      assert.equal(hardenCalls.length, 1);
+      for (const { arguments: [, , options] } of hardenCalls) {
+        assert.deepEqual(options.env, expectedEnv);
+        assert.equal(Object.keys(options.env).some(key => /^psmodulepath$/i.test(key)), false);
       }
+      // The probe gets only the system directories, never the ambient environment.
+      if (process.platform === "win32") assert.match(probeEnv(originalEnv).SystemRoot, /^[a-z]:\\/iu);
+      assert.deepEqual(query.mock.calls.map(({ arguments: [command, , options] }) => [command, options.env]), [
+        ["ave-job-root-probe.exe", probeEnv(originalEnv)],
+      ]);
       assert.equal(process.env, injectedEnv);
       assert.equal(process.env.PSModulePath, "C:\\Program Files\\PowerShell\\7\\Modules");
     } finally { process.env = originalEnv; }

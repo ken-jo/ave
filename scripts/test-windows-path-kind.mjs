@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import {
   assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsArgvEchoFixturePath,
-  windowsGitArchPath, windowsMxcKernelObjectsProbePath, windowsNotificationCleanupPath,
+  windowsGitArchPath, windowsJobRootProbePath, windowsMxcKernelObjectsProbePath, windowsNotificationCleanupPath,
 } from "./lib/windows-path-kind-build.mjs";
 import { withVerifiedWindowsExecutable } from "./lib/windows-locked-executable.mjs";
 
@@ -27,6 +27,7 @@ const {
   nativeTestFixture, nativeTestFixtureSha256,
   argvEchoFixture, argvEchoFixtureSha256,
   mxcKernelObjectsProbe, mxcKernelObjectsProbeSha256,
+  jobRootProbe, jobRootProbeSha256,
 } =
   buildWindowsPathKind({ root, fixture: true, outDir: output, gitArch: true });
 const withHelper = (launch) => withVerifiedWindowsExecutable(helper, binarySha256, launch);
@@ -108,10 +109,59 @@ function assertMxcProbeRejectsInvalidArgs(image, digest) {
   assert.equal(rejected.status, 2);
 }
 
+// The CI job-root probe reads only the given root and the process list; it accepts no fault options.
+async function assertJobRootProbeWorks(image, digest) {
+  const probe = (args) => withVerifiedWindowsExecutable(image, digest,
+    (path) => spawnSync(path, args, { encoding: "utf8", windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }));
+  const records = (result) => {
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trimEnd().split(/\r?\n/u).map(line => JSON.parse(line));
+  };
+  const jobRoot = mkdtempSync(join(output, "job-root-"));
+  for (const args of [[], ["--mode", "preflight"], ["--mode", "other", "--root", jobRoot], ["--mode", "full", "--root", jobRoot, "--extra"],
+    ["--mode", "preflight", "--root", jobRoot, "--fault", "walk-error=5"]]) {
+    const rejected = probe(args);
+    assert.equal(rejected.status, 2, args.join(" "));
+    assert.equal(rejected.stdout, "", args.join(" "));
+  }
+  const clean = records(probe(["--mode", "preflight", "--root", jobRoot]));
+  assert.deepEqual(clean.map(({ kind }) => kind).filter(kind => kind !== "processProgress" && kind !== "processUnreadable"),
+    ["processScanStarted", "processes"]);
+  assert.equal(clean.at(-1).failed, false);
+  assert.equal(clean.some(({ kind }) => kind === "process"), false);
+  const outside = records(probe(["--mode", "full", "--root", "\\\\?\\UNC\\example\\share"]));
+  assert.equal(outside.find(({ kind }) => kind === "files")?.reason, "Expected a local drive path");
+
+  const held = join(jobRoot, "held.txt");
+  writeFileSync(held, "held");
+  const children = [];
+  try {
+    const start = (args, cwd) => {
+      const child = spawn(process.execPath, args, { cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      children.push(child);
+      return once(child.stdout, "data");
+    };
+    await start(["-e", "console.log('ready'); setInterval(() => {}, 1000)"], jobRoot);
+    await start(["-e", "console.log('ready'); setInterval(() => {}, 1000)", join(jobRoot, "argument")], output);
+    await start(["-e", "require('node:fs').openSync(process.argv[1], 'r'); console.log('ready'); setInterval(() => {}, 1000)", held], output);
+    const full = records(probe(["--mode", "full", "--root", jobRoot]));
+    const matched = (pid) => full.find(record => record.kind === "process" && record.pid === pid)?.reason;
+    assert.equal(matched(children[0].pid), "cwd");
+    assert.equal(matched(children[1].pid), "argument");
+    assert.equal(full.find(({ kind }) => kind === "processes")?.failed, false);
+    assert.ok(full.some(record => record.kind === "candidate" && record.path === held));
+    assert.ok(full.some(record => record.kind === "holder" && record.path === held && record.pid === children[2].pid));
+  } finally {
+    for (const child of children) child.kill();
+    await Promise.all(children.map(child => child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined));
+  }
+}
+
 assertGitArchitecture(join(output, "ave-git-arch.exe"), gitArchBinarySha256);
 assertNotificationCleanupRejectsInputs(join(output, "ave-notification-cleanup.exe"), notificationCleanupBinarySha256);
 assertArgvEchoWorks(argvEchoFixture, argvEchoFixtureSha256);
 assertMxcProbeRejectsInvalidArgs(mxcKernelObjectsProbe, mxcKernelObjectsProbeSha256);
+await assertJobRootProbeWorks(jobRootProbe, jobRootProbeSha256);
 if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256) {
   assertWindowsPathKindArtifactDigests(root, "x64", {
     binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,
@@ -121,12 +171,13 @@ if (process.arch === "arm64" && process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256
   });
   const {
     gitArchSha256, notificationCleanupSha256, argvEchoFixtureSha256: x64ArgvSha,
-    mxcKernelObjectsProbeSha256: x64ProbeSha,
+    mxcKernelObjectsProbeSha256: x64ProbeSha, jobRootProbeSha256: x64JobRootProbeSha,
   } = verifyWindowsPathKindReceipt(root, "x64", { gitArch: true, fixture: true });
   assertGitArchitecture(join(root, windowsGitArchPath("x64")), gitArchSha256);
   assertNotificationCleanupRejectsInputs(join(root, windowsNotificationCleanupPath("x64")), notificationCleanupSha256);
   assertArgvEchoWorks(join(root, windowsArgvEchoFixturePath("x64")), x64ArgvSha);
   assertMxcProbeRejectsInvalidArgs(join(root, windowsMxcKernelObjectsProbePath("x64")), x64ProbeSha);
+  await assertJobRootProbeWorks(join(root, windowsJobRootProbePath("x64")), x64JobRootProbeSha);
 }
 
 function held(path) {

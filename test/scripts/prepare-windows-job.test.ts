@@ -39,6 +39,8 @@ const UNINSTALL_DIALOG_PROBE = join(dirname(HOLD_FIXTURE), "ave-uninstall-dialog
 const NATIVE_TEST_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-native-test-fixture.exe");
 const ARGV_ECHO_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-argv-echo-fixture.exe");
 const MXC_KERNEL_OBJECTS_PROBE = join(dirname(HOLD_FIXTURE), "ave-mxc-kernel-objects-probe.exe");
+const JOB_ROOT_PROBE = join(dirname(HOLD_FIXTURE), "ave-job-root-probe.exe");
+const JOB_ROOT_PROBE_FIXTURE = join(dirname(HOLD_FIXTURE), "ave-job-root-probe-fixture.exe");
 const RECEIPT = windowsPathKindReceiptPath("x64");
 const PIN = 'channel = "1.92.0"\n';
 const RUST_INPUTS = ["native/windows-path-kind/src/main.rs", "native/windows-path-kind/Cargo.toml",
@@ -76,7 +78,8 @@ function stagePathKind(root: string, machine = 0x8664): void {
   const uninstallDialogObserver = dialogTool("ave-uninstall-dialog-observer-fixture", UNINSTALL_DIALOG_OBSERVER);
   const ownerFlowProbe = dialogTool("ave-owner-flow-probe-fixture", OWNER_FLOW_PROBE);
   const uninstallDialogProbe = dialogTool("ave-uninstall-dialog-probe-fixture", UNINSTALL_DIALOG_PROBE);
-  const fixtureTool = (target: "ave-native-test-fixture" | "ave-argv-echo-fixture" | "ave-mxc-kernel-objects-probe", path: string) => {
+  const fixtureTool = (target: "ave-native-test-fixture" | "ave-argv-echo-fixture" | "ave-mxc-kernel-objects-probe"
+    | "ave-job-root-probe" | "ave-job-root-probe-fixture", path: string) => {
     const toolPe = pathKindPe();
     const toolInvocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef", target);
     const audited = windowsPathKindReceipt(root, "x64", { identity, invocation: toolInvocation, targetDir }, toolPe, target);
@@ -86,11 +89,13 @@ function stagePathKind(root: string, machine = 0x8664): void {
   const nativeTestFixture = fixtureTool("ave-native-test-fixture", NATIVE_TEST_FIXTURE);
   const argvEchoFixture = fixtureTool("ave-argv-echo-fixture", ARGV_ECHO_FIXTURE);
   const mxcKernelObjectsProbe = fixtureTool("ave-mxc-kernel-objects-probe", MXC_KERNEL_OBJECTS_PROBE);
+  const jobRootProbe = fixtureTool("ave-job-root-probe", JOB_ROOT_PROBE);
+  const jobRootProbeFixture = fixtureTool("ave-job-root-probe-fixture", JOB_ROOT_PROBE_FIXTURE);
   writeFileSync(join(root, RECEIPT), JSON.stringify({
     ...receipt, ownerClaim, gitArch, notificationCleanup, ownerClaimFixtureSha256: sha256(Buffer.from("claim fixture")),
     notificationCleanupFixtureSha256: sha256(Buffer.from("cleanup fixture")),
     uninstallDialogObserver, ownerFlowProbe, uninstallDialogProbe,
-    nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe,
+    nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe, jobRootProbe, jobRootProbeFixture,
   }));
   writeFileSync(join(root, HOLD_FIXTURE), "hold fixture");
   writeFileSync(join(root, OWNER_CLAIM), pathKindPe());
@@ -616,7 +621,7 @@ describe("Windows CI path helper restore", () => {
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
     for (const file of [LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE, OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH,
       NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE, UNINSTALL_DIALOG_OBSERVER, OWNER_FLOW_PROBE, UNINSTALL_DIALOG_PROBE,
-      NATIVE_TEST_FIXTURE, ARGV_ECHO_FIXTURE, MXC_KERNEL_OBJECTS_PROBE]) {
+      NATIVE_TEST_FIXTURE, ARGV_ECHO_FIXTURE, MXC_KERNEL_OBJECTS_PROBE, JOB_ROOT_PROBE, JOB_ROOT_PROBE_FIXTURE]) {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture
@@ -712,6 +717,8 @@ describe("Windows CI path helper restore", () => {
     ["ave-native-test-fixture.exe", NATIVE_TEST_FIXTURE, "Windows native test fixture"],
     ["ave-argv-echo-fixture.exe", ARGV_ECHO_FIXTURE, "Windows argv echo fixture"],
     ["ave-mxc-kernel-objects-probe.exe", MXC_KERNEL_OBJECTS_PROBE, "Windows MXC kernel objects probe"],
+    ["ave-job-root-probe.exe", JOB_ROOT_PROBE, "Windows job-root probe"],
+    ["ave-job-root-probe-fixture.exe", JOB_ROOT_PROBE_FIXTURE, "Windows job-root probe fixture"],
   ] as const)("rejects a missing or substituted %s before promotion", (_name, file, label) => {
     const substituted = restoreFixture();
     writeFileSync(join(substituted.inputs, file), "substituted fixture");

@@ -67,7 +67,9 @@ type WindowsPathKindTarget =
   | "ave-uninstall-dialog-probe-fixture"
   | "ave-native-test-fixture"
   | "ave-argv-echo-fixture"
-  | "ave-mxc-kernel-objects-probe";
+  | "ave-mxc-kernel-objects-probe"
+  | "ave-job-root-probe"
+  | "ave-job-root-probe-fixture";
 export function windowsPathKindCompilerCommand(identity: WindowsPathKindCompiler, targetDir: string, metadata: string, name?: WindowsPathKindTarget): string;
 export function assertWindowsPathKindInvocation(build: WindowsPathKindBuild, name?: WindowsPathKindTarget): void;
 export function windowsPathKindPath(arch: string): string;
@@ -83,6 +85,10 @@ export function windowsUninstallDialogProbeFixturePath(arch: string): string;
 export function windowsNativeTestFixturePath(arch: string): string;
 export function windowsArgvEchoFixturePath(arch: string): string;
 export function windowsMxcKernelObjectsProbePath(arch: string): string;
+export function windowsJobRootProbePath(arch: string): string;
+export function windowsJobRootProbeFixturePath(arch: string): string;
+export function windowsJobRootProbeDir(arch: string): string;
+export function windowsJobRootProbeReceiptPath(arch: string): string;
 export function windowsUninstallDialogToolsDir(arch: string): string;
 export function windowsUninstallDialogToolsReceiptPath(arch: string): string;
 export function windowsPathKindReceiptPath(arch: string): string;
@@ -92,6 +98,7 @@ export function assertWindowsPathKindInputDigests(inputs: WindowsPathKindInputs)
 export function windowsPathKindSourceDigest(root: string, crateRoot?: string): string;
 export function assertWindowsPathKindMachine(bytes: Buffer, arch: string): void;
 export function assertWindowsPeSystemImports(bytes: Buffer, allowedDlls: ReadonlySet<string>): void;
+export function assertSystemImports(bytes: Buffer, name?: WindowsPathKindTarget): void;
 export function windowsPathKindReceipt(root: string, arch: string, build: WindowsPathKindBuild, binary: Buffer, name?: WindowsPathKindTarget): WindowsPathKindBuild & {
   sourceSha256: string;
   binarySha256: string;
@@ -117,6 +124,8 @@ export function verifyWindowsPathKindReceipt(root: string, arch: string, options
   nativeTestFixtureSha256?: string;
   argvEchoFixtureSha256?: string;
   mxcKernelObjectsProbeSha256?: string;
+  jobRootProbeSha256?: string;
+  jobRootProbeFixtureSha256?: string;
 };
 export function verifyWindowsPathKindReceipt(root: string, arch: string, options: {
   gitArch?: false;
@@ -130,6 +139,8 @@ export function verifyWindowsPathKindReceipt(root: string, arch: string, options
   nativeTestFixtureSha256?: string;
   argvEchoFixtureSha256?: string;
   mxcKernelObjectsProbeSha256?: string;
+  jobRootProbeSha256?: string;
+  jobRootProbeFixtureSha256?: string;
 };
 export function verifyWindowsPathKindReceipt(root: string, arch: string, options: {
   gitArch?: false;
@@ -140,5 +151,7 @@ export function verifyWindowsPathKindReceipt(root: string, arch: string, options
   nativeTestFixtureSha256: string;
   argvEchoFixtureSha256: string;
   mxcKernelObjectsProbeSha256: string;
+  jobRootProbeSha256: string;
+  jobRootProbeFixtureSha256: string;
 };
 export function verifyWindowsPathKindReceipt(root: string, arch: string): void;

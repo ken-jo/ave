@@ -73,3 +73,13 @@ required-features = ["fixture"]
 name = "ave-mxc-kernel-objects-probe"
 path = "src/mxc-kernel-objects-probe.rs"
 required-features = ["fixture"]
+
+[[bin]]
+name = "ave-job-root-probe"
+path = "src/job-root-probe.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-job-root-probe-fixture"
+path = "src/job-root-probe-fixture.rs"
+required-features = ["fixture"]
