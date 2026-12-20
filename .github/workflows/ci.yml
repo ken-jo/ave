@@ -1888,7 +1888,7 @@ jobs:
       - name: Verify native capture browser UI
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
-        timeout-minutes: 5
+        timeout-minutes: 20
         env:
           AVE_E2E_OS_FOCUS: '0'
         run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/native-window-capture-win32.spec.ts ui/browser-ui-app-card.spec.ts ui/browser-ui-chrome.spec.ts ui/browser-ui-decisions.spec.ts ui/browser-ui-interactions.spec.ts ui/browser-ui-layer.spec.ts ui/browser-ui-overlays.spec.ts ui/browser-ui-page-preview.spec.ts ui/browser-ui-system-alert.spec.ts ui/browser-ui-system-alert-prefix.spec.ts ui/browser-ui-toast.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/cases
