@@ -668,6 +668,7 @@ const TIER_AGGREGATE = 'case "$WINDOWS_TIER_TESTS:$WINDOWS_TIER_RESULT" in\n  tr
 const PREPARATION_AGGREGATE = [
   "preparation=$expected",
   'if [ "$WINDOWS_TIER_TESTS" = "true" ]; then preparation=success; fi',
+  'if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi',
   'if [ "$WINDOWS_PREPARATION_RESULT" != "$preparation" ]; then',
 ].join("\n");
 
@@ -682,6 +683,7 @@ function checkTierSelection(jobs, tierCondition) {
     || tierJob?.if !== tierCondition || JSON.stringify(tierJob?.needs) !== JSON.stringify(["build", PREPARATION_JOB])
     || !Array.isArray(aggregate?.needs) || !aggregate.needs.includes(TIER_JOB) || !aggregate.needs.includes(PREPARATION_JOB)
     || result?.env?.WINDOWS_TIER_TESTS !== "${{ needs.build.outputs.windows_tier_tests }}"
+    || result?.env?.WINDOWS_NATIVE_CAPTURE_UI !== "${{ needs.build.outputs.windows_native_capture_ui }}"
     || result.env.WINDOWS_TIER_RESULT !== `\${{ needs.${TIER_JOB}.result }}`
     || result.env.WINDOWS_PREPARATION_RESULT !== `\${{ needs.${PREPARATION_JOB}.result }}`
     || typeof result.run !== "string" || !result.run.includes(TIER_AGGREGATE) || !result.run.includes(PREPARATION_AGGREGATE)

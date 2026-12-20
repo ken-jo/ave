@@ -726,6 +726,7 @@ jobs:
           VITEST_TIER_JOB: ${{ needs.build.outputs.vitest_tier_job }}
           VITEST_TIERS_RESULT: ${{ needs.vitest-tiers.result }}
           WINDOWS_TIER_TESTS: ${{ needs.build.outputs.windows_tier_tests }}
+          WINDOWS_NATIVE_CAPTURE_UI: ${{ needs.build.outputs.windows_native_capture_ui }}
           WINDOWS_TIER_RESULT: ${{ needs.windows-tier-tests.result }}
           DOCS_ONLY: ${{ needs.build.outputs.docs_only }}
           PLATFORM_CHECKS: ${{ needs.build.outputs.platform_checks }}
@@ -835,6 +836,7 @@ jobs:
           if [ "$PLATFORM_CHECKS" = "true" ]; then expected=success; fi
           preparation=$expected
           if [ "$WINDOWS_TIER_TESTS" = "true" ]; then preparation=success; fi
+          if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi
           if [ "$WINDOWS_PREPARATION_RESULT" != "$preparation" ]; then
             echo "::error::Windows native preparation ended $WINDOWS_PREPARATION_RESULT, expected $preparation"
             exit 1

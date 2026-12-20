@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
 import { redactNsisLog } from "../../.github/scripts/stage-windows-nsis-evidence.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
+import { planCiJobs, windowsNativeCaptureUiSelected } from "../../scripts/plan-ci-jobs.mjs";
+import { platformChecksRequired } from "../../scripts/run-ci-suite.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
@@ -1307,6 +1309,13 @@ for (const [name, change, expected] of [
   ["a platform-gated preparation", jobs => {
     jobs["windows-native-preparation"].if = "needs.build.outputs.platform_checks == 'true'";
   }, /follow native platform selection/u],
+  ["an aggregate that expects no preparation for a native capture selection", jobs => {
+    const step = jobs["build-and-test"].steps[0];
+    step.run = step.run.replace('if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi\n', "");
+  }, /tier selection through preparation/u],
+  ["an aggregate without the native capture selection", jobs => {
+    delete jobs["build-and-test"].steps[0].env.WINDOWS_NATIVE_CAPTURE_UI;
+  }, /tier selection through preparation/u],
   ["a preparation that skips renderer-only native capture selections", jobs => {
     jobs["windows-native-preparation"].if = "needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'";
   }, /follow native platform selection/u],
@@ -1602,3 +1611,32 @@ for (const [name, change, expected] of [
     assert.throws(() => checkWindowsWorkflow(changedWorkflow(change), parsedLines), expected);
   });
 }
+
+it("requires native preparation in build-and-test for a renderer-only browser UI pull request", () => {
+  const step = parse(workflow).jobs["build-and-test"].steps[0];
+  const path = "src/ui/renderer/components/BrowserWorkspacePanel.tsx";
+  const plan = { mode: "affected", reason: "traced", tests: ["src/engine/__tests__/auto-compact.test.ts"], tracedEvent: "pull_request" };
+  const platformChecks = platformChecksRequired("pull_request", plan, [{ path, status: "M" }], "main");
+  assert.equal(platformChecks, false);
+  const jobs = planCiJobs({ eventName: "pull_request", baseRef: "main", plan, changedPaths: [path], platformChecks, windowsTierTests: false });
+  const capture = windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths: [path] });
+  assert.equal(capture, true);
+  const aggregate = (run, preparation) => runAggregate({ run }, {
+    GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+    VITEST_RESULT: "success", DOCS_ONLY: "false", PLATFORM_CHECKS: String(platformChecks),
+    WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped", VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped",
+    WINDOWS_NATIVE_CAPTURE_UI: String(capture), WINDOWS_PREPARATION_RESULT: preparation,
+    WINDOWS_ARM64_PATH_KIND: String(jobs.windows_arm64_path_kind), WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+    WINDOWS_PACKAGING: String(jobs.windows_payload_packaging), WINDOWS_SCRIPTS: String(jobs.windows_script_tests),
+    WINDOWS_DEV_BOOT: String(jobs.windows_dev_boot), LINUX_X64: String(jobs.linux_confinement_x64),
+    BACKGROUND_UI: String(jobs.background_ui), BACKGROUND_UI_RESULT: jobs.background_ui ? "success" : "skipped",
+    ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(variable => [variable, "skipped"])),
+    WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+  });
+  const passed = aggregate(step.run, "success");
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.equal(aggregate(step.run, "skipped").status, 1);
+  const withoutCapture = step.run.replace('if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi\n', "");
+  assert.notEqual(withoutCapture, step.run);
+  assert.equal(aggregate(withoutCapture, "success").status, 1);
+});
