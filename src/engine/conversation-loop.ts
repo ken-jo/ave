@@ -636,8 +636,7 @@ export class ConversationLoop {
   ): Promise<string> {
     const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
     return generateTextOnCachedPrefix(
-      // Recorded under compaction's call class; the class is telemetry only, so the wire request stays the chat one.
-      request.provider, this.deps.settingsService.get("llm"), { ...request.params, functionId: MODEL_CALL_FUNCTION_IDS.compaction },
+      request.provider, this.deps.settingsService.get("llm"), compactionPrefixParams(request.params),
       userText, abortSignal, outputTokenLimit,
       (usage) => {
         // A replay that reads nothing from the cache paid for the whole prefix: make that visible.
@@ -1263,4 +1262,18 @@ export class ConversationLoop {
   }
 
   // Compaction stays in-session; forks require explicit user action.
+}
+
+/**
+ * The cached chat request as the compaction summary sends it: the wire request unchanged, recorded under compaction's
+ * call class (telemetry only). The chat request's turn, round and input projection describe that request, not this one,
+ * so only its session is kept.
+ */
+function compactionPrefixParams(params: CachedChatRequest["params"]): CachedChatRequest["params"] {
+  const { usageContext, ...wire } = params;
+  return {
+    ...wire,
+    functionId: MODEL_CALL_FUNCTION_IDS.compaction,
+    ...(usageContext?.sessionId === undefined ? {} : { usageContext: { sessionId: usageContext.sessionId } }),
+  };
 }

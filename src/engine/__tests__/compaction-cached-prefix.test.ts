@@ -44,6 +44,7 @@ import { PROMPT_CACHE_LIFETIME_MS } from "../auto-compact.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { buildProvider } from "../turn/provider.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
@@ -60,6 +61,8 @@ class RecordingProvider implements LLMProvider {
   readonly vendor = "claude" as const;
   readonly chat: Recorded[] = [];
   readonly summaries: Recorded[] = [];
+  /** Each summary request's call class and usage keys (telemetry only, not on the wire). */
+  readonly summaryTelemetry: Array<Pick<StreamTurnParams, "functionId" | "usageContext">> = [];
   readonly script: StreamEvent[][] = [];
   compacting = false;
   reportCache = true;
@@ -76,6 +79,7 @@ class RecordingProvider implements LLMProvider {
     const recorded = structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools });
     if (this.compacting) {
       this.summaries.push(recorded);
+      this.summaryTelemetry.push(structuredClone({ functionId: input.functionId, usageContext: input.usageContext }));
       if (this.summaryReply === "fail") throw new Error("provider connection reset");
       if (this.summaryReply === "summary") yield { type: "text_delta", text: SUMMARY };
       yield { type: "message_complete", stopReason: "end_turn", usage: this.summaryUsage };
@@ -244,6 +248,8 @@ describe("compaction summary request on the cached prefix", () => {
     // reported for the summary request is kept.
     for (const callback of Object.values(turnCallbacks)) expect(callback).not.toHaveBeenCalled();
     expect(loop.lastCompactionPrefixUsage).toEqual({ cacheReadTokens: 2_000, cacheWriteTokens: 300, inputTokens: 300 });
+    // Recorded as compaction, keyed by the session alone: the chat round's turn, round and projection are not this request's.
+    expect(provider.summaryTelemetry).toEqual([{ functionId: MODEL_CALL_FUNCTION_IDS.compaction, usageContext: { sessionId: loop.sessionId } }]);
   });
 
   it("sends the digest alone when a fallback model answered the last chat request", async () => {
