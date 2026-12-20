@@ -19,7 +19,9 @@ import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-pr
 
 /** A warm retrieval child that has served nothing for this long is stopped. */
 const RETRIEVAL_SESSION_IDLE_MS = 10 * 60_000;
-/** A retrieval request (a cold start plus one backfill batch) that runs longer than this stops the child. */
+/** Backfill texts per session request: a query queued behind backfill waits for at most this many embeddings. */
+const RETRIEVAL_BACKFILL_CHUNK = 2;
+/** A retrieval request (a cold start plus one backfill chunk) that runs longer than this stops the child. */
 const RETRIEVAL_SESSION_REQUEST_TIMEOUT_MS = 120_000;
 import { MemoryMapHost, MemoryMapHostError } from '../../main/memory-map/host.js';
 import { readGraphCatalog, memoryFacets, graphMemoryRevision, isGraphMemory, matchesGraphRecord, memoryMapScopeId, type ReadMemoryMapCatalog } from '../../main/memory-map/catalog.js';
@@ -205,7 +207,14 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       const folder = await validatedModelPath(signal);
       const releaseModel = registerModelBuild(folder);
       try {
-        return await retrievalSession.run<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal, purpose);
+        if (purpose === 'query') return await retrievalSession.run<number[][]>(folder, { kind: 'embed-batch', texts, jobId: randomUUID() }, signal, purpose);
+        // Backfill goes in small requests, so a turn's query waits behind one of them at most, not a whole batch.
+        const vectors: number[][] = [];
+        for (let start = 0; start < texts.length; start += RETRIEVAL_BACKFILL_CHUNK) {
+          const chunk = texts.slice(start, start + RETRIEVAL_BACKFILL_CHUNK);
+          vectors.push(...await retrievalSession.run<number[][]>(folder, { kind: 'embed-batch', texts: chunk, jobId: randomUUID() }, signal, purpose));
+        }
+        return vectors;
       } finally { releaseModel(); }
     },
     releaseRetrieval: () => retrievalSession.stop(),

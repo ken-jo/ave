@@ -139,13 +139,23 @@ export class InferenceSession {
     let running = this.running;
     try {
       if (!running) {
-        const child = await this.options.spawn(this.lifetime.signal);
+        const lifetime = this.lifetime.signal;
+        const child = await this.options.spawn(lifetime);
+        // Stopped while it started (setting off, quit): the new child never receives the model.
+        if (lifetime.aborted) {
+          void Promise.resolve().then(() => child.stop()).catch((error: unknown) => log.warn(`inference session child stop failed: ${String(error)}`));
+          this.settle(job, new Error('Memory worker stopped'));
+          return;
+        }
         running = { child, folder: job.folder, lines: createInterface({ input: child.input }), loaded: false, stopped: false };
         this.running = running;
         const started = running;
+        const broken = () => { started.stopped = true; started.lines.emit('broken'); };
         started.lines.once('close', () => { started.stopped = true; });
-        child.input.on('error', () => { started.stopped = true; });
-        child.output.on('error', () => { started.stopped = true; });
+        // The line reader re-emits its input's errors.
+        started.lines.on('error', broken);
+        child.input.on('error', broken);
+        child.output.on('error', broken);
       }
       const value = await this.exchange(running, job);
       this.options.assertAdmitted();
@@ -171,11 +181,13 @@ export class InferenceSession {
         clearTimeout(timer);
         running.lines.off('line', onLine);
         running.lines.off('close', onClose);
+        running.lines.off('broken', onBroken);
         if (error) reject(error);
         else resolve(value);
       };
       const timer = setTimeout(() => finish(new Error('Memory worker timed out')), this.options.requestTimeoutMs);
       const onClose = () => finish(new Error('Memory worker exited before completion'));
+      const onBroken = () => finish(new Error('Memory worker failed'));
       const onLine = (line: string) => {
         let message: { kind?: string; value?: unknown; error?: unknown };
         try { message = JSON.parse(line) as typeof message; } catch { finish(new Error('Memory worker failed')); return; }
@@ -187,6 +199,7 @@ export class InferenceSession {
       };
       running.lines.on('line', onLine);
       running.lines.once('close', onClose);
+      running.lines.once('broken', onBroken);
       if (running.stopped) { onClose(); return; }
       const write = first
         ? this.options.writeFirstFrame(running.child.output, running.folder, taskJson, lengths)

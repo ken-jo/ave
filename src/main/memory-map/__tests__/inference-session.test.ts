@@ -188,6 +188,33 @@ describe('memory retrieval inference session', () => {
     expect(stops).toHaveBeenCalledTimes(3);
   });
 
+  it('stops a child that finishes starting after stop(), without sending it the model', async () => {
+    let started: (child: SessionChild) => void = () => {};
+    const output = new PassThrough();
+    const written = vi.fn();
+    output.on('data', written);
+    const childStop = vi.fn();
+    const session = new InferenceSession({
+      spawn: () => new Promise<SessionChild>(resolve => { started = resolve; }),
+      writeFirstFrame, assertAdmitted: () => {}, idleMs: 60_000, requestTimeoutMs: 60_000,
+    });
+    const waiting = session.run('/model', embed('a'), new AbortController().signal, 'backfill');
+    session.stop();
+    await expect(waiting).rejects.toThrow('Memory worker stopped');
+    started({ input: new PassThrough(), output, stop: childStop });
+    await vi.waitFor(() => expect(childStop).toHaveBeenCalledOnce());
+    expect(written).not.toHaveBeenCalled();
+  });
+
+  it('fails the request when the child pipe errors', async () => {
+    const { session, frames, children } = scriptedSession();
+    const running = session.run('/model', embed('a'), new AbortController().signal, 'query');
+    await until(() => frames.length === 1);
+    children[0]?.destroy(new Error('pipe broke'));
+    await expect(running).rejects.toThrow(/Memory worker (failed|exited before completion)/);
+    session.stop();
+  });
+
   it('fails the request and drops the child when it exits', async () => {
     const { session, spawn, frames } = scriptedSession();
     const signal = new AbortController().signal;

@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   get: vi.fn(async (_readCatalog: ReadMemoryMapCatalog) => null), build: vi.fn(async () => ({ snapshotId: 'snapshot' })), cancel: vi.fn(), invalidate: vi.fn(), retrieve: vi.fn(async () => ({ queryId: 'query' })),
   status: vi.fn(async () => ({ status: 'unconfigured' })), download: vi.fn(async () => ({ status: 'ready' })), modelCancel: vi.fn(), adoptExistingFolder: vi.fn(async () => ({ status: 'ready' })),
   dialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })), localConfined: true,
-  validatedPath: vi.fn(async (_signal?: AbortSignal) => '/models/e5'), sessionRun: vi.fn(async () => [[0.6, 0.8]] as number[][]), sessionStop: vi.fn(),
+  validatedPath: vi.fn(async (_signal?: AbortSignal) => '/models/e5'), sessionRun: vi.fn(async (_folder: string, _task: { texts: string[] }, _signal: AbortSignal, _purpose: string) => [[0.6, 0.8]] as number[][]), sessionStop: vi.fn(),
 }));
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: never) => state.handles.set(channel, handler) }, dialog: { showOpenDialog: state.dialog } }));
 vi.mock('../../main/memory-map/host.js', async importOriginal => ({ ...await importOriginal<typeof import('../../main/memory-map/host.js')>(), MemoryMapHost: class { get = state.get; build = state.build; cancel = state.cancel; invalidate = state.invalidate; retrieve = state.retrieve; } }));
@@ -72,6 +72,16 @@ describe('memory retrieval embeddings over the memory-map runtime', () => {
     expect(state.sessionRun).toHaveBeenCalledWith('/models/e5', { kind: 'embed-batch', texts: ['note text'], jobId: expect.any(String) }, signal, 'query');
     retrievalEmbedder.release();
     expect(state.sessionStop).toHaveBeenCalledOnce();
+  });
+
+  it('sends backfill to the session in requests of two texts, so a query waits behind one of them at most', async () => {
+    const { retrievalEmbedder } = register({ memoryEmbedding: { localModelPath: '/models/e5' } });
+    state.sessionRun.mockImplementation(async (_folder, task) => task.texts.map(() => [1, 0]));
+    const texts = Array.from({ length: 5 }, (_, index) => `note ${index}`);
+    await expect(retrievalEmbedder.embed(texts, new AbortController().signal, 'backfill')).resolves.toHaveLength(5);
+    const sent = state.sessionRun.mock.calls.map(([, task, , purpose]) => [task.texts.length, purpose]);
+    expect(sent).toEqual([[2, 'backfill'], [2, 'backfill'], [1, 'backfill']]);
+    expect(state.validatedPath).toHaveBeenCalledOnce();
   });
   it('refuses without the confined route or a configured model and never starts the child', async () => {
     state.localConfined = false;
