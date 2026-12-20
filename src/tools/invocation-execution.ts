@@ -35,7 +35,7 @@ import { runWithAgentObservationInvocation } from "./agent-observation-context.j
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
-import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
+import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
@@ -933,7 +933,9 @@ export async function executeAuthorizedToolInvocation(
             }
             // A sub-agent scope that names browser actions refuses every other action; the refusal ends the run.
             if (!services.toolRegistry.allowsBrowserAction(name)) {
-              return { content: t("be_browserTools.actionOutOfScope", { tool: name }), isError: true, hostRefused: true as const };
+              const method = Object.entries(BROWSER_CODE_METHODS).find(([, action]) => action === name)?.[0];
+              if (!method) throw new Error(`Browser action ${name} has no browser method`);
+              return { content: t("be_browserTools.actionOutOfScope", { method }), isError: true, hostRefused: true as const };
             }
             return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action);
           },

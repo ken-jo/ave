@@ -3246,7 +3246,10 @@ describe("browser tools", () => {
       });
       expect(result.isError).toBe(true);
       expectBrowserFence(result.output);
-      expect(result.output).toContain(t("be_browserTools.actionOutOfScope", { tool: BROWSER_TOOL.click }));
+      // The refusal names the call the script made, not the internal action tool.
+      expect(result.output).toContain(t("be_browserTools.actionOutOfScope", { method: "click" }));
+      expect(result.output).toContain("browser.click()");
+      expect(result.output).not.toContain(BROWSER_TOOL.click);
       expect(result.output).not.toContain("finished");
       // The snapshot ran; the click never reached the page and the run stopped before the second snapshot.
       expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot"]);

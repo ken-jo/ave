@@ -852,7 +852,7 @@ export const en = {
   "be_browserTools.executeCodeDescription": "JavaScript statements with top-level await (or async () => { ... }) using the browser.* SDK (max 32768 characters).",
   "be_browserTools.executeUnconfinedNotice": "Ran without isolation: this device has no offline sandbox, so the script ran in a separate process without OS confinement. Every browser call still went through the normal permission checks.",
   "be_browserTools.executeUnconfinedGuidance": "browser_execute is running without isolation on this device: no offline sandbox is available, so scripts run in a separate process without OS confinement. Every browser.* call still goes through the normal permission checks; keep scripts to the page work the user asked for.",
-  "be_browserTools.actionOutOfScope": "{tool} is outside this agent's tool scope; this browser_execute script was stopped.",
+  "be_browserTools.actionOutOfScope": "browser.{method}() is outside this agent's tool scope; this browser_execute script was stopped.",
   "be_browserTools.waitDescription": "Wait until text appears in a browser tab, or for a time (at most 30 seconds).",
   "be_browserTools.waitTextDescription": "Text to wait for.",
   "be_browserTools.waitTimeDescription": "Milliseconds to wait (with text or download: the most to wait).",

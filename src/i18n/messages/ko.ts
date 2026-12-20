@@ -854,7 +854,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_browserTools.executeCodeDescription": "browser.* SDK를 사용하는 최상위 await(또는 async () => { ... }) JavaScript 코드(최대 32768자).",
   "be_browserTools.executeUnconfinedNotice": "격리 없이 실행됨: 이 기기에는 오프라인 샌드박스가 없어 스크립트가 OS 격리 없이 별도 프로세스에서 실행되었습니다. 모든 브라우저 호출은 평소처럼 권한 확인을 거쳤습니다.",
   "be_browserTools.executeUnconfinedGuidance": "이 기기에서 browser_execute는 격리 없이 실행됩니다. 오프라인 샌드박스가 없어 스크립트가 OS 격리 없이 별도 프로세스에서 실행됩니다. 모든 browser.* 호출은 평소처럼 권한 확인을 거치며, 스크립트는 사용자가 요청한 페이지 작업으로 한정하세요.",
-  "be_browserTools.actionOutOfScope": "{tool}은(는) 이 에이전트의 도구 범위 밖이라 이 browser_execute 스크립트를 멈췄습니다.",
+  "be_browserTools.actionOutOfScope": "browser.{method}()은(는) 이 에이전트의 도구 범위 밖이라 이 browser_execute 스크립트를 멈췄습니다.",
   "be_browserTools.waitDescription": "브라우저 탭에 텍스트가 나타날 때까지, 또는 정한 시간 동안(최대 30초) 기다립니다.",
   "be_browserTools.waitTextDescription": "기다릴 텍스트.",
   "be_browserTools.waitTimeDescription": "기다릴 밀리초(텍스트나 다운로드와 함께 쓰면 최대 대기 시간).",
