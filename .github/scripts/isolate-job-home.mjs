@@ -98,10 +98,15 @@ function createOwnedJobRoot(prefix, create, readIdentity, publish) {
  * external holder has exited.
  */
 export async function isolationAssignments(
-  { platform, runnerTemp, systemRoot }, create = mkdtempSync, harden = hardenWindowsJobRoot,
+  { platform, runnerTemp, systemRoot, env = {} }, create = mkdtempSync, harden = hardenWindowsJobRoot,
   readIdentity = readJobRootIdentity, publish = () => {}, run, diagnostic,
 ) {
   const windows = platform === "win32";
+  // GITHUB_ENV cannot unset a variable, and 5.1 treats an empty value as an empty
+  // cache location, so an inherited one is refused instead of shared by both editions.
+  if (windows && Object.keys(env).some(key => /^psmoduleanalysiscachepath$/iu.test(key))) {
+    throw new Error("Job isolation refuses an inherited PSModuleAnalysisCachePath");
+  }
   const paths = windows ? win32 : posix;
   const { root, identity } = windows
     ? createOwnedJobRoot(paths.join(systemVolume(systemRoot), "ave-ci-"), create, readIdentity, publish)
@@ -121,6 +126,8 @@ export async function isolationAssignments(
         LOCALAPPDATA: paths.join(home, "local-app-data"), APPDATA: paths.join(home, "app-data"),
         // Native command fixtures need plain drive-path components.
         AVE_TEST_TMP_ROOT: paths.join(home, "ave-test-tmp"),
+        // Runner-image module folders are left out: a step that needs such a module
+        // imports it by full path or extends PSModulePath itself.
         PSModulePath: windowsPowerShellModulePath(systemRoot),
         AVE_CI_JOB_ROOT: root, AVE_CI_JOB_ROOT_IDENTITY: identity,
       } : {}),
@@ -390,7 +397,7 @@ async function main() {
   }
   const { RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv, SystemRoot: systemRoot } = process.env;
   if (!runnerTemp || !githubEnv) throw new Error("RUNNER_TEMP and GITHUB_ENV must be set");
-  const values = await isolationAssignments({ platform: process.platform, runnerTemp, systemRoot },
+  const values = await isolationAssignments({ platform: process.platform, runnerTemp, systemRoot, env: process.env },
     mkdtempSync, hardenWindowsJobRoot, readJobRootIdentity, assignments => {
       for (const path of jobDirectories(assignments)) mkdirSync(path, { recursive: true });
       appendFileSync(githubEnv, Object.entries(assignments).map(([name, value]) => `${name}=${value}\n`).join(""));

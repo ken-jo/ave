@@ -13,7 +13,11 @@ import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/w
 import { stageVerifiedWindowsFixture, withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
 import { assertNoJobRootWriters, diagnoseJobRoot, runJobRootQuery } from "../../.github/scripts/job-root-diagnostic.mjs";
 import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, jobDirectories, validateJobHomeRoot } from "../../.github/scripts/isolate-job-home.mjs";
-import { JOB_RECEIPTS, runInJob } from "../../.github/scripts/run-in-job.mjs";
+import { JOB_RECEIPTS, resolveCommand, runInJob } from "../../.github/scripts/run-in-job.mjs";
+
+const POWERSHELL_7 = process.platform === "win32" ? (() => {
+  try { return resolveCommand("pwsh"); } catch { return null; }
+})() : null;
 
 describe("job home isolation", () => {
   it("places Windows fixtures on the system volume instead of the runner temp volume", async () => {
@@ -38,6 +42,15 @@ describe("job home isolation", () => {
       "C:\\ave-ci-abc123\\home\\local-app-data", "C:\\ave-ci-abc123\\home\\app-data",
       "C:\\ave-ci-abc123\\home\\AppData\\Local", `C:\\ave-ci-abc123\\${JOB_RECEIPTS}`]);
     assert.deepEqual(jobDirectories({ AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "unknown" }), []);
+    assert.equal(Object.keys(values).some(key => /^psmoduleanalysiscachepath$/iu.test(key)), false);
+    for (const key of ["PSModuleAnalysisCachePath", "psmoduleanalysiscachepath"]) {
+      for (const value of ["C:\\shared\\ModuleAnalysisCache", ""]) {
+        const refused = mock.fn();
+        await assert.rejects(isolationAssignments({ platform: "win32", runnerTemp: "D:\\a\\_temp", systemRoot: "C:\\Windows",
+          env: { [key]: value } }, refused, refused, refused, refused), /inherited PSModuleAnalysisCachePath/);
+        assert.equal(refused.mock.callCount(), 0);
+      }
+    }
   });
   it("resolves built-in cmdlets from $PSHOME before any other module and keeps a per-edition analysis cache inside the job root",
     { skip: process.platform !== "win32" }, async t => {
@@ -68,6 +81,22 @@ $modules = 'Test-Path', 'Join-Path', 'Get-Process', 'ConvertTo-Json', 'Get-FileH
       const rebuilt = JSON.parse(execFileSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", script],
         { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv({ ...ambientEnv, ...values }) }));
       assert.equal(rebuilt.cache, result.cache);
+    });
+  it("keeps the PowerShell 7 analysis cache under the isolated profile, apart from the 5.1 file",
+    { skip: !POWERSHELL_7 && "PowerShell 7 is not on PATH" }, async t => {
+      const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "example-")));
+      t.after(() => rmSync(parent, { recursive: true, force: true }));
+      const values = await isolationAssignments({ platform: "win32", runnerTemp: tmpdir(), systemRoot: process.env.SystemRoot },
+        () => join(parent, "ave-ci-abc123"), mock.fn(), () => "1:2:3");
+      for (const path of jobDirectories(values)) mkdirSync(path, { recursive: true });
+      const env = windowsPowerShellEnv({ ...Object.fromEntries(Object.entries(process.env)
+        .filter(([key]) => !/^(psmoduleanalysiscachepath|userprofile|localappdata)$/iu.test(key))), ...values });
+      const cache = execFileSync(POWERSHELL_7, ["-NoProfile", "-NonInteractive", "-Command",
+        "[Console]::Out.Write([psobject].Assembly.GetType('System.Management.Automation.AnalysisCacheData').GetField('s_cacheStoreLocation', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null))"],
+      { encoding: "utf8", windowsHide: true, env });
+      const profileLocal = win32.join(values.HOME, "AppData", "Local");
+      assert.ok(cache.toLowerCase().startsWith(`${profileLocal.toLowerCase()}\\`), cache);
+      assert.notEqual(cache.toLowerCase(), win32.join(profileLocal, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache").toLowerCase());
     });
   it("leaves room for socket paths before publishing environment changes", async () => {
     await assert.rejects(() => isolationAssignments({ platform: "darwin", runnerTemp: "/".padEnd(81, "a") }), /socket path/);
