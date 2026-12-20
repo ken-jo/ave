@@ -12,7 +12,9 @@ export type MemorySaveSkipReason =
   | "invalid-review"
   | "shutdown"
   | "write-failed"
-  | "input-too-large";
+  | "input-too-large"
+  /** The memory manager found the memory already stored; nothing was written. */
+  | "already-stored";
 
 export type MemorySaveNoticeResult =
   | {
@@ -37,7 +39,7 @@ export type MemoryUndoResult =
 
 const SKIP_REASONS = new Set<MemorySaveSkipReason>([
   "sensitive-input", "reviewer-skip", "credential", "authorization-key", "unsafe-text", "external-context",
-  "reviewer-unavailable", "invalid-review", "shutdown", "write-failed", "input-too-large",
+  "reviewer-unavailable", "invalid-review", "shutdown", "write-failed", "input-too-large", "already-stored",
 ]);
 
 /** The preload passes on only an event of this exact shape. */

@@ -1108,8 +1108,8 @@ Important rules:
   through recap generation and checkpoint preparation. Session changes reject
   pending results. Cancellation after a boundary commits preserves that result
   and suppresses completion notifications.
-- System subagents perform internal summarization, permission review and decision
-  work as provider instances. They have no user-facing session, session-history
+- System subagents perform internal summarization, permission review, memory
+  management and decision work as provider instances. They have no user-facing session, session-history
   entry, subagent panel row or transcript agent card. Compaction commits its result
   through the originating conversation's existing transcript boundary.
 - A round that stops at `end_turn` with reasoning but no visible text and no
@@ -1628,7 +1628,7 @@ not global and do not feed the global long-term overview. Global memories apply
 in every project. Saving from the UI always names the target scope.
 
 Each managed memory has an append-only change history (created, updated,
-activated, discarded, deleted) that records who acted. Rows keep only a
+retired, deleted) that records who acted. Rows keep only a
 masked, bounded title and excerpt of the changed text. Deleting a memory
 removes that text from its history rows and keeps what happened, who did it,
 when, and a digest. If the text cannot be removed, the delete fails. The
@@ -1636,6 +1636,62 @@ history file is size-capped, and a read reports where rotation cut it. A
 failed history write never fails the memory change, and later reads of that
 memory report its history as incomplete. A crash between the memory write and
 its history row leaves no row and no mark.
+
+Memory upkeep is automatic (owner decision 2026-12-21): the system, not the
+user, deduplicates, merges and forgets. The judgement is delegated to the
+memory manager model, a system subagent chosen in Settings (LLM, "Memory
+management model", `llm.memoryManagerModelSelection`). It is stored and resolved
+like the compaction model, through the shared system subagent resolver: null
+follows the chat model and route; a saved destination is used only as itself,
+and when it is unavailable the call fails rather than falling back to chat. The
+capture, consolidation, write-decision, retirement and harvest reviewer tasks
+run on it; preference refresh, recap and skill lessons stay on chat.
+
+- Write decision. Every new memory (`memory_write` without an id, automatic
+  capture, `/remember`, the pre-compaction harvest) is decided after the caller's
+  existing checks (taint, approval, DLP, size and marker rules). The host sends
+  the candidate and at most five related memories from the candidate's exact
+  scope (a project candidate never sees global or another project's memories;
+  derived overviews are never offered), scrubbed, as JSON data. The model answers
+  ADD, UPDATE one id, MERGE ids (the first survives), DELETE ids (add the
+  candidate, retire those), or NOOP naming the id that already holds it, with a
+  reason and an optional future `expiresAt`. The host refuses any id outside the
+  set it sent, repeated ids, edits to pinned memories, unsafe text and bad
+  expiries. No related memory means ADD without a model call; no model, a request
+  failure, an invalid answer or a refused rewrite all add the candidate as a new
+  memory with a logged reason, so a memory is never dropped. An update by id is
+  the caller's own decision and goes to the store directly. Related memories come
+  from a lexical lookup behind `MemoryRelatedLookup`, which a retrieval index can
+  replace.
+- Retirement. MERGE, DELETE, the lifecycle pass and expiry retire softly: the
+  file moves byte for byte to `memories/retired/` beside a JSON record (id,
+  title, scope, time, reason, `memory-manager` or `expired`, superseding id). A
+  retired memory leaves selection, search, the index and the panel; its history
+  gains a `retired` row and keeps its text. Pinned memories are never retired or
+  given an expiry.
+- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+  once every six hours per scope (global and the current project), expired
+  memories are retired without a model, then the newest thirty memories of the
+  scope go to the model with how many recent conversations each went unused
+  (from `usage.jsonl`, within the window the capped log still covers). It names
+  memories to retire (stale, contradicted, superseded) and time-bound ones to
+  expire. One invalid item refuses the whole answer, and a failed request
+  retires nothing.
+- Capture. A short reply (at most 24 characters and four words) is reviewed
+  together with the question that ends the assistant answer just before the
+  turn's row; the memory must be what the user affirmed, with evidence quoted
+  from either. Before compaction rewrites history, the user rows it drops are
+  queued for one harvest. Rows carry no input origin, so the harvest reads only
+  turns automatic capture itself admitted (keyboard, complete, untainted,
+  DLP-clean), held in process memory, newest first up to 6,000 characters; it
+  never reads tool, file, web or host-injected text, and it runs in the capture
+  queue so it cannot fail or delay compaction. Each harvested memory passes the
+  same checks as a captured message and then the write decision.
+- Cache. The long-term overview in the system prompt is frozen per conversation:
+  a memory saved mid-session no longer drops it (the overview's source
+  fingerprint changes, which used to remove it and change the cached prompt
+  once). Removing memory text (delete, retire, a user's rewrite, an undo)
+  re-reads it at once.
 
 A memory learned in a conversation records where it came from: the session id
 and, when one exists, the id of the user message that opened the turn. It

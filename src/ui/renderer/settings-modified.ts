@@ -24,6 +24,7 @@ export interface SettingControlDefinition { path: string; label: string }
 export const SECTION_SETTING_CONTROLS: Readonly<Record<string, readonly SettingControlDefinition[]>> = {
   "llm-providers": [{ path: "llm.provider", label: "llmTab.providerConfig" }],
   "llm-compaction": [{ path: "llm.compactionModelSelection", label: "compactionSettings.model" }],
+  "llm-memory-manager": [{ path: "llm.memoryManagerModelSelection", label: "memoryManagerSettings.model" }],
   "llm-fallback": [{ path: "llm.fallbackChain", label: "llmTab.fallbackTitle" }],
   "llm-pricing-overrides": [{ path: "llm.pricingOverrides", label: "llmTab.pricingOverridesTitle" }],
   "llm-model-catalog": [{ path: "llm.modelCatalogRefresh", label: "llmTab.modelCatalogTitle" }],

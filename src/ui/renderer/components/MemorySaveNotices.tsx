@@ -31,12 +31,13 @@ export interface MemorySaveNoticesController {
   toggleDetail: (key: number) => void;
 }
 
-type SkipGroup = "secret" | "instruction" | "nothing" | "too-large" | "failed";
+type SkipGroup = "secret" | "instruction" | "nothing" | "already-stored" | "too-large" | "failed";
 
 function skipGroup(reason: MemorySaveSkipReason): SkipGroup {
   if (reason === "sensitive-input" || reason === "credential" || reason === "authorization-key") return "secret";
   if (reason === "unsafe-text" || reason === "external-context") return "instruction";
   if (reason === "reviewer-skip") return "nothing";
+  if (reason === "already-stored") return "already-stored";
   if (reason === "input-too-large") return "too-large";
   return "failed";
 }
@@ -161,7 +162,7 @@ export interface MemorySaveNoticeRowsProps {
   retry?: { onRetry: () => void; composerHasText: ComposerTextFlag };
 }
 
-const DETAIL_KEYS: Record<Exclude<SkipGroup, "nothing">, string> = {
+const DETAIL_KEYS: Record<Exclude<SkipGroup, "nothing" | "already-stored">, string> = {
   secret: "memorySaveNotice.detailSecret",
   instruction: "memorySaveNotice.detailInstruction",
   "too-large": "memorySaveNotice.detailTooLarge",
@@ -178,7 +179,7 @@ export function MemorySaveNoticeRows({ notices, controller, onOpenMemory, retry 
       {notices.map((notice) => {
         const { state } = notice;
         const group = state.kind === "skipped" ? skipGroup(state.reason) : null;
-        const detailKey = group !== null && group !== "nothing" ? DETAIL_KEYS[group] : null;
+        const detailKey = group !== null && group !== "nothing" && group !== "already-stored" ? DETAIL_KEYS[group] : null;
         // A deleted memory has nothing to show in the panel, so its notice offers only 되돌리기.
         const title = state.kind === "saved"
           ? (state.result.op === "deleted" ? null : state.result.entry.title)
@@ -254,6 +255,7 @@ function noticeText(state: NoticeState, t: (key: string, params?: Record<string,
       if (group === "secret") return t("memorySaveNotice.skippedSecret");
       if (group === "instruction") return t("memorySaveNotice.skippedInstruction");
       if (group === "nothing") return t("memorySaveNotice.skippedNothing");
+      if (group === "already-stored") return t("memorySaveNotice.skippedAlreadyStored");
       return t("memorySaveNotice.failed");
     }
   }

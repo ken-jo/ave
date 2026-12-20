@@ -138,6 +138,7 @@ export class PostTurnHookChain {
           ...(ctx.projectName ? { projectName: ctx.projectName } : {}),
           ...(ctx.stopReason ? { stopReason: ctx.stopReason } : {}),
           ...(ctx.memoryCaptureTaint ? { taintReasons: ctx.memoryCaptureTaint } : {}),
+          ...precedingAssistantAnswer(ctx.messages, ctx.turnMessageId),
         });
         if (!this.deps.idleScheduler) this.deps.memoryCaptureService?.scheduleFallbackDrain();
       }
@@ -204,4 +205,22 @@ function replaceLastAssistantOutput(
     return next;
   }
   return messages;
+}
+
+/**
+ * The assistant answer the user was replying to: the last assistant text before the row that opened this turn. Capture
+ * uses it only to pair a short reply ("yes", "그걸로") with the question it answers. Without the turn's own row id the
+ * reply cannot be placed, so nothing is paired.
+ */
+export function precedingAssistantAnswer(messages: readonly GenericMessage[], turnMessageId: string | undefined): { precedingAssistantText?: string } {
+  if (turnMessageId === undefined) return {};
+  const turnIndex = messages.findIndex((message) => message.role === "user" && message.meta?.messageId === turnMessageId);
+  for (let i = turnIndex - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (!message) continue;
+    if (message.role === "user") return {};
+    if (message.role !== "assistant" || message.meta?.systemNotice || message.meta?.failedTurn) continue;
+    if (typeof message.content === "string" && message.content.trim()) return { precedingAssistantText: message.content };
+  }
+  return {};
 }

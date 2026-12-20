@@ -2125,6 +2125,12 @@ export const ko: Record<MessageCatalogKey, string> = {
   "compactionSettings.description": "현재 채팅 모델을 따르거나 연결된 공급자의 모델로 대화를 압축합니다. /compact 뒤에 지침을 적어 보존할 내용을 정할 수 있습니다.",
   "compactionSettings.selectedUnavailable": "선택한 압축 모델을 사용할 수 없습니다. 사용 가능한 모델을 고르거나 현재 채팅 모델 따르기로 바꾼 뒤 압축하세요.",
   "compactionSettings.saveFailed": "압축 모델을 저장하지 못했습니다. 입력한 내용은 유지됩니다. 다시 시도하세요.",
+  "memoryManagerSettings.title": "메모리 관리",
+  "memoryManagerSettings.model": "메모리 관리 모델",
+  "memoryManagerSettings.currentModel": "현재 채팅 모델",
+  "memoryManagerSettings.description": "Ave가 저장된 메모리를 자동으로 관리합니다. 이 모델이 새 메모리를 추가할지, 기존 메모리를 고치거나 합칠지, 오래된 메모리를 보관함으로 옮길지 정하고, 대화를 압축하기 전에 남길 메모리를 고릅니다. 현재 채팅 모델을 따르거나 연결된 공급자의 모델을 고르세요.",
+  "memoryManagerSettings.selectedUnavailable": "선택한 메모리 관리 모델을 사용할 수 없습니다. 사용 가능한 모델을 고르거나 현재 채팅 모델 따르기로 바꿀 때까지 새 메모리는 합치거나 정리하지 않고 그대로 저장됩니다.",
+  "memoryManagerSettings.saveFailed": "메모리 관리 모델을 저장하지 못했습니다. 입력한 내용은 유지됩니다. 다시 시도하세요.",
 
   // composer
   "composer.defaultPlaceholder": "질문을 입력하세요... (Cmd/Ctrl+V 로 클립보드 붙여넣기)",
@@ -4074,6 +4080,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "memorySaveNotice.undoneUpdate": "변경을 되돌렸어요 · {title}",
   "memorySaveNotice.notUndoneExpired": "오래된 알림이라 이제는 되돌릴 수 없어요",
   "memorySaveNotice.skippedNothing": "저장하지 않음 · 기억해 둘 만한 내용을 찾지 못했어요",
+  "memorySaveNotice.skippedAlreadyStored": "저장하지 않음 · 이미 기억하고 있는 내용이에요",
   "memorySaveNotice.retry": "다시 시도",
   "memorySaveNotice.retryComposerBusy": "입력창을 비우면 다시 시도할 수 있어요",
   "memorySaveNotice.details": "자세히",

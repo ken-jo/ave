@@ -297,6 +297,39 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
     expect(result.removedMessageCount).toBe(2);
   });
 
+  it("queues a memory harvest of the user rows the rewrite drops, before it drops them", async () => {
+    const dropped = "11111111-1111-4111-8111-111111111111";
+    const kept = "22222222-2222-4222-8222-222222222222";
+    const history: GenericMessage[] = [
+      { role: "user", content: "we deploy on Thursdays", meta: { messageId: dropped } },
+      { role: "assistant", content: "noted" },
+      { role: "user", content: "msg2", meta: { messageId: kept } },
+      { role: "assistant", content: "reply2" },
+    ];
+    const enqueueHarvest = vi.fn();
+    const memoryCaptureService = { captureExplicit: vi.fn(), enqueueHarvest };
+    const loop = new ConversationLoop({ ...makeDeps({ memoryManager: makeMemoryManager(history) }), memoryCaptureService } as never);
+    await loop.resetAndResume("abe633f3-a47a-4758-874e-abe9160daf36");
+    (loop as unknown as { provider: ReturnType<typeof makeProviderStub> }).provider = makeProviderStub();
+    vi.mocked(compactWithBoundary).mockResolvedValueOnce({
+      status: CompressionStatus.SUMMARIZED,
+      boundary: {
+        id: "b1",
+        compactNum: 1,
+        summary: { goal: "", constraints: "", progress: "", decisions: "", files: [], nextSteps: "", criticalContext: "", currentPlan: "", verificationState: "", openBlockers: "", unsafePendingActions: "", lastToolBoundary: "" },
+        toolBoundaryLedger: [],
+        pinnedArtifacts: [],
+        createdAt: new Date().toISOString(),
+      } as never,
+      newHistory: history.slice(-2),
+      removedCount: 2,
+      estimatedAfter: 100,
+      truncatedCount: 0,
+    });
+    await loop.manualCompact();
+    expect(enqueueHarvest).toHaveBeenCalledWith({ sessionId: "abe633f3-a47a-4758-874e-abe9160daf36", messageIds: [dropped] });
+  });
+
   it("Trigger: manualCompact fires onCompactStarted with triggerSource='manual'", async () => {
     const history: GenericMessage[] = [
       { role: "user", content: "x".repeat(40_000) },

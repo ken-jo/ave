@@ -449,6 +449,28 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
     }
   }
 
+/**
+ * Before the rewrite drops rows, hand the user rows it drops to memory capture for one bounded harvest. Queuing is all
+ * that happens here: the harvest runs later in the capture queue, so it can never fail or delay the compaction.
+ */
+function queueMemoryHarvest(
+  self: ConversationLoop,
+  sessionId: string,
+  messagesBefore: readonly import("../llm/types.js").GenericMessage[],
+  newHistory: readonly import("../llm/types.js").GenericMessage[],
+): void {
+  const enqueueHarvest = self.deps.memoryCaptureService?.enqueueHarvest;
+  if (!enqueueHarvest) return;
+  try {
+    const kept = new Set(newHistory.flatMap((message) => message.meta?.messageId ? [message.meta.messageId] : []));
+    const messageIds = messagesBefore.flatMap((message) =>
+      message.role === "user" && message.meta?.messageId && !kept.has(message.meta.messageId) ? [message.meta.messageId] : []);
+    if (messageIds.length > 0) enqueueHarvest.call(self.deps.memoryCaptureService, { sessionId, messageIds });
+  } catch (error) {
+    log.warn(`applyBoundaryToSession: memory harvest was not queued — ${(error as Error).message}`);
+  }
+}
+
 export async function applyBoundaryToSession(
   self: ConversationLoop,
     result: import("../structured-compact.js").CompactWithBoundaryResult,
@@ -462,6 +484,7 @@ export async function applyBoundaryToSession(
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const sessionId = self.sessionId;
+    queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
       await self.deps.memoryManager.sessions.keepTranscriptTitle(sessionId, messagesBefore);

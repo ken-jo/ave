@@ -6,9 +6,17 @@ const MEMORY_REVIEW_TASKS = [
   "consolidation",
   "recap",
   "skill-improvement",
+  "write-decision",
+  "retirement",
+  "harvest",
 ] as const;
 
 export type MemoryReviewTask = (typeof MEMORY_REVIEW_TASKS)[number];
+
+/** Tasks that manage the memory store run on the Settings-selected memory manager model (null follows chat). */
+const MEMORY_MANAGER_TASKS: ReadonlySet<MemoryReviewTask> = new Set<MemoryReviewTask>([
+  "capture", "consolidation", "write-decision", "retirement", "harvest",
+]);
 
 type MemoryReviewerLane = "foreground" | "background";
 
@@ -19,6 +27,9 @@ const MEMORY_REVIEWER_TASK_LANES: Readonly<Record<MemoryReviewTask, MemoryReview
   consolidation: "background",
   recap: "foreground",
   "skill-improvement": "background",
+  "write-decision": "background",
+  retirement: "background",
+  harvest: "background",
 };
 
 export const MEMORY_REVIEWER_MAX_TOKENS: Readonly<Record<MemoryReviewTask, number>> = {
@@ -27,6 +38,9 @@ export const MEMORY_REVIEWER_MAX_TOKENS: Readonly<Record<MemoryReviewTask, numbe
   consolidation: 1_400,
   recap: 1_200,
   "skill-improvement": 2_500,
+  "write-decision": 700,
+  retirement: 900,
+  harvest: 900,
 };
 
 export interface MemoryReviewerCallOptions {
@@ -49,6 +63,8 @@ export type ActiveChatOneShot = MemoryReviewerGenerateText;
 
 export interface MemoryReviewerServiceOptions {
   resolveActiveChatOneShot: () => ActiveChatOneShot | null | undefined;
+  /** The memory manager model for store-management tasks; absent means those tasks use the chat one-shot too. */
+  resolveMemoryManagerOneShot?: () => ActiveChatOneShot | null | undefined;
 }
 
 export class MemoryReviewerUnavailableError extends Error {
@@ -67,6 +83,12 @@ const TASK_INSTRUCTIONS: Readonly<Record<MemoryReviewTask, string>> = {
     "Create a compact, derived long-term-memory overview of durable facts, constraints, goals, preferences, and uncertainty.",
   recap:
     "Create an accurate, compact recap of the supplied context only. Do not add facts that are not supported by that context.",
+  "write-decision":
+    "Decide how one candidate memory changes the existing related memories: add it, update one, merge several, retire superseded ones, or do nothing because it is already stored.",
+  retirement:
+    "Name existing memories that are stale, contradicted by a newer memory, or superseded, so the host can move them to the retired area. Keep anything still useful.",
+  harvest:
+    "Extract at most three durable memories the user stated in the supplied conversation rows before they are compacted.",
   "skill-improvement": "Select at most three durable, skill-specific lessons actually stated by the owner. Return a JSON array of objects with exactly skill (the supplied skill id), anchor (an id listed for that skill), body (a verbatim excerpt from that anchor), and description (a short verbatim phrase from that excerpt). Return [] when the record lacks a reusable lesson. Do not infer instructions or supplement the evidence.",
 };
 
@@ -102,9 +124,11 @@ export class MemoryReviewerService {
   private active: QueuedReview | undefined;
   private outstanding = 0;
   private readonly resolveActiveChatOneShot: MemoryReviewerServiceOptions["resolveActiveChatOneShot"];
+  private readonly resolveMemoryManagerOneShot: MemoryReviewerServiceOptions["resolveMemoryManagerOneShot"];
 
-  constructor({ resolveActiveChatOneShot }: MemoryReviewerServiceOptions) {
+  constructor({ resolveActiveChatOneShot, resolveMemoryManagerOneShot }: MemoryReviewerServiceOptions) {
     this.resolveActiveChatOneShot = resolveActiveChatOneShot;
+    this.resolveMemoryManagerOneShot = resolveMemoryManagerOneShot;
   }
 
   get pendingCount(): number {
@@ -157,7 +181,9 @@ export class MemoryReviewerService {
       // Resolve the current provider when executing, not when queued.
       const oneShot = entry.task === "recap" && entry.options.recapCaller
         ? entry.options.recapCaller
-        : this.resolveActiveChatOneShot();
+        : MEMORY_MANAGER_TASKS.has(entry.task) && this.resolveMemoryManagerOneShot
+          ? this.resolveMemoryManagerOneShot()
+          : this.resolveActiveChatOneShot();
       if (!oneShot) throw new MemoryReviewerUnavailableError();
 
       const result = await oneShot(entry.prompt, {

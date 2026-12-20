@@ -2123,6 +2123,12 @@ export const en = {
   "compactionSettings.description": "Follow the current chat model or choose a connected provider model for compaction. Add focus instructions after /compact to choose what to keep.",
   "compactionSettings.selectedUnavailable": "The selected compaction model is unavailable. Choose an available model or follow the current chat model before compacting.",
   "compactionSettings.saveFailed": "Could not save the compaction model. Your changes are still here; try again.",
+  "memoryManagerSettings.title": "Memory management",
+  "memoryManagerSettings.model": "Memory management model",
+  "memoryManagerSettings.currentModel": "Current chat model",
+  "memoryManagerSettings.description": "Ave manages saved memories automatically: this model decides whether a new memory is added, updates or merges existing ones, retires stale ones, and picks memories out of history before it is compacted. Follow the current chat model or choose a connected provider model.",
+  "memoryManagerSettings.selectedUnavailable": "The selected memory management model is unavailable. New memories are still saved, without merging or retiring, until you choose an available model or follow the current chat model.",
+  "memoryManagerSettings.saveFailed": "Could not save the memory management model. Your changes are still here; try again.",
 
   // composer
   "composer.defaultPlaceholder": "Type your question... (Cmd/Ctrl+V to paste from clipboard)",
@@ -4072,6 +4078,7 @@ export const en = {
   "memorySaveNotice.undoneUpdate": "Change undone · {title}",
   "memorySaveNotice.notUndoneExpired": "This notice is too old to undo now",
   "memorySaveNotice.skippedNothing": "Not saved · nothing in it worth keeping as a memory",
+  "memorySaveNotice.skippedAlreadyStored": "Not saved · this is already in memory",
   "memorySaveNotice.retry": "Try again",
   "memorySaveNotice.retryComposerBusy": "Clear the message box to try again",
   "memorySaveNotice.details": "Details",
