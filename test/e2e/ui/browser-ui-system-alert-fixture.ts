@@ -9,6 +9,7 @@ import { expect, type TestInfo } from "@playwright/test";
 import { inspectBrowserTarget } from "./browser-native-target.js";
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { nativePageHole, scrollExposedPage, typeExposedEditor } from "./browser-ui-overlay-fixtures.js";
+import { capturedColorDistance, capturedColorTolerance, windowDisplayScale } from "./electron-display-scale.js";
 import { captureNativeWindow, sampleNativeWindow } from "./native-window-capture.js";
 import { REPO_ROOT } from "./seeded-electron.js";
 
@@ -157,8 +158,10 @@ export async function exerciseSystemAlert(width: number, formatting: boolean, te
       expect.soft(geometry.outsideElements).toEqual([]);
       expect.soft(geometry.outsideText).toEqual([]);
       expect.soft(geometry.cardBackgroundRGBA[3]).toBe(255);
-      expect.soft(pixels[0]).toEqual(geometry.cardBackgroundRGBA);
-      expect.soft(pixels[1]).toEqual(expectedPage);
+      const tolerance = capturedColorTolerance(await windowDisplayScale(app, fixture.host.windowId));
+      expect.soft(capturedColorDistance(pixels[0] ?? [], geometry.cardBackgroundRGBA), `Card pixel ${JSON.stringify(pixels[0])}`).toBeLessThanOrEqual(tolerance);
+      expect.soft(capturedColorDistance(pixels[1] ?? [], expectedPage), `Page pixel ${JSON.stringify(pixels[1])} vs ${JSON.stringify(expectedPage)}`)
+        .toBeLessThanOrEqual(tolerance);
     }
     await scrollExposedPage(fixture, [geometry.card.bounds]);
     await typeExposedEditor(fixture, "ALERT", [geometry.card.bounds]);

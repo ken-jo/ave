@@ -14,3 +14,15 @@ export async function windowDisplayScale(app: ElectronApplication, windowId: num
 export function pointerPositionTolerance(scaleFactor: number): number {
   return Number.isInteger(scaleFactor) ? 0 : 0.5 / scaleFactor;
 }
+
+/** How far a captured colour channel may stray: at a fractional device scale the compositor resamples the page into the
+ * window and rounds colour, so only an integer scale is exact. */
+export function capturedColorTolerance(scaleFactor: number): number {
+  return Number.isInteger(scaleFactor) ? 0 : 2;
+}
+
+/** The largest per-channel difference between two RGBA samples. */
+export function capturedColorDistance(actual: readonly number[], expected: readonly number[]): number {
+  if (actual.length !== expected.length) return Number.POSITIVE_INFINITY;
+  return Math.max(...actual.map((channel, index) => Math.abs(channel - (expected[index] ?? Number.POSITIVE_INFINITY))));
+}

@@ -8,7 +8,7 @@ import {
   buildWindowsWindowCapture, WINDOWS_WINDOW_CAPTURE_TEST_WINDOW, windowsWindowCaptureCargoArgs, windowsWindowCaptureOutput,
 } from "../../scripts/build-windows-window-capture.mjs";
 import type { ElectronApplication } from "playwright";
-import { pointerPositionTolerance } from "../e2e/ui/electron-display-scale.js";
+import { capturedColorDistance, capturedColorTolerance, pointerPositionTolerance } from "../e2e/ui/electron-display-scale.js";
 import { electronMainPid } from "../e2e/ui/electron-main-pid.js";
 import { assertWin32CaptureMatchesBounds, win32CapturePixel } from "../e2e/ui/native-window-capture-win32-geometry.js";
 import { type FakeCargoCall, fakeCargo } from "./fixtures/fake-cargo.js";
@@ -77,6 +77,17 @@ describe("Pointer position tolerance", () => {
     expect(pointerPositionTolerance(2)).toBe(0);
     expect(pointerPositionTolerance(1.25)).toBe(0.4);
     expect(pointerPositionTolerance(1.11)).toBeCloseTo(0.4505, 4);
+  });
+});
+
+describe("Captured colour tolerance", () => {
+  it("is exact at integer device scales and two per channel at fractional ones", () => {
+    expect(capturedColorTolerance(1)).toBe(0);
+    expect(capturedColorTolerance(2)).toBe(0);
+    expect(capturedColorTolerance(1.11)).toBe(2);
+    expect(capturedColorDistance([179, 0, 199, 255], [180, 0, 200, 255])).toBe(1);
+    expect(capturedColorDistance([175, 1, 193, 255], [180, 0, 200, 255])).toBe(7);
+    expect(capturedColorDistance([180, 0, 200], [180, 0, 200, 255])).toBe(Number.POSITIVE_INFINITY);
   });
 });
 

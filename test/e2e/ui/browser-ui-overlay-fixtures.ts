@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type TestInfo } from "@playwright/test";
 import type { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
+import { capturedColorDistance, capturedColorTolerance, windowDisplayScale } from "./electron-display-scale.js";
 import { captureNativeWindow, sampleNativeWindow } from "./native-window-capture.js";
 import { SEEDED_SESSION_ID } from "./seeded-electron.js";
 
@@ -101,7 +102,10 @@ export async function captureOverlay(fixture: UiLayerFixture, overlay: Locator, 
   if (options.overlap) expect(area).toBeGreaterThan(0);
   else expect(area).toBe(0);
   expect(pixels[0]).not.toEqual(PAGE_COLOR);
-  if (exposed) expect(pixels[1]).toEqual(PAGE_COLOR);
+  if (exposed) {
+    const tolerance = capturedColorTolerance(await windowDisplayScale(fixture.app, fixture.host.windowId));
+    expect(capturedColorDistance(pixels[1] ?? [], PAGE_COLOR), `Exposed page pixel ${JSON.stringify(pixels[1])}`).toBeLessThanOrEqual(tolerance);
+  }
   return { capture, geometry };
 }
 
@@ -130,7 +134,9 @@ export async function assertExposedActionPaint(fixture: UiLayerFixture, rendered
   const path = testInfo.outputPath(`${name}-page-action-paint.json`);
   await fs.writeFile(path, JSON.stringify({ point, computed: action.computed, expected: action.expected, actual, paint: rendered.geometry.paint }, null, 2));
   await testInfo.attach(`${name}-page-action-paint`, { path, contentType: "application/json" });
-  expect(actual).toEqual(action.expected);
+  const tolerance = capturedColorTolerance(await windowDisplayScale(fixture.app, fixture.host.windowId));
+  expect(capturedColorDistance(actual ?? [], action.expected), `Page action pixel ${JSON.stringify(actual)} vs ${JSON.stringify(action.expected)}`)
+    .toBeLessThanOrEqual(tolerance);
 }
 
 export async function scrollExposedPage(fixture: UiLayerFixture, excluded: readonly OverlayBounds[] = []) {
