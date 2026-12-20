@@ -202,7 +202,7 @@ function assertNoLinkBelow(home: string, path: string): Stats | undefined {
 }
 
 /** The bytes of one regular file read through a no-follow handle whose identity matches its pinned entry, or undefined when absent. */
-function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number; opened: Stats } {
+function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number } {
   if (pinned && !pinned.isFile()) throw new LinkedInputError(path);
   const flags = process.platform === "win32" ? 0 : constants.O_NONBLOCK | (pinned ? constants.O_NOFOLLOW : 0);
   const descriptor = openSync(path, constants.O_RDONLY | flags);
@@ -217,26 +217,21 @@ function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: nu
       if (count === 0) break;
       filled += count;
     }
-    return { bytes: bytes.subarray(0, filled), uid: opened.uid, opened };
+    return { bytes: bytes.subarray(0, filled), uid: opened.uid };
   } finally { closeSync(descriptor); }
 }
 
 /**
  * Covered single files a caller only derives from (a digest, a parsed document it never changes), by resolved path: the
- * bytes and digest last read, under the identity of the entry they were read from. A read that asks for reuse still runs
- * the whole verification live (no link from the home down, the entry a regular file, owner, placeholder and trust verdict);
- * only the open, read and hash are skipped, and only while the pinned entry has the same device, inode, size, modification
- * and change time as the handle the bytes were read through. Any write changes the change time, and a replacement the
- * inode. An entry is kept only when the whole file was read, the handle matched the pinned entry, and the file last changed
- * before the racy window: a write within the same timestamp tick as the read could otherwise leave every time as it was.
- * The bytes are shared between callers, which must not change them.
+ * bytes and digest last read. A read that asks for reuse runs the whole verification and the read live (no link from the
+ * home down, the entry a regular file, the no-follow open and read, owner, placeholder and trust verdict); only when the
+ * bytes just read equal the ones last read does it hand out the earlier buffer and digest, so the hash and any derivation
+ * keyed by the buffer are skipped. No file metadata is trusted to prove the bytes unchanged: an in-place edit can restore
+ * size, modification and change time together where the change time is settable (NTFS ChangeTime, and the SMB, FUSE and
+ * WSL routes onto it) or is the modification time (FAT and exFAT). The bytes are shared between callers, which must not
+ * change them.
  */
-const REUSED_INPUT_RACY_WINDOW_MS = 2_000;
-const reusedInputs = new Map<string, { identity: string; bytes: Buffer; hash: string }>();
-
-function inputIdentity(entry: Stats): string {
-  return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.ctimeMs}`;
-}
+const reusedInputs = new Map<string, { bytes: Buffer; hash: string }>();
 
 // A dangling component or an unreadable path cannot prove absence of a policy input.
 function isRegularInputAbsent(filePath: string): boolean {
@@ -355,26 +350,23 @@ export function readAveHomeInputSync(path: string, { requireRegularFile = false,
   }
   if (pinned === undefined) return { status: "absent" };
   const reuseKey = reuseUnchanged ? resolve(path) : undefined;
-  const reused = reuseKey === undefined ? undefined : reusedInputs.get(reuseKey);
   let read: { bytes: Buffer; uid: number };
+  try { read = readRegularFile(path, pinned); }
+  catch (error) {
+    if (reuseKey !== undefined) reusedInputs.delete(reuseKey);
+    if (isMissingPathError(error)) return { status: "absent" };
+    if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
+    throw error;
+  }
   let hash: string;
-  if (reused !== undefined && pinned.isFile() && reused.identity === inputIdentity(pinned)) {
-    read = { bytes: reused.bytes, uid: pinned.uid };
+  const reused = reuseKey === undefined ? undefined : reusedInputs.get(reuseKey);
+  // Bytes equal to the last read share its buffer and digest, so derivations keyed by the buffer still hit.
+  if (reused?.bytes.equals(read.bytes)) {
+    read = { bytes: reused.bytes, uid: read.uid };
     hash = reused.hash;
   } else {
-    if (reuseKey !== undefined) reusedInputs.delete(reuseKey);
-    let opened: Stats;
-    try { ({ opened, ...read } = readRegularFile(path, pinned)); }
-    catch (error) {
-      if (isMissingPathError(error)) return { status: "absent" };
-      if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
-      throw error;
-    }
     hash = sha256Hex(read.bytes);
-    if (reuseKey !== undefined && read.bytes.length === opened.size && inputIdentity(opened) === inputIdentity(pinned)
-      && opened.ctimeMs < Date.now() - REUSED_INPUT_RACY_WINDOW_MS) {
-      reusedInputs.set(reuseKey, { identity: inputIdentity(opened), bytes: read.bytes, hash });
-    }
+    if (reuseKey !== undefined) reusedInputs.set(reuseKey, { bytes: read.bytes, hash });
   }
   // An empty file nothing vouches for is what a file lock leaves before its first write: it holds no content, so it reads as
   // absent rather than pending. Once a hash is recorded for the key, an emptied file is a change like any other.

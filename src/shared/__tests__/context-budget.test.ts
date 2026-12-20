@@ -838,6 +838,7 @@ describe("context limits behind a custom endpoint", () => {
       baseUrl: "https://gateway.invalid/v1",
       model: "gpt-5.2", contextWindow: 128_000, source: "fallback",
       output: { requested: 32_000, requestedSource: "host-default", effective: 32_000, effectiveSource: "host-default" },
+      imageTokenRoute: { kind: "openai" },
     });
   });
 
@@ -846,6 +847,7 @@ describe("context limits behind a custom endpoint", () => {
       baseUrl: "https://gateway.invalid/v1",
       model: "gpt-5.2", contextWindow: 512_000, source: "provider-reported",
       output: { requested: 32_000, requestedSource: "host-default", effective: 32_000, effectiveSource: "host-default" },
+      imageTokenRoute: { kind: "openai" },
     });
   });
 
@@ -885,6 +887,7 @@ describe("context limits behind a custom endpoint", () => {
       inputModalities: expect.objectContaining({ source: "model-catalog", catalogEntry: "openai/gpt-5.2" }),
       toolCall: expect.objectContaining({ source: "model-catalog", catalogEntry: "openai/gpt-5.2" }),
       reasoning: expect.objectContaining({ supported: true, source: "model-catalog", catalogEntry: "openai/gpt-5.2" }),
+      imageTokenRoute: { kind: "openai" },
     });
   });
 

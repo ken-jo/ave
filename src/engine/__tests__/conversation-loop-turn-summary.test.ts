@@ -541,6 +541,7 @@ describe("ConversationLoop onTurnSummary", () => {
     expect(textOnlySchemas.map((schema) => schema.name)).not.toContain("view_image");
     const textOnlyProjection = textOnly.projectProviderRequestInput({ systemPrompt: "s", messages: history, toolSchemas: [] });
     expect(textOnlyProjection.messageTokens).toBe(estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "s", messages: withholdToolResultImages(history), toolSchemas: [],
     }).messageTokens);
 
@@ -1959,6 +1960,7 @@ describe("ConversationLoop onTurnSummary", () => {
     expect(toolResult?.content).toBe(largeToolResult);
     expect(toolResult?.meta?.truncated).toBeUndefined();
     const expectedProjection = estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "system",
       messages: savedMessages ?? [],
       toolSchemas: visibleToolSchemas(toolRegistry),

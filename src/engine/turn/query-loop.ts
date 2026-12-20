@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -1002,6 +1003,13 @@ export async function queryLoop(
           abortSignal,
           continuationPrefill: continuationPrefillText !== undefined,
           promptCacheKey: effectiveSessionId,
+          functionId: self.sessionKind === "subagent" ? MODEL_CALL_FUNCTION_IDS.subagent : MODEL_CALL_FUNCTION_IDS.turn,
+          usageContext: {
+            sessionId: effectiveSessionId,
+            ...(bounds.turnMessageId === undefined ? {} : { turnId: bounds.turnMessageId }),
+            round,
+            ...(self.lastRoundInputProjection === null ? {} : { projection: self.lastRoundInputProjection }),
+          },
           onReasoningDelta: roundJournal
             ? (text: string) => {
                 streamedThought += text;
@@ -2389,6 +2397,7 @@ export async function finalizeAfterRoundCap(
       ...(params.modelCapabilities !== undefined ? { modelCapabilities: params.modelCapabilities } : {}),
       // No tools: finalization reports work without extending it.
       outputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
+      functionId: MODEL_CALL_FUNCTION_IDS.finalize,
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;

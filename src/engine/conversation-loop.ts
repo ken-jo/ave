@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
@@ -74,7 +75,7 @@ import {
   type WorkspaceRootRevocationResult,
   type SessionProjectContext,
 } from "./turn/session.js";
-import { manualCompact, runPreflightGuard, clearAgedToolResultsAtTurnStart, applyBoundaryToSession, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
+import { manualCompact, runPreflightGuard, clearAgedToolResultsAtTurnStart, applyBoundaryToSession, contextBudgetForCurrentRuntime, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
 import { withholdToolResultImages } from "./llm/vendor-capabilities.js";
 import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
@@ -591,7 +592,10 @@ export class ConversationLoop {
   ): Promise<string> {
     const llm = this.deps.settingsService.get("llm");
     const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
-    const options = { ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }) };
+    const options = {
+      functionId: MODEL_CALL_FUNCTION_IDS.compaction,
+      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+    };
     if (selection.unavailableLabel) {
       throw new Error(`Compaction model unavailable: ${selection.unavailableLabel}`);
     }
@@ -632,7 +636,9 @@ export class ConversationLoop {
   ): Promise<string> {
     const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
     return generateTextOnCachedPrefix(
-      request.provider, this.deps.settingsService.get("llm"), request.params, userText, abortSignal, outputTokenLimit,
+      // Recorded under compaction's call class; the class is telemetry only, so the wire request stays the chat one.
+      request.provider, this.deps.settingsService.get("llm"), { ...request.params, functionId: MODEL_CALL_FUNCTION_IDS.compaction },
+      userText, abortSignal, outputTokenLimit,
       (usage) => {
         // A replay that reads nothing from the cache paid for the whole prefix: make that visible.
         const cacheReadTokens = usage?.cacheReadTokens ?? 0;
@@ -664,12 +670,14 @@ export class ConversationLoop {
     }
   }
 
-  projectProviderRequestInput(input: RequestInputProjectionInput): RequestInputProjection {
+  projectProviderRequestInput(input: Omit<RequestInputProjectionInput, "imageTokenRoute">): RequestInputProjection {
     // Host parts are part of what is sent; projection is idempotent, so already-projected rows pass unchanged.
     const projected = projectHostParts(input.messages);
     // Count tool-result images as the marker the transport sends on a route that cannot take them.
     const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
-    return estimateRequestInputProjection({ ...input, messages }, this.provider ?? undefined);
+    // Images count on the tier of the model this runtime sends to.
+    const { imageTokenRoute } = contextBudgetForCurrentRuntime(this);
+    return estimateRequestInputProjection({ ...input, messages, imageTokenRoute }, this.provider ?? undefined);
   }
 
   /** The turn-context items for this conversation; the turn writes the ones that changed into history (see host-parts). */

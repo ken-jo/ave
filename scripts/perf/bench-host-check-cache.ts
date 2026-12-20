@@ -12,7 +12,7 @@
  * allocated by Buffer.alloc (the home-input verifier allocates one buffer of the file's size per read).
  *
  * The home trust gate is booted, as in production, so covered files go through the verifier rather than a plain read.
- * Fixture files are written, then the bench waits past the racy-timestamp window before measuring.
+ * Fixture files are written, then the bench waits past the former racy-timestamp window before measuring.
  *
  * Usage: bun scripts/perf/bench-host-check-cache.ts [--json] [--iterations 7] [--calls 40]
  * Set BENCH_TMP to choose where the fixture lives (default: the OS temp directory).
@@ -105,7 +105,8 @@ const userVersion = capturePersistedPolicyVersion(permissionsFilePath());
 const projectVersion = capturePersistedPolicyVersion(projectRulesPath);
 if (userVersion === undefined || projectVersion === undefined) throw new Error("bench fixture policy versions did not capture");
 
-// Past the racy-timestamp window, so an identity read now is not one a same-tick write could share.
+// Past the 2 s racy-timestamp window the identity-keyed reuse of #1071 needed, so a run against that base compares fairly;
+// the current reader compares bytes on every read and needs no wait.
 await new Promise((done) => setTimeout(done, 2100));
 
 const counts = { realpath: 0, lstat: 0, parse: 0, allocBytes: 0 };

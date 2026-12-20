@@ -43,6 +43,9 @@ export interface StreamCollectParams {
   // Prefill marks the final assistant row as a partial response to continue verbatim.
   continuationPrefill?: boolean;
   promptCacheKey?: string;
+  /** The call class and, for chat rounds, the round's identity and projection; see `StreamTurnParams`. */
+  functionId?: StreamTurnParams["functionId"];
+  usageContext?: StreamTurnParams["usageContext"];
 
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
@@ -156,6 +159,8 @@ export async function collectRoundStream(
       ...(llmSettings.reasoningEffort === undefined ? {} : { reasoningEffort: llmSettings.reasoningEffort }),
       ...(llmSettings.catalogModel === undefined ? {} : { catalogModel: llmSettings.catalogModel }),
       ...(params.onRequestControls === undefined ? {} : { onRequestControls: params.onRequestControls }),
+      ...(params.functionId === undefined ? {} : { functionId: params.functionId }),
+      ...(params.usageContext === undefined ? {} : { usageContext: params.usageContext }),
       abortSignal,
     };
     params.onRequestStarted?.(request);

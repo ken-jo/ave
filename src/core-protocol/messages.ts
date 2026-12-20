@@ -1,0 +1,471 @@
+// Params and results of every core protocol method, grouped by family.
+// Payloads whose shape another module owns (conversation events, approval
+// cards, settings snapshots, browser actions, session records) cross as JSON
+// objects here; only the fields the contract itself names are typed.
+import type { JsonObject, JsonValue } from "./json.js";
+
+// ── Shared ──────────────────────────────────────────────────────────────────
+
+/** Every request carries a relative deadline; past it the request settles `timeout`. */
+export interface CoreRequestParams {
+  /** Milliseconds the requester waits for the answer. */
+  readonly deadlineMs: number;
+}
+
+/** A host-minted reference to bytes held in the session artifact store. Large binary never rides in a frame. */
+export interface CoreArtifactRef {
+  readonly artifactId: string;
+}
+
+/** A presentation surface (window) as the core names it; the generation changes when the window is reused. */
+export interface CoreSurfaceRef {
+  readonly surfaceId: string;
+  readonly generation: number;
+}
+
+// ── Lifecycle ───────────────────────────────────────────────────────────────
+
+/** The one parent-port message that hands the core its channel. It is not a JSON-RPC frame. */
+export interface CorePortHandoff {
+  readonly ave: "port";
+  readonly nonce: string;
+}
+
+/** Corporate CA trust as main resolved it. */
+export interface CoreCorpCa {
+  readonly enabled: boolean;
+  readonly commonName: string;
+  readonly debugLog: boolean;
+}
+
+/** Host facts main owns and the core needs at boot. */
+export interface CoreHostFacts {
+  readonly userDataPath: string;
+  readonly resourcePath: string;
+  readonly systemLocale: string;
+  readonly isPackaged: boolean;
+  readonly execPath: string;
+  readonly appVersion: string;
+  /** The OS secret backend main's secret store selected. */
+  readonly secretBackend: string;
+  /** Whether the core should take the single-instance lock. */
+  readonly singleInstanceLock: boolean;
+  readonly corpCa: CoreCorpCa;
+  readonly launch: "interactive" | "headless";
+}
+
+/** What main can do for the core. Additive changes go here; breaking changes bump the protocol version. */
+export interface CoreMainCapabilities {
+  readonly browser: boolean;
+  readonly dialogs: boolean;
+  /** Which process owns terminal pty sessions. */
+  readonly terminal: "main" | "core";
+}
+
+export interface InitializeParams extends CoreRequestParams {
+  /** Must equal the core's protocol version exactly. */
+  readonly protocolVersion: string;
+  /** The launch nonce main placed in the core's environment. */
+  readonly nonce: string;
+  /** Increments on every core start; request ids, pending approvals and surface refs are scoped to it. */
+  readonly epoch: number;
+  readonly host: CoreHostFacts;
+  readonly capabilities: CoreMainCapabilities;
+  /** The first core's latched boot confinement verdict, or null on the first start. A restarted core may only narrow it. */
+  readonly latchedBootVerdict: JsonObject | null;
+}
+
+export interface InitializeResult {
+  readonly protocolVersion: string;
+  readonly coreVersion: string;
+  readonly capabilities: { readonly [name: string]: boolean | string };
+  /** `held`, or `refused:<reason>`. */
+  readonly instanceLock: string;
+}
+
+export interface InitializedParams {
+  readonly epoch: number;
+}
+
+export interface CoreReadyParams {
+  readonly services: "ready";
+  readonly bootStatus: JsonObject;
+}
+
+export interface CoreBootStatusParams {
+  readonly bootStatus: JsonObject;
+}
+
+export type CorePingParams = CoreRequestParams;
+
+export type CoreShutdownParams = CoreRequestParams;
+
+export interface CoreShutdownResult {
+  /** What the teardown sealed, settled and stopped. */
+  readonly receipt: JsonObject;
+}
+
+// ── Threads and turns ───────────────────────────────────────────────────────
+
+export interface ThreadListResult {
+  readonly threads: JsonObject[];
+}
+
+export interface ThreadIdParams extends CoreRequestParams {
+  readonly threadId: string;
+}
+
+export interface ThreadRecordResult {
+  readonly thread: JsonObject;
+}
+
+export interface ThreadStartParams extends CoreRequestParams {
+  /** The session options today's session channel takes. */
+  readonly options: JsonObject;
+}
+
+export interface ThreadStartResult {
+  readonly threadId: string;
+}
+
+/**
+ * Which conversation loop a turn runs in: `main`, `side`, `pane:<id>` or `group:<id>`.
+ * @pattern ^(?:main|side|pane:.+|group:.+)$
+ */
+export type CoreTurnLoop = "main" | "side" | `pane:${string}` | `group:${string}`;
+
+/** A keyboard intent main verified; the core re-brands it on the authenticated channel and spends it once. */
+export interface CoreKeyboardIntent {
+  readonly intentId: string;
+  readonly origin: "user-keyboard";
+  readonly textDigest: string;
+}
+
+export interface TurnStartParams extends CoreRequestParams {
+  readonly threadId: string;
+  readonly loop: CoreTurnLoop;
+  readonly input: string;
+  readonly attachments?: CoreArtifactRef[];
+  readonly origin: string;
+  readonly intent?: CoreKeyboardIntent;
+  readonly rolePrompt?: string;
+  readonly thinkingOverride?: string;
+  readonly queueDelivery?: string;
+  readonly clientRequestId: string;
+}
+
+export interface TurnStartResult {
+  readonly turnId: string;
+  readonly userMessageId: string;
+}
+
+export interface TurnSteerParams extends CoreRequestParams {
+  readonly turnId: string;
+  readonly guidance: string;
+  readonly intent?: CoreKeyboardIntent;
+}
+
+export interface TurnCancelParams extends CoreRequestParams {
+  readonly turnId: string;
+  readonly reason: string;
+}
+
+/**
+ * Every kind of canonical conversation event. The engine's conversation
+ * platform protocol owns the kinds; a drift test fails until a kind it adds
+ * is listed here too.
+ */
+export type CoreConversationEventKind =
+  | "turn.started"
+  | "user.message"
+  | "assistant.reasoning.delta"
+  | "assistant.text.delta"
+  | "assistant.text.replaced"
+  | "assistant.round.completed"
+  | "tool.started"
+  | "tool.completed"
+  | "tool.output.delta"
+  | "permission.reviewed"
+  | "turn.error"
+  | "permission.mode.changed"
+  | "compaction.started"
+  | "compaction.failed"
+  | "compaction.recovery.exhausted"
+  | "compaction.completed"
+  | "usage.reported"
+  | "model.status"
+  | "model.fallback"
+  | "guidance.applied"
+  | "guidance.dropped"
+  | "loop.decision"
+  | "suggestions.updated"
+  | "turn.completed"
+  | "privacy.redacted";
+
+/**
+ * One canonical conversation event. The contract fixes the discriminant; the
+ * engine's conversation platform protocol owns each kind's fields.
+ */
+export interface CoreConversationEvent {
+  readonly kind: CoreConversationEventKind;
+  readonly [field: string]: JsonValue;
+}
+
+export interface TurnEventParams {
+  readonly epoch: number;
+  readonly threadId: string;
+  readonly turnId: string;
+  /** Dense per thread; a reloaded consumer re-requests from its last applied seq. */
+  readonly seq: number;
+  readonly event: CoreConversationEvent;
+}
+
+export interface TurnCompletedParams {
+  readonly turnId: string;
+  readonly result: "completed" | "failed" | "cancelled" | "interrupted";
+  readonly summary: JsonObject;
+}
+
+export interface ThreadReplayParams extends CoreRequestParams {
+  readonly threadId: string;
+  readonly afterSeq: number;
+}
+
+export interface ThreadReplayResult {
+  /** A bounded run of events after `afterSeq`. */
+  readonly events: TurnEventParams[];
+}
+
+// ── Surfaces and approvals ──────────────────────────────────────────────────
+
+export interface SurfaceNoticeParams {
+  readonly surface: CoreSurfaceRef;
+  readonly kind: "main-window" | "floating-dock";
+  readonly windowId: number;
+  readonly sessionIds: string[];
+  readonly projectRoot?: string;
+}
+
+export interface ApprovalPresentParams extends CoreRequestParams {
+  readonly requestId: string;
+  readonly epoch: number;
+  readonly target: CoreSurfaceRef | "focused-main";
+  /** The card as the approval gate renders it. */
+  readonly card: JsonObject;
+  /** Epoch milliseconds by which the card must be on screen. */
+  readonly deliverBy: number;
+}
+
+export interface ApprovalPresentResult {
+  readonly delivered: CoreSurfaceRef;
+}
+
+export interface ApprovalRetireParams {
+  readonly requestId: string;
+  readonly reason: "settled" | "rerouted" | "shutdown";
+}
+
+/** Main's proof that a human produced the answer; single use per `(epoch, inputSeq)`. */
+export interface CoreNativeInputAttestation {
+  readonly kind: "native-input";
+  readonly inputSeq: number;
+  readonly receivedAt: number;
+}
+
+export interface ApprovalAnswerParams extends CoreRequestParams {
+  readonly requestId: string;
+  readonly epoch: number;
+  readonly decision: string;
+  readonly scope: string;
+  readonly answerer: {
+    readonly surface: CoreSurfaceRef;
+    readonly frame: "main";
+    readonly attestation?: CoreNativeInputAttestation;
+  };
+}
+
+// ── Browser ─────────────────────────────────────────────────────────────────
+
+export interface BrowserTabsQueryParams extends CoreRequestParams {
+  readonly query: JsonObject;
+}
+
+export interface BrowserTabsResult {
+  readonly tabs: JsonObject[];
+}
+
+export interface BrowserTabsOpenParams extends CoreRequestParams {
+  readonly request: JsonObject;
+}
+
+export interface BrowserTabsCloseParams extends CoreRequestParams {
+  readonly tabId: string;
+}
+
+export interface BrowserActionParams extends CoreRequestParams {
+  readonly tabId: string;
+  /** Main re-checks guest liveness and this lease before acting. */
+  readonly lease: string;
+  /** One typed page action. */
+  readonly action: JsonObject;
+}
+
+export interface BrowserCaptureParams extends CoreRequestParams {
+  readonly tabId: string;
+  readonly request: JsonObject;
+}
+
+export interface BrowserCaptureResult {
+  readonly artifact: CoreArtifactRef;
+}
+
+export interface BrowserSiteAuthorizeParams extends CoreRequestParams {
+  readonly tabId: string;
+  readonly request: JsonObject;
+}
+
+export interface BrowserHandbackParams {
+  readonly notices: JsonObject[];
+}
+
+export interface BrowserCodeCallParams extends CoreRequestParams {
+  readonly call: JsonObject;
+}
+
+// ── Dialogs, notifications, settings, secrets, power ────────────────────────
+
+export interface DialogPickParams extends CoreRequestParams {
+  readonly pluginId?: string;
+  readonly parentWindowId?: number;
+}
+
+export interface DialogPickResult {
+  readonly paths: string[];
+}
+
+export interface DialogMessageParams extends CoreRequestParams {
+  readonly parentWindowId?: number;
+  readonly message: JsonObject;
+}
+
+export interface DialogMessageResult {
+  readonly response: number;
+}
+
+export interface NotifyShowParams extends CoreRequestParams {
+  readonly notification: JsonObject;
+}
+
+export interface NotifyShowResult {
+  readonly toastSurfaceId?: string;
+}
+
+export interface NotifyActivatedParams {
+  readonly toastSurfaceId: string;
+}
+
+export interface SettingsSnapshotResult {
+  readonly snapshot: JsonObject;
+}
+
+export interface SettingsPatchParams extends CoreRequestParams {
+  readonly patch: JsonObject;
+  readonly caller: string;
+}
+
+export interface SettingsChangedParams {
+  readonly sections: string[];
+  readonly snapshot: JsonObject;
+}
+
+/** Secret values exist only in these frames; frame logging records method and size, never the value. */
+export interface SecretEncryptParams extends CoreRequestParams {
+  readonly plaintext: string;
+}
+
+export interface SecretEncryptResult {
+  readonly ciphertextB64: string;
+}
+
+export interface SecretDecryptParams extends CoreRequestParams {
+  readonly ciphertextB64: string;
+}
+
+export interface SecretDecryptResult {
+  readonly plaintext: string;
+  readonly shouldReEncrypt: boolean;
+}
+
+export interface PowerChangedParams {
+  readonly event: string;
+}
+
+export interface PowerIdleTimeResult {
+  readonly seconds: number;
+}
+
+// ── UI surfaces for plugins ─────────────────────────────────────────────────
+
+export interface UiRequestParams extends CoreRequestParams {
+  readonly request: JsonObject;
+}
+
+/** UI results name windows by id. */
+export interface UiWindowResult {
+  readonly windowId: number;
+}
+
+export interface UiPartitionClearParams extends CoreRequestParams {
+  readonly partition: string;
+}
+
+export interface UiOverlaySendParams {
+  readonly message: JsonObject;
+}
+
+export interface UiOpenExternalParams extends CoreRequestParams {
+  readonly url: string;
+}
+
+// ── MCP, terminal, app state ────────────────────────────────────────────────
+
+export interface McpServerDisconnectedParams {
+  readonly serverId: string;
+}
+
+export interface TerminalTypeParams extends CoreRequestParams {
+  readonly sessionId: string;
+  readonly command: string;
+}
+
+export interface TerminalDisclosureWaitParams extends CoreRequestParams {
+  readonly request: JsonObject;
+}
+
+export interface TerminalBlocksParams {
+  readonly sessionId: string;
+  readonly blocks: JsonObject[];
+}
+
+export interface AppStateParams {
+  readonly shutdownStarted: boolean;
+  readonly updateInstallIntent: boolean;
+  readonly relaunchPending: boolean;
+}
+
+export interface AppInvokeParams extends CoreRequestParams {
+  /** An app command id from the shared app command table. */
+  readonly commandId: string;
+  readonly args: JsonObject;
+}
+
+// ── Flow control ────────────────────────────────────────────────────────────
+
+export interface AckParams {
+  /** The highest non-terminal notification seq main has applied. */
+  readonly seq: number;
+}
+
+export interface CancelRequestParams {
+  readonly id: string | number;
+}

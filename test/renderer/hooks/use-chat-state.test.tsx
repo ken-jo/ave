@@ -777,7 +777,7 @@ describe("useContextBudget (deterministic math)", () => {
 describe("useCostEstimate (memo invariants)", () => {
   it("returns a cost object with a badge class", () => {
     const { result } = renderHook(() =>
-      useCostEstimate({
+      useCostEstimate({ imageRoute: { kind: "openai" },
         entries: [],
         draft: { text: "hello", attachments: [] },
         llmVendor: "openai",

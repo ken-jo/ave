@@ -29,6 +29,7 @@ import {
   getModelUsableContext,
   PROMPT_CACHE_LIFETIME_MS,
   type PreflightThresholdSource,
+  type WireEstimateRoute,
 } from "../auto-compact.js";
 import { t } from "../../i18n/index.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
@@ -40,6 +41,7 @@ import {
   llmRouteCatalogAddress,
   resolveContextWindowForRoute,
   resolveModelContextWindow,
+  resolveSubscriptionImageTokenRoute,
   type ContextWindowSource,
   type ResolvedOutputTokenLimit,
   type RouteContextWindow,
@@ -50,6 +52,7 @@ import {
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
 
 const log = createLogger("ave");
 
@@ -75,6 +78,8 @@ interface RuntimeContextBudget
   readonly contextWindow?: number;
   // API output controls record requested, model ceiling, and effective limit; subscriptions own theirs.
   readonly output?: ResolvedOutputTokenLimit;
+  /** How this runtime's model counts images, for every estimate of what it is sent. */
+  readonly imageTokenRoute: ImageTokenRoute;
 }
 
 // Warn once per route; repeated preflight evaluations must not flood long-turn logs.
@@ -161,6 +166,11 @@ function hasPendingCodexProfileFallback(
     && activeChatRuntime.model !== subscriptionRuntime.model;
 }
 
+/** The vendor and image tokenizer the request projection counts with, so compaction's own size checks agree with it. */
+function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBudget, "imageTokenRoute">): WireEstimateRoute {
+  return { ...(self.provider ? { vendor: self.provider.vendor } : {}), imageRoute: budget.imageTokenRoute };
+}
+
 /** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
  * list, preflight, manual compaction and request estimates all read it, so they see the request the wire sends. */
 export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
@@ -182,6 +192,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
     const model = subscriptionRuntime.model ?? "default";
+    const imageTokenRoute = resolveSubscriptionImageTokenRoute(subscriptionRuntime);
     if (subscriptionRuntime.provider === "codex" && subscriptionRuntime.model) {
       if (hasPendingCodexProfileFallback(self, subscriptionRuntime)) {
         return {
@@ -189,6 +200,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
           usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
           identity: `subscription:codex/${model}`,
+          imageTokenRoute,
           thresholdSource: "subscription-fallback",
           contextWindowSource: "subscription-fallback",
         };
@@ -214,6 +226,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           ? Math.min(catalogUsableContext, reportedBudget.usableContext)
           : catalogUsableContext,
         identity: `subscription:codex/${model}`,
+        imageTokenRoute,
         thresholdSource: reportedIsTighter
           ? "reported-context-window"
           : getModelPreflightThresholdSource("openai", model),
@@ -227,6 +240,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
       preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
       usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
       identity: `subscription:${subscriptionRuntime.provider}/${model}`,
+      imageTokenRoute,
       thresholdSource: "subscription-fallback",
       contextWindowSource: "subscription-fallback",
     };
@@ -266,6 +280,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
     ...(route.inputModalities !== undefined ? { inputModalities: route.inputModalities } : {}),
     ...(route.toolCall !== undefined ? { toolCall: route.toolCall } : {}),
     ...(route.reasoning !== undefined ? { reasoning: route.reasoning } : {}),
+    imageTokenRoute: route.imageTokenRoute,
     ...(route.reportedPricing !== undefined ? { reportedPricing: route.reportedPricing } : {}),
     ...(route.reportedPricingEndpoint !== undefined ? { reportedPricingEndpoint: route.reportedPricingEndpoint } : {}),
   };
@@ -386,7 +401,9 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
           removedMessageCount: 0,
         };
       }
-      const { preflight } = contextBudgetForCurrentRuntime(self);
+      const runtimeBudget = contextBudgetForCurrentRuntime(self);
+      const { preflight } = runtimeBudget;
+      const wireRoute = wireEstimateRoute(self, runtimeBudget);
       const preserveRecentTokens = Math.max(1_000, Math.floor(preflight * 0.4));
       const messagesBefore = self.history.getMessages();
       const scope = self.resolveToolScope("");
@@ -416,6 +433,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         compactNum,
         sessionId,
         preflightTokens: preflight,
+        wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
         ...withCachedPrefix(compactionCachedPrefix(self)),
         prefixCheckedThinking: routePrefixChecksThinking(self),
@@ -798,7 +816,9 @@ export async function runPreflightGuard(
       return false;
     }
 
-    const { preflight, identity, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry } = contextBudgetForCurrentRuntime(self);
+    const runtimeBudget = contextBudgetForCurrentRuntime(self);
+    const { preflight, identity, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry } = runtimeBudget;
+    const wireRoute = wireEstimateRoute(self, runtimeBudget);
     if (!forceRecover && !forceRateLimit && preflight <= 0) {
       tracePreflightGuard(self, "skipped", "invalid-preflight-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity,
@@ -851,7 +871,7 @@ export async function runPreflightGuard(
           : Math.max(1_000, Math.floor(preflight * 0.4));
       const latestMessage = messagesBefore.at(-1);
       const currentUserPreserveTokens = latestMessage?.role === "user"
-        ? Math.max(1, estimateMessagesTokens([latestMessage]))
+        ? Math.max(1, estimateMessagesTokens([latestMessage], wireRoute))
         : 0;
       // Preserve the just-entered question verbatim even during forced recovery.
       const preserveRecentTokens = Math.max(basePreserveRecentTokens, currentUserPreserveTokens);
@@ -875,6 +895,7 @@ export async function runPreflightGuard(
         compactNum: self.compactNum + 1,
         sessionId,
         preflightTokens: preflight,
+        wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),
