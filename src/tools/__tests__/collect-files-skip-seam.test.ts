@@ -82,17 +82,17 @@ describe("collectFiles skip path", () => {
 
   it("names the skipped paths in list_files output, and leaves the field out when nothing was skipped", async () => {
     const tool = new ListFilesTool();
-    const run = async () => JSON.parse((await tool.execute({ path: base, depth: 3, limit: 100 }, { workspaceRoot: base, allowedDirectories: [base] } as never)).output);
-    expect((await run()).skippedUnreadable).toBeUndefined();
+    const header = async () => (await tool.execute({ path: base, depth: 3, limit: 100 }, { workspaceRoot: base, allowedDirectories: [base] } as never)).output.split("\n")[0];
+    expect(await header()).toBe(base);
     refuse.set(join(base, "locked"), { op: "readdir", code: "EPERM" });
-    expect((await run()).skippedUnreadable).toEqual({ count: 1, paths: ["locked"] });
+    expect(await header()).toBe(`${base}\tskippedUnreadable=${JSON.stringify({ count: 1, paths: ["locked"] })}`);
   });
 
   it("names the skipped paths in glob_files output too", async () => {
     refuse.set(join(base, "locked"), { op: "readdir", code: "EPERM" });
     const result = await new GlobFilesTool().execute({ path: base, pattern: "**/*.ts", limit: 100 }, { workspaceRoot: base, allowedDirectories: [base] } as never);
-    const output = JSON.parse(result.output);
-    expect(output.matches.length).toBe(2);
-    expect(output.skippedUnreadable).toEqual({ count: 1, paths: ["locked"] });
+    const [header, ...matches] = result.output.split("\n");
+    expect(matches.length).toBe(2);
+    expect(header).toBe(`${base}\t**/*.ts\tskippedUnreadable=${JSON.stringify({ count: 1, paths: ["locked"] })}`);
   });
 });

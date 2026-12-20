@@ -25,6 +25,7 @@ import {
 } from "../utils/tool-input-paths.js";
 import { displaySafeLabel } from "../../../shared/display-safe-text.js";
 import { MCP_RESOURCE_URI_MAX_CHARS } from "../../../shared/mcp-resource-bounds.js";
+import { parseGlobFilesText } from "../../../shared/file-listing-text.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { formatBytes } from "../../../lib/turn-summary-format.js";
 import { fileMentionReferenceLabel, parseFileMentionReferences, type FileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -246,16 +247,18 @@ function collectPathStrings(value: unknown): string[] {
 }
 
 /**
- * Promote a glob/list tool's concrete result `matches[]` (string paths — see
- * `glob_files`/`list_files` result JSON in `file-tools.ts`) to openable file
- * paths. Symmetric with {@link extractSearchResultHits}: the pattern card
- * disappears, and the files the pattern actually found become openable.
+ * Promote a glob tool's concrete matches to openable file paths. Symmetric with
+ * {@link extractSearchResultHits}: the pattern card disappears, and the files the
+ * pattern actually found become openable. `glob_files` answers in the compact text
+ * form (`shared/file-listing-text.ts`); a JSON result with `matches[]` (string
+ * paths) is what earlier sessions stored and what other tools may return.
  */
-function extractGlobMatches(result: unknown): string[] {
+function extractGlobMatches(toolName: string, result: unknown): string[] {
   if (typeof result !== "string") return [];
   const parsed = parseJson(result);
-  if (!isRecord(parsed)) return [];
-  const rawMatches = parsed.matches;
+  const rawMatches: unknown = isRecord(parsed) ? parsed.matches
+    : parsed === null && toolName === "glob_files" ? parseGlobFilesText(result)
+    : undefined;
   if (!Array.isArray(rawMatches)) return [];
   const paths = new Set<string>();
   for (const item of rawMatches) {
@@ -695,7 +698,7 @@ export function collectChatPreviewModel({
       // file, but each concrete match IS — surface them as openable file
       // targets so a `glob_files`/`list_files` call yields a real file list
       // instead of a dead pattern placeholder.
-      const globMatches = extractGlobMatches(tool.result);
+      const globMatches = extractGlobMatches(tool.name, tool.result);
       for (const matchPath of globMatches) {
         const targetId = `glob-match:${tool.toolUseId}:${matchPath}`;
         addUnique(targets, {
