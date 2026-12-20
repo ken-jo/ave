@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { build } from "esbuild";
 import { performance } from "node:perf_hooks";
 import { expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../src/__tests__/support/mxc-capability.js";
@@ -15,6 +16,7 @@ import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../s
 import * as osSandbox from "../../src/permissions/os-sandbox.js";
 import { getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../src/permissions/sandbox-capability.js";
 import * as policyHome from "../../src/shared/policy-home.js";
+import { getWindowsPathFactsWorkerEntry, stopWindowsRuntimePathFacts } from "../../src/shared/windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../src/shared/windows-system-path.js";
 import { createContainedShellLifecycle } from "../../src/tools/contained-shell-lifecycle.js";
@@ -23,6 +25,7 @@ import { powerShellAstParserFor } from "../../src/tools/powershell-ast.js";
 import { _setPreCardParseBudgetForTest, parsePowerShellAstBeforeCard, PowerShellTool } from "../../src/tools/shell-tools.js";
 import type { BenchResult, BenchRow } from "./bench-win-powershell-classify.js";
 
+declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null | undefined;
 
 /** Fixed inputs: a bare cmdlet, a pipeline, script blocks, and every quoting form. */
 const COMMANDS = {
@@ -36,8 +39,9 @@ const PARSE_UNAVAILABLE_MESSAGE = "PowerShell pre-card parse unavailable";
 // A comment that pushes an empty script's request past the launcher command-line limit, so its policy goes over the pipe.
 const PIPE_PADDED_EMPTY_SCRIPT = `# ${"x".repeat(2000)}\n`;
 
-// Counts the path-facts helper's one-shot runs; each launch check that pins paths starts one.
-const helperRuns = vi.hoisted(() => ({ runs: [] as Array<{ at: number; ms: number }> }));
+// Every path-facts helper request: a one-shot helper run, or a request answered by the warm session (which may itself
+// replay as a one-shot run; that run is part of the request, not a second one).
+const helperRuns = vi.hoisted(() => ({ runs: [] as Array<{ at: number; ms: number; spawned: boolean }>, sessionDepth: 0, sessionSpawned: false }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const execFileSync = ((file: string, ...rest: unknown[]) => {
@@ -45,10 +49,37 @@ vi.mock("node:child_process", async (importOriginal) => {
     try {
       return (actual.execFileSync as (file: string, ...args: unknown[]) => unknown)(file, ...rest);
     } finally {
-      if (/ave-path-kind\.exe$/iu.test(file)) helperRuns.runs.push({ at: started, ms: performance.now() - started });
+      if (/ave-path-kind\.exe$/iu.test(file)) {
+        if (helperRuns.sessionDepth > 0) helperRuns.sessionSpawned = true;
+        else helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: true });
+      }
     }
   }) as typeof actual.execFileSync;
   return { ...actual, execFileSync, default: { ...actual, execFileSync } };
+});
+vi.mock("../../src/shared/windows-boot-path-facts.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/shared/windows-boot-path-facts.js")>();
+  const readWindowsBootPathFacts: typeof actual.readWindowsBootPathFacts = (...args) => {
+    const started = performance.now();
+    helperRuns.sessionDepth += 1;
+    helperRuns.sessionSpawned = false;
+    let answered = false;
+    try {
+      const result = actual.readWindowsBootPathFacts(...args);
+      answered = result !== undefined;
+      return result;
+    } finally {
+      helperRuns.sessionDepth -= 1;
+      if (answered || helperRuns.sessionSpawned) helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: helperRuns.sessionSpawned });
+    }
+  };
+  return { ...actual, readWindowsBootPathFacts };
+});
+// The warm path-facts worker is a built file beside the main bundle; under the source tree the bench builds it.
+const benchMain = vi.hoisted(() => ({ dir: undefined as string | undefined }));
+vi.mock("../../src/main/runtime-paths.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/main/runtime-paths.js")>();
+  return { ...actual, getRuntimePaths: () => ({ ...actual.getRuntimePaths(), ...(benchMain.dir === undefined ? {} : { mainDir: benchMain.dir }) }) };
 });
 
 // Lets the real launch path run a stand-in script, so the launch-to-exit split is measured on that path itself.
@@ -113,6 +144,16 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     vi.stubEnv("USERPROFILE", profile);
     vi.stubEnv("HOME", profile);
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
+    // The helper pin the bench config compiles in, as a build does; the warm worker is built from source beside it.
+    if (typeof __AVE_WINDOWS_PATH_KIND_SHA256__ !== "string") throw new Error("Run the bench with its config, which pins the built helper");
+    benchMain.dir = join(base, "main");
+    await build({
+      entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
+      outfile: join(benchMain.dir, "windows-boot-path-facts-worker.js"), bundle: true, platform: "node", format: "esm", external: ["koffi"],
+      banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(join(process.cwd(), "package.json"))});` },
+      logLevel: "error",
+    });
+    expect(getWindowsPathFactsWorkerEntry()).toBe(join(benchMain.dir, "windows-boot-path-facts-worker.js"));
     const capability = await requireMxcCapability(skip);
     establishMxcRuntimeRoot();
     establishMxcSandboxHomesParent();
@@ -147,7 +188,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     // Helper runs and their summed time for one call, up to `until` (performance.now() scale) when given.
     const helperCost = (since: number, until = Number.POSITIVE_INFINITY) => {
       const runs = helperRuns.runs.filter((run) => run.at >= since && run.at <= until);
-      return { count: runs.length, ms: runs.reduce((sum, run) => sum + run.ms, 0) };
+      return { count: runs.length, spawns: runs.filter((run) => run.spawned).length, ms: runs.reduce((sum, run) => sum + run.ms, 0) };
     };
     const stages: Record<string, BenchRow[]> = {};
     const stageSamples = (key: string, perCall: Array<Map<string, number>>): void => {
@@ -161,7 +202,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
 
     for (const [name, command] of Object.entries(COMMANDS)) {
       const perCall: Array<Map<string, number>> = [];
-      const helper: Array<{ count: number; ms: number }> = [];
+      const helper: Array<{ count: number; spawns: number; ms: number }> = [];
       const seen = new Set<string>();
       const metric = `pre-card classify ms (${name})`;
       rows.push(row(metric, await sampled(async () => {
@@ -176,14 +217,15 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
         return elapsed;
       })));
       noteTransport(metric, seen);
-      rows.push(row(`pre-card path-facts helper runs (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`pre-card path-facts helper requests (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`pre-card path-facts helper spawns (${name})`, helper.slice(warmup).map((cost) => cost.spawns)));
       rows.push(row(`pre-card path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
       stageSamples(`pre-card (${name})`, perCall.slice(warmup));
     }
 
     for (const [name, command] of Object.entries(COMMANDS)) {
       const perCall: Array<Map<string, number>> = [];
-      const helper: Array<{ count: number; ms: number }> = [];
+      const helper: Array<{ count: number; spawns: number; ms: number }> = [];
       const seen = new Set<string>();
       const metric = `execute-time classify ms (${name})`;
       rows.push(row(metric, await sampled(async () => {
@@ -203,9 +245,17 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
         return done.elapsedMs;
       })));
       noteTransport(metric, seen);
-      rows.push(row(`execute-time path-facts helper runs (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`execute-time path-facts helper requests (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`execute-time path-facts helper spawns (${name})`, helper.slice(warmup).map((cost) => cost.spawns)));
       rows.push(row(`execute-time path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
       stageSamples(`execute-time (${name})`, perCall.slice(warmup));
+    }
+
+    if (process.env.AVE_BENCH_CLASSIFY_ONLY === "1") {
+      const pathEntries = (process.env.PATH ?? "").split(";").filter(Boolean).length;
+      const result: BenchResult = { host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup, iterations, firstCallMs, pathEntries, rows, stages, transports };
+      writeFileSync(out, JSON.stringify(result));
+      return;
     }
 
     // The same split on the real pre-card path: launch to exit with a stand-in script, then with the parser.
@@ -295,6 +345,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     _setPreCardParseBudgetForTest();
+    await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellDefaultMs));
     await osSandbox.resetOsSandbox();
     rmSync(base, { recursive: true, force: true });
   }

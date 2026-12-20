@@ -1,7 +1,7 @@
 /**
  * Windows PowerShell classification cost on the contained (MXC) route, end to end and by stage.
  *
- *   bun scripts/perf/bench-win-powershell-classify.ts [--json] [--warmup N] [--iterations N]
+ *   bun scripts/perf/bench-win-powershell-classify.ts [--json] [--warmup N] [--iterations N] [--classify-only]
  *
  * The body (bench-win-powershell-classify.body.ts) runs under the Vitest harness so the container runtime root, the
  * sandbox HOMEs and every profile path stay in the run's isolated test directories; it starts real containers with the
@@ -34,6 +34,7 @@ function argument(name: string, fallback: number): number {
 const json = process.argv.includes("--json");
 const warmup = argument("--warmup", 1);
 const iterations = argument("--iterations", 7);
+const classifyOnly = process.argv.includes("--classify-only");
 const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const scratch = mkdtempSync(join(tmpdir(), "ave-bench-ps-classify-"));
 const out = join(scratch, "result.json");
@@ -44,7 +45,8 @@ try {
     "--maxWorkers=1", "--reporter=dot",
   ], {
     cwd: repo, stdio: ["ignore", json ? "pipe" : "inherit", "inherit"], encoding: "utf8",
-    env: { ...process.env, AVE_BENCH_OUT: out, AVE_BENCH_WARMUP: String(warmup), AVE_BENCH_ITERATIONS: String(iterations) },
+    env: { ...process.env, AVE_BENCH_OUT: out, AVE_BENCH_WARMUP: String(warmup), AVE_BENCH_ITERATIONS: String(iterations),
+      AVE_BENCH_CLASSIFY_ONLY: classifyOnly ? "1" : "0" },
   });
   if (run.status !== 0) {
     if (json && run.stdout) process.stderr.write(run.stdout);
