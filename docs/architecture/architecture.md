@@ -1637,6 +1637,31 @@ failed history write never fails the memory change, and later reads of that
 memory report its history as incomplete. A crash between the memory write and
 its history row leaves no row and no mark.
 
+Memory note provenance (owner decision 2026-12-21). Each note in the user's
+`memories/` store (`memories/<name>.md`, not the `MEMORY.md` index) has an entry
+in the home content trust manifest: the SHA-256 of the bytes Ave last wrote,
+recorded through the manifest's write intent like any covered input and dropped
+when Ave deletes the note. A note enters a turn's prompt, the long-term
+overview sources, `memory_search`, `memory_read`, the memory map and
+id-based updates only when the bytes read match that entry; the check hashes the
+bytes already read for parsing and opens nothing more (about 3 µs per note,
+measured by `scripts/perf/bench-memory-provenance.ts`). A note without a
+matching entry (dropped into the folder, edited outside Ave, written by an
+older build, or in a home whose manifest is refused) is held out: it is kept,
+listed by masked title in the memory panel, and grants nothing. A same-title
+save then creates a new note instead of inheriting the held-out note's
+metadata. Note entries are not review inputs: they never make home trust
+pending, never force confinement and never appear in the home review. The
+first attended turn after this existed re-admits, once, each held-out managed
+note whose newest change-history row is not a deletion, has no failed or
+unreadable row, and names the same body digest, masked title and scope; the
+manifest then records `memoryNotesReadmitted` and the history is never an
+admission source again. Id-less legacy notes and generated overviews have no
+such row and stay held out. Known limit: `history.jsonl` is not itself a trust
+input, so between the upgrade and that first attended turn a writer who can add
+a note can also add a matching row. Side-chat and sub-agent stores live in
+their own namespaces and are not under the manifest, as their indexes are not.
+
 Memory writes after external content (owner decision 2026-12-21). A turn that
 called an MCP or plugin tool, a builtin that reaches a model-chosen URL (web
 search, web fetch, the browser tools), a builtin surfacing MCP server data, or
@@ -5039,7 +5064,8 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   `work-board/workflow-runs.json`, the marketplace sources, states and snapshots,
   `packages/ledger.json`, `packages/recovery-identities.json` on Windows,
   and `packages/mcp-installs.json`, `AGENTS.md`,
-  `user-preferences.md`, `memories/MEMORY.md`, and each
+  `user-preferences.md`, `memories/MEMORY.md` (each other `memories/*.md` note
+  carries a provenance entry that is not a review input; see Memory), and each
   first-level entry of `skills/`, `agents/` and `commands/` (a file hashed as
   `sha256("ave-file-v1\n" + sha256(bytes))`, or a tree hashed as
   `sha256("ave-tree-v1\n" + sorted "<path>\0<sha256>\n")`, so the two kinds never

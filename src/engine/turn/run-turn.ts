@@ -46,6 +46,7 @@ import {
 import { sessionContext } from "../session-context.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
+import { isAveHomeMemoryNoteReadmissionDue } from "../../shared/ave-home-trust.js";
 import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
@@ -647,6 +648,18 @@ async function runTurnInSpan(
       );
     }
 
+    // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes
+    // (owner decision 2026-12-21). A failure leaves them held out, which is the safe state, and the next attended turn tries again.
+    if (personPresent && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
+      try {
+        const readmission = await self.deps.memoryManager.readmitLegacyMemoryNotesOnce();
+        if (readmission) {
+          log.info({ readmitted: readmission.readmitted, heldOut: readmission.heldOut.length }, "memory note re-admission finished");
+        }
+      } catch (error) {
+        log.warn({ err: error }, "memory note re-admission failed; notes Ave cannot vouch for stay held out");
+      }
+    }
     const systemPrompt = self.buildSystemPromptForScope(
       scope,
       options?.rolePrompt,
