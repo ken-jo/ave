@@ -59,6 +59,8 @@
         "scripts/smoke-live-model.mjs",
         // Informational hook-matcher benchmark, run by hand (see its header).
         "scripts/bench-hook-matchers.ts",
+        // Perf-wave benchmarks, run by hand against the base and the head (see their headers).
+        "scripts/perf/bench-compaction-cache.ts",
         "scripts/smoke-live-app.mjs",
         // Run by hand against a packaged Windows build.
         "scripts/smoke-packaged-cli.mjs",
