@@ -22,9 +22,10 @@ import {
   type ReviewerSettingsBlock,
   type PermissionSettingsFile,
 } from "../../permissions/permission-settings-store.js";
-import type { LLMProvider, LLMVendor, StreamEvent } from "../../engine/llm/types.js";
+import type { LLMProvider, LLMVendor, StreamEvent, TokenUsage } from "../../engine/llm/types.js";
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { createLogger } from "../../lib/logger.js";
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import {
   LlmRationaleScopeReviewer,
   UnavailableRationaleScopeReviewer,
@@ -43,9 +44,10 @@ class ReviewerProviderError extends Error {
   }
 }
 
-/** Collect text and final usage from the streaming provider into one buffered reviewer response. */
+/** Collect text and final usage from the streaming provider into one buffered reviewer response.
+ * Each consumer (classifier, rationale review, sentence selector, judge) gets its own adapter naming its call class. */
 export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
-  constructor(private readonly provider: LLMProvider) {}
+  constructor(private readonly provider: LLMProvider, readonly functionId: ModelCallFunctionId) {}
 
   async complete(params: {
     model: string;
@@ -54,12 +56,12 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
     abortSignal?: AbortSignal;
   }): Promise<LlmCompletionResult> {
     let text = "";
-    let tokensIn = 0;
-    let tokensOut = 0;
+    let usage: TokenUsage | undefined;
     const stream = this.provider.streamTurn({
       model: params.model,
       systemPrompt: params.systemPrompt,
       messages: [{ role: "user", content: params.userPrompt }],
+      functionId: this.functionId,
       abortSignal: params.abortSignal,
     });
     for await (const event of stream) {
@@ -71,10 +73,7 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
           text += event.text;
           break;
         case "message_complete":
-          if (event.usage) {
-            tokensIn = event.usage.inputTokens;
-            tokensOut = event.usage.outputTokens;
-          }
+          if (event.usage) usage = event.usage;
           break;
         case "error":
           throw new ReviewerProviderError(`reviewer provider error: ${event.error}`, event.code);
@@ -84,7 +83,15 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
       }
     }
     // Streaming events supply no cost; reviewer telemetry accepts zero for later pricing.
-    return { text, tokensIn, tokensOut, costUsd: 0 };
+    return {
+      text,
+      tokensIn: usage?.inputTokens ?? 0,
+      tokensOut: usage?.outputTokens ?? 0,
+      ...(usage?.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
+      ...(usage?.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
+      ...(usage?.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens }),
+      costUsd: 0,
+    };
   }
 }
 
@@ -183,7 +190,7 @@ export function wireReviewerAgent(deps: WireReviewerDeps): WireReviewerResult {
   } else {
     // Catch only missing external provider configuration; reconfiguration restores model review.
     // Keep classifier construction and telemetry outside the catch so internal contract violations abort boot.
-    let adapter: LlmReviewerProvider | undefined;
+    let upstream: LLMProvider | undefined;
     const selectedModelUnavailable = (): void => {
       runtimeMode = "llm-model-unavailable";
       unavailableReason = `Selected permission reviewer model ${deps.selectedModel?.label} is unavailable`;
@@ -195,7 +202,7 @@ export function wireReviewerAgent(deps: WireReviewerDeps): WireReviewerResult {
       if (!effectiveSettings.model.trim()) {
         throw new ReviewerProviderUnconfiguredError("Permission reviewer model not configured.");
       }
-      adapter = resolveReviewerAdapter(effectiveSettings.provider, deps);
+      upstream = resolveReviewerProvider(effectiveSettings.provider, deps);
     } catch (err) {
       // Only ReviewerProviderUnconfiguredError may degrade; missing wiring dependencies must abort boot.
       if (!(err instanceof ReviewerProviderUnconfiguredError)) throw err;
@@ -214,21 +221,21 @@ export function wireReviewerAgent(deps: WireReviewerDeps): WireReviewerResult {
         );
       }
     }
-    if (adapter) {
+    if (upstream) {
       const reviewerSettings: ReviewerSettings = {
         mode: "llm",
-        provider: adapter,
+        provider: new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.reviewer),
         model: effectiveSettings.model,
         fallbackOnError: settings.fallbackOnError,
       };
       classifier = createRiskClassifier(reviewerSettings);
       rationaleScopeReviewer = new LlmRationaleScopeReviewer(
-        adapter,
+        new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.rationaleReview),
         effectiveSettings.model,
         deps.selectedModel ? undefined : () => deps.permissionManager.isChatRuntimeReviewerHeld(),
       );
       approvalSentenceSelector = new LlmApprovalSentenceSelector(
-        adapter,
+        new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.selector),
         effectiveSettings.model,
       );
       log.info(
@@ -308,10 +315,10 @@ export class ReviewerProviderUnconfiguredError extends Error {
 }
 
 /** Missing provider configuration may degrade; missing streamProviderFor violates the wiring contract and must abort boot. */
-function resolveReviewerAdapter(
+function resolveReviewerProvider(
   provider: string,
   deps: WireReviewerDeps,
-): LlmReviewerProvider {
+): LLMProvider {
   if (!deps.streamProviderFor) {
     throw new Error(
       `Permission reviewer wiring: settings.reviewer.mode='llm' but no streamProviderFor supplied. ` +
@@ -325,5 +332,5 @@ function resolveReviewerAdapter(
       `Add an API key for ${provider} or change reviewer mode.`,
     );
   }
-  return new LlmReviewerProviderAdapter(upstream);
+  return upstream;
 }

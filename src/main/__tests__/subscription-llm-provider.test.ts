@@ -127,6 +127,7 @@ describe("SubscriptionLlmProvider", () => {
       inputSchema: { type: "object" as const, properties: { path: { type: "string" } } },
     }];
     const input = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "Use the governed Ave conversation.",
       messages: [
         {
@@ -169,7 +170,7 @@ describe("SubscriptionLlmProvider", () => {
     });
     const expectedNativeImageTokens = estimateMultimodalTokenOverhead([
       { type: "image", width: 1024, height: 512 },
-    ]);
+    ], { kind: "openai" });
     const expectedToolSchemaTokens = estimateTokens(JSON.stringify({
       dynamicTools: [{
         type: "function",
@@ -203,6 +204,7 @@ describe("SubscriptionLlmProvider", () => {
       inputSchema: { type: "object" as const, properties: { path: { type: "string" } } },
     }];
     const input = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "system",
       messages: [{ role: "user" as const, content: "inspect it" }],
       toolSchemas,
@@ -243,6 +245,7 @@ describe("SubscriptionLlmProvider", () => {
     const provider = providerWith({ openTextSession: vi.fn() } as Pick<SubscriptionRuntimeService, "openTextSession">);
 
     expect(provider.projectRequestInput({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "system",
       messages: [{
         role: "user",
@@ -423,8 +426,8 @@ describe("SubscriptionLlmProvider", () => {
     const envelope = JSON.parse(payload);
     expect(envelope.messages[0].content).toContainEqual({ type: "image", mimeType: "image/png", attachmentIndex: 0 });
     expect(JSON.parse(envelope.messages[1].content.split("\n")[2]).reason).toBe(reason);
-    expect(provider.projectRequestInput?.({ systemPrompt: params().systemPrompt, messages, toolSchemas: [] })?.messageTokens)
-      .toBe(estimateTokens(text) + estimateMultimodalTokenOverhead([{ type: "image" }]));
+    expect(provider.projectRequestInput?.({ imageTokenRoute: { kind: "openai" }, systemPrompt: params().systemPrompt, messages, toolSchemas: [] })?.messageTokens)
+      .toBe(estimateTokens(text) + estimateMultimodalTokenOverhead([{ type: "image" }], { kind: "openai" }));
   });
 
   it("rejects an image whose declared MIME does not match its bytes", () => {
@@ -608,6 +611,7 @@ describe("SubscriptionLlmProvider", () => {
   it("estimates retained tool images and excludes pixels removed by wire compaction", () => {
     const provider = providerWith({ openTextSession: vi.fn() });
     const input: ProviderRequestInputProjectionParams = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "Inspect the retained tool output.", toolSchemas: [],
       messages: [
         { role: "tool_result", toolUseId: "old", content: "old image", image: { data: "iVBORw0KGgo=", mimeType: "image/png", width: 4096, height: 4096 }, meta: { compactedAt: "2026-01-01T00:00:00.000Z" } },
@@ -617,7 +621,7 @@ describe("SubscriptionLlmProvider", () => {
     };
     const payload = serializeSubscriptionConversationPayload(params({ ...input, messages: prepareMarkedToolResultsForWire(input.messages) }));
     expect(payload.attachments).toHaveLength(1);
-    const expectedTokens = estimateTokens(payload.text) + estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }]);
+    const expectedTokens = estimateTokens(payload.text) + estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }], { kind: "openai" });
     expect(provider.projectRequestInput(input)).toMatchObject({ messageTokens: expectedTokens, totalTokens: expectedTokens });
   });
 
@@ -626,6 +630,7 @@ describe("SubscriptionLlmProvider", () => {
     const title = "z".repeat(10_000);
     const uiPayload = { serverId: "server-1", resourceUri: "ui://large-output", title };
     const input: ProviderRequestInputProjectionParams = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "", toolSchemas: [],
       messages: [{
         role: "tool_result",
@@ -671,7 +676,7 @@ describe("SubscriptionLlmProvider", () => {
         role: "tool_result" as const, toolUseId: String(index), content: "image loaded",
         image: { data: "iVBORw0KGgo=", mimeType: "image/png" },
       }));
-    expect(provider.projectRequestInput({ systemPrompt: "", toolSchemas: [], messages })).toBeDefined();
+    expect(provider.projectRequestInput({ imageTokenRoute: { kind: "openai" }, systemPrompt: "", toolSchemas: [], messages })).toBeDefined();
     expect(await collect(provider.streamTurn(params({ messages })))).toEqual([{ type: "message_complete", stopReason: "end_turn" }]);
     expect(streamTurn.mock.calls[0]?.[2]).toHaveLength(5);
     const request = streamTurn.mock.calls[0]![0];
@@ -694,7 +699,7 @@ describe("SubscriptionLlmProvider", () => {
         { role: "user", content: [{ type: "image", image: `data:image/png;base64,${data}` }] },
         { role: "tool_result", toolUseId: "tool-image", content: "image loaded", image: { data, mimeType: "image/png" } },
       ] });
-    expect(provider.projectRequestInput({ systemPrompt: "", toolSchemas: [], messages: request.messages })).toBeDefined();
+    expect(provider.projectRequestInput({ imageTokenRoute: { kind: "openai" }, systemPrompt: "", toolSchemas: [], messages: request.messages })).toBeDefined();
     expect(await collect(provider.streamTurn(request))).toEqual([{ type: "message_complete", stopReason: "end_turn" }]);
     expect(streamTurn.mock.calls[0]?.[2]).toHaveLength(1);
     expect(streamTurn.mock.calls[0]?.[0]).toContain("Image delivery failed");
@@ -711,13 +716,13 @@ describe("SubscriptionLlmProvider", () => {
       } });
     }
     const before = structuredClone(messages);
-    const projection = provider.projectRequestInput({ systemPrompt: "", toolSchemas: [], messages });
+    const projection = provider.projectRequestInput({ imageTokenRoute: { kind: "openai" }, systemPrompt: "", toolSchemas: [], messages });
     expect(await collect(provider.streamTurn(params({ systemPrompt: "", messages })))).toEqual([{ type: "message_complete", stopReason: "end_turn" }]);
     expect(streamTurn.mock.calls[0]?.[2]).toHaveLength(5);
     const request = streamTurn.mock.calls[0]![0];
     expect(request).toContain("Earlier image omitted");
     expect(request).not.toContain("Image delivery failed");
-    expect(projection?.totalTokens).toBe(estimateTokens(request) + 5 * estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }]));
+    expect(projection?.totalTokens).toBe(estimateTokens(request) + 5 * estimateMultimodalTokenOverhead([{ type: "image", width: 512, height: 512 }], { kind: "openai" }));
     expect(messages).toEqual(before);
   });
 

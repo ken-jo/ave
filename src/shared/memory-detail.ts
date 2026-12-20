@@ -55,6 +55,8 @@ export type MemorySummariesResult =
       scopeCounts: { project: number; global: number; defaultProject: number; defaultProjectApplicable: boolean };
       incomplete?: true;
       limited?: true;
+      /** Notes held out because Ave cannot confirm it wrote them (owner decision 2026-12-21); masked titles only. */
+      heldOut?: Array<{ filename: string; title: string }>;
     }
   | { ok: false; error: "project-not-allowed" | "read-failed" | "unauthorized-frame" };
 

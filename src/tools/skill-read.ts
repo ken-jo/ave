@@ -26,6 +26,8 @@ export interface SkillReadToolDeps {
 export function createSkillReadTool(deps: SkillReadToolDeps): Tool {
   return createDynamicTool({
     name: "skill_read",
+    // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     description: t("be_skillRead.toolDescription"),
     source: "builtin",
     // Prior approved loading authorizes the resource read; no file or trusted-prompt mutation occurs.

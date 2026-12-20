@@ -349,6 +349,9 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
           </div>
         ) : null}
         {summaries?.ok && (summaries.incomplete || summaries.limited) && <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
+        {summaries?.ok && summaries.heldOut && summaries.heldOut.length > 0 && <p role="status" className="text-micro text-muted-foreground" data-testid="memory-held-out">
+          {t("memorySearchPanel.heldOut", { count: summaries.heldOut.length, titles: summaries.heldOut.map((note) => note.title).join(", ") })}
+        </p>}
         {summaries?.ok && <section className="grid grid-cols-2 gap-2 @[700px]:grid-cols-3" aria-label={t("memorySearchPanel.scopes")}>
           <button type="button" aria-pressed={scope !== "global"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "global" ? `border-transparent ${SELECTED_ROW_RAISE}` : ""}`} onClick={() => { setScope(scope === "project" ? "all" : "project"); setSelectedKey(null); }}>
             <span className="flex justify-between gap-2 text-micro font-semibold"><span className="truncate">{project?.projectName ?? t("memorySearchPanel.currentProject")}</span><span>{summaries.scopeCounts.project}</span></span>

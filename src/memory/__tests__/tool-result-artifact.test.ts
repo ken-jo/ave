@@ -8,6 +8,8 @@ import { MemoryManager } from "../memory-manager.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../../shared/tool-output-artifact.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { TOOL_RESULT_WIRE_MAX_CHARS } from "../../shared/bounded-tool-output.js";
+import { buildToolResultStrippedStub } from "../../shared/tool-result-stub.js";
+import type { GenericMessage } from "../../engine/llm/types.js";
 
 const SESSION_ID = "3138f9c6-89f0-4645-85ea-2c205f9523f4";
 const TRUNCATED = {
@@ -252,7 +254,25 @@ describe("MemoryManager file-backed tool_result artifacts", () => {
       meta: { compactedAt: "2026-05-19T00:00:00.000Z" },
     }]);
     const saved = mm.sessions.loadSession(SESSION_ID)?.[0] as { content: string };
-    expect(saved.content).toBe(`[tool_result stripped: tool=run_shell, origLen=${real.length}]`);
+    expect(saved.content).toBe(buildToolResultStrippedStub("toolu_lookalike_1", "run_shell", real.length));
+    expect(mm.sessions.loadToolResultArtifact(SESSION_ID, "toolu_lookalike_1")?.content).toBe(real);
+  });
+
+  it.each([
+    ["an opaque id", "toolu weird/opaque?id=1"],
+    ["an id with a quote and a backslash", 'toolu_"quoted"\\path'],
+  ])("keeps a cleared result recoverable and its stub byte-identical for %s", async (_label, toolUseId) => {
+    const original = "cleared line\n".repeat(120);
+    await mm.sessions.saveSession(SESSION_ID, [{
+      role: "tool_result" as const, toolUseId, toolName: "read_file", content: original,
+      meta: { compactedAt: "2026-12-21T00:00:00.000Z" },
+    }]);
+    const [first] = (mm.sessions.loadSession(SESSION_ID) ?? []) as Array<GenericMessage | undefined>;
+    if (first?.role !== "tool_result") throw new Error("expected the saved tool result");
+    expect(first.content).toBe(buildToolResultStrippedStub(toolUseId, "read_file", original.length));
+    for (let resume = 0; resume < 2; resume++) await mm.sessions.saveSession(SESSION_ID, mm.sessions.loadSession(SESSION_ID) ?? []);
+    expect(mm.sessions.loadSession(SESSION_ID)?.[0]).toMatchObject({ content: first.content });
+    expect(mm.sessions.loadToolResultArtifact(SESSION_ID, toolUseId)?.content).toBe(original);
   });
 
   it("round-trips an already-stripped compacted stub byte-identically across resume and re-save", async () => {
@@ -265,7 +285,7 @@ describe("MemoryManager file-backed tool_result artifacts", () => {
       meta: { compactedAt: "2026-05-19T00:00:00.000Z" },
     }]);
     const first = mm.sessions.loadSession(SESSION_ID)?.[0] as { content: string };
-    expect(first.content).toBe("[tool_result stripped: tool=read_file, origLen=2583]");
+    expect(first.content).toBe(buildToolResultStrippedStub("toolu_stripped_1", "read_file", 2583));
 
     // Resume: the loaded (already-stubbed) history is saved again, twice.
     for (let resume = 0; resume < 2; resume++) {
@@ -276,6 +296,7 @@ describe("MemoryManager file-backed tool_result artifacts", () => {
     const resaved = mm.sessions.loadSession(SESSION_ID)?.[0] as { content: string; meta?: Record<string, unknown> };
     expect(resaved.content).toBe(first.content);
     expect(resaved.meta?.serializedStub).toBe(true);
+    expect(mm.sessions.loadToolResultArtifact(SESSION_ID, "toolu_stripped_1")?.content).toBe(original);
   });
 
   it("keeps checkpoint artifact content after the main session is compacted away", async () => {

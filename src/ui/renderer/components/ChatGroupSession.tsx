@@ -52,7 +52,7 @@ import { DEFAULT_TOAST_TTL_MS } from "../constants.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { buildChatGroupActions } from "./PaneFrame.js";
 import { composeOutgoing as composeOutgoingUtil, type ComposedOutgoing } from "../utils/compose.js";
-import { estimateOutgoingUserMessageTokens } from "../../../shared/multimodal-token-estimate.js";
+import { estimateOutgoingUserMessageTokens, type ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { HEADER_BUTTON_CLASS } from "./PaneFrame.js";
 import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
@@ -93,6 +93,8 @@ export interface ChatGroupEnvironment {
   llmRoutePricing?: ModelPricingRoute;
   /** The active route's input modalities, for the image gate; `undefined` until settings have resolved. */
   llmRouteModalities: RouteInputModalities | undefined;
+  /** How the model chat sends to counts images, subscription runtimes included (`UseSettingsResult.llmImageTokenRoute`). */
+  llmImageTokenRoute: ImageTokenRoute;
   settingsLoaded: boolean;
   subscriptionRuntimeSelected: boolean;
   subscriptionRuntimePolicy: SubscriptionRuntimeUiPolicy;
@@ -530,8 +532,12 @@ export function ChatGroupSession({
       : { text: "", attachments: [] };
   }, [question, composeOutgoing]);
   const draftTokenEstimate = useMemo(
-    () => estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments),
-    [composedDraft],
+    () => estimateOutgoingUserMessageTokens(
+      composedDraft.text,
+      composedDraft.attachments,
+      env.llmImageTokenRoute,
+    ),
+    [composedDraft, env.llmImageTokenRoute],
   );
 
   const { usedTokens, contextBudget, effectiveBudget, contextOverflowPct, tpmLimit, tpmPct, isTpmOverflow } =
@@ -550,6 +556,7 @@ export function ChatGroupSession({
     draft: composedDraft,
     llmVendor: env.subscriptionRuntimeSelected ? undefined : env.llmVendor,
     llmModel: env.subscriptionRuntimeSelected ? undefined : env.llmModel,
+    imageRoute: env.llmImageTokenRoute,
     ...(env.subscriptionRuntimeSelected || env.llmRoutePricing === undefined ? {} : { pricingRoute: env.llmRoutePricing }),
     maxOutputTokens: env.maxOutputTokens,
     outputLimitSource: env.maxOutputTokensSource,
@@ -1256,6 +1263,7 @@ export function ChatGroupSession({
     toggleThinking: env.toggleThinking, costEstimate, costBadgeClass,
     activeVendor: env.apiUsageProjectionAvailable ? env.llmVendor : undefined,
     llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
+    llmImageTokenRoute: env.llmImageTokenRoute,
   }), [
     entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
     question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix, composerFocusRequest,

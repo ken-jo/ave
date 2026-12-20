@@ -212,6 +212,8 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
     categoryForInput: (input) => webFetchCategoryForInput(input),
     isReadOnly: () => true,
     arbitraryEgress: true,
+    // No writes, no session state, no card of its own: adjacent calls may run concurrently.
+    parallelSafe: true,
     approvalCacheKey: (input) => webFetchApprovalCacheKey(input),
     approvalMemoryScope: (input) => webFetchApprovalMemoryScope(input),
     jsonSchema: {

@@ -79,6 +79,29 @@ IPC: `ave:usage:summary`, `ave:usage:range`, `ave:usage:daily-summary`,
 
 Tests: `src/engine/__tests__/usage-stats.test.ts`.
 
+## Per-request model usage (local tracing)
+
+Saved turn summaries hold usage per turn and model. To see usage per provider
+request and per call class, run with `AVE_TELEMETRY=file:<path>` (off by
+default). Each API provider request then writes one `LLM_USAGE` step event
+(`src/engine/telemetry/model-call-usage.ts`) with:
+
+- `functionId`, the call class from `src/engine/telemetry/model-call-ids.ts`
+  (chat round, subagent round, reviewer, rationale, selector, judge, memory
+  review, suggested replies, compaction, work report, plugin `callLlm` and
+  others). The same name labels the SDK's own call span.
+- the route vendor and model, and the session, turn and round of a chat round;
+- the engine's projection of system, message and tool tokens, and the
+  provider's input, cache read, cache write, output and reasoning tokens;
+- sha256 digests of the system prompt and of the tool list exactly as sent.
+
+It never carries prompt, message or tool text, and the step tracer drops any
+value outside its closed shapes. With tracing off nothing is digested or
+written. Summarize a trace with `bun scripts/perf/usage-report.ts <path>`:
+totals, cache-hit ratio and billed-equivalent input per call class, and how
+often the prompt and tool digests changed per session. Subscription runtimes
+report their own usage and do not write this record.
+
 ## Remote reporting
 
 Local app logging is independent of the remote reporting consent in

@@ -37,7 +37,7 @@ import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js"
 import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
-import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { assertToolResultTokenCap, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
 import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permissions/effect-enforcement.js";
@@ -247,8 +247,10 @@ export interface ExecutionStageContext {
   memoryIncludeUnscoped: boolean | undefined;
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
+  memoryExternalToolResult: true | undefined;
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
+  toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
   evaluationContext: PermissionEvaluationContext;
@@ -319,8 +321,10 @@ export async function executeAuthorizedToolInvocation(
     memoryIncludeUnscoped,
     turnMessageId,
     memoryWriteTainted,
+    memoryExternalToolResult,
     a2aCausalContext,
     toolResultChunkReader,
+    toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
     evaluationContext,
@@ -342,6 +346,8 @@ export async function executeAuthorizedToolInvocation(
     pluginOperationPrincipal,
     pluginAuthLifecycle,
   } = context;
+  // No model round named a window: the smallest cap, which fits every window.
+  const resultTokenCap = assertToolResultTokenCap(requestedToolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS);
   let sandboxBlock: SandboxBlock | undefined;
   let shellExecutableRefused = false;
   // Execution without an authorization result is a broken contract, never an allow; the admission writes the host's row.
@@ -908,6 +914,7 @@ export async function executeAuthorizedToolInvocation(
               ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
@@ -915,6 +922,7 @@ export async function executeAuthorizedToolInvocation(
               ...(onActing ? { onBrowserActionActing: onActing } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
+              toolResultTokenCap: resultTokenCap,
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
               executionCwd,
               ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
@@ -995,6 +1003,7 @@ export async function executeAuthorizedToolInvocation(
     blockReadsOutsideWorkingDirectories,
     ...(shellAnalysisLimitAdmitted ? { shellAnalysisLimitAdmitted } : {}),
     headless: invocationPermissionContext.headless === true,
+    toolResultTokenCap: resultTokenCap,
     // Owner plugin sandbox root — same derivation the reviewer uses
     // (executor permission path). Plugin-owned tools confine their OS
     // write-jail to `~/.ave/plugins/<pluginId>/data`, the plugin's own
@@ -1043,6 +1052,7 @@ export async function executeAuthorizedToolInvocation(
       ...(turnMessageId !== undefined ? { turnMessageId } : {}),
       // Fail closed: only an explicit false from the turn lets memory tools write.
       memoryWriteTainted: memoryWriteTainted !== false,
+      ...(memoryExternalToolResult === true ? { memoryExternalToolResult: true } : {}),
       supportsA2AParentDelivery: supportsA2AParentDelivery === true,
       ...(invocationPermissionContext.approvalSurface
         ? { approvalSurface: invocationPermissionContext.approvalSurface }
@@ -1476,6 +1486,9 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
+                  // Every decision for this call, a late card at handler admission included, is final here; the next
+                  // member of a parallel segment may now take its decision while this handler runs.
+                  services.releaseOrderedDecision?.();
                   // A browser_execute inner call stopped after its approval (a page dialog) never acts; once past this point
                   // it is acting, and a dialog opening now lets it finish.
                   if (isBrowserActionTool(tool)) {
@@ -1987,7 +2000,7 @@ export async function executeAuthorizedToolInvocation(
   if (preResult.feedback) content = `${content}\n\n[Pre-Hook Note]\n${preResult.feedback}`;
   // Keep the snapshot and its existing output budget when hook diagnostics would displace it.
   if (!isError && toolUse.name === BROWSER_TOOL.snapshot && isCanonicalBrowserTool(tool)
-    && content !== contentBeforeFeedback && trimOversizedToolResult(content).truncated) {
+    && content !== contentBeforeFeedback && trimOversizedToolResult(content, resultTokenCap).truncated) {
     content = contentBeforeFeedback;
   }
 
