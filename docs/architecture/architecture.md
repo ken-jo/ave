@@ -2301,8 +2301,10 @@ picker-only upload, and exact-origin eval and read-only fetch. Each `browser.*`
 call binds its action tool by object and re-enters the standalone invocation
 pipeline, so its classification, rules, reviewer, hooks, grants and card are
 those of the single action; no registry name resolves an action, so a model call
-naming one is an unknown tool. A refused call or a page dialog stops the whole
-script. The script runs in a separate child process, under the offline OS holder
+naming one is an unknown tool. A sub-agent tool scope that names action names
+limits browser_execute's calls to those actions and refuses any other; a scope
+that names browser_execute alone reaches every action. A refused call or a page
+dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result and transcript disclose it.
 A script makes at most 60 browser calls within 120 seconds, and its result is

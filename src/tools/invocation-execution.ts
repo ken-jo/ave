@@ -931,6 +931,10 @@ export async function executeAuthorizedToolInvocation(
             if (!action) {
               throw new Error(`Tool ${name} is not allowed inside browser_execute`);
             }
+            // A sub-agent scope that names browser actions refuses every other action; the refusal ends the run.
+            if (!services.toolRegistry.allowsBrowserAction(name)) {
+              return { content: t("be_browserTools.actionOutOfScope", { tool: name }), isError: true, hostRefused: true as const };
+            }
             return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action);
           },
         };

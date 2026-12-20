@@ -3225,6 +3225,43 @@ describe("browser tools", () => {
       expect(h.page.calls).toEqual([]);
     });
 
+    it("refuses an action outside a limited scope and stops the script, even inside try/catch", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      h.registry.limitBrowserActions([BROWSER_TOOL.snapshot]);
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          try { await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); } catch {}
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(true);
+      expectBrowserFence(result.output);
+      expect(result.output).toContain(t("be_browserTools.actionOutOfScope", { tool: BROWSER_TOOL.click }));
+      expect(result.output).not.toContain("finished");
+      // The snapshot ran; the click never reached the page and the run stopped before the second snapshot.
+      expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot"]);
+      expect(h.cards).toEqual([]);
+    });
+
+    it("reaches every action when no action scope is set", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" });
+          await browser.readText({ tabId: ${JSON.stringify(tab.handle)} });
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(false);
+      expect(result.output).toContain("finished");
+      expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot", "click", "readText"]);
+    });
+
     it("hands each inner call the action tool itself, so its card is the action's own", async () => {
       const h = harness({ mode: "strict" });
       const tab = h.userTab("https://app.example/form");

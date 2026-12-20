@@ -140,8 +140,21 @@ export class ToolRegistry {
   private readonly reservedMcpToolNames = new Map<string, symbol>();
   private readonly reservedPluginOwners = new Map<string, symbol>();
   private readonly reservedMcpOwners = new Map<string, symbol>();
+  // A sub-agent scope that names browser actions limits browser_execute's inner calls to them; unset reaches every action.
+  private browserActionScope: ReadonlySet<string> | undefined;
 
   constructor(private readonly parentGeneration?: () => string) {}
+
+  /** Limit the browser actions browser_execute may call through this registry to the named ones; a limit only narrows. */
+  limitBrowserActions(names: Iterable<string>): void {
+    const inherited = this.browserActionScope;
+    this.browserActionScope = new Set([...names].filter((name) => inherited === undefined || inherited.has(name)));
+  }
+
+  /** Whether browser_execute may call this browser action through this registry. */
+  allowsBrowserAction(name: string): boolean {
+    return this.browserActionScope === undefined || this.browserActionScope.has(name);
+  }
 
   // Reject duplicate name/version pairs; alternate versions must share an owner and cannot override another source.
   register(tool: Tool): void {
@@ -553,6 +566,8 @@ export class ToolRegistry {
     for (const [name, tool] of this.tools) {
       if (allowed.has(name)) scoped.register(tool);
     }
+    // A view of a view never regains browser actions its parent was limited from.
+    if (this.browserActionScope !== undefined) scoped.limitBrowserActions(this.browserActionScope);
     return scoped;
   }
 
