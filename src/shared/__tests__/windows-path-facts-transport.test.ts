@@ -1783,13 +1783,13 @@ describe("Windows drive session", () => {
     imageIdentity.mockReset();
     spawnDrive.mockReset().mockReturnValue({ stdout: mapping, status: 0 });
     delayWorkerStart = false;
-    const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats } = await import("../windows-boot-path-facts.js");
+    const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts } = await import("../windows-boot-path-facts.js");
     vi.doUnmock("../windows-drive-locality.js");
     const { queryDriveIdentity } = await import("../windows-drive-locality.js");
     vi.spyOn(await import("../windows-native-host.js"), "runWindowsNative").mockImplementation(operation => operation());
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "pinned-image");
-    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, queryDriveIdentity };
+    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, queryDriveIdentity };
   }
 
   function primeDrive(check: ReturnType<Awaited<ReturnType<typeof setup>>["createWindowsDriveOperation"]>,
@@ -2160,6 +2160,10 @@ describe("Windows drive session", () => {
     const facts = await setup();
     const child = driveChild();
     try {
+      // Boot decisions stay on the one-shot query.
+      await facts.withWindowsBootPathFacts(import.meta.filename, async () => facts.queryDriveIdentity("C:"));
+      expect(spawnDrive).toHaveBeenCalledOnce();
+      expect(child.write).not.toHaveBeenCalled();
       facts.queryDriveIdentity("C:");
       spawnDrive.mockClear();
       verifyHelper.mockClear();
