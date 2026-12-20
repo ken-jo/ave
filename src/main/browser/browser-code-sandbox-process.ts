@@ -514,7 +514,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
     };
     const fail = (err: Error): void => {
       if (settled) return;
-      // While a refusal waits for in-flight calls, only the caller's own abort (which also aborts them) ends it early.
+      // While a refusal waits for in-flight calls, any other failure is intentionally ignored: the refusal already ends the
+      // run once they settle. Only the caller's own abort (options.signal, which also aborts them) ends it early.
       if (refusal) {
         if (options.signal?.aborted) finish(err);
         return;

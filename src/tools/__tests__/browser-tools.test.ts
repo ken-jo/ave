@@ -3391,6 +3391,40 @@ describe("browser tools", () => {
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
 
+    it("stops a concurrent write waiting on its card when a hook refuses another call, even once the card is approved", async () => {
+      let typeCardShown!: () => void;
+      const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
+      let clickDenied!: () => void;
+      const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
+      // The write's card is answered allow only after the hook refused the click and that refusal reached the run.
+      const h = harness({ mode: "strict", onCard: async (card) => {
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardShown();
+        await denied;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPreHook("deny-click-after-card", async ({ toolName }) => {
+        if (toolName !== BROWSER_TOOL.click) return { action: "allow" };
+        await typeCard;
+        clickDenied();
+        return { action: "deny", reason: "hook blocked the click" };
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      // The refused run left nothing to act: the write never ran, its card was withdrawn, and the run ended promptly.
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "click")).toBe(false);
+      expect(h.cards.map((card) => card.toolName)).toEqual([BROWSER_TOOL.type]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
     it("lets the dialog-opening click finish its press when a concurrent same-page write is stopped, and keeps the tab usable", async () => {
       let typeCardShown!: () => void;
       const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
