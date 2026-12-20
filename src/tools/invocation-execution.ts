@@ -34,7 +34,7 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { browserActionToolOf, browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
+import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
 import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
@@ -1471,6 +1471,8 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
+                  // A browser_execute inner call stopped after its approval (a dialog on another page) never acts.
+                  if (isBrowserActionTool(tool)) signal?.throwIfAborted();
                   return tool.execute(finalInput, ctx);
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);

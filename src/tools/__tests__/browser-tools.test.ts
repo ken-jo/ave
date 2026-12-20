@@ -391,7 +391,7 @@ describe("browser tools", () => {
       guest.url = url;
       return { handle: outcome.tabId, guest };
     };
-    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, modelTools: surface.modelTools, manager };
+    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, rendererWebContents: nativeWebContents, page, tabs, userTab, agentTab, ops, browserTools, modelTools: surface.modelTools, manager };
   }
 
   function scriptedLoop(h: ReturnType<typeof harness>, script: (round: number) => StreamEvent[], overrides: Partial<ConversationLoopDeps> = {}) {
@@ -3323,6 +3323,90 @@ describe("browser tools", () => {
       expect(result.isError).toBe(true);
       expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "alert", message: "Pay now?" } });
       expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    // Two pages at once: a click on page A opens a dialog while a write on page B is already in flight on its card.
+    function concurrentDialogScript(a: string, b: string): { code: string } {
+      return { code: `
+        await Promise.all([
+          browser.click({ tabId: ${JSON.stringify(a)}, ref: "e1" }),
+          browser.type({ tabId: ${JSON.stringify(b)}, ref: "e2", text: "never-runs" }),
+        ]);
+        return "finished";
+      ` };
+    }
+
+    it("aborts a concurrent call waiting on its card when another page opens a dialog, and withdraws the card", async () => {
+      let cardShown!: () => void;
+      const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+      const h = harness({ mode: "allow", leaveCardUnanswered: true, approvalWaitMs: 10_000, onCard: () => cardShown() });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      // The click on page A opens its dialog only once page B's write is waiting on its card.
+      h.page.actions.click = async (target) => {
+        await shown;
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+      };
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(result.output).not.toContain("finished");
+      // The run ends at once instead of waiting out the card, and the card is withdrawn rather than left open.
+      expect(elapsed).toBeLessThan(5_000);
+      expect(h.cards.map((card) => card.toolName)).toEqual([BROWSER_TOOL.type]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(h.settled).toHaveLength(1);
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    it("never runs a concurrent write whose card is answered after another page opened a dialog", async () => {
+      let cardShown!: () => void;
+      const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+      let clickReturned!: () => void;
+      const returned = new Promise<void>((resolve) => { clickReturned = resolve; });
+      // The card is answered allow only after the dialog stopped the run.
+      const h = harness({ mode: "allow", onCard: async () => { cardShown(); await returned; } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.page.actions.click = async (target) => {
+        await shown;
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+        clickReturned();
+      };
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    it("never runs a concurrent write approved just before another page opened a dialog", async () => {
+      let releaseClick!: () => void;
+      const clickHeld = new Promise<void>((resolve) => { releaseClick = resolve; });
+      let openerGuest: number | undefined;
+      const h = harness({
+        mode: "allow",
+        leaveCardUnanswered: true,
+        // The card is approved, and in the same turn the other page opens its dialog: the approved write must not run.
+        onCard: (card) => {
+          h.gate.resolveFromDesktopRenderer(card.id, {
+            requestId: card.id, choice: "allow-once", userOwnedSurfaceChoice: "ask", nonce: card.nonce, hmac: card.hmac,
+          }, h.rendererWebContents as never);
+          if (openerGuest !== undefined) dismissedPageDialogs.note(openerGuest, "confirm", "Submit transfer?");
+          releaseClick();
+        },
+      });
+      const opener = await h.agentTab("https://app.example/form");
+      openerGuest = opener.guest.id;
+      const user = h.userTab("https://bank.example/");
+      h.page.actions.click = async () => { await clickHeld; };
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(h.cards.map((card) => card.toolName)).toEqual([BROWSER_TOOL.type]);
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
 

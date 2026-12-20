@@ -196,25 +196,24 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
 }
 
 /**
- * Dialog watch over every tab a browser_execute run touches; the first dialog noted stops the run. A browser call in
- * flight finishes first (the page has already dismissed the dialog), so its own press or navigation settles before the
- * run ends; then no further call starts.
+ * Dialog watch over every tab a browser_execute run touches; the first dialog noted stops the run. Only a call on the
+ * page that opened the dialog may finish (the page has already dismissed it, so its own press or navigation settles);
+ * every other call in flight is aborted, which withdraws a card it waits on, and no further call starts.
  */
 function watchRunDialogs(windowId: number): {
   readonly signal: AbortSignal;
   watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
-  /** Around each browser call: a dialog noted while a call runs stops the run once that call returns. */
-  begin(): void;
-  end(): void;
+  /** Around each browser call on a page (guest id): its signal aborts when a dialog opens on another page. */
+  begin(guestId: number | undefined): { readonly signal: AbortSignal; end(): void };
   opened(): { type: string; message: string } | undefined;
   stop(): void;
 } {
   const abort = new AbortController();
   const stops = new Map<number, () => void>();
+  const inFlight = new Set<{ guestId: number | undefined; abort: AbortController }>();
   let opened: { type: string; message: string } | undefined;
-  let inFlight = 0;
   const stopRun = () => {
-    if (opened && inFlight === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
+    if (opened && inFlight.size === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
   };
   return {
     signal: abort.signal,
@@ -224,11 +223,20 @@ function watchRunDialogs(windowId: number): {
       stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
         if (opened) return;
         opened = dialog;
+        for (const call of inFlight) {
+          if (call.guestId !== guestId) call.abort.abort(new DialogOpenError(dialog.type, dialog.message));
+        }
         stopRun();
       }));
     },
-    begin() { inFlight++; },
-    end() { inFlight--; stopRun(); },
+    begin(guestId) {
+      const call = { guestId, abort: new AbortController() };
+      inFlight.add(call);
+      return {
+        signal: call.abort.signal,
+        end() { inFlight.delete(call); stopRun(); },
+      };
+    },
     opened: () => opened,
     stop() {
       for (const stop of stops.values()) stop();
@@ -1101,12 +1109,17 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             const stopped = () => dialogs.opened() ? { ok: false, error: "a page dialog stopped this script", hostRefused: true } as const : undefined;
             const refusedAtStart = stopped();
             if (refusedAtStart) return refusedAtStart;
-            dialogs.watch(policy.resolveTab(args, sessionId)?.tab);
+            const callTab = policy.resolveTab(args, sessionId)?.tab;
+            dialogs.watch(callTab);
             const invoke = async () => {
               const refused = stopped();
               if (refused) return { content: refused.error, isError: true, hostRefused: true as const };
-              dialogs.begin();
-              try { return await runBrowserCodeCall(targetTool, args, callSignal); } finally { dialogs.end(); }
+              const call = dialogs.begin(callTab?.windowId === scope.windowId ? callTab.guest?.id : undefined);
+              try {
+                const inner = await runBrowserCodeCall(targetTool, args, AbortSignal.any([callSignal, call.signal]));
+                // A call a dialog on another page aborted is refused whatever its pipeline returned.
+                return call.signal.aborted ? { content: "a page dialog stopped this script", isError: true, hostRefused: true as const } : inner;
+              } finally { call.end(); }
             };
             const metadata = (inner: Awaited<ReturnType<typeof invoke>>) => {
               if (inner.hostRefused) {
