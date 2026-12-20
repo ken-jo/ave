@@ -126,7 +126,7 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
 });
 
 it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath)))(
-  "hashes the held helper image on every launch, so an in-place rewrite with its times put back is refused",
+  "every launch verifies the helper image hash against the pin",
   () => {
     const root = mkdtempSync(join(tmpdir(), "ave-helper-image-hash-"));
     const resources = join(root, "resources");
@@ -140,11 +140,12 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
       mkdirSync(dirname(candidate), { recursive: true });
       copyFileSync(windowsPathKindHelperIn(resourcePath), candidate);
       vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(bytes));
+      // The boundary: each launch hashes the image it holds. A cache keyed on file identity or times would weaken it.
       digests.count = 0;
       hold();
       hold();
       expect(digests.count).toBe(2);
-      // Same file ID and size, rewritten in place with the times put back.
+      // Same file ID and size, rewritten in place with the times put back: only the hash can tell.
       const { atime, mtime } = statSync(candidate);
       writeFileSync(candidate, altered);
       utimesSync(candidate, atime, mtime);
