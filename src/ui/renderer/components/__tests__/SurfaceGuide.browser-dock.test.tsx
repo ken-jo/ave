@@ -7,6 +7,7 @@ import type { BrowserTabControlState } from "../../../../shared/browser-surface.
 import { DEFAULT_TOUR_STATE } from "../../../../shared/tour-contract.js";
 import { SIDE_PANEL_MIN_WIDTH } from "../../../../shared/side-panel.js";
 import { browserControlFixture } from "../../../../__tests__/support/browser-control-fixture.js";
+import { registerOpenModal } from "../../../../components/ui/modal-presence.js";
 import { nativeSurfaceFixture } from "../../../../__tests__/support/native-browser-surface.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { GuideCue } from "../../onboarding/GuideCue.js";
@@ -115,6 +116,37 @@ function setup(children: ReactNode, overrides: Partial<SurfaceGuideHostProps> = 
 }
 
 const settle = async () => { await flush(); await flush(); };
+
+/** An agent borrows tab-0 and holds it for an action. */
+const leaseTab = () => act(() => emitControl(browserControlFixture(["tab-0"], "human")));
+/** The action ends and the agent gives the tab back. */
+const releaseTab = () => {
+  const released = browserControlFixture(["tab-0"], "human", 2);
+  act(() => emitControl({ ...released, tabs: released.tabs.map((tab) => ({ ...tab, lease: null, owner: null })) }));
+};
+
+/** The ways a drawn card leaves the screen for a while without closing. */
+const hideWays: Array<[string, () => () => void]> = [
+  ["Settings or a dialog opens", () => {
+    let release: () => void = () => undefined;
+    act(() => { release = registerOpenModal(); });
+    return () => act(() => release());
+  }],
+  ["the window is minimised", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    return () => {
+      visibility.mockReturnValue("visible");
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    };
+  }],
+  ["its anchor goes missing", () => {
+    const address = document.querySelector<HTMLElement>('[data-guide-anchor="browser-address"]');
+    if (!address) throw new Error("No address anchor");
+    act(() => { address.hidden = true; });
+    return () => act(() => { address.hidden = false; });
+  }],
+];
 
 /** The card is part of its tab's chrome, in flow, and the chrome comes before the page in the same column. */
 function expectDockedBefore(page: Element) {
@@ -235,6 +267,47 @@ describe("Browser surface guide dock", () => {
     await settle();
     expect(dock.style.height).toBe("");
     expect(dock.style.display).toBe("");
+  });
+
+  it.each(hideWays)("stays away when %s and an action starts before it clears, until the action ends", async (_, hide) => {
+    const api = makeApi();
+    setup(<BrowserPane api={api} />);
+    await settle();
+    const dock = card()?.parentElement;
+    if (!dock) throw new Error("No dock");
+    const unhide = hide();
+    await settle();
+    expect(card()).toBeNull();
+    leaseTab();
+    await settle();
+    unhide();
+    await settle();
+    expect(card()).toBeNull();
+    expect(dock.childElementCount).toBe(0);
+    expect(dock.style.height).toBe("");
+    releaseTab();
+    await settle();
+    expect(card()?.parentElement).toBe(dock);
+  });
+
+  it("comes back inside its pinned dock when a blocker clears mid-action", async () => {
+    const api = makeApi();
+    setup(<BrowserPane api={api} />);
+    await settle();
+    const dock = card()?.parentElement;
+    if (!dock) throw new Error("No dock");
+    leaseTab();
+    await settle();
+    expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
+    let release: () => void = () => undefined;
+    act(() => { release = registerOpenModal(); });
+    await settle();
+    expect(card()).toBeNull();
+    expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
+    act(() => release());
+    await settle();
+    expect(card()?.parentElement).toBe(dock);
+    expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
   });
 
   it("returns focus to the tools after Done from the keyboard", async () => {

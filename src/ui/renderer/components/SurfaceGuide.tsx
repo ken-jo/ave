@@ -184,6 +184,8 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   const control = useBrowserControlState();
   const controlRef = useRef(control);
   controlRef.current = control;
+  // The dock pinned for an agent action, if any.
+  const frozenRef = useRef<HTMLElement | null>(null);
   const [view, setView] = useState<ActiveGuide | null>(null);
   const [held, setHeld] = useState(false);
   const heldRef = useRef(false);
@@ -279,10 +281,14 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       countOnboardingBlockers(cue.insideBlocker ? ["settings"] : []) > 0;
     // A docked guide never opens where it would move a page an agent is using: not on a tab an agent owns, unless the user
     // asked for it, and never while an action holds the tab.
-    const agentHeld = (cue: GuideCueEntry, automatic: boolean) => {
+    const dockOf = (cue: GuideCueEntry) => {
       const scope = cue.scope();
-      if (!scope || !SURFACE_GUIDES[cue.lesson].dock) return false;
-      const tab = dockTab(controlRef.current, findGuideDock(scope, cue.lesson));
+      return scope && SURFACE_GUIDES[cue.lesson].dock ? findGuideDock(scope, cue.lesson) : null;
+    };
+    const agentHeld = (cue: GuideCueEntry, automatic: boolean) => {
+      const dock = dockOf(cue);
+      if (!dock) return false;
+      const tab = dockTab(controlRef.current, dock);
       return actionHolds(tab) || (automatic && tab?.owner != null);
     };
     const hidden = document.visibilityState !== "visible";
@@ -316,9 +322,12 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       if (anchor !== active.anchor || cue.surfaceKey !== active.surfaceKey) {
         show({ ...active, anchor, surfaceKey: cue.surfaceKey });
       }
-      // A drawn docked card stays through an agent action, its dock pinned, rather than leaving and moving the page.
-      hold(blockedFor(cue) || hidden || anchor === null || (waitingForPaint && agentHeld(cue, false))
-        || Boolean((waitingForPaint || heldRef.current) && editing));
+      // A drawn docked card stays through an agent action, its dock pinned, rather than leaving and moving the page. One not
+      // on screen (unpainted, or held by a blocker, a hidden window or a missing anchor) waits for the action to end, unless
+      // its dock is already pinned and it can come back inside the pinned height.
+      const offScreen = waitingForPaint || heldRef.current;
+      hold(blockedFor(cue) || hidden || anchor === null || (offScreen && agentHeld(cue, false) && frozenRef.current !== dockOf(cue))
+        || Boolean(offScreen && editing));
       return;
     }
 
@@ -424,8 +433,9 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
   });
 
   const dockCap = useDockCap(shownNow ? dock : null);
-  // While an agent action holds the tab, the dock keeps its height whatever the card does, closing included.
-  const frozenRef = useRef<HTMLElement | null>(null);
+  // While an agent action holds the tab, the dock keeps its height whatever the card does, closing included. A card closed
+  // or held mid-action leaves that height blank until the action ends: collapsing it sooner would move the page the agent
+  // is acting on. A held card comes back into it.
   useLayoutEffect(() => {
     const frozen = frozenRef.current;
     if (frozen && (!frozen.isConnected || !actionHolds(dockTab(control, frozen)))) {
