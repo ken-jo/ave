@@ -244,7 +244,7 @@ export class ConversationHistory {
       // The preview stub is worth it only for a result larger than the preview; the clear's short named stub is smaller,
       // and the clear applies its own size floor (TOOL_RESULT_CLEAR_MIN_TOKENS).
       .filter(({ row, pin }) => toolResultIsMarkable(row)
-        && (clear ? row.isError !== true && row.image === undefined && pin === 0 : toolResultWorthStubbing(row.content)))
+        && (clear ? clearable(row) && pin === 0 : toolResultWorthStubbing(row.content)))
       .sort((a, b) => a.pin - b.pin || a.unseen - b.unseen || b.tokens - a.tokens || b.order - a.order);
   }
 
@@ -742,6 +742,15 @@ type ToolResultRow = Extract<GenericMessage, { role: "tool_result" }>;
 
 /** Why the host stubs a held tool result (see markToolResultStubbed). */
 export type ToolResultStubReason = "round-budget" | "compaction-fit" | "turn-start-clear";
+
+/**
+ * The turn-start clear's own exclusions, beyond what every reason requires: an error, an image, a `skill` result
+ * (compaction pins those, see structured-compact collectPinned), and a row carrying directory instructions, which would
+ * attach again to the next result on every turn.
+ */
+function clearable(row: ToolResultRow): boolean {
+  return row.isError !== true && row.image === undefined && row.toolName !== "skill" && row.meta?.directoryInstructions === undefined;
+}
 
 /** Whether the wire sends a tool result as a stub (marked, compacted, artifact-backed, or already a persisted stub). */
 function toolResultIsStubbed(row: Extract<GenericMessage, { role: "tool_result" }>): boolean {

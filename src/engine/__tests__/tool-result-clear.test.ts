@@ -110,22 +110,24 @@ describe("clearAgedToolResults", () => {
     expect(results(history).every((row) => toolResultContentReachesWire(row.meta))).toBe(true);
   });
 
-  it("leaves small, failed, image and already-stubbed results as they are, and re-arms cleared directory instructions", () => {
+  it("leaves small, failed, image, skill, directory-instruction and already-stubbed results as they are", () => {
     const history = session(8, (turn) => turn === 0 ? [
       { role: "tool_result", toolUseId: "toolu_small", toolName: "read_file", content: "short" },
       { role: "tool_result", toolUseId: "toolu_error", toolName: "read_file", content: LARGE, isError: true },
       { role: "tool_result", toolUseId: "toolu_dir", toolName: "read_file", content: LARGE, meta: { directoryInstructions: [{ source: "AGENTS.md", bytes: 10 }] } },
       { role: "tool_result", toolUseId: "toolu_big", toolName: "read_file", content: LARGE.repeat(20) },
+      { role: "tool_result", toolUseId: "toolu_skill", toolName: "skill", content: LARGE },
       { role: "tool_result", toolUseId: "toolu_image", toolName: "screenshot", content: LARGE, image: { data: "iVBORw0KGgo=", mimeType: "image/png", width: 8, height: 8 } },
     ] : []);
     expect(TOOL_RESULT_CLEAR_MIN_TOKENS).toBeGreaterThan(10);
     const requestTokens = tokens(history);
     clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
     const byId = new Map(results(history).map((row) => [row.toolUseId, row]));
-    for (const id of ["toolu_small", "toolu_error", "toolu_image"]) expect(byId.get(id)?.meta?.compactedAt).toBeUndefined();
-    // Like every stub reason, the clear un-records the row's directory instructions, so they attach to the next result.
-    expect(byId.get("toolu_dir")?.meta?.compactedAt).toBeDefined();
-    expect(byId.get("toolu_dir")?.meta?.directoryInstructions).toBeUndefined();
+    for (const id of ["toolu_small", "toolu_error", "toolu_image", "toolu_skill", "toolu_dir"]) {
+      expect(byId.get(id)?.meta?.compactedAt).toBeUndefined();
+    }
+    // Clearing it would re-attach the instructions to the next result on every turn.
+    expect(byId.get("toolu_dir")?.meta?.directoryInstructions).toBeDefined();
     // Over the cap it is already sent as the size-cap stub, which the clear leaves alone.
     expect(byId.get("toolu_big")?.meta?.truncated).toBeDefined();
     expect(byId.get("toolu_big")?.meta?.compactedAt).toBeUndefined();

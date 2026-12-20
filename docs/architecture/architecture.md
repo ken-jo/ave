@@ -1589,7 +1589,8 @@ the new projection, as compaction does, so the guard measures the cleared
 request; the next pass waits until the request grows by a quarter of the
 threshold. It takes results outside the three
 latest user turns and the turn just asked that are at least 400 tokens and still
-sent in full, never an error, an image or a skill read, and only when the batch
+sent in full, never an error, an image, a skill read or a row carrying directory
+instructions (clearing it would attach them again on every turn), and only when the batch
 frees at least a tenth of the request. A warm pass that frees C tokens re-writes the R tokens after its first
 marked row once (1.25 x base input against 0.1 for a cache read, Anthropic's
 standard rates) and saves
