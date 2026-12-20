@@ -13,6 +13,7 @@ import {
 } from "../auto-compact.js";
 import { PROMPT_CACHE_TTL_MS } from "../llm/vercel/prompt-cache.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
+import { unchangedReadPointer } from "../../tools/file-read-state.js";
 import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
 import type { GenericMessage } from "../llm/types.js";
 
@@ -180,5 +181,27 @@ describe("clearAgedToolResults", () => {
     const assistants = sent.filter((message) => message.role === "assistant");
     expect(assistants.every((message) => typeof message.content === "string" ? message.content.length > 0 : message.content.length > 0)).toBe(true);
     expect(assistants.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "reasoning"))).toBe(false);
+  });
+
+  it.each([
+    ["a kept turn", 6, false],
+    ["an older turn, which is cleared with it", 1, true],
+  ] as const)("never leaves a read_file pointer naming a cleared result: pointer in %s", (_label, pointerTurn, cleared) => {
+    const pointerTo = (id: string) => unchangedReadPointer("/work/src/module.ts", id, 1, 60, 60);
+    const history = session(8, (turn) => turn === pointerTurn
+      ? [{ role: "tool_result" as const, toolUseId: `toolu_pointer_${turn}`, toolName: "read_file", content: pointerTo("toolu_0") }]
+      : []);
+    const requestTokens = tokens(history);
+    expect(clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true }).cleared).toBeGreaterThan(0);
+    const byId = (id: string) => results(history).find((row) => row.toolUseId === id);
+    expect(byId("toolu_0")?.meta?.compactedAt !== undefined).toBe(cleared);
+    expect(byId(`toolu_pointer_${pointerTurn}`)?.meta?.compactedAt !== undefined).toBe(cleared);
+    // Other old results are still cleared.
+    expect(byId("toolu_1")?.meta?.compactedAt).toBeDefined();
+    // On the wire, no pointer names a result that is sent as a stub.
+    const wire = prepareMarkedToolResultsForWire(history.getMessages());
+    const stubbed = new Set(wire.flatMap((row) => row.role === "tool_result" && row.content.startsWith("[tool_result stripped") ? [row.toolUseId] : []));
+    const pointed = wire.flatMap((row) => row.role === "tool_result" ? [/read_file result (\S+) earlier/.exec(row.content)?.[1]] : []).filter(Boolean);
+    expect(pointed.every((id) => !stubbed.has(id as string))).toBe(true);
   });
 });

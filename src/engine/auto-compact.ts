@@ -16,6 +16,7 @@ import {
 import { estimateTokens } from "../shared/token-estimate.js";
 import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
 import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
+import { unchangedReadPointerTarget } from "../tools/file-read-state.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -244,7 +245,26 @@ export function clearAgedToolResults(
   if (input.requestTokens < input.armedAbove) return idle;
   const rows = history.getMessages();
   const end = oldestKeptTurnStart(rows);
-  const targets = rows.slice(0, end).filter(clearable);
+  // A read_file result that stands in for an unchanged re-read points at an earlier result; the model must never be
+  // pointed at a stub. A result a kept pointer relies on stays; one only older pointers rely on is cleared with them.
+  const pointers = new Map<string, number[]>();
+  rows.forEach((row, index) => {
+    if (row.role !== "tool_result" || row.toolName !== "read_file" || row.meta?.compactedAt !== undefined) return;
+    const target = unchangedReadPointerTarget(row.content);
+    if (target !== undefined) pointers.set(target, [...(pointers.get(target) ?? []), index]);
+  });
+  const targets: Array<Extract<GenericMessage, { role: "tool_result" }>> = [];
+  rows.slice(0, end).forEach((row) => {
+    if (!clearable(row)) return;
+    const pointedFrom = pointers.get(row.toolUseId) ?? [];
+    if (pointedFrom.some((index) => index >= end)) return;
+    targets.push(row);
+    for (const index of pointedFrom) {
+      const pointer = rows[index];
+      if (pointer?.role === "tool_result") targets.push(pointer);
+    }
+  });
+  targets.sort((a, b) => rows.indexOf(a) - rows.indexOf(b));
   const compactedAt = input.now ?? new Date().toISOString();
   const freed = targets.reduce((sum, row) => sum + estimateMessageTokensForWire(row)
     - estimateMessageTokensForWire({ ...row, meta: { ...row.meta, compactedAt } }), 0);

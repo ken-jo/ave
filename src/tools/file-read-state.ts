@@ -87,6 +87,19 @@ export interface ShownReadRecord {
   readonly outputLength: number;
 }
 
+/** The read_file result that stands in for a re-read of unchanged text: it names the earlier result that shows it. */
+export function unchangedReadPointer(path: string, toolUseId: string, firstLine: number, lastLine: number, totalLines: number): string {
+  return `${path} is unchanged since the read_file result ${toolUseId} earlier in this conversation, which still shows lines ` +
+    `${firstLine}-${lastLine} of ${totalLines} exactly as they are now. Use that result instead of reading the file again.`;
+}
+
+const UNCHANGED_READ_POINTER = / is unchanged since the read_file result (\S+) earlier in this conversation, which still shows lines \d+-\d+ of \d+ exactly as they are now\. Use that result instead of reading the file again\.$/;
+
+/** The toolUseId an unchangedReadPointer text points at, or undefined for any other text. */
+export function unchangedReadPointerTarget(content: string): string | undefined {
+  return UNCHANGED_READ_POINTER.exec(content)?.[1];
+}
+
 const shownReads = new Map<string, Map<string, ShownReadRecord>>();
 
 export function recordShownRead(sessionId: string, key: string, record: ShownReadRecord): void {

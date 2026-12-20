@@ -117,6 +117,7 @@ import {
   recordFileRead,
   recordShownRead,
   sha256Hex,
+  unchangedReadPointer,
   workloadFileReadKey,
   type ShownReadRecord,
 } from "./file-read-state.js";
@@ -544,9 +545,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     if (unchangedSince) {
       const first = (input.offset ?? 0) + 1;
       return {
-        output: `${displayHostPath(target)} is unchanged since the read_file result ${unchangedSince.toolUseId} earlier in this ` +
-          `conversation, which still shows lines ${first}-${first + shown.lineCount - 1} of ${whole.lineCount} exactly as they are ` +
-          "now. Use that result instead of reading the file again.",
+        output: unchangedReadPointer(displayHostPath(target), unchangedSince.toolUseId, first, first + shown.lineCount - 1, whole.lineCount),
         isError: false,
         metadata: {
           path: target,

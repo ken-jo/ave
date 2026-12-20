@@ -1549,6 +1549,10 @@ saving writes the text as an artifact, so it stays recoverable after a reload.
 A stub saved once keeps its bytes on every later save. Session files saved
 before stubs named their result hold the short `[tool_result stripped: tool=…,
 origLen=…]` form; it is kept as saved, so a reload sends the same bytes.
+A result that a later `read_file` pointer (below) names is never sent as a stub
+while that pointer is still named by the model: it stays in full when the
+pointer is in a kept turn, and when every pointer naming it is older, those
+pointers are cleared with it, so no request points the model at a stub.
 
 A model with preserved thinking binds each signed thinking block to everything
 before it, so a host rewrite of an earlier row (this clear, or the turn-boundary
