@@ -555,7 +555,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
         if (guide.dock) {
           return dock ? createPortal(
             <section ref={contentRef} {...card}
-              className="w-80 max-w-full overflow-y-auto rounded-md border bg-muted/(--opacity-medium) text-foreground"
+              className="w-full max-w-2xl overflow-y-auto rounded-md border bg-muted/(--opacity-medium) text-foreground"
               style={dockCap === null ? undefined : { maxHeight: dockCap }}>
               {body}
             </section>, dock) : null;
