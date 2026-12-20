@@ -1,6 +1,6 @@
 // Owner decision 2026-12-21: a memories/*.md note reaches prompts and recall only when the home content trust manifest records the
 // digest of the bytes Ave wrote. Before this, any file dropped into the folder was injected as trusted memory.
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
@@ -11,6 +11,19 @@ import { ConversationLoop } from "../../engine/conversation-loop.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+
+// The manifest writer, failed on demand: a filesystem trick (a read-only folder) does not stop the write on every platform.
+const manifestWrites = vi.hoisted(() => ({ fail: false }));
+vi.mock("../../shared/ave-home-configuration-access.js", async (original) => {
+  const actual = await original<typeof import("../../shared/ave-home-configuration-access.js")>();
+  return {
+    ...actual,
+    writeAveHomeTrustManifestSync: (...args: Parameters<typeof actual.writeAveHomeTrustManifestSync>) => {
+      if (manifestWrites.fail) throw new Error("manifest write refused (test)");
+      actual.writeAveHomeTrustManifestSync(...args);
+    },
+  };
+});
 
 const { home, put, boot, manifestKey } = registerAveHomeTrustFixture();
 
@@ -245,15 +258,17 @@ describe("memory note provenance (owner decision 2026-12-21)", () => {
     const { dir, manager } = trustedStore();
     const saved = await manager.saveMemory("pnpm deploy", "alpha deploys with pnpm", {}, "assistant");
     const path = noteFile(dir, "pnpm deploy");
-    const config = join(dir, "config");
-    chmodSync(config, 0o500);
+    manifestWrites.fail = true;
     try {
-      await expect(manager.deleteMemoryById(String(saved.entry.id), {}, "user")).rejects.toThrow();
+      await expect(manager.deleteMemoryById(String(saved.entry.id), {}, "user")).rejects.toThrow("manifest write refused");
     } finally {
-      chmodSync(config, 0o700);
+      manifestWrites.fail = false;
     }
     expect(existsSync(path)).toBe(true);
     expect(readManifest(dir).entries[manifestKey(`memories/${path.split(/[\\/]/).at(-1)}`)]?.current).toMatch(/^[0-9a-f]{64}$/);
+    // The in-memory manifest keeps the entry too, so the note is still admitted in this session, not held out until a restart.
+    expect(manager.listMemoryEntries().map((entry) => entry.id)).toContain(saved.entry.id);
+    expect(manager.listHeldOutMemoryNotes()).toEqual([]);
   });
 
   it("approving the home review leaves held-out notes held out", async () => {
