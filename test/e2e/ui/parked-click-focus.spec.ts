@@ -438,8 +438,9 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       await expect.poll(() => resumeAgent !== undefined).toBe(true);
       expect(pausedResult).toMatch(/"error"\s*:/);
       // Resume ends the waiting call with mutationTarget's text in src/tools/browser-tools-execute.ts (not exported).
+      // The outer browser_execute result truncates the nested error, so match its stable leading part.
       // The "user changed this page" refusal after Resume is covered by browser-ui-keyboard-takeover.spec.ts.
-      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot() before sending page input.");
+      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot()");
       await page.getByTestId("chat-side-panel-close").click();
       await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).attached).toBe(false);
       await composer.focus();
