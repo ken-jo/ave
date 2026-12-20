@@ -418,8 +418,8 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       await expect(composer).toHaveValue("unfinished rename draft");
       // The script's click is admitted and parked in waitForResume; the page saw no second click.
       await expect.poll(() => app.evaluate((_electron, input) =>
-        (globalThis as unknown as Record<string, BrowserE2eHooks>)[input.key].pendingResumeWaiters(input.handle),
-      { key: BROWSER_E2E_HOOKS_KEY, handle: tabId })).toBe(1);
+        (globalThis as unknown as Record<string, BrowserE2eHooks | undefined>)[input.key]?.pendingResumeWaiters(input.handle) ?? -1,
+      { key: BROWSER_E2E_HOOKS_KEY, handle: tabId }), { message: "browser E2E hook missing (-1) or click not parked in waitForResume" }).toBe(1);
       expect(resumeAgent).toBeUndefined();
       expect(await app.evaluate(async ({ webContents }, id) => {
         const target = webContents.fromId(id);
