@@ -1556,7 +1556,12 @@ assistant rows after the first rewritten row are marked
 `replayedThinkingWithheld` (metadata-only), and the wire leaves out their
 thinking while keeping their text and tool calls. The thinking still sent is the
 unbroken run of oldest blocks, which the provider allows; blocks produced later
-are bound to the rewritten prefix.
+are bound to the rewritten prefix (each block sent after the first must follow
+the same block it followed when produced, and a withheld block was never sent
+before them). A reasoning-only row whose thinking is withheld is not sent at
+all, like any empty assistant row. The in-turn image bound below is not covered:
+it rewrites rows inside an open tool round, whose thinking must be sent back, so
+withholding cannot keep that request valid; it runs at most once per ten images.
 
 `read_file` does not send a file's text again when the model still has it. A
 read whose file key, whole-file hash and window match the last read_file result

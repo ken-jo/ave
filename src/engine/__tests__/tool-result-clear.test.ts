@@ -12,6 +12,7 @@ import {
   PROMPT_CACHE_LIFETIME_MS,
 } from "../auto-compact.js";
 import { PROMPT_CACHE_TTL_MS } from "../llm/vercel/prompt-cache.js";
+import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
 import type { GenericMessage } from "../llm/types.js";
 
@@ -157,5 +158,27 @@ describe("clearAgedToolResults", () => {
 
   it("judges a lapsed cache by the TTL the cache breakpoints ask for", () => {
     expect(PROMPT_CACHE_LIFETIME_MS).toBe(PROMPT_CACHE_TTL_MS);
+  });
+
+  it("omits a reasoning-only row whose thinking is withheld instead of sending an empty assistant message", () => {
+    const rows = session(8).getMessages();
+    const lastAnswer = rows.findLast((row) => row.role === "assistant");
+    if (!lastAnswer) throw new Error("missing answer");
+    // A round that produced only signed reasoning, after every clearable result.
+    const history = new ConversationHistory();
+    history.restore([
+      ...rows.slice(0, rows.indexOf(lastAnswer) + 1),
+      { role: "assistant", content: "", thinkingBlocks: [{ thinking: "only reasoning", signature: "sig-only" }] },
+      ...rows.slice(rows.indexOf(lastAnswer) + 1),
+    ]);
+    const requestTokens = tokens(history);
+    expect(clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true }).cleared).toBeGreaterThan(0);
+    const reasoningOnly = history.getMessages().find((row) => row.role === "assistant" && row.content === "" && !row.toolCalls);
+    expect(reasoningOnly?.meta?.replayedThinkingWithheld).toBe(true);
+
+    const sent = genericToModelMessages(prepareMarkedToolResultsForWire(history.getMessages()), "claude");
+    const assistants = sent.filter((message) => message.role === "assistant");
+    expect(assistants.every((message) => typeof message.content === "string" ? message.content.length > 0 : message.content.length > 0)).toBe(true);
+    expect(assistants.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "reasoning"))).toBe(false);
   });
 });
