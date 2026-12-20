@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
-import { initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnTookExternalContent, initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -181,6 +181,10 @@ async function runTurnInSpan(
     if (options.initialGuidance) memoryCaptureTaint.add("initial-guidance");
     if (options.a2aCausalContext) memoryCaptureTaint.add("a2a-causal-context");
     if (options.originSource) memoryCaptureTaint.add("overlay-origin");
+    if (options.resumesInterruptedTurn === true
+      && continuedTurnTookExternalContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name))) {
+      memoryCaptureTaint.add("external-tool-result");
+    }
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);

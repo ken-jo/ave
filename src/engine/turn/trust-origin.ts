@@ -6,6 +6,7 @@ import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
 import type { ToolResult, ToolUseBlock } from "../../tools/executor.js";
 import type { Tool } from "../../tools/base.js";
+import { isTurnStartMessage, type GenericMessage } from "../llm/types.js";
 
 // Derive taint from pasted and fenced resource material after replay folds attachments into text.
 // Otherwise server-authored content enters the untainted reviewer and cache partition.
@@ -110,4 +111,21 @@ export function roundTookExternalContent(
   findTool: (name: string) => Tool | undefined,
 ): boolean {
   return toolUses.some((toolUse) => isExternalContentTool(findTool(toolUse.name)));
+}
+
+/**
+ * Whether the turn a resumed turn continues already called an external-content tool: the assistant rows after the last turn-start
+ * row. A resumed turn carries the interrupted turn's results in context, so it inherits the memory taint (owner decision 2026-12-21).
+ */
+export function continuedTurnTookExternalContent(
+  messages: readonly GenericMessage[],
+  findTool: (name: string) => Tool | undefined,
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    if (isTurnStartMessage(message)) return false;
+    if (message.role === "assistant" && message.toolCalls?.some((call) => isExternalContentTool(findTool(call.name)))) return true;
+  }
+  return false;
 }

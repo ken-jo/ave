@@ -130,3 +130,41 @@ describe("isExternalContentTool", () => {
     expect(isExternalContentTool({ source: "builtin" })).toBe(false);
   });
 });
+
+describe("a resumed turn continues the interrupted turn's memory taint", () => {
+  async function secondTurnWrite(resumes: boolean) {
+    const store = {
+      saveMemory: vi.fn(async (title: string, content: string) => ({
+        op: "created" as const,
+        entry: { filename: "pnpm.md", title, content, id: "00000000-0000-4000-8000-000000000001" },
+        fileDigest: "d",
+      })),
+      updateMemoryById: vi.fn(),
+    };
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "web_fetch", source: "builtin", arbitraryEgress: true, description: "fetch", category: "read",
+      jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+      execute: async () => ({ output: "page text", isError: false }),
+    }));
+    toolRegistry.register(createMemoryWriteTool({ memoryManager: store as unknown as MemoryWriteStore, notices: { saved: vi.fn(), skipped: vi.fn() } }));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, disableSessionPersistence: true }));
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
+      [{ type: "tool_call", id: "tu-fetch", name: "web_fetch", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "read it" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    await loop.runTurn("read the page", undefined, undefined, { ...userKeyboardTurn() });
+    await loop.runTurn("continue", undefined, undefined, { ...userKeyboardTurn(), ...(resumes ? { resumesInterruptedTurn: true as const } : {}) });
+    return store.saveMemory;
+  }
+
+  it("refuses memory_write in a resumed turn whose interrupted part fetched a page", async () => {
+    expect(await secondTurnWrite(true)).not.toHaveBeenCalled();
+  });
+
+  it("leaves a fresh next turn writable, as the owner decision is per turn", async () => {
+    expect(await secondTurnWrite(false)).toHaveBeenCalledOnce();
+  });
+});
