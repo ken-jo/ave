@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS } from "../../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../../lib/permission-log.js";
 import type { BaseWindow } from "electron";
 import { PluginDeviceAuth } from "../../../main/plugin-device-auth.js";
@@ -817,7 +818,7 @@ export function createHostApiFactory(
           return lateBinding.pluginCallLlmRef.fn(pluginId, prompt, opts);
         }
         if (!lateBinding.llmCallerRef.fn) throw new Error("LLM provider not ready");
-        return lateBinding.llmCallerRef.fn(prompt, opts);
+        return lateBinding.llmCallerRef.fn(prompt, { ...opts, functionId: MODEL_CALL_FUNCTION_IDS.plugin });
       },
       hostFetch: async (input, init) => {
         try {

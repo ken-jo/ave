@@ -2328,7 +2328,9 @@ describe("installer smoke and packaging discipline", () => {
     // local `bun run build` is where that drift has to surface. The protocol
     // schema check is the first kind: it regenerates from the contract and
     // wire sources the build compiles, and compares against the copy
-    // committed beside them. The boot-splash check is the same kind: it
+    // committed beside them. The core protocol schema check is the same kind:
+    // it regenerates from the core protocol method table and compares against
+    // its committed copy. The boot-splash check is the same kind: it
     // regenerates the inline splash from its source and compares it with the
     // committed copy in index.html. The app API docs check is the same kind:
     // it regenerates the guide and skill docs from the command table and
@@ -2346,6 +2348,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:import-cycles",
       "node scripts/check-generated-assets.mjs",
       "bun run check:plugin-host-protocol-schema",
+      "bun run check:core-protocol-schema",
       "bun run check:app-api-docs",
       "bun run check:i18n-catalog",
       "bun run check:boot-splash",
@@ -2361,7 +2364,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:source-text-safe",
     ]);
 
-    // Of those sixteen, the six that a later command in the same composite
+    // Of those seventeen, the seven that a later command in the same composite
     // compiles behind. ci.yml's comment states this number; this is where it
     // comes from.
     const lastCompile = commands.reduce(
@@ -2376,6 +2379,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:import-cycles",
       "node scripts/check-generated-assets.mjs",
       "bun run check:plugin-host-protocol-schema",
+      "bun run check:core-protocol-schema",
       "bun run check:app-api-docs",
       "bun run check:i18n-catalog",
       "bun run check:boot-splash",

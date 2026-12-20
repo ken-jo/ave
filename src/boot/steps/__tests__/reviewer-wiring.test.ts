@@ -138,7 +138,11 @@ describe("Permission policy P4 reviewer-wiring", () => {
       provider: unknown;
       model: string;
     };
-    expect(rationaleRuntime.provider).toBe(classifierRuntime.provider);
+    // One upstream provider, one call class per consumer, so usage telemetry separates them.
+    const selectorRuntime = result.approvalSentenceSelector as unknown as { provider: unknown };
+    expect(classifierRuntime.provider).toMatchObject({ functionId: "ave.reviewer" });
+    expect(rationaleRuntime.provider).toMatchObject({ functionId: "ave.rationale-review" });
+    expect(selectorRuntime.provider).toMatchObject({ functionId: "ave.selector" });
     expect(classifierRuntime.model).toBe("gpt-4o-mini");
     expect(rationaleRuntime.model).toBe("gpt-4o-mini");
     expect(factorySpy).toHaveBeenCalledTimes(1);
@@ -855,7 +859,7 @@ describe("Permission policy P4 LlmReviewerProviderAdapter", () => {
         usage: { inputTokens: 10, outputTokens: 6 },
       },
     ]);
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, "ave.reviewer");
     const out = await adapter.complete({
       model: "gpt-4o-mini",
       systemPrompt: "system",
@@ -872,7 +876,7 @@ describe("Permission policy P4 LlmReviewerProviderAdapter", () => {
       { type: "text_delta", text: '{"level":"high"}' },
       { type: "message_complete", stopReason: "end_turn" },
     ]);
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, "ave.reviewer");
     const out = await adapter.complete({
       model: "claude-haiku",
       systemPrompt: "s",
@@ -886,7 +890,7 @@ describe("Permission policy P4 LlmReviewerProviderAdapter", () => {
       { type: "text_delta", text: '{"level":"low"}' },
       { type: "error", error: "rate limit" },
     ]);
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, "ave.reviewer");
     await expect(
       adapter.complete({
         model: "gpt-4o-mini",
@@ -901,7 +905,7 @@ describe("Permission policy P4 LlmReviewerProviderAdapter", () => {
       { type: "text_delta", text: "first" },
       { type: "text_delta", text: "second" },
     ]);
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, "ave.reviewer");
     const ac = new AbortController();
     ac.abort();
     await expect(

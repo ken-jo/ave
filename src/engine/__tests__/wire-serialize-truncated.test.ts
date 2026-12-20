@@ -5,7 +5,7 @@ import { estimateMessagesTokens } from "../auto-compact.js";
 import { serializeMessageForEstimation } from "../llm/types.js";
 import { TOOL_RESULT_WIRE_MAX_CHARS } from "../../shared/bounded-tool-output.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
-import { MAX_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "../../shared/tool-output-artifact.js";
 
 function makeToolResult(opts: {
@@ -254,7 +254,7 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     expect(stub.content).toContain("TAIL-END");
     expect(stub.content).toContain("chars omitted");
     expect(stub.content.length).toBeLessThanOrEqual(TOOL_RESULT_WIRE_MAX_CHARS);
-    expect(trimOversizedToolResult(stub.content).truncated).toBeUndefined();
+    expect(trimOversizedToolResult(stub.content, MIN_TOOL_RESULT_TOKENS).truncated).toBeUndefined();
     expect(msg.content).toBe(content);
   });
 
@@ -274,7 +274,7 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     const stub = prepareMarkedToolResultsForWire([msg])[0] as Extract<GenericMessage, { role: "tool_result" }>;
     expect(stub.content).toContain("row-0");
     expect(stub.content).toContain("row-999");
-    expect(trimOversizedToolResult(stub.content).truncated).toBeUndefined();
+    expect(trimOversizedToolResult(stub.content, MIN_TOOL_RESULT_TOKENS).truncated).toBeUndefined();
   });
 
   it("bounds the final serialized result after JSON control-character escaping", () => {
@@ -294,8 +294,8 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     const serialized = JSON.stringify(wireResult);
 
     expect(wireResult.content).toContain("Preview of original output");
-    expect(estimateTokens(serialized)).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
-    expect(trimOversizedToolResult(serialized).truncated).toBeUndefined();
+    expect(estimateTokens(serialized)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(trimOversizedToolResult(serialized, MIN_TOOL_RESULT_TOKENS).truncated).toBeUndefined();
   });
 
   it("excludes large host display metadata and matches the exact text wire estimate", () => {
@@ -324,7 +324,7 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     expect(projected?.meta).toBeUndefined();
     expect(msg.meta?.toolDisplay?.uiPayload).toEqual(uiPayload);
     expect(estimateMessagesTokens([msg])).toBe(estimateTokens(serialized));
-    expect(estimateTokens(serialized)).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
-    expect(estimateTokens(JSON.stringify(projected))).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    expect(estimateTokens(serialized)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(estimateTokens(JSON.stringify(projected))).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
   });
 });

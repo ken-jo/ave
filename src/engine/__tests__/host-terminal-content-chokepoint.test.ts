@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
-import { applyRequestImageBound, dropToolResultImages, withholdOldestImages } from "../auto-compact.js";
+import { applyRequestImageBound, clearAgedToolResults, dropToolResultImages, estimateMessagesTokens, withholdOldestImages } from "../auto-compact.js";
 import type { GenericMessage } from "../llm/types.js";
 import { currentHostTerminalTurn, runWithHostTerminalTurn, type HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 
@@ -141,6 +141,24 @@ describe("host terminal history chokepoint", () => {
         expect(turn.externalContentSeen(), String(declared)).toBe(true);
       });
     }
+  });
+
+  it("does not treat the turn-boundary tool-result clear as new content", async () => {
+    const history = new ConversationHistory();
+    for (let turn = 0; turn < 6; turn++) {
+      history.append({ role: "user", content: `turn ${turn}` });
+      history.append({ role: "assistant", content: "", toolCalls: [{ id: `t${turn}`, name: "fetch_page", input: {} }] });
+      history.append({ role: "tool_result", toolUseId: `t${turn}`, toolName: "fetch_page", content: "page text line\n".repeat(200) });
+      history.append({ role: "assistant", content: "done" });
+    }
+    history.append({ role: "user", content: "next" });
+    await inTurn((turn) => {
+      const requestTokens = estimateMessagesTokens(history.getMessages());
+      const pass = clearAgedToolResults(history, { requestTokens, preflight: requestTokens, armedAbove: 0, cacheLapsed: true });
+      expect(pass.cleared).toBeGreaterThan(0);
+      expect(turn.externalContentSeen()).toBe(false);
+      expect(turn.otherPrincipalGuidance()).toBe(false);
+    });
   });
 
   it("records withheld user images in place: no new content, and the user's quote evidence stays", async () => {

@@ -143,6 +143,8 @@ function resultError(reason: string): ToolExecutionResult {
 export function createAgentSendTool(deps: AgentSendToolDeps): Tool {
   return createDynamicTool({
     name: "agent_send",
+    // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     unattendedEffect: "outward",
     description: "Send an A2A message from inside a sub-agent to its parent or a sibling sub-agent by childSessionId. Set waitForReply only when asking the parent a question.",
     source: "builtin",
