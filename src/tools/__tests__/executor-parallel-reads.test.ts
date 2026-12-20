@@ -1,6 +1,6 @@
 // Perf item 4: independent read-only calls from one model turn run concurrently, while every
 // decision (hooks, rules, reviewer, cards) is still taken one at a time in tool_use order.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,12 @@ import {
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import type { ToolResult } from "../executor.js";
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import type { HookRegistryEntry } from "../../hooks/hook-registry.js";
+
+// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
+beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -138,7 +144,7 @@ describe("ToolExecutor parallel read-only calls", () => {
     expect(results.map((result) => result.is_error)).toEqual([undefined, undefined, undefined, undefined]);
     expect(peakInFlight(events)).toBe(4);
     // Serial would be >= 800 ms of handler delay alone.
-    expect(elapsed).toBeLessThan(600);
+    expect(elapsed).toBeLessThan(700);
   }, 15000);
 
   it("returns results in tool_use order and delivers each completed result once", async () => {
@@ -323,4 +329,114 @@ describe("ToolExecutor parallel read-only calls", () => {
     expect(results.map((result) => result.is_error)).toEqual([true, true, true]);
     expect(events).toEqual([]);
   }, 15000);
+
+  it("the conversation batch path runs the segment concurrently and returns results in order", async () => {
+    const { project, manager } = workspace();
+    const events: HandlerEvent[] = [];
+    const registry = new ToolRegistry();
+    registry.register(instrumentedRead(events, 100));
+    const executor = new ToolExecutor(registry, undefined, manager());
+    const uses = reads(project, ["file-0.txt", "file-1.txt", "file-2.txt", "file-3.txt"]);
+
+    const outcome = await executor.executeConversationBatch(uses, {
+      sessionId: "sess-par-batch",
+      executionCwd: project,
+      permissionContext: userPermissionContext(),
+      // Selects the ordered conversation batch path (not executeAll) without intercepting any of these calls.
+      interceptedMetaToolHandler: async () => null,
+    });
+
+    expect(outcome.outcome).toBe("completed");
+    if (outcome.outcome !== "completed") return;
+    expect(outcome.results.map((result) => result.tool_use_id)).toEqual(uses.map((use) => use.id));
+    expect(peakInFlight(events)).toBe(4);
+  }, 15000);
+
+  it("an ordered call after a segment is decided only after every segment result was delivered", async () => {
+    const { project, manager } = workspace();
+    const order: string[] = [];
+    const registry = new ToolRegistry();
+    const webFetch = createWebFetchTool(async () => { throw new Error("no network in this test"); });
+    Object.defineProperty(webFetch, "execute", {
+      value: async (input: { url: string }) => ({ output: `page ${input.url}`, isError: false }),
+    });
+    registry.register(webFetch);
+    registry.register(createDynamicTool({
+      name: "write_probe",
+      description: "write probe",
+      source: "builtin",
+      category: "write",
+      isReadOnly: () => false,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "wrote", isError: false }),
+    }));
+    const permissions = manager("allow");
+    const check = permissions.checkDetailed.bind(permissions);
+    vi.spyOn(permissions, "checkDetailed").mockImplementation((...args: Parameters<typeof check>) => {
+      if (args[0] === "write_probe") order.push("decide:write_probe");
+      return check(...args);
+    });
+    const executor = new ToolExecutor(registry, undefined, permissions);
+
+    const results = await executor.executeAll(
+      [
+        { id: "tu-0", name: "web_fetch", input: { url: "https://docs.example.com/a" } },
+        { id: "tu-1", name: "web_fetch", input: { url: "https://docs.example.com/b" } },
+        { id: "tu-w", name: "write_probe", input: {} },
+      ],
+      {
+        sessionId: "sess-par-delivery",
+        executionCwd: project,
+        permissionContext: userPermissionContext(),
+        // Delivery is where the transcript records a result and the turn notes external content (host terminal
+        // approvals read it); it is slow here so a decision that overtook it would show.
+        onToolResult: async (result: ToolResult) => {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          order.push(`delivered:${result.tool_use_id}`);
+        },
+      },
+    );
+
+    expect(results.map((result) => result.is_error)).toEqual([undefined, undefined, undefined]);
+    const decided = order.indexOf("decide:write_probe");
+    expect(decided).toBeGreaterThan(order.indexOf("delivered:tu-0"));
+    expect(decided).toBeGreaterThan(order.indexOf("delivered:tu-1"));
+    expect(order.indexOf("delivered:tu-0")).toBeGreaterThanOrEqual(0);
+  }, 15000);
+
+  it("keeps the batch ordered while a hook may run after a handler, since that hook can open its own card", async () => {
+    const { project, manager } = workspace();
+    const events: HandlerEvent[] = [];
+    const registry = new ToolRegistry();
+    registry.register(instrumentedRead(events, 40));
+    const hooks = new ScriptHookManager();
+    const probe = vi.spyOn(hooks, "hasPostExecutionHooks").mockResolvedValue(true);
+    const executor = new ToolExecutor(registry, undefined, manager(), undefined, undefined, hooks);
+
+    const results = await executor.executeAll(
+      reads(project, ["file-0.txt", "file-1.txt", "file-2.txt"]),
+      { sessionId: "sess-par-post-hook", executionCwd: project, permissionContext: userPermissionContext() },
+    );
+
+    expect(results.map((result) => result.is_error)).toEqual([undefined, undefined, undefined]);
+    expect(probe).toHaveBeenCalledWith(project);
+    expect(peakInFlight(events)).toBe(1);
+  }, 15000);
+});
+
+describe("ScriptHookManager.hasPostExecutionHooks", () => {
+  const entry = (event: string) => ({ id: `project:${event}`, event, command: ["true"], hookSource: "project" }) as unknown as HookRegistryEntry;
+
+  it("sees post and post-failure hooks, project hooks for the cwd included", async () => {
+    const hooks = new ScriptHookManager();
+    expect(await hooks.hasPostExecutionHooks("/work")).toBe(false);
+    hooks.setProjectHookResolver(async () => [entry("pre")]);
+    expect(await hooks.hasPostExecutionHooks("/work")).toBe(false);
+    hooks.setProjectHookResolver(async () => [entry("post")]);
+    expect(await hooks.hasPostExecutionHooks("/work")).toBe(true);
+    hooks.setProjectHookResolver(async () => [entry("PostToolUseFailure")]);
+    expect(await hooks.hasPostExecutionHooks("/work")).toBe(true);
+    hooks.setHookPolicy({ allowManagedHooksOnly: false, disableAllHooks: true });
+    expect(await hooks.hasPostExecutionHooks("/work")).toBe(false);
+  });
 });

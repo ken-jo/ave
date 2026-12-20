@@ -50,6 +50,7 @@ import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-gener
 import type { PluginOperationIdentityProvider } from "./invocation-services.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { isParallelSafeInvocation, runOrderedParallelSegment, type OrderedDecisionTurn } from "./parallel-segment.js";
+import { currentToolExecutionCwd } from "./execution-context.js";
 
 /**
  * One-time guard for the shadow-sink construction warning. Process-wide so the
@@ -362,15 +363,16 @@ export class ToolExecutor {
     const startAt = (index: number) => this.invokeOne(toolUses[index], groupId, index, opts);
     const queue = claimQueuedAtSeal(toolUses.length, startAt);
     try {
+      const parallelSafe = await this.parallelSafePredicate(toolUses, opts);
       for (let idx = 0; idx < toolUses.length;) {
-        if (!this.isParallelSafeToolUse(toolUses[idx])) {
+        if (!parallelSafe(toolUses[idx])) {
           results[idx] = await this.deliverToolResult(queue.take(idx, () => startAt(idx)), opts);
           idx += 1;
           continue;
         }
 
         const start = idx;
-        while (idx < toolUses.length && this.isParallelSafeToolUse(toolUses[idx])) {
+        while (idx < toolUses.length && parallelSafe(toolUses[idx])) {
           idx += 1;
         }
         const segmentResults = await runOrderedParallelSegment({
@@ -424,8 +426,9 @@ export class ToolExecutor {
     // Parallel eligibility on the rationale path is strictly narrower than on
     // `executeAll`: the registry flag is necessary but not sufficient, because
     // an intercepted meta tool is ordered by the rule above.
+    let parallelSafe: (toolUse: ToolUseBlock) => boolean = () => false;
     const isBatchParallelSafe = (toolUse: ToolUseBlock): boolean =>
-      this.isParallelSafeToolUse(toolUse) && !isInterceptedMetaTool(toolUse);
+      parallelSafe(toolUse) && !isInterceptedMetaTool(toolUse);
 
     const runOne = async (
       toolUse: ToolUseBlock,
@@ -485,6 +488,7 @@ export class ToolExecutor {
       ? undefined
       : startTool(toolUses[index], index, completedResults.map((item) => item.tool_use_id)));
     try {
+      parallelSafe = await this.parallelSafePredicate(toolUses, opts);
       for (let displayOrder = 0; displayOrder < toolUses.length;) {
         // Ordered (single) execution — the common case, and the only path an
         // intercepted meta tool or a non-`parallelSafe` tool ever takes.
@@ -604,8 +608,18 @@ export class ToolExecutor {
     }
   }
 
-  private isParallelSafeToolUse(toolUse: ToolUseBlock): boolean {
-    return isParallelSafeInvocation(this.toolRegistry.findByName(toolUse.name));
+  /**
+   * Which calls of this batch may join a concurrent segment. A hook that runs after a handler can open its own card
+   * (hook command approval) after the call's decision turn has passed on, so while any post-execution hook exists the
+   * whole batch stays ordered and cards keep appearing one at a time in order.
+   */
+  private async parallelSafePredicate(toolUses: readonly ToolUseBlock[], opts: ExecuteOptions): Promise<(toolUse: ToolUseBlock) => boolean> {
+    const declared = (toolUse: ToolUseBlock) => isParallelSafeInvocation(this.toolRegistry.findByName(toolUse.name));
+    const ordered = () => false;
+    if (toolUses.filter(declared).length < 2) return ordered;
+    const cwd = opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd();
+    if (await this.scriptHookManager?.hasPostExecutionHooks(cwd)) return ordered;
+    return declared;
   }
 
   /** Hands a segment member's decision turn to the invocation `startNow` begins (consumed once by invokeOne). */

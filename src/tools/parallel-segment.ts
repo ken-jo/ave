@@ -9,6 +9,12 @@
 // Taint is not part of that state inside one batch: the turn's trust origin is passed to every call of the batch by
 // value and recomputed from the whole batch's results only after the batch (query-loop `nextToolTrustOrigin`), so
 // one read's untrusted content can never change a sibling's decision in the same batch, serially or concurrently.
+// (Only read_file and grep_files results taint that origin; web results do not.) State written when a result is
+// delivered (the transcript row, and the turn's external-content mark that host terminal approvals read) is in place
+// before the next ordered call: a segment returns only after every member's result is delivered. Inside a segment it
+// can lag a sibling's decision, so a tool whose decision reads such state must not declare `parallelSafe`.
+// A hook that runs after a handler can open its own card after the turn has passed on, so the executor keeps a batch
+// ordered while any post-execution hook exists (ScriptHookManager.hasPostExecutionHooks).
 import type { Tool } from "./base.js";
 
 /** Most handlers of one segment that may be in flight at once. */

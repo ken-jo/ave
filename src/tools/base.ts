@@ -91,7 +91,8 @@ export interface Tool {
    * short-circuit path rather than the standard Layer 3 decision matrix. See {@link ToolDecisionOverride} for semantics. */
   readonly decisionOverride?: ToolDecisionOverride;
   /** Builtin-only executor opt-in for tools whose adjacent invocations can safely run concurrently. Declare it only when the handler
-   * neither writes, changes shared session state, nor opens a card of its own; decisions still run one at a time in order (see
+   * neither writes, changes shared session state, nor opens a card of its own, and when its decision reads no state written as a
+   * sibling's result is delivered; decisions still run one at a time in order (see
    * parallel-segment.ts). The default is strict ordered execution. */
   readonly parallelSafe?: boolean;
   /** Host-only builtin opt-in: wait for interrupted work and its cleanup to settle before publishing the interruption result. Settlement does not change the original timeout
