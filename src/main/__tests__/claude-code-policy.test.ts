@@ -111,7 +111,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
     "copyContents": "533d50f5e5df2144faf6e4d9c3a7b57f9531bc1b24ac61332361e5d2bc7d2d06",
     "removeCopy": "7930593b0b6009a895a82585c3fe964412b29539678403834c1c1119f7371a26",
-    "sweepStaleCopies": "2520963a0cd730174bad45dd2b082a6f40e724ffc3d4b09a689bde1b6b6cd1f7",
+    "sweepStaleCopies": "dfeceeaea0618ffb497c7ad6c824ddae77838c300638de8873258c039ed9e8de",
     "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
   }
 };
@@ -424,6 +424,14 @@ describe("subscription launch policy", () => {
       const file = path.split(/[\\/]/u).at(-1)!;
       expect(transportPolicyViolations(source, file)).toEqual([]);
     }
+  });
+
+  it("locks the runtime-copy liveness probe the sweep trusts to keep leased copies", () => {
+    // Only ESRCH may mark a lease holder gone; any change reopens the sweep's lease review.
+    const source = readFileSync(new URL("../process-liveness.ts", import.meta.url));
+    expect(createHash("sha256").update(source).digest("hex"),
+      "Runtime-copy liveness probe changed; review which probe results free a lease before updating this source freeze")
+      .toBe("da39457ecadf2677c2551d792bf1832f563435ddb243f2e12fad7078bbbbad38");
   });
 
   it("locks publisher verification to reviewed public metadata and system-verifier capabilities", () => {

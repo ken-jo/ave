@@ -193,7 +193,9 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
 
 // Remove the root's Ave copies that no live Ave process holds, except `current`. A locked, running or leased copy stays for a later sweep.
 async function sweepStaleCopies(runtimeDirectory: string, current: string, copy: CopyLayout): Promise<void> {
-  const name = new RegExp(`^${copy.prefix}-(?:[0-9a-f]{64}|[A-Za-z0-9]{6})(?:\\.stale)?$`, "u");
+  // The prefix is fixed here, whatever the layout says.
+  const prefix = copy.prefix === "artifact" ? "artifact" : "executable";
+  const name = new RegExp(`^${prefix}-(?:[0-9a-f]{64}|[A-Za-z0-9]{6})(?:\\.stale)?$`, "u");
   for (const entry of await fs.readdir(runtimeDirectory)) {
     const directory = join(runtimeDirectory, entry);
     if (!name.test(entry) || directory === current) continue;
