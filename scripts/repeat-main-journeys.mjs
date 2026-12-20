@@ -228,8 +228,12 @@ function signalGroup(pid, signal) {
   }
 }
 
-/** Run one observation in its own process group under a hard deadline. */
-export function executeObservation(argv, { cwd, env, log, deadlineMs }) {
+/**
+ * Run one observation in its own process group under a hard deadline. `signal` is the
+ * group signaller, injected so tests can make it fail. Any throw from a timer, the exit
+ * handler or the sweep clears both timers and rejects with that error, exactly once.
+ */
+export function executeObservation(argv, { cwd, env, log, deadlineMs, signal = signalGroup }) {
   requireProcessGroups();
   const fd = openSync(log, "w");
   const started = Date.now();
@@ -239,23 +243,43 @@ export function executeObservation(argv, { cwd, env, log, deadlineMs }) {
   } finally {
     closeSync(fd);
   }
-  return new Promise((resolveExit) => {
+  return new Promise((resolveExit, rejectExit) => {
     let timedOut = false;
+    let settled = false;
+    let timer;
     let killTimer;
-    const timer = setTimeout(() => {
+    const settle = (complete) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      complete();
+    };
+    const guarded = (callback) => (...args) => {
+      try {
+        callback(...args);
+      } catch (error) {
+        settle(() => rejectExit(error));
+      }
+    };
+    timer = setTimeout(guarded(() => {
+      if (settled) return;
       timedOut = true;
-      signalGroup(child.pid, "SIGTERM");
-      killTimer = setTimeout(() => signalGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
-    }, deadlineMs);
-    const finish = (result) => {
+      signal(child.pid, "SIGTERM");
+      killTimer = setTimeout(guarded(() => {
+        if (!settled) signal(child.pid, "SIGKILL");
+      }), KILL_GRACE_MS);
+    }), deadlineMs);
+    const finish = guarded((result) => {
+      if (settled) return;
       clearTimeout(timer);
       clearTimeout(killTimer);
       // Sweep the group so no display server or app outlives its observation.
-      if (child.pid) signalGroup(child.pid, "SIGKILL");
-      resolveExit({ ...result, timedOut, ...(timedOut ? { killedBy: "deadline" } : {}), durationMs: Date.now() - started });
-    };
+      if (child.pid) signal(child.pid, "SIGKILL");
+      settle(() => resolveExit({ ...result, timedOut, ...(timedOut ? { killedBy: "deadline" } : {}), durationMs: Date.now() - started }));
+    });
     child.once("error", (error) => finish({ exit: null, signal: null, error: error.message }));
-    child.once("exit", (exit, signal) => finish({ exit, signal }));
+    child.once("exit", (exit, exitSignal) => finish({ exit, signal: exitSignal }));
   });
 }
 
@@ -304,7 +328,14 @@ export async function runSample({ evidence, identity, budgetEndsAt, tempRoot, cw
           ...childEnv, HOME: home, AVE_HOME: join(home, ".ave"), TMPDIR: join(home, "tmp"), AVE_E2E_OS_FOCUS: "0",
           ...(results ? { PLAYWRIGHT_JSON_OUTPUT_NAME: results } : {}),
         };
-        const outcome = await execute(observationCommand(suite, dir), { cwd, env: observationEnv, log, deadlineMs });
+        const began = now();
+        let outcome;
+        try {
+          outcome = await execute(observationCommand(suite, dir), { cwd, env: observationEnv, log, deadlineMs });
+        } catch (error) {
+          // A failed observation harness is incomplete evidence, never a pass or a hang.
+          outcome = { exit: null, signal: null, timedOut: false, durationMs: now() - began, error: error.message };
+        }
         records.push({ ...record, home, ...outcome });
       }
       writeJson(join(evidence, "observations.json"), records);
@@ -376,7 +407,7 @@ export function playwrightObservation(suite, record, reportText) {
   const statuses = Object.values(cases ?? {});
   const failed = statuses.includes("fail");
   if (record.notRun) return { outcome: "incomplete", reasons: [`not run: ${record.notRun}`], cases };
-  if (record.error) return { outcome: "incomplete", reasons: [`could not start: ${record.error}`], cases };
+  if (record.error) return { outcome: "incomplete", reasons: [`observation error: ${record.error}`], cases };
   if (record.timedOut) return { outcome: "fail", reasons: [`deadline: killed after ${suite.deadlineMinutes} min`, ...reasons], cases };
   if (record.signal) return { outcome: "incomplete", reasons: [`cancelled by ${record.signal}`], cases };
   if (reportText === undefined) return { outcome: "incomplete", reasons: ["missing Playwright JSON"], cases };
@@ -390,7 +421,7 @@ export function playwrightObservation(suite, record, reportText) {
 /** One packaged-script observation, judged by exit, deadline and its closing line. */
 export function scriptObservation(suite, record, logText) {
   if (record.notRun) return { outcome: "incomplete", reasons: [`not run: ${record.notRun}`] };
-  if (record.error) return { outcome: "incomplete", reasons: [`could not start: ${record.error}`] };
+  if (record.error) return { outcome: "incomplete", reasons: [`observation error: ${record.error}`] };
   if (record.timedOut) return { outcome: "fail", reasons: [`deadline: killed after ${suite.deadlineMinutes} min`] };
   if (record.signal) return { outcome: "incomplete", reasons: [`cancelled by ${record.signal}`] };
   if (!Number.isInteger(record.exit)) return { outcome: "incomplete", reasons: ["no exit status"] };

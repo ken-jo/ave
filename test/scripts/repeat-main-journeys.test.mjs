@@ -359,6 +359,61 @@ test("a real observation records its exit, and a deadline kills its process grou
   assert.match(missing.error, /ENOENT/u);
 });
 
+test("a signaller that throws rejects the observation once and leaves no timer pending", POSIX_PROCESS_GROUPS, async (t) => {
+  const dir = await scratch(t);
+  const env = { PATH: process.env.PATH };
+  const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+  const eperm = () => Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+
+  // The deadline timer's SIGTERM throws: the promise rejects instead of hanging.
+  const signalled = [];
+  const baseline = timers();
+  const deadline = executeObservation([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+    cwd: dir, env, log: join(dir, "eperm-deadline.log"), deadlineMs: 100,
+    signal: (pid, name) => {
+      signalled.push([pid, name]);
+      throw eperm();
+    },
+  });
+  try {
+    await assert.rejects(deadline, { code: "EPERM" });
+    assert.deepEqual(signalled.map(([, name]) => name), ["SIGTERM"]);
+    assert.equal(timers(), baseline, "a deadline or kill timer is still pending");
+  } finally {
+    // The injected signaller never killed the sleeper; end it here.
+    process.kill(-signalled[0][0], "SIGKILL");
+  }
+  // Its later exit must not settle the promise a second time.
+  await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+  assert.deepEqual(signalled.map(([, name]) => name), ["SIGTERM"]);
+
+  // The exit handler's sweep throws: the promise rejects and the 30 s deadline is cleared.
+  const before = timers();
+  await assert.rejects(executeObservation([process.execPath, "-e", "process.exit(0)"], {
+    cwd: dir, env, log: join(dir, "eperm-sweep.log"), deadlineMs: 30_000,
+    signal: () => {
+      throw eperm();
+    },
+  }), { code: "EPERM" });
+  assert.equal(timers(), before, "the deadline timer is still pending");
+});
+
+test("an observation whose harness throws is recorded as incomplete", async (t) => {
+  const dir = await scratch(t);
+  const records = await runSample({
+    evidence: join(dir, "evidence"), identity: IDENTITY, tempRoot: dir, cwd: dir, env: {}, budgetEndsAt: Number.MAX_SAFE_INTEGER,
+    execute: async (_argv, { log }) => {
+      await writeFile(log, "");
+      if (log.split(/[\\/]/u).includes("escape-gate")) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      return { exit: 0, signal: null, timedOut: false, durationMs: 1 };
+    },
+  });
+  assert.equal(records.length, 12);
+  const gate = records.filter(({ suite: id }) => id === "escape-gate");
+  assert.ok(gate.every((record) => record.error === "kill EPERM" && record.exit === null));
+  assert.deepEqual(scriptObservation(suite("escape-gate"), gate[0], undefined), { outcome: "incomplete", reasons: ["observation error: kill EPERM"] });
+});
+
 test("records observations the job budget cannot hold as not run", async (t) => {
   const dir = await scratch(t);
   let clock = 0;
