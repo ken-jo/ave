@@ -1919,6 +1919,8 @@ describe("browser tools", () => {
     // The admission's ask is not a terminal row; every other decision row of the call is.
     const rows = (tool: string) => events.filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
     await vi.waitFor(() => expect(rows(BROWSER_TOOL.navigate)).toHaveLength(1));
+    // The handler keeps running after the Stop settled the call; a late second row would land by now.
+    await settleLateRows();
     expect(events.filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
     if (card === "destination") expect(h.cards.filter((pending) => pending.reasonCode === "destination-rule-ask")).toHaveLength(1);
     expect(rows(BROWSER_TOOL.navigate)).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", terminationReason: "user-abort" })]);
@@ -1947,6 +1949,7 @@ describe("browser tools", () => {
       : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
     const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
     expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
     expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
