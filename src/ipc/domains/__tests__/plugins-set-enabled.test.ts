@@ -398,7 +398,7 @@ describe("plugin background effects IPC", () => {
 
   it.each(["deferred", undefined])("keeps quiet when the restart returns %s", async (outcome) => {
     const { deps, restartPlugin } = await running(["api.example.test"]);
-    restartPlugin.mockResolvedValueOnce(outcome);
+    restartPlugin.mockResolvedValueOnce(outcome as never);
     const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
     expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
       .toMatchObject({ ok: true });
