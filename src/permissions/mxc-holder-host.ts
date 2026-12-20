@@ -4,7 +4,12 @@ export interface MxcDevHolderHost {
   readonly executable: string;
   readonly resources: string;
   readonly supervisorEntry: string;
+  /** The Ave home the copy was staged under; the supervisor refuses an image anywhere else. */
+  readonly home: string;
 }
+
+/** Names the development holder's Ave home to its supervisor. */
+export const MXC_DEV_HOLDER_HOME_ENV = "AVE_MXC_DEV_HOLDER_HOME";
 
 let devHost: MxcDevHolderHost | undefined;
 

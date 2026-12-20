@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
@@ -9,7 +9,8 @@ import {
   _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, createMxcDevHolderFiles, MxcDevHolderRefusedError, parseMxcDevHolderPins,
   prepareMxcDevHolder, stageMxcDevHolder, type MxcDevHolderDependencies, type MxcDevHolderFiles, type MxcDevHolderPins, type MxcDevHolderWrites,
 } from "../mxc-dev-holder.js";
-import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, mxcHolderWorkloadCommand } from "../mxc-holder-host.js";
+import { mxcSupervisorEnvironment } from "../mxc-extension-process.js";
+import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, MXC_DEV_HOLDER_HOME_ENV, mxcHolderWorkloadCommand, setMxcDevHolderHost } from "../mxc-holder-host.js";
 
 const USER = "S-1-5-21-1-2-3-1001";
 const AUTHENTICATED_USERS = "S-1-5-11";
@@ -345,7 +346,12 @@ describe.runIf(process.platform === "win32")("held staged files", () => {
     const elsewhere = join(root, "elsewhere");
     renameSync(first.host.resources, elsewhere);
     execFileSync("cmd.exe", ["/d", "/c", "mklink", "/J", first.host.resources, elsewhere], { stdio: "ignore" });
-    expect(() => stageMxcDevHolder(pins, { ...deps, files: createMxcDevHolderFiles() })).toThrow(/resources is a link or not the expected kind/u);
+    try {
+      expect(() => stageMxcDevHolder(pins, { ...deps, files: createMxcDevHolderFiles() })).toThrow(/resources is a link or not the expected kind/u);
+    } finally {
+      // Removing the tree with the junction still in it leaves the temp folder behind.
+      rmdirSync(first.host.resources);
+    }
   });
 });
 
@@ -372,20 +378,45 @@ describe.runIf(process.platform === "win32")("the development hold mode", () => 
 });
 
 describe("the supervisor's development hold mode", () => {
-  it("is refused unless the supervisor runs from a staged development copy", async () => {
+  it.runIf(process.platform === "win32")("is refused unless the supervisor runs from the copy staged under its Ave home", async () => {
     const { assertMxcDevStagedExecutable } = await import("../mxc-dev-staged-image.js");
-    expect(() => assertMxcDevStagedExecutable("C:\\Users\\alice\\.ave\\runtime\\mxc-dev-holder\\0123456789abcdef0123456789abcdef\\electron.exe"))
-      .not.toThrow();
-    for (const image of ["C:\\Program Files\\Ave\\Ave.exe", "C:\\Users\\alice\\AppData\\Local\\Programs\\Ave\\electron.exe",
-      "C:\\Users\\alice\\.ave\\runtime\\mxc-dev-holder\\electron.exe"]) {
-      expect(() => assertMxcDevStagedExecutable(image), image).toThrow(/never uses the development hold mode/u);
+    const digest = "0123456789abcdef0123456789abcdef";
+    const plant = (base: string, ...segments: string[]): string => {
+      const image = join(base, ...segments, "electron.exe");
+      mkdirSync(dirname(image), { recursive: true });
+      writeFileSync(image, "image");
+      return image;
+    };
+    const home = join(root, "home");
+    const staged = plant(home, "runtime", "mxc-dev-holder", digest);
+    expect(() => assertMxcDevStagedExecutable(staged, home)).not.toThrow();
+    expect(() => assertMxcDevStagedExecutable(staged, home.toUpperCase())).not.toThrow();
+    const elsewhere = plant(join(root, "elsewhere"), "runtime", "mxc-dev-holder", digest);
+    const linked = join(home, "runtime", "mxc-dev-holder", "fedcba9876543210fedcba9876543210");
+    execFileSync("cmd.exe", ["/d", "/c", "mklink", "/J", linked, dirname(elsewhere)], { stdio: "ignore" });
+    try {
+      for (const [image, from] of [[elsewhere, home], [staged, undefined], [staged, join(root, "elsewhere")],
+        [join(linked, "electron.exe"), home], [plant(home, "runtime", "mxc-dev-holder"), home],
+        [join(home, "runtime", "mxc-dev-holder", "a".repeat(32), "electron.exe"), home], ["C:\\Program Files\\Ave\\Ave.exe", home]] as const) {
+        expect(() => assertMxcDevStagedExecutable(image, from), `${image} under ${from}`).toThrow(/only the development copy staged under the Ave home/u);
+      }
+    } finally {
+      rmdirSync(linked);
     }
+  });
+
+  it("names the staged copy's Ave home to the supervisor only when a development copy is staged", () => {
+    const base = { SystemRoot: "C:\\Windows", PATH: "C:\\Windows\\System32" };
+    const state = join(root, "supervisor-state");
+    expect(mxcSupervisorEnvironment(base, state)[MXC_DEV_HOLDER_HOME_ENV]).toBeUndefined();
+    setMxcDevHolderHost({ executable: "C:\\h\\electron.exe", resources: "C:\\h\\resources", supervisorEntry: "C:\\h\\s.js", home: "C:\\Users\\alice\\.ave" });
+    expect(mxcSupervisorEnvironment(base, state)[MXC_DEV_HOLDER_HOME_ENV]).toBe("C:\\Users\\alice\\.ave");
   });
 
   it("checks the image before anything else when the hold mode is created", async () => {
     const { createMxcDevStagedImageHold } = await import("../mxc-dev-staged-image.js");
     const unused = new Proxy({}, { get: () => { throw new Error("touched"); } });
     expect(() => createMxcDevStagedImageHold(unused as never, unused as never, unused as never, () => undefined, "C:\\x\\resources", "x64"))
-      .toThrow(/never uses the development hold mode/u);
+      .toThrow(/only the development copy staged under the Ave home/u);
   });
 });

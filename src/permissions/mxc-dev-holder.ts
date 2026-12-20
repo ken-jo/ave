@@ -244,7 +244,7 @@ export function stageMxcDevHolder(pins: MxcDevHolderPins, deps: MxcDevHolderDepe
   }
   return {
     root, reused, copied, holds,
-    host: { executable: winPath.join(root, "electron.exe"), resources,
+    host: { executable: winPath.join(root, "electron.exe"), resources, home,
       supervisorEntry: winPath.join(app, "dist", "src", "main", "mxc-extension-supervisor.js") },
   };
 }

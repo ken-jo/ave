@@ -56,6 +56,9 @@ export function supervisorClosure(metafile, outdir, absWorkingDir) {
 
 // A by-name load the bundler cannot see: `createRequire(import.meta.url)("name")`, also as minified.
 const RUNTIME_REQUIRE = /\(import\.meta\.url\)+\s*\(\s*["']([^"']+)["']\s*\)/gu;
+// The same through a bound name: `const r = createRequire(import.meta.url); r("name")`.
+const BOUND_REQUIRE = /([A-Za-z_$][\w$]*)\s*=\s*[\w$.]+\(import\.meta\.url\)(?!\s*\()/gu;
+const literalCalls = (text, name) => text.matchAll(new RegExp(`(?<![\\w$.])${name.replaceAll("$", "\\$")}\\(\\s*["']([^"']+)["']\\s*\\)`, "gu"));
 // Resolved by the runtime itself, never from a folder; `original-fs` is Electron's.
 const BUILTINS = new Set([...builtinModules, "original-fs"]);
 const packageName = (specifier) => specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
@@ -68,7 +71,9 @@ export function supervisorBareNames(metafile, outdir, absWorkingDir, closure) {
     const relative = path.relative(outdir, path.resolve(absWorkingDir, file)).split(path.sep).join("/");
     if (!wanted.has(relative)) continue;
     for (const { path: imported, external } of output.imports) if (external) names.set(imported, relative);
-    for (const [, specifier] of readFileSync(path.resolve(absWorkingDir, file), "utf8").matchAll(RUNTIME_REQUIRE)) names.set(specifier, relative);
+    const text = readFileSync(path.resolve(absWorkingDir, file), "utf8");
+    for (const [, specifier] of text.matchAll(RUNTIME_REQUIRE)) names.set(specifier, relative);
+    for (const [, bound] of text.matchAll(BOUND_REQUIRE)) for (const [, specifier] of literalCalls(text, bound)) names.set(specifier, relative);
   }
   return names;
 }

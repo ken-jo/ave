@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import type * as Ffi from "koffi";
 import { assertMxcInstallAcl, findMachineInstallRoot } from "./mxc-install-acl.js";
 import { resolveMxcHolderBootstrap, resolveMxcNativeResources } from "./mxc-holder-bootstrap.js";
-import { getMxcDevHolderHost, mxcHolderExecutable } from "./mxc-holder-host.js";
+import { getMxcDevHolderHost, MXC_DEV_HOLDER_HOME_ENV, mxcHolderExecutable } from "./mxc-holder-host.js";
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -428,6 +428,8 @@ function composeMxcSupervisorEnvironment(base: Readonly<Record<string, string>>,
 export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> = buildSafeChildEnv(),
   stateDirectory: string = winPath.join(mxcStagingParent("win32"), "supervisor-state")): Record<string, string> {
   const env = composeMxcSupervisorEnvironment(base, stateDirectory);
+  const devHost = getMxcDevHolderHost();
+  if (devHost !== undefined) env[MXC_DEV_HOLDER_HOME_ENV] = devHost.home;
   mkdirSync(stateDirectory, { recursive: true });
   return env;
 }

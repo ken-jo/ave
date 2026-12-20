@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
+import { MXC_DEV_HOLDER_HOME_ENV } from "./mxc-holder-host.js";
 import { holdMxcSupervisorImage, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 declare const __AVE_WINDOWS_JOB_SHA256__: string | null;
@@ -32,14 +33,21 @@ function tokenUserSid(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.Li
   try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
 }
 
-// Where the development main process stages the Electron image (`stageMxcDevHolder`); an installed image never sits here.
-const STAGED_EXECUTABLE = /[\\/]runtime[\\/]mxc-dev-holder[\\/][a-f0-9]{32}[\\/]electron\.exe$/iu;
+const STAGED_IMAGE = /^[a-f0-9]{32}\\electron\.exe$/u;
 
-/** The development hold mode is for an unpackaged build's staged copy only: an installed or packaged image is refused. */
-export function assertMxcDevStagedExecutable(executable: string): void {
-  if (!STAGED_EXECUTABLE.test(executable)) {
-    throw new MxcCapabilityUnavailableError(`${MXC_DEV_STAGED_IMAGE_MARKER}: a packaged or installed image never uses the development hold mode`);
+/** The development hold mode is for the copy an unpackaged build staged under its Ave home only: the image, resolved through
+ * every link, must be exactly `<home>\runtime\mxc-dev-holder\<digest>\electron.exe` with no link on the way. An installed,
+ * packaged or relocated image is refused. */
+export function assertMxcDevStagedExecutable(executable: string, home: string | undefined): void {
+  function refuse(): never {
+    throw new MxcCapabilityUnavailableError(`${MXC_DEV_STAGED_IMAGE_MARKER}: only the development copy staged under the Ave home uses the development hold mode`);
   }
+  if (home === undefined || !winPath.isAbsolute(home) || !winPath.isAbsolute(executable)) refuse();
+  let real: string;
+  try { real = realpathSync.native(executable); } catch { refuse(); }
+  const lexical = winPath.resolve(executable).toLowerCase();
+  const parent = winPath.join(winPath.resolve(home), "runtime", "mxc-dev-holder").toLowerCase();
+  if (winPath.resolve(real).toLowerCase() !== lexical || !STAGED_IMAGE.test(winPath.relative(parent, lexical))) refuse();
 }
 
 /** A development build's supervisor runs from the copy its main process staged (`mxc-dev-holder.ts`). It holds only that
@@ -49,7 +57,7 @@ export function assertMxcDevStagedExecutable(executable: string): void {
 export function createMxcDevStagedImageHold(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle,
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined, resources: string, arch: string,
 ): (command: string) => MxcHeldSupervisorImage {
-  assertMxcDevStagedExecutable(process.execPath);
+  assertMxcDevStagedExecutable(process.execPath, process.env[MXC_DEV_HOLDER_HOME_ENV]);
   const root = winPath.dirname(process.execPath);
   if (winPath.relative(winPath.join(root, "resources"), resources) !== "") {
     throw new MxcCapabilityUnavailableError(`${MXC_DEV_STAGED_IMAGE_MARKER}: supervisor is not running from a staged copy`);

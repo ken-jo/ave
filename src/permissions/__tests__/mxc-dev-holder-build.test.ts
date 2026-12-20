@@ -103,6 +103,8 @@ describe("staged supervisor module resolution", () => {
       "import \"external-package/sub\";",
       "export const ffi = () => createRequire(import.meta.url)(\"koffi\");",
       "export const fs = () => createRequire(import.meta.url)(\"original-fs\");",
+      "const bound = createRequire(import.meta.url);",
+      "export const pty = () => bound(\"bound-package\");",
       "export const read = readFileSync;",
     ].join("\n"));
     const outdir = join(root, "main");
@@ -111,9 +113,9 @@ describe("staged supervisor module resolution", () => {
       minify: true, external: ["external-package"] });
     const closure = supervisorClosure(result.metafile, outdir, root);
     const names = supervisorBareNames(result.metafile, outdir, root, closure);
-    expect([...names.keys()].sort()).toEqual(["external-package/sub", "koffi", "node:fs", "node:module", "original-fs"]);
-    expect(() => assertSupervisorBareNamesStaged(names, ["koffi", "external-package"])).not.toThrow();
-    expect(() => assertSupervisorBareNamesStaged(names, ["koffi"]))
+    expect([...names.keys()].sort()).toEqual(["bound-package", "external-package/sub", "koffi", "node:fs", "node:module", "original-fs"]);
+    expect(() => assertSupervisorBareNamesStaged(names, ["koffi", "external-package", "bound-package"])).not.toThrow();
+    expect(() => assertSupervisorBareNamesStaged(names, ["koffi", "bound-package"]))
       .toThrow("Development holder supervisor code names an unstaged package: external-package/sub in mxc-extension-supervisor.js");
     expect(() => assertSupervisorBareNamesStaged(new Map([["@scope/pkg/x", "a.js"]]), ["@scope/pkg"])).not.toThrow();
     expect(() => assertSupervisorBareNamesStaged(new Map([["@scope/other", "a.js"]]), ["@scope/pkg"])).toThrow(/@scope\/other/u);
