@@ -89,7 +89,7 @@ function controlBeforeDock(card: HTMLElement | null): HTMLElement | null {
   ) ?? null;
 }
 
-/** The tallest a docked card may be: what its pane has below the dock, less a strip the page keeps. */
+/** The tallest a docked card may be: what its pane has below the dock, less the page chrome under it and a strip the page keeps. */
 function useDockCap(dock: HTMLElement | null): number | null {
   const [cap, setCap] = useState<number | null>(null);
   useLayoutEffect(() => {
@@ -98,14 +98,30 @@ function useDockCap(dock: HTMLElement | null): number | null {
       setCap(null);
       return;
     }
+    const chromeIn = () => pane.querySelectorAll<HTMLElement>("[data-native-page-chrome]");
     const measure = () => {
-      const free = pane.getBoundingClientRect().bottom - dock.getBoundingClientRect().top - DOCK_PADDING_BOTTOM - DOCK_PAGE_RESERVE;
+      const top = dock.getBoundingClientRect().top;
+      let chromeBelow = 0;
+      for (const chrome of chromeIn()) {
+        const rect = chrome.getBoundingClientRect();
+        if (!chrome.contains(dock) && rect.top >= top) chromeBelow += rect.height;
+      }
+      const free = pane.getBoundingClientRect().bottom - top - DOCK_PADDING_BOTTOM - chromeBelow - DOCK_PAGE_RESERVE;
       setCap(Math.max(DOCK_CARD_MIN_HEIGHT, Math.floor(free)));
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
+    // The address row, the tools and an observation strip move the dock or take page height without resizing the pane.
+    const sizes = new ResizeObserver(measure);
+    const watch = () => {
+      for (const box of [pane, ...pane.children, ...chromeIn()]) sizes.observe(box);
+      measure();
+    };
+    watch();
+    const mounts = new MutationObserver(watch);
+    mounts.observe(pane, { childList: true, subtree: true });
+    return () => {
+      mounts.disconnect();
+      sizes.disconnect();
+    };
   }, [dock]);
   return cap;
 }

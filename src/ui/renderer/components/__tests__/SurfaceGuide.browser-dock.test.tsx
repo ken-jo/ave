@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import "../../../../../test/renderer/setup.js";
+import { setContainerWidths } from "../../../../../test/renderer/setup.js";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -308,6 +308,41 @@ describe("Browser surface guide dock", () => {
     await settle();
     expect(card()?.parentElement).toBe(dock);
     expect(dock.style.height).toBe(`${DOCK_HEIGHT}px`);
+  });
+
+  it("caps the card to what its pane has below the dock, less page chrome and the page's strip, and re-measures", async () => {
+    let dockTop = 100;
+    let stripHeight = 28;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const box = (top: number, height: number) =>
+        ({ x: 0, y: top, top, left: 0, right: 320, bottom: top + height, width: 320, height, toJSON: () => ({}) }) as DOMRect;
+      if (this.matches('[data-testid="pane"]')) return box(0, 600);
+      if (this.hasAttribute("data-guide-dock")) return box(dockTop, DOCK_HEIGHT);
+      if (this.matches('[data-testid="strip"]')) return box(dockTop + DOCK_HEIGHT, stripHeight);
+      return box(0, 24);
+    });
+    setup(<BrowserPane api={makeApi()} />);
+    await settle();
+    const maxHeight = () => card()?.style.maxHeight;
+    // 600 - 100 (dock top) - 8 (dock padding) - 120 (kept for the page).
+    expect(maxHeight()).toBe("372px");
+    const strip = document.createElement("div");
+    strip.setAttribute("data-testid", "strip");
+    strip.setAttribute("data-native-page-chrome", "background");
+    await act(async () => { screen.getByTestId("pane").insertBefore(strip, screen.getByTestId("page")); });
+    await settle();
+    expect(maxHeight()).toBe("344px");
+    // The address row grows: the dock moves down while the pane keeps its size.
+    dockTop = 160;
+    stripHeight = 0;
+    act(() => setContainerWidths({ canvasWidth: 400 }));
+    await settle();
+    expect(maxHeight()).toBe("312px");
+    // Never below the floor that keeps the card's title and close button on screen.
+    dockTop = 560;
+    act(() => setContainerWidths({ canvasWidth: 401 }));
+    await settle();
+    expect(maxHeight()).toBe("96px");
   });
 
   it("returns focus to the tools after Done from the keyboard", async () => {
