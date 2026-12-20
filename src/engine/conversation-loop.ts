@@ -255,6 +255,8 @@ export class ConversationLoop {
   private cachedChatRequestExpiry: ReturnType<typeof setTimeout> | undefined;
   /** When the last request the provider reported prompt-cache use for was sent: the cache lifetime counts from it. */
   lastPromptCacheWriteAt: number | undefined;
+  /** The route and reasoning control the last chat request was sent with (see claudeThinkingIsAdaptive). */
+  lastRequestReasoning: { identity: string; kind: import("./llm/reasoning-plan.js").ReasoningPlan["kind"] | undefined } | undefined;
   /** Prompt-cache use the provider reported for the last cached-prefix summary request. */
   lastCompactionPrefixUsage: { cacheReadTokens: number; cacheWriteTokens: number; inputTokens: number } | undefined;
 

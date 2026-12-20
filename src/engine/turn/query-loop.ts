@@ -17,6 +17,7 @@ import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCa
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
+import { claudeThinkingIsAdaptive } from "../llm/reasoning-plan.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -1017,6 +1018,7 @@ export async function queryLoop(
           onRequestStarted: (request) => {
             self.history.noteRequestSent(requestRows);
             roundFellBack = false;
+            self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
             // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
             if (request.continuationPrefill !== true && self.provider) {
               const { abortSignal: _signal, onRequestControls: _controls, ...params } = request;
@@ -1029,7 +1031,7 @@ export async function queryLoop(
                 identity: runtimeContextBudget.identity,
                 sentAt: Date.now(),
                 heldRows: self.history.snapshotHeldRows(requestRows),
-                appendKeepsThinking: requestModelSettings?.reasoning?.kind === "anthropic-adaptive"
+                appendKeepsThinking: claudeThinkingIsAdaptive(requestModelSettings?.reasoning?.kind) === true
                   || !openTurnSendsThinking(requestRows, turnProvider.vendor),
                 coveredKeys: new Set(requestRows.flatMap(({ meta }) => [
                   ...(typeof meta?.messageId === "string" ? [`id:${meta.messageId}`] : []),

@@ -239,7 +239,7 @@ export function clearAgedToolResults(
   const freed = targets.reduce((sum, row) => sum + estimateMessageTokensForWire(row)
     - estimateMessageTokensForWire({ ...row, meta: { ...row.meta, compactedAt } }), 0);
   if (targets.length === 0 || freed < input.requestTokens * TOOL_RESULT_CLEAR_MIN_GAIN) return idle;
-  for (const row of targets) history.markToolResultStubbed(row, "turn-start-clear", compactedAt);
+  for (const row of targets) history.markToolResultStubbed(row, "turn-start-clear", { at: compactedAt });
   const after = input.requestTokens - freed;
   return { cleared: targets.length, freedTokens: freed, armedAbove: after + Math.floor(input.preflight * TOOL_RESULT_CLEAR_REARM) };
 }

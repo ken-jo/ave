@@ -130,15 +130,36 @@ export class ConversationHistory {
    * first, largest first; results it has not seen yet (the round the next request carries) only when those are not
    * enough, since stubbing one of those costs the model a chunk read to see it at all. The sent rows change, so this
    * breaks the cache once, as the compaction that runs it does.
+   *
+   * `prefixCheckedThinking` says whether the route binds each replayed thinking block to everything before it (true
+   * also when unknown). It may run inside a turn with compaction having changed nothing, so on such a route a sent
+   * result with sendable thinking after it is stubbed only after that thinking is left out (see markToolResultStubbed).
    */
-  stubLargestToolResultsUntil(fits: () => boolean): string[] {
+  stubLargestToolResultsUntil(fits: () => boolean, options: { prefixCheckedThinking: boolean }): string[] {
     const stubbed: string[] = [];
     if (fits()) return stubbed;
     const rows = this.messages.filter((row): row is ToolResultRow => row.role === "tool_result");
-    for (const { row } of this.stubCandidates(rows, "compaction-fit")) {
-      this.markToolResultStubbed(row, "compaction-fit");
+    const candidates = this.stubCandidates(rows, "compaction-fit").map(({ row }) => row);
+    const stub = (row: ToolResultRow, thinking: CompactionFitThinking): boolean => {
+      this.markToolResultStubbed(row, "compaction-fit", { thinking });
       stubbed.push(row.toolUseId);
-      if (fits()) break;
+      return fits();
+    };
+    if (!options.prefixCheckedThinking) {
+      for (const row of candidates) if (stub(row, "extended")) break;
+      return stubbed;
+    }
+    // Preserved thinking binds each block to everything before it, and only the oldest, the newest or all blocks may be
+    // left out, never one in between. First stub only results no sent thinking follows, which changes no block's prefix.
+    const lastThinking = this.messages.findLastIndex(sendsReplayedThinking);
+    const later = candidates.filter((row) => this.messages.indexOf(row) > lastThinking);
+    for (const row of later) if (stub(row, "prefix-checked")) return stubbed;
+    // Still over: before each further stub, leave out every replayed thinking block after the row, the open round's
+    // included (the newest blocks, which the provider allows leaving out; adaptive thinking needs no block at the start of
+    // the open turn, and a withheld block stays out). The unbroken run of older blocks keeps its unchanged prefix.
+    for (const row of candidates.filter((candidate) => !later.includes(candidate))) {
+      this.withholdReplayedThinkingAfter(row);
+      if (stub(row, "prefix-checked")) break;
     }
     return stubbed;
   }
@@ -154,10 +175,16 @@ export class ConversationHistory {
    * invalidates every block after it. `round-budget` stubs results the next request carries for the first time: nothing
    * sent follows them, so no thinking is withheld (the round's own call, before them, keeps its thinking, which an open
    * tool round must send back). `turn-start-clear` runs before the turn's first request, with no round open, so every
-   * block after the row is withheld. `compaction-fit` follows a compaction: blocks after a sent row are withheld, except
-   * the open tool round's, which must be sent; compaction itself already rewrote the rows before it.
+   * block after the row is withheld. `compaction-fit` depends on the route (`thinking`): an extended-thinking model
+   * without prefix checks keeps only the turn in progress, so blocks after a sent row are withheld except the open tool
+   * round's, which must be sent back; on a model with prefix checks the caller (stubLargestToolResultsUntil) must
+   * have left no sendable thinking after the row, and anything else is a contract violation.
    */
-  markToolResultStubbed(row: GenericMessage, reason: ToolResultStubReason, at: string = new Date().toISOString()): void {
+  markToolResultStubbed(
+    row: GenericMessage,
+    reason: ToolResultStubReason,
+    options: { at?: string; thinking?: CompactionFitThinking } = {},
+  ): void {
     if (row.role !== "tool_result" || !this.messages.includes(row)) {
       throw new Error(`tool result stub (${reason}): the row is not a tool result this history holds`);
     }
@@ -170,13 +197,20 @@ export class ConversationHistory {
       case "round-budget":
         this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
         return;
-      case "compaction-fit":
+      case "compaction-fit": {
+        const thinking = options.thinking;
+        if (thinking === undefined) throw new Error("tool result stub (compaction-fit): the route's thinking rule is required");
+        const from = this.messages.indexOf(row);
+        if (thinking === "prefix-checked" && sent && this.messages.slice(from + 1).some(sendsReplayedThinking)) {
+          throw new Error("tool result stub (compaction-fit): sendable thinking follows the row on a prefix-checked route");
+        }
         this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
-        if (sent) this.withholdReplayedThinkingAfter(row, { keepOpenToolRound: true });
+        if (thinking === "extended" && sent) this.withholdReplayedThinkingAfter(row, { keepOpenToolRound: true });
         return;
+      }
       // The short stub naming the result and how to read it back (owner decision 2026-12-21).
       case "turn-start-clear":
-        this.updateRowMeta(row, { compactedAt: at, directoryInstructions: undefined });
+        this.updateRowMeta(row, { compactedAt: options.at ?? new Date().toISOString(), directoryInstructions: undefined });
         this.withholdReplayedThinkingAfter(row);
         return;
     }
@@ -742,6 +776,14 @@ type ToolResultRow = Extract<GenericMessage, { role: "tool_result" }>;
 
 /** Why the host stubs a held tool result (see markToolResultStubbed). */
 export type ToolResultStubReason = "round-budget" | "compaction-fit" | "turn-start-clear";
+
+/** How the route treats replayed thinking when compaction-fit stubs a row (see stubLargestToolResultsUntil). */
+type CompactionFitThinking = "prefix-checked" | "extended";
+
+/** An assistant row whose signed thinking the wire still sends. */
+function sendsReplayedThinking(row: GenericMessage): boolean {
+  return row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0 && row.meta?.replayedThinkingWithheld !== true;
+}
 
 /**
  * The turn-start clear's own exclusions, beyond what every reason requires: an error, an image, a `skill` result

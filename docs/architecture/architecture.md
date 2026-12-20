@@ -1625,17 +1625,25 @@ withheld, and the open round's call keeps its thinking, which must be sent back.
 `turn-start-clear` runs before the turn's first request with no round open, and
 the turn-boundary image placeholder rewrites rows at the same point: the
 assistant rows after the first rewritten row are marked
-`replayedThinkingWithheld` (metadata-only). `compaction-fit` withholds the same
-way after a sent row, except the open tool round's thinking, which must be sent;
-the compaction it follows already rewrote the rows before that round. The wire
+`replayedThinkingWithheld` (metadata-only). `compaction-fit` runs inside a turn,
+also when compaction itself changed nothing, and its rule follows the route the
+last request went to (`claudeThinkingIsAdaptive`). A route with prefix checks
+(adaptive thinking, and any route whose control is unknown) first stubs only
+results no sendable thinking follows, which changes no block's prefix; if that
+does not fit, before each sent result it then stubs it leaves out the thinking
+after that result, the open round's included: those are the newest blocks, which
+the provider allows leaving out (never one in between), and adaptive thinking
+needs no block at the start of the open turn. The older run keeps its prefix. An extended-thinking route without prefix checks keeps
+only the turn in progress, so it withholds after a sent row except the open
+tool round's thinking, which must be sent back. The wire
 leaves out withheld thinking while keeping the rows' text and tool calls. The thinking still sent is the
 unbroken run of oldest blocks, which the provider allows; blocks produced later
 are bound to the rewritten prefix (each block sent after the first must follow
 the same block it followed when produced, and a withheld block was never sent
 before them). A reasoning-only row whose thinking is withheld is not sent at
 all, like any empty assistant row. The in-turn image bound below is not covered:
-it rewrites rows inside an open tool round, whose thinking must be sent back, so
-withholding cannot keep that request valid; it runs at most once per ten images.
+it rewrites rows inside an open tool round, whose thinking an extended-thinking
+route must be sent back, so withholding cannot keep that request valid there; it runs at most once per ten images.
 
 `read_file` does not send a file's text again when the model still has it. A
 read whose file key, whole-file hash and window match the last read_file result

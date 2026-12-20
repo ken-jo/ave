@@ -1,4 +1,5 @@
 import { RetiredModelError } from "../llm/retired-model-error.js";
+import { claudeThinkingIsAdaptive } from "../llm/reasoning-plan.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
@@ -721,7 +722,14 @@ const STUB_FIT_TARGET_SHARE = 0.9;
 function stubToolResultsToFit(self: ConversationLoop, projectionContext: RequestProjectionContext, threshold: number): string[] {
   if (threshold <= 0 || projectionContext.estimateCurrent().totalTokens < threshold) return [];
   const target = Math.floor(threshold * STUB_FIT_TARGET_SHARE);
-  const stubbed = self.history.stubLargestToolResultsUntil(() => projectionContext.estimateCurrent().totalTokens <= target);
+  // The last request's reasoning control, if it went to the current route. Unknown counts as checked: holding back a stub
+  // costs tokens, a broken prefix fails the request.
+  const last = self.lastRequestReasoning;
+  const kind = last?.identity === contextBudgetForCurrentRuntime(self).identity ? last.kind : undefined;
+  const prefixCheckedThinking = claudeThinkingIsAdaptive(kind) !== false;
+  const stubbed = self.history.stubLargestToolResultsUntil(
+    () => projectionContext.estimateCurrent().totalTokens <= target, { prefixCheckedThinking },
+  );
   if (stubbed.length === 0) return stubbed;
   const after = projectionContext.estimateCurrent().totalTokens;
   self.lastContextInputTokens = after;

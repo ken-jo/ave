@@ -44,6 +44,10 @@ import { PROMPT_CACHE_LIFETIME_MS } from "../auto-compact.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { buildProvider } from "../turn/provider.js";
+import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
+import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
+import { CompressionStatus } from "../../shared/compact-status.js";
+import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 
 const SESSION_ID = "8b2e4f6a-1c3d-4e5f-9a7b-0c2d4e6f8a1b";
 const RESULT = "result line of a source file\n".repeat(60);
@@ -450,5 +454,64 @@ describe("compaction summary request on the cached prefix, through buildProvider
     expect(summaryBlocks).toHaveLength(chatBlocks.length + 1);
     expect(JSON.stringify(summaryBlocks.at(-1))).toContain("Memory Reviewer");
     expect(loop.lastCompactionPrefixUsage).toMatchObject({ cacheReadTokens: 5_000, cacheWriteTokens: 200 });
+  });
+});
+
+describe("preflight compaction fit inside a turn, per route (compaction changed nothing)", () => {
+  let dir: string;
+  let repository: SessionRepository;
+
+  beforeEach(() => {
+    forbidAmbientFetch();
+    dir = mkdtempSync(join(tmpdir(), "ave-compaction-fit-"));
+    repository = new SessionRepository({ aveDir: dir });
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "2000";
+  });
+  afterEach(async () => {
+    delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
+    vi.mocked(compactWithBoundary).mockClear();
+    await cleanupTmpDir(dir);
+  });
+
+  /**
+   * A1(think, call) R1(sent) A2(think, call) R2(not yet sent), the turn in progress. Each full result counts 1,500 tokens
+   * against a 2,000 threshold, so one stub fits. The last request went to `identity` with reasoning control `kind`.
+   */
+  async function fitOnce(kind: ReasoningPlan["kind"], sameRoute = true) {
+    const { loop } = makeLoop(repository, new RecordingProvider());
+    await loop.resetAndResume(SESSION_ID);
+    const history = loop.history;
+    history.append({ role: "user", content: "Check both probes." });
+    for (const label of ["a1", "a2"]) {
+      history.append({ role: "assistant", content: "", thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }], toolCalls: [{ id: `toolu_${label}`, name: "probe", input: {} }] });
+      if (label === "a2") history.noteRequestSent(history.getMessages());
+      history.appendToolResult({ role: "tool_result", toolUseId: `toolu_${label}`, toolName: "probe", content: "a line of a large source file, past the preview stub\n".repeat(label === "a1" ? 120 : 100) });
+    }
+    const identity = contextBudgetForCurrentRuntime(loop).identity;
+    loop.lastRequestReasoning = { identity: sameRoute ? identity : `${identity}-other`, kind };
+    vi.mocked(compactWithBoundary).mockResolvedValueOnce({ status: CompressionStatus.NOOP } as never);
+    const full = () => history.getMessages().filter((row) => row.role === "tool_result" && row.meta?.truncated === undefined).length;
+    const compacted = await loop.runPreflightGuard(
+      { systemPrompt: "", toolSchemas: [], estimateCurrent: () => ({ totalTokens: 1_500 * full() }) as never },
+      undefined, undefined, { forceReason: "rate-limit", intraTurn: true },
+    );
+    expect(compacted).toBe(true);
+    const wire = prepareMarkedToolResultsForWire(loop.buildProviderMessages(history.getMessages(), SESSION_ID, { hostParts: false }));
+    return {
+      stubbed: history.getMessages().flatMap((row) => row.role === "tool_result" && row.meta?.truncated !== undefined ? [row.toolUseId] : []),
+      thinkingSent: wire.flatMap((row) => row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []),
+    };
+  }
+
+  it("on an adaptive route, stubs the result not yet sent and keeps every block's prefix", async () => {
+    expect(await fitOnce("anthropic-adaptive")).toEqual({ stubbed: ["toolu_a2"], thinkingSent: ["sig-a1", "sig-a2"] });
+  });
+
+  it("on a numeric (extended) route, stubs the sent result and keeps the open round's thinking", async () => {
+    expect(await fitOnce("anthropic-numeric")).toEqual({ stubbed: ["toolu_a1"], thinkingSent: ["sig-a1", "sig-a2"] });
+  });
+
+  it("treats a control the last request sent to another route as unknown, and so as prefix-checked", async () => {
+    expect(await fitOnce("anthropic-numeric", false)).toEqual({ stubbed: ["toolu_a2"], thinkingSent: ["sig-a1", "sig-a2"] });
   });
 });

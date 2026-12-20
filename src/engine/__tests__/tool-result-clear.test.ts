@@ -16,6 +16,8 @@ import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { unchangedReadPointer } from "../../tools/file-read-state.js";
 import { orphanReadPointerText, prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
 import type { GenericMessage } from "../llm/types.js";
+import { claudeThinkingIsAdaptive } from "../llm/reasoning-plan.js";
+import bundledCatalog from "../../core/model-catalog/bundled-snapshot.json" with { type: "json" };
 
 const LARGE = "const value = compute(input); // a line of a source file\n".repeat(60);
 
@@ -227,54 +229,112 @@ describe("markToolResultStubbed: thinking and read_file pointers per reason", ()
   // Past the preview stub, under the per-result cap.
   const BIG = "a line of a large source file, past the preview stub\n".repeat(100);
   const sig = (label: string) => [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }];
-  function rounds(): ConversationHistory {
+  /** A turn in progress: A1(think, call) R1(sent) A2(think, call) [R2(sent) A3(think, call)] and the open round's result,
+   * not yet sent. With `pointer`, R2 is a read_file pointer naming R1. */
+  function turn(withA3: boolean, pointer = false): ConversationHistory {
     const history = new ConversationHistory();
     history.append({ role: "user", content: "start" });
-    history.append({ role: "assistant", content: "", thinkingBlocks: sig("a"), toolCalls: [{ id: "toolu_a", name: "read_file", input: {} }] });
-    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_a", toolName: "read_file", content: BIG });
-    history.append({ role: "assistant", content: "", thinkingBlocks: sig("b"), toolCalls: [{ id: "toolu_b", name: "read_file", input: {} }] });
-    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_b", toolName: "read_file", content: "pointer", meta: { readPointerTo: "toolu_a" } });
-    history.append({ role: "assistant", content: "", thinkingBlocks: sig("c"), toolCalls: [{ id: "toolu_c", name: "read_file", input: {} }] });
+    const round = (label: string, content: string, meta?: { readPointerTo: string }) => {
+      history.append({ role: "assistant", content: "", thinkingBlocks: sig(label), toolCalls: [{ id: `toolu_${label}`, name: "read_file", input: {} }] });
+      history.appendToolResult({ role: "tool_result", toolUseId: `toolu_${label}`, toolName: "read_file", content, ...(meta ? { meta } : {}) });
+    };
+    // R1 is the largest result, so every route reaches for it first.
+    round("a1", `${BIG}${BIG.slice(0, BIG.length / 2)}`);
+    if (withA3) round("a2", pointer ? "pointer" : BIG, pointer ? { readPointerTo: "toolu_a1" } : undefined);
+    history.append({ role: "assistant", content: "", thinkingBlocks: sig(withA3 ? "a3" : "a2"), toolCalls: [{ id: "toolu_open", name: "read_file", input: {} }] });
     history.noteRequestSent(history.getMessages());
-    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_c", toolName: "read_file", content: BIG });
+    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_open", toolName: "read_file", content: BIG });
     return history;
   }
   const withheld = (history: ConversationHistory) => history.getMessages().flatMap((row) =>
     row.role === "assistant" && row.meta?.replayedThinkingWithheld === true ? [row.thinkingBlocks?.[0]?.signature] : []);
+  const stubbed = (history: ConversationHistory) => history.getMessages().flatMap((row) =>
+    row.role === "tool_result" && row.meta?.truncated !== undefined ? [row.toolUseId] : []);
+  /** The preserved-thinking rule: no thinking the wire still sends may follow a sent row that changed. */
+  const prefixValid = (history: ConversationHistory) => {
+    const rows = history.getMessages();
+    const firstChanged = rows.findIndex((row) => row.role === "tool_result" && row.meta?.truncated !== undefined && history.wasSent(row));
+    return firstChanged < 0 || !rows.slice(firstChanged + 1).some((row) =>
+      row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0 && row.meta?.replayedThinkingWithheld !== true);
+  };
+  const fitAfter = (history: ConversationHistory, count: number, prefixCheckedThinking: boolean) =>
+    history.stubLargestToolResultsUntil(() => stubbed(history).length >= count, { prefixCheckedThinking });
   const row = (history: ConversationHistory, id: string) => {
     const found = history.getMessages().find((message) => message.role === "tool_result" && message.toolUseId === id);
     if (!found) throw new Error(`missing ${id}`);
     return found;
   };
 
+  it("reads numeric thinking as a route without prefix checks, adaptive as one with them, anything else as unknown", () => {
+    expect(claudeThinkingIsAdaptive("anthropic-adaptive")).toBe(true);
+    expect(claudeThinkingIsAdaptive("anthropic-numeric")).toBe(false);
+    expect(claudeThinkingIsAdaptive(undefined)).toBeUndefined();
+    expect(claudeThinkingIsAdaptive("none")).toBeUndefined();
+    // That reading holds only while the catalog gives a numeric budget to no model the provider prefix-checks (the
+    // preserved-thinking docs' model list).
+    const prefixChecked = /^claude-(?:(?:fable|mythos)-5-[12]|(?:opus|sonnet|haiku)-5-5)(?:$|[-@])/;
+    const models = Object.values((bundledCatalog as { providers: { anthropic: { models: Record<string, { id: string; reasoning?: { budgetTokens?: unknown } }> } } })
+      .providers.anthropic.models);
+    expect(models.some((model) => prefixChecked.test(model.id))).toBe(true);
+    expect(models.filter((model) => model.reasoning?.budgetTokens !== undefined && prefixChecked.test(model.id)).map((model) => model.id)).toEqual([]);
+  });
+
+  describe.each([false, true])("compaction-fit, A3 present: %s", (withA3) => {
+    it("on a prefix-checked (adaptive) route, stubs only results no sent thinking follows while that is enough", () => {
+      const history = turn(withA3);
+      expect(fitAfter(history, 1, true)).toEqual(["toolu_open"]);
+      expect(withheld(history)).toEqual([]);
+      expect(prefixValid(history)).toBe(true);
+    });
+
+    it("on a prefix-checked route, leaves out the thinking after a sent result, the open round's included, before it stubs it", () => {
+      const history = turn(withA3);
+      fitAfter(history, 2, true);
+      expect(stubbed(history)).toContain("toolu_a1");
+      // A1's block keeps its unchanged prefix; everything newer is left out, none in between.
+      expect(withheld(history)).toEqual(withA3 ? ["sig-a2", "sig-a3"] : ["sig-a2"]);
+      expect(prefixValid(history)).toBe(true);
+    });
+
+    it("on an extended-thinking route without prefix checks, keeps the open round's thinking and withholds the rest after it", () => {
+      const history = turn(withA3);
+      expect(fitAfter(history, 1, false)).toEqual(["toolu_a1"]);
+      expect(withheld(history)).toEqual(withA3 ? ["sig-a2"] : []);
+    });
+  });
+
   it("round-budget stubs a result not yet sent and withholds nothing", () => {
-    const history = rounds();
-    history.markToolResultStubbed(row(history, "toolu_c"), "round-budget");
+    const history = turn(false);
+    history.markToolResultStubbed(row(history, "toolu_open"), "round-budget");
     expect(withheld(history)).toEqual([]);
   });
 
-  it("compaction-fit withholds the thinking after a sent row, except the open tool round's", () => {
-    const history = rounds();
-    history.markToolResultStubbed(row(history, "toolu_a"), "compaction-fit");
-    // b follows the stubbed row; c is the open round, whose thinking must be sent back.
-    expect(withheld(history)).toEqual(["sig-b"]);
-  });
-
   it("turn-start-clear withholds every block after the row", () => {
-    const history = rounds();
-    history.markToolResultStubbed(row(history, "toolu_a"), "turn-start-clear", "2026-12-21T00:00:00.000Z");
-    expect(withheld(history)).toEqual(["sig-b", "sig-c"]);
+    const history = turn(true);
+    history.markToolResultStubbed(row(history, "toolu_a1"), "turn-start-clear", { at: "2026-12-21T00:00:00.000Z" });
+    expect(withheld(history)).toEqual(["sig-a2", "sig-a3"]);
   });
 
-  it("the compaction fit takes a sent result a read_file pointer names before one not yet sent", () => {
-    const history = rounds();
-    const order: string[] = [];
-    history.stubLargestToolResultsUntil(() => {
-      order.splice(0, order.length, ...history.getMessages().flatMap((message) =>
-        message.role === "tool_result" && message.meta?.truncated !== undefined ? [message.toolUseId] : []));
-      return order.length >= 1;
-    });
-    // A pointer names toolu_a, but it is already sent and toolu_c is not: sent results go first, pinned or not.
-    expect(order).toEqual(["toolu_a"]);
+  it("a prefix-checked compaction-fit stub of a sent row with sendable thinking after it is a contract error", () => {
+    const history = turn(false);
+    expect(() => history.markToolResultStubbed(row(history, "toolu_a1"), "compaction-fit", { thinking: "prefix-checked" }))
+      .toThrow(/sendable thinking follows the row/);
+  });
+
+  it("the compaction fit takes sent results before unseen ones, and a pointed-at sent result after other sent ones", () => {
+    const history = new ConversationHistory();
+    history.append({ role: "user", content: "start" });
+    for (const id of ["x", "y", "z"]) {
+      history.append({ role: "assistant", content: "", toolCalls: [{ id: `toolu_${id}`, name: "read_file", input: {} }] });
+      history.appendToolResult({
+        role: "tool_result", toolUseId: `toolu_${id}`, toolName: "read_file", content: id === "z" ? "pointer" : BIG,
+        ...(id === "z" ? { meta: { readPointerTo: "toolu_x" } } : {}),
+      });
+    }
+    history.noteRequestSent(history.getMessages());
+    history.append({ role: "assistant", content: "", toolCalls: [{ id: "toolu_new", name: "read_file", input: {} }] });
+    history.appendToolResult({ role: "tool_result", toolUseId: "toolu_new", toolName: "read_file", content: BIG });
+    // y (sent), then x (sent, but a pointer names it), then the unseen result.
+    expect(history.stubLargestToolResultsUntil(() => false, { prefixCheckedThinking: true })).toEqual(["toolu_y", "toolu_x", "toolu_new"]);
   });
 });
