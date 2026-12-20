@@ -4,7 +4,7 @@
 //!
 //! The client area is red with a green rectangle at CSS (40,30) 100x50 and a blue one at CSS (200,120) 60x40. A per-monitor
 //! aware window draws them at CSS x scale physical pixels; with `--unaware` the window draws at 100% and DWM stretches it by
-//! the monitor scale. It is shown without activation, prints `{"hwnd":..,"pid":..,"dpi":..}` and closes itself after `seconds`.
+//! the monitor scale. It is shown without activation, prints `{"hwnd":..,"pid":..,"dpi":..}` after its first paint and closes itself after `seconds`.
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HBRUSH, PAINTSTRUCT};
@@ -23,6 +23,7 @@ use windows::core::w;
 static mut UNAWARE: bool = false;
 static mut FIELD: u32 = 0x0000_00FF;
 static mut FRAMELESS: bool = false;
+static mut ANNOUNCED: bool = false;
 
 fn scale(hwnd: HWND) -> f64 {
     if unsafe { UNAWARE } { 1.0 } else { f64::from(unsafe { GetDpiForWindow(hwnd) }) / 96.0 }
@@ -52,6 +53,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                 fill(hdc, &css_rect(hwnd, 200.0, 120.0, 60.0, 40.0), 0x00FF_0000);
             }
             let _ = unsafe { EndPaint(hwnd, &paint) };
+            // Announced once, after the first paint, so a caller never captures an unpainted window.
+            if !unsafe { ANNOUNCED } {
+                unsafe { ANNOUNCED = true };
+                println!("{{\"hwnd\":{},\"pid\":{},\"dpi\":{}}}", hwnd.0 as usize, std::process::id(), unsafe { GetDpiForWindow(hwnd) });
+            }
             LRESULT(0)
         }
         WM_TIMER => {
@@ -99,7 +105,6 @@ fn main() {
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         SetTimer(Some(hwnd), 1, seconds * 1000, None);
-        println!("{{\"hwnd\":{},\"pid\":{},\"dpi\":{}}}", hwnd.0 as usize, std::process::id(), GetDpiForWindow(hwnd));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&message);
