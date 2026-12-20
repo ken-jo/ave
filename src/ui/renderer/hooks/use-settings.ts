@@ -26,11 +26,13 @@ import { selectSubscriptionRuntimeUiPolicy, type SubscriptionRuntimeUiPolicy } f
 import {
   resolveContextWindowForRoute,
   resolveRouteModelRetirement,
+  resolveSubscriptionImageTokenRoute,
   type ResolvedOutputTokenLimit,
   type RouteInputModalities,
 } from "../../../shared/context-budget.js";
 import { modelDeprecationForRoute, modelDeprecationKey, type ModelDeprecation } from "../../../shared/model-deprecation.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
+import type { ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import { syncPricingOverrides } from "./use-pricing-overrides.js";
 import { DEFAULT_LLM_OUTPUT_TOKEN_LIMIT } from "../../../shared/model-host-policy.js";
 import {
@@ -112,6 +114,12 @@ export interface UseSettingsResult {
    * the image gate refuses images for it.
    */
   llmRouteModalities: RouteInputModalities | undefined;
+  /**
+   * How the model chat sends to counts images: the API route's (`resolveContextWindowForRoute(...).imageTokenRoute`), or
+   * the selected subscription runtime's (`resolveSubscriptionImageTokenRoute`), the same answer the main-process
+   * projection uses. Conservative until settings have resolved, so no draft is undercounted.
+   */
+  llmImageTokenRoute: ImageTokenRoute;
   /** True after an authoritative settings snapshot has been applied. */
   settingsLoaded: boolean;
   /**
@@ -167,6 +175,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean | undefined>(undefined);
   const [llmRoutePricing, setLlmRoutePricing] = useState<ModelPricingRoute>({});
   const [llmRouteModalities, setLlmRouteModalities] = useState<UseSettingsResult["llmRouteModalities"]>(undefined);
+  const [apiImageTokenRoute, setApiImageTokenRoute] = useState<ImageTokenRoute>({ kind: "conservative" });
   const [enableThinkingChat, setEnableThinkingChat] = useState<boolean>(true);
   const [busyEnterMode, setBusyEnterMode] = useState<"steer" | "queue">("steer");
   const [processingDisplayLevel, setProcessingDisplayLevel] = useState<ProcessingDisplayLevel>(
@@ -232,6 +241,9 @@ export function useSettings(api: AveApi): UseSettingsResult {
       setLlmRoutePricing((current) =>
         JSON.stringify(current) === JSON.stringify(nextRoutePricing) ? current : nextRoutePricing);
       setLlmRouteModalities(route.inputModalities !== undefined ? { inputModalities: route.inputModalities } : {});
+      // Content-compared for the same reason as the pricing route.
+      setApiImageTokenRoute((current) =>
+        JSON.stringify(current) === JSON.stringify(route.imageTokenRoute) ? current : route.imageTokenRoute);
       setEnableThinkingChat(block.enableThinking);
       setProcessingDisplayLevel(
         settings.chat.processingDisplayLevel ?? DEFAULT_PROCESSING_DISPLAY_LEVEL,
@@ -404,6 +416,11 @@ export function useSettings(api: AveApi): UseSettingsResult {
     [activeSubscriptionRuntime, settingsLoaded, subscriptionRuntimeCapabilities, subscriptionRuntimeProvableOnUse],
   );
 
+  const llmImageTokenRoute = useMemo(
+    () => activeSubscriptionRuntime ? resolveSubscriptionImageTokenRoute(activeSubscriptionRuntime) : apiImageTokenRoute,
+    [activeSubscriptionRuntime, apiImageTokenRoute],
+  );
+
   return {
     llmVendor,
     llmModel,
@@ -413,6 +430,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
     autoCompactEnabled,
     llmRoutePricing,
     llmRouteModalities,
+    llmImageTokenRoute,
     enableThinkingChat,
     processingDisplayLevel,
     busyEnterMode,

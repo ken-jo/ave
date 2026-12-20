@@ -8,6 +8,8 @@ import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { appendFileSync } from "node:fs";
 import { createLogger } from "../../lib/logger.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
+import { LLM_VENDORS } from "../../shared/llm-vendor-defaults.js";
+import { MODEL_CALL_FUNCTION_ID_VALUES } from "./model-call-ids.js";
 
 const log = createLogger("ave");
 
@@ -143,6 +145,19 @@ function createFileSpanExporter(path: string): SpanExporter {
   };
 }
 
+// Per-request usage records cost a digest of the prompt and tools, so they run only while a sink records.
+let modelCallUsageRecording = false;
+
+/** Whether per-request usage records are being written; set with the tracer provider, off otherwise. */
+export function isModelCallUsageRecording(): boolean {
+  return modelCallUsageRecording;
+}
+
+/** Follows the tracer provider's lifetime; tests that install their own provider may switch it directly. */
+export function setModelCallUsageRecording(on: boolean): void {
+  modelCallUsageRecording = on;
+}
+
 function offHandle(): TracingHandle {
   return {
     tracer: trace.getTracer("ave"),
@@ -199,6 +214,7 @@ export async function configureTracing(
     import("@ai-sdk/otel"),
   ]);
   registerTelemetry(new OpenTelemetry({ tracer, usage: true }));
+  setModelCallUsageRecording(true);
   log.info(`telemetry: tracing to ${spec.kind === "file" ? spec.path : spec.url}`);
 
   return {
@@ -208,6 +224,7 @@ export async function configureTracing(
       await provider.forceFlush();
     },
     async shutdown() {
+      setModelCallUsageRecording(false);
       await provider.shutdown();
     },
   };
@@ -230,19 +247,24 @@ export type TraceStepName =
   | "LENGTH_CONTINUATION"   // Continue a truncated answer.
   | "REASONING_ONLY_CONTINUATION" // out-of-band — end_turn round with reasoning but no answer and no tool call -> re-prompt for the action the reasoning named
   | "PREFLIGHT_GUARD"       // out-of-band — runPreflightGuard decision: fired / skipped / not-reached, and why
-  | "COMPACTION_RESULT";    // out-of-band — outcome of an LLM compaction triggered by PREFLIGHT_GUARD: applied / noop / error
+  | "COMPACTION_RESULT"     // out-of-band — outcome of an LLM compaction triggered by PREFLIGHT_GUARD: applied / noop / error
+  | "LLM_USAGE";            // one per provider request: call class, route, projection, actual usage, prompt/tool digests
 
 export interface ConversationTracer {
   step(name: TraceStepName, meta?: Record<string, unknown>): void;
 }
 
-// Only known scalar measurements cross the export boundary. Objects, names and error text stay local.
+// Only known scalar measurements cross the export boundary. Objects, free-text names and error text stay local;
+// the closed identity shapes below (call class, vendor, model id, opaque session/turn ids, digests) are the only strings.
 const STEP_MEASUREMENTS = [
   "inputLen", "historySize", "promptLen", "activePlugins", "round", "assistantRoundIndex",
   "toolCount", "len", "continuationsRun", "carryTextLen", "reopenedThink", "thoughtLen",
   "textLen", "toolCallCount", "nudgesRun", "removedCount", "estimatedAfter", "compactNum",
   "estimated", "contextTokensIn", "threshold", "contextWindow",
   "loadedToolCount", "deferredCatalogCount",
+  // LLM_USAGE: the request projection and the provider-reported usage. Counts only.
+  "projSystemTokens", "projMessageTokens", "projToolTokens",
+  "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens",
 ] as const;
 const STEP_LABELS: Readonly<Record<string, readonly string[]>> = {
   route: ["command", "llm"],
@@ -250,30 +272,58 @@ const STEP_LABELS: Readonly<Record<string, readonly string[]>> = {
   status: ["noop", "applied", "error"],
   outcome: ["fired", "skipped", "not-reached"],
   stopReason: ["end_turn", "tool_use", "max_tokens", "length", "stream-error", "aborted", "round-cap"],
+  functionId: MODEL_CALL_FUNCTION_ID_VALUES,
+  routeVendor: LLM_VENDORS,
 };
 // Closed kebab-case codes (guard reasons, compaction triggers, stream error classes); free text never matches.
 const STEP_CODES = ["reason", "triggerSource", "classification"] as const;
 const STEP_CODE = /^[a-z][a-z-]{0,47}$/;
+// Digests of the exact system prompt and tool list sent; never the text itself.
+const STEP_DIGESTS = ["systemSha256", "toolsSha256"] as const;
+const STEP_DIGEST = /^[0-9a-f]{64}$/;
+// Opaque identifiers: session, turn. No separators that could carry a path.
+const STEP_IDS = ["sessionId", "turnId"] as const;
+const STEP_ID = /^[A-Za-z0-9_-]{1,80}$/;
+// A model identifier as the route names it (`vendor/model:tag@rev`); a path or a traversal never matches.
+const STEP_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)?$/;
+
+/** The bounded attribute set one step event may carry; everything outside the closed shapes is dropped. */
+export function stepEventAttributes(name: TraceStepName, meta?: Record<string, unknown>): Record<string, string | number | boolean> {
+  const attributes: Record<string, string | number | boolean> = { "ave.step": name };
+  for (const key of STEP_MEASUREMENTS) {
+    const value = meta?.[key];
+    if ((typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean") {
+      attributes[`ave.step.${key}`] = value;
+    }
+  }
+  for (const [key, labels] of Object.entries(STEP_LABELS)) {
+    const value = meta?.[key];
+    if (typeof value === "string" && labels.includes(value)) attributes[`ave.step.${key}`] = value;
+  }
+  for (const key of STEP_CODES) {
+    const value = meta?.[key];
+    if (typeof value === "string" && STEP_CODE.test(value)) attributes[`ave.step.${key}`] = value;
+  }
+  for (const key of STEP_DIGESTS) {
+    const value = meta?.[key];
+    if (typeof value === "string" && STEP_DIGEST.test(value)) attributes[`ave.step.${key}`] = value;
+  }
+  for (const key of STEP_IDS) {
+    const value = meta?.[key];
+    if (typeof value === "string" && STEP_ID.test(value)) attributes[`ave.step.${key}`] = value;
+  }
+  const routeModel = meta?.routeModel;
+  if (typeof routeModel === "string" && routeModel.length <= 128 && STEP_MODEL.test(routeModel) && !routeModel.includes("..")) {
+    attributes["ave.step.routeModel"] = routeModel;
+  }
+  return attributes;
+}
 
 /** Emit bounded events through the span provider; never open a second trace writer. */
 export function createStepTracer(sessionId: string, tracer: Tracer = trace.getTracer("ave")): ConversationTracer {
   return {
     step(name, meta) {
-      const attributes: Record<string, string | number | boolean> = { "ave.step": name };
-      for (const key of STEP_MEASUREMENTS) {
-        const value = meta?.[key];
-        if ((typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean") {
-          attributes[`ave.step.${key}`] = value;
-        }
-      }
-      for (const [key, labels] of Object.entries(STEP_LABELS)) {
-        const value = meta?.[key];
-        if (typeof value === "string" && labels.includes(value)) attributes[`ave.step.${key}`] = value;
-      }
-      for (const key of STEP_CODES) {
-        const value = meta?.[key];
-        if (typeof value === "string" && STEP_CODE.test(value)) attributes[`ave.step.${key}`] = value;
-      }
+      const attributes = stepEventAttributes(name, meta);
       const active = trace.getActiveSpan();
       if (active) {
         active.addEvent("ave.step", attributes);

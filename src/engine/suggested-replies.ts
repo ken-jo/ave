@@ -6,6 +6,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { LLMSettings } from "../data/settings-store.js";
 import { computeCost, normalizeAiSdkUsageForCost, resolveModelPricing } from "./llm/pricing.js";
 import type { LLMProvider, StructuredOutputRequest, TokenUsage } from "./llm/types.js";
+import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 
 const MAX_SUGGESTIONS = 3;
 const MAX_REPLY_CHARACTERS = 80;
@@ -98,6 +99,7 @@ export async function generateSuggestedReplies(
     outputTokenLimit: OUTPUT_TOKEN_LIMIT,
     abortSignal,
     onUsage: (usage) => recordUsage(route, pricingOverrides, usage),
+    functionId: MODEL_CALL_FUNCTION_IDS.suggestedReplies,
   };
 
   for (let attempt = 0; attempt < 2 && !abortSignal.aborted && isEnabled(); attempt += 1) {

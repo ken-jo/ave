@@ -1,3 +1,4 @@
+import type { ModelCallFunctionId } from "../telemetry/model-call-ids.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
@@ -29,6 +30,8 @@ export interface GenerateTextOptions {
   // Validate and clamp internal output limits before transport.
   outputTokenLimit?: number;
   modelOverride?: string;
+  /** The call class the one-shot request is recorded under. */
+  functionId?: ModelCallFunctionId;
 }
 
 // Native transports may need estimated local output bounds; adding an ellipsis would exceed the cap.
@@ -294,6 +297,7 @@ export async function generateTextForRoute(
       tools: [],
       model,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+      ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),
       abortSignal: providerAbortSignal,
     })) {
       if (abortSignal?.aborted) throw new Error("LLM generation aborted");
