@@ -43,8 +43,9 @@ import { CompressionStatus } from "../../shared/compact-status.js";
 
 // Only the prompt-cache key; resuming an unknown id starts a fresh session with its own id.
 const SESSION_ID = "3f1c2a9e-7b4d-4e21-9c6a-5d8e0f1a2b3c";
-const LARGE_RESULT = "large result line\n".repeat(1_200);
-// Under the per-result cap, above the size the turn-boundary clear considers.
+// Over the 25,000-token ceiling, so the host stubs it on any window.
+const LARGE_RESULT = "large result line\n".repeat(6_000);
+// Under the per-result cap, above the size the turn-start clear considers.
 const MEDIUM_RESULT = "medium result line of a source file\n".repeat(90);
 const IMAGE = { data: "iVBORw0KGgo=", mimeType: "image/png", width: 8, height: 8 };
 

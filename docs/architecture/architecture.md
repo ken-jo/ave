@@ -1508,20 +1508,74 @@ recall for the skills loaded in the turn changes. Each write is spent at the
 round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
-Tool results are capped once, when they enter history, and the cap never
-changes after that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
-`truncated` at append, and every request sends the same bounded head/tail stub
-with its original size and `toolUseId`; the full text stays recoverable through
-`read_tool_result_chunk` (below). VS Code Copilot caps a result at 50% of the
-window because it has no recovery path; Ave's cap is the existing preview budget
-because the chunk reader recovers the rest, and a small fixed cap keeps one
-large result from crowding out the turn. Nothing stubs an older result inside a
-turn, where rounds follow each other within the cache lifetime.
+Tool results are capped once, when they enter history, and do not change after
+that except where the host stubs a held result (a window shrink, the round
+budget, the compaction fit and the turn-start clear, all below). The limits are set per turn from the
+route's window (`toolResultCaps`). The room between the compaction threshold and
+the usable window bounds both one result and one round's results together, so a
+round that starts under the threshold still fits the usable window however many
+calls it makes. One result's cap is that room bounded by `MIN_TOOL_RESULT_TOKENS`
+(2,000) and `MAX_TOOL_RESULT_TOKENS` (25,000, Claude Code's Read default; Codex
+uses 10,000 per model). A 200K window gets 25,000 per result and 32,000 per
+round, the 128K fallback about 19,600 for each, and a 32K model about 5,100.
+Before a turn sets them, an append uses the floor, as does a tool call with no
+model round behind it. `read_file` fits its line window to the same per-result
+cap the history applies, less a tenth (at most 1,000 tokens) left for the hook
+feedback or pre-hook note the host appends after the tool returns, so a read is
+not stubbed. A result over the cap is marked `truncated` at append, and every
+request sends the same bounded head/tail stub with its original size and
+`toolUseId`; the full text stays recoverable through `read_tool_result_chunk`
+(below). Before the next request carries a round, the history stubs the round's
+largest results (those over the floor) until the round fits its budget. The
+choice depends only on the results, not on the order they finished, and those
+rows have not been sent, so the request prefix stays append-only. The host runs
+at most `MAX_TOOL_CALLS_PER_ROUND` calls per round, and five cap-sized results
+pass the room on every window. A round of results under the floor is not
+stubbed here and can pass the budget, and rounds add up across a turn; the
+compaction check before every request covers both (below). The stub and every
+chunk page fit under the
+floor, so recovery works on the smallest window. VS Code Copilot caps a result
+at 50% of the window because it has no recovery path.
+
+Restore (reload, compaction, image eviction) never measures against the current
+cap. A held mark stays while its content is larger than its stub, and an unmarked row
+is marked only over the ceiling, so a reload or an in-place restore sends the
+rows it sent before. The history records the largest cap its unmarked rows came
+in under (the ceiling after a restore). When a turn sets a smaller cap (a switch
+to a smaller window), every held unmarked result over the new cap is marked.
+That costs one cache break at that turn; after it every request fits the new
+window and append-only resumes. A larger cap un-marks nothing.
+
+For a fixed read-heavy session (8 files of 1,500 source-like lines read whole,
+one read per round, `scripts/perf/bench-tool-result-window.ts`), the 200K window
+needed 97 requests at the 2,000-token cap and 9 at the current cap. The first
+compaction came before request 63 against 7: the same history size triggers it,
+so it comes after the same amount of file content, in fewer requests. Input
+resent before that compaction fell from about 4.2M tokens to about 0.39M. On
+the 128K fallback the figures were 97 against 17 requests and 1.6M against 0.32M
+tokens; on 32K, 97 against 48 and 98K against 38K. The round budget does not
+change these sequential reads; it only stubs parallel results that would not
+fit together.
+
+Compaction keeps the last five tool rounds of a turn verbatim, and five rounds
+that each fill the round budget reach the usable window by themselves. So when
+compaction (on a threshold hit or a forced recovery) leaves the request at or
+over the threshold, whether it summarized older rows or had nothing outside the
+protected rounds to summarize, the history stubs results anywhere in it,
+sub-floor ones included, until the request is at or under 90% of the threshold,
+so the next request does not cross it and compact again. Results the model has
+already seen go first, largest first; results of the round the next request
+carries are stubbed only when those are not enough, since the model would need
+a chunk read to see them at all. Each
+stubbed row stays with its call and keeps its recovery id, so no pair is broken
+and nothing is dropped; a result no larger than its stub is left alone. Most of
+those rows were already sent, so this breaks the cache once, as the compaction
+that runs it does.
 
 At a turn start, just before the preflight guard, older large results can be
-cleared in one batch (`clearAgedToolResults`). This replaces the earlier rule
-that a result never changes after it enters history (owner decision
-2026-12-21). It runs only when automatic
+cleared in one batch (`clearAgedToolResults`, the `turn-start-clear` reason). This
+replaces the earlier rule that a result never changes after it enters history
+(owner decision 2026-12-21). It runs only when automatic
 compaction is on, and only where the break it causes costs nothing or replaces
 a bigger one: once the provider cache has lapsed, when the next request is
 uncached anyway, once the measured request reaches half the preflight
@@ -1535,32 +1589,44 @@ the new projection, as compaction does, so the guard measures the cleared
 request; the next pass waits until the request grows by a quarter of the
 threshold. It takes results outside the three
 latest user turns and the turn just asked that are at least 400 tokens and still
-sent in full, never an error, an image, a skill read or a row carrying
-directory instructions, and only when the batch frees at least a tenth of the
-request. A warm pass that frees C tokens re-writes the R tokens after its first
+sent in full, never an error, an image or a skill read, and only when the batch
+frees at least a tenth of the request. A warm pass that frees C tokens re-writes the R tokens after its first
 marked row once (1.25 x base input against 0.1 for a cache read, Anthropic's
 standard rates) and saves
 0.1 x C per later request, so on its own it would need about 11.5 x R / C
-requests to pay back; that is why a warm cache waits for the threshold. A cleared row is marked `compactedAt` through the metadata-only
-update, so the history does not treat it as new content; it keeps its text, the
-wire sends `[tool_result stripped: tool=…, origLen=…, toolUseId="…". …]`, which
+requests to pay back; that is why a warm cache waits for the threshold. A cleared
+row is marked `compactedAt`; it keeps its text, the wire sends `[tool_result stripped: tool=…, origLen=…, toolUseId="…". …]`, which
 names the result and how to read it back through `read_tool_result_chunk`, and
 saving writes the text as an artifact, so it stays recoverable after a reload.
 A stub saved once keeps its bytes on every later save. Session files saved
 before stubs named their result hold the short `[tool_result stripped: tool=…,
 origLen=…]` form; it is kept as saved, so a reload sends the same bytes.
-A result that a later `read_file` pointer (below) names is never sent as a stub
-while that pointer is still named by the model: it stays in full when the
-pointer is in a kept turn, and when every pointer naming it is older, those
-pointers are cleared with it, so no request points the model at a stub.
+
+All four stub through one history entry point, `markToolResultStubbed(row,
+reason)`, a metadata-only update, so the history does not treat the row as new
+content. The reason picks the mark: `round-budget` and `compaction-fit` keep the
+bounded head/tail preview (`truncated`), `turn-start-clear` the short named stub
+(`compactedAt`). A stubbed row no longer carries its directory instructions, so
+they attach again to the next eligible result. The candidates come from one
+place (`stubCandidates`): markable results larger than their stub, already sent
+before not yet sent, largest first. A result a `read_file` pointer (below) names
+is pinned: the clear never takes one a kept row names, and the other reasons take
+pinned results last. A pointer whose result is stubbed or summarized anyway is
+sent as a line saying so, so no request points the model at a stub.
 
 A model with preserved thinking binds each signed thinking block to everything
-before it, so a host rewrite of an earlier row (this clear, or the turn-boundary
-image placeholder below) makes every block after that row fail the provider's
-prefix check, with a 400 error or the reasoning dropped. After either rewrite the
+before it, so a host rewrite of an earlier, already sent row makes every block
+after that row fail the provider's prefix check, with a 400 error or the
+reasoning dropped. Each reason has its own rule. `round-budget` stubs results the
+next request carries for the first time: nothing sent follows them, so nothing is
+withheld, and the open round's call keeps its thinking, which must be sent back.
+`turn-start-clear` runs before the turn's first request with no round open, and
+the turn-boundary image placeholder rewrites rows at the same point: the
 assistant rows after the first rewritten row are marked
-`replayedThinkingWithheld` (metadata-only), and the wire leaves out their
-thinking while keeping their text and tool calls. The thinking still sent is the
+`replayedThinkingWithheld` (metadata-only). `compaction-fit` withholds the same
+way after a sent row, except the open tool round's thinking, which must be sent;
+the compaction it follows already rewrote the rows before that round. The wire
+leaves out withheld thinking while keeping the rows' text and tool calls. The thinking still sent is the
 unbroken run of oldest blocks, which the provider allows; blocks produced later
 are bound to the rewritten prefix (each block sent after the first must follow
 the same block it followed when produced, and a withheld block was never sent
@@ -5008,7 +5074,17 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   Any other root is refused. Settings then shows the exact `icacls` command. It
   drops inheritance, then removes every grant and deny of each explicit extra
   principal (`/remove *<sid>`).
-  The boundary list is checked against the sensitive-path table. The first
+  The boundary list is checked against the sensitive-path table. The host
+  guard (`src/permissions/sensitive-paths.ts`) matches a path against the
+  table's Ave home rows as resolved now. Off Windows the resolved rows are
+  shared across checks and rebuilt when any entry their resolution walked reads
+  a different identity, type or link target, or a missing name appears; a home
+  with a non-ASCII name or a link the walk cannot vouch for resolves its rows
+  on every check. Accepted risk (security review 2026-12-21): a same-user
+  process with write access to the home or its parent that swaps a row's
+  directory for a link and back while the rows are resolved can keep a wrong
+  row until the next change, not for one check only; confined children cannot
+  write there. The first
   protected boot commits `config` with defaults, never with root content: root
   settings, policy and secrets are unverified, so only the closed restriction
   fields (`permissions.blockReadsOutsideWorkingDirectories` and `managed` when
@@ -5520,7 +5596,19 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   in `mcp/<name>/` besides `server` and the host's `sandbox` refuses the launch.
   `runtime/` has no entry: it is a protected boundary, and the boundary itself
   is the protection by design. A loader
-  parses exactly the one no-follow buffer it hashed. An absent, unreadable or
+  parses exactly the one no-follow buffer it hashed. A reader that only derives
+  from the bytes (the policy-version currency check, saved-approval lookups) may
+  be handed the buffer and digest read before, while the file's pinned entry
+  keeps the device, inode, size, modification and change time of the handle it
+  was read through and had last changed two seconds before that read; the link
+  walk, owner and trust verdict still run on every read. On an NFS or SMB home
+  the reuse skips the open that revalidates attributes, and the pinned lstat may
+  return cached attributes (up to the client's attribute cache, typically 60 s),
+  so a reused read may be that stale; its digest and verdict stay consistent.
+  On Linux a shared-mapping write to an already dirty page does not move the
+  modification or change time until writeback, so such an edit to a trusted
+  file may keep the old trusted bytes in use until then: detection is delayed,
+  nothing is injected. An absent, unreadable or
   mismatching manifest or entry means untrusted, and untrusted reads as absent
   apart from the closed restriction overlay above (marketplace revocations also
   still apply). A link anywhere below the home, a POSIX file owned by another

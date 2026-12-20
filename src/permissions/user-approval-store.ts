@@ -290,12 +290,24 @@ export class UserApprovalStoreCorruptError extends Error {
   }
 }
 
-async function readApprovalsFile(): Promise<ApprovalsFile> {
+// Parsed approvals for bytes the verifier handed out again for an unchanged file. Only lookups read through it, and they never
+// change the document; a mutation reads and parses its own copy.
+const parsedApprovals = new WeakMap<Buffer, ApprovalsFile>();
+
+async function readApprovalsFile({ forLookup = false } = {}): Promise<ApprovalsFile> {
   const path = userApprovalFilePath();
   // Saved approvals grant authority, so an unverified file (a refused home's, or one pending review) reads as absent; no field of it restricts anything.
-  const input = await readAveHomeInput(path);
+  const input = await readAveHomeInput(path, { reuseUnchanged: forLookup });
   if (input.status !== "trusted") return { approvals: {} };
-  const raw = input.bytes.toString("utf8");
+  const known = forLookup ? parsedApprovals.get(input.bytes) : undefined;
+  if (known !== undefined) return known;
+  const file = parseApprovalsFile(path, input.bytes);
+  if (forLookup) parsedApprovals.set(input.bytes, file);
+  return file;
+}
+
+function parseApprovalsFile(path: string, bytes: Buffer): ApprovalsFile {
+  const raw = bytes.toString("utf8");
   // An empty file holds no data (e.g. a lock placeholder); nothing is lost.
   if (!raw.trim()) return { approvals: {} };
   let parsed: unknown;
@@ -547,7 +559,7 @@ export async function lookupUserDecision(
     ? approvalCacheKey?.memoryKey : undefined;
   const keys = [...denyOnlyKeys, ...savedKeys];
   const scanRoutineProject = projectAllowOnly === "routine-project" && projectWriteMemoryKey !== undefined;
-  const file = scanRoutineProject || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile() : undefined;
+  const file = scanRoutineProject || keys.some((candidate) => !sessionStore.has(candidate)) ? await readApprovalsFile({ forLookup: true }) : undefined;
   const readActive = (candidate: string): UserApprovalEntry | null => {
     const entry = sessionStore.get(candidate) ?? file?.approvals[candidate];
     if (!entry || entry.revokedAt) return null;
@@ -620,7 +632,7 @@ export async function lookupReadjudicationApproval(
     ...(sessionKey === undefined ? [] : [{ key: sessionKey, scope: "session" as const }]),
     { key: projectKey, scope: "persistent" }, { key: globalKey, scope: "global" },
   ];
-  const file = candidates.some(({ key }) => !sessionStore.has(key)) ? await readApprovalsFile() : undefined;
+  const file = candidates.some(({ key }) => !sessionStore.has(key)) ? await readApprovalsFile({ forLookup: true }) : undefined;
   for (const { key, scope } of candidates) {
     const entry = sessionStore.get(key) ?? file?.approvals[key];
     if (!entry || entry.revokedAt || entry.decision !== "allow" || entry.verdictAtApproval !== "medium" ||
