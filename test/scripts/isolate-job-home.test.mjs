@@ -12,7 +12,7 @@ import { parse } from "yaml";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
 import { stageVerifiedWindowsFixture, withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
 import { assertNoJobRootWriters, diagnoseJobRoot, runJobRootQuery } from "../../.github/scripts/job-root-diagnostic.mjs";
-import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, jobDirectories, validateJobHomeRoot } from "../../.github/scripts/isolate-job-home.mjs";
+import { cleanupWindowsJobRoot as cleanupJobRoot, diagnoseCleanupFailure, hardenWindowsJobRoot, isolationAssignments, jobDirectories, validateJobHomeRoot, analysisCacheReport } from "../../.github/scripts/isolate-job-home.mjs";
 import { JOB_RECEIPTS, resolveCommand, runInJob } from "../../.github/scripts/run-in-job.mjs";
 
 const POWERSHELL_7 = process.platform === "win32" ? (() => {
@@ -43,14 +43,25 @@ describe("job home isolation", () => {
       "C:\\ave-ci-abc123\\home\\AppData\\Local", `C:\\ave-ci-abc123\\${JOB_RECEIPTS}`]);
     assert.deepEqual(jobDirectories({ AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123", AVE_CI_JOB_ROOT_IDENTITY: "unknown" }), []);
     assert.equal(Object.keys(values).some(key => /^psmoduleanalysiscachepath$/iu.test(key)), false);
-    for (const key of ["PSModuleAnalysisCachePath", "psmoduleanalysiscachepath", "PsModuleAnalysisCACHEPath"]) {
-      for (const value of ["C:\\shared\\ModuleAnalysisCache", ""]) {
-        const refused = mock.fn();
-        await assert.rejects(isolationAssignments({ platform: "win32", runnerTemp: "D:\\a\\_temp", systemRoot: "C:\\Windows",
-          env: { [key]: value } }, refused, refused, refused, refused), /inherited PSModuleAnalysisCachePath/);
-        assert.equal(refused.mock.callCount(), 0);
+  });
+  it("passes an inherited analysis-cache path through without publishing it, and reports it", async () => {
+    const originalEnv = process.env;
+    try {
+      for (const key of ["PSModuleAnalysisCachePath", "PsModuleAnalysisCACHEPath"]) {
+        for (const value of ["C:\\PSModuleAnalysisCachePath\\ModuleAnalysisCache", ""]) {
+          process.env = { ...originalEnv, [key]: value };
+          const publish = mock.fn();
+          const values = await isolationAssignments({ platform: "win32", runnerTemp: "D:\\a\\_temp", systemRoot: "C:\\Windows" },
+            () => "C:\\ave-ci-abc123", mock.fn(), () => "1:2:3", publish);
+          for (const published of [values, ...publish.mock.calls.map(call => call.arguments[0])]) {
+            assert.equal(Object.keys(published).some(name => /^psmoduleanalysiscachepath$/iu.test(name)), false);
+          }
+          assert.equal(process.env[key], value);
+          assert.equal(analysisCacheReport({ Path: "C:\\bin", [key]: value }), `PSModuleAnalysisCachePath (inherited) = ${value}`);
+        }
       }
-    }
+    } finally { process.env = originalEnv; }
+    assert.equal(analysisCacheReport({ Path: "C:\\bin" }), "PSModuleAnalysisCachePath (inherited) = unset");
   });
   it("resolves built-in cmdlets from $PSHOME before any other module and keeps a per-edition analysis cache inside the job root",
     { skip: process.platform !== "win32" }, async t => {

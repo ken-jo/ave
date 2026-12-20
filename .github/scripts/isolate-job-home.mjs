@@ -24,14 +24,20 @@ function windowsPowerShellModulePath(systemRoot) {
     win32.join(systemVolume(systemRoot), "Program Files", "WindowsPowerShell", "Modules")].join(";");
 }
 
-// Each PowerShell edition keeps its own module analysis cache under the profile's
-// AppData\Local, which must exist or the cache falls back to the current
-// directory. PSModuleAnalysisCachePath would make both editions share one file.
+// Without an inherited PSModuleAnalysisCachePath, each PowerShell edition keeps
+// its module analysis cache under the profile's AppData\Local, which must exist or
+// the cache falls back to the current directory. An inherited value (hosted
+// images point it at their prebuilt cache) passes through untouched.
 export function jobDirectories(assignments) {
   const receipts = assignments.HOME && assignments.AVE_CI_JOB_ROOT && win32.join(assignments.AVE_CI_JOB_ROOT, JOB_RECEIPTS);
   const profileLocal = assignments.LOCALAPPDATA && win32.join(assignments.HOME, "AppData", "Local");
   return [assignments.HOME, assignments.TEMP, assignments.LOCALAPPDATA, assignments.APPDATA, profileLocal, receipts]
     .filter(Boolean);
+}
+
+export function analysisCacheReport(env) {
+  const inherited = Object.entries(env).find(([key]) => /^psmoduleanalysiscachepath$/iu.test(key))?.[1];
+  return `PSModuleAnalysisCachePath (inherited) = ${inherited ?? "unset"}`;
 }
 
 function runJobRootCommand(command, args, options) {
@@ -98,15 +104,10 @@ function createOwnedJobRoot(prefix, create, readIdentity, publish) {
  * external holder has exited.
  */
 export async function isolationAssignments(
-  { platform, runnerTemp, systemRoot, env = {} }, create = mkdtempSync, harden = hardenWindowsJobRoot,
+  { platform, runnerTemp, systemRoot }, create = mkdtempSync, harden = hardenWindowsJobRoot,
   readIdentity = readJobRootIdentity, publish = () => {}, run, diagnostic,
 ) {
   const windows = platform === "win32";
-  // GITHUB_ENV cannot unset a variable, and 5.1 treats an empty value as an empty
-  // cache location, so an inherited one is refused instead of shared by both editions.
-  if (windows && Object.keys(env).some(key => /^psmoduleanalysiscachepath$/iu.test(key))) {
-    throw new Error("Job isolation refuses an inherited PSModuleAnalysisCachePath");
-  }
   const paths = windows ? win32 : posix;
   const { root, identity } = windows
     ? createOwnedJobRoot(paths.join(systemVolume(systemRoot), "ave-ci-"), create, readIdentity, publish)
@@ -397,12 +398,13 @@ async function main() {
   }
   const { RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv, SystemRoot: systemRoot } = process.env;
   if (!runnerTemp || !githubEnv) throw new Error("RUNNER_TEMP and GITHUB_ENV must be set");
-  const values = await isolationAssignments({ platform: process.platform, runnerTemp, systemRoot, env: process.env },
+  const values = await isolationAssignments({ platform: process.platform, runnerTemp, systemRoot },
     mkdtempSync, hardenWindowsJobRoot, readJobRootIdentity, assignments => {
       for (const path of jobDirectories(assignments)) mkdirSync(path, { recursive: true });
       appendFileSync(githubEnv, Object.entries(assignments).map(([name, value]) => `${name}=${value}\n`).join(""));
     });
   for (const [name, value] of Object.entries(values)) console.log(`${name} = ${value}`);
+  if (process.platform === "win32") console.log(analysisCacheReport(process.env));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
