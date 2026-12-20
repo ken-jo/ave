@@ -189,6 +189,14 @@ describe("MemorySearchPanel", () => {
     expect(api.memoryGetDetail).not.toHaveBeenCalled();
   });
 
+  it("lists the notes held out because Ave cannot confirm it wrote them (owner decision 2026-12-21)", async () => {
+    const api = memorySearchPanelApi();
+    Object.assign(api, { memoryGetSummaries: vi.fn(async () => ({ ...summariesForNotes([]), heldOut: [{ filename: "dropped.md", title: "다운로드 폴더 지시" }] })) });
+    render(<MemorySearchPanel api={api} project={PROJECT} onAskAveToFix={noFix} />);
+    const notice = await screen.findByTestId("memory-held-out");
+    expect(notice.textContent).toBe("사용 안 함: Ave 가 직접 쓴 메모인지 확인할 수 없어 프롬프트와 검색에서 뺀 메모 (1개): 다운로드 폴더 지시");
+  });
+
   it("does not label an unscoped legacy note as global", async () => {
     const api = memorySearchPanelApi();
     const note = { filename: "legacy.md", title: "이전 기억", content: "이전 형식의 본문", updatedAt: OLD };

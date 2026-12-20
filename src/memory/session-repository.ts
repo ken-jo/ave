@@ -41,6 +41,8 @@ import {
   isToolResultStubContent,
   type ToolResultTruncatedInfo,
 } from "../shared/tool-result-stub.js";
+import { countLines } from "../shared/tool-result-trim.js";
+import { estimateTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
@@ -2322,6 +2324,36 @@ export class SessionRepository {
       const isSerializedStub = hasStubPrefix && (meta.serializedStub === true || !truncated);
       let previewContent = isSerializedStub ? null : message.content;
 
+      // A result the host cleared (meta.compactedAt) keeps its text as an artifact, so read_tool_result_chunk still recovers it
+      // after a reload. Its saved stub keeps its bytes on every later save: a resumed request repeats the one before it.
+      if (compactedAt !== undefined && !truncated && (isStrippedStub || !hasStubPrefix)) {
+        const paths = this.toolResultArtifactPaths(sessionId, message.toolUseId);
+        if (isStrippedStub) {
+          if (this.loadToolResultArtifact(sessionId, message.toolUseId)) keepArtifactKeys.add(paths.key);
+          return { ...base, meta: { ...meta, serializedStub: true } };
+        }
+        const stored = this.writeToolResultArtifact(sessionId, message, {
+          originalLines: countLines(message.content),
+          originalTokens: estimateTokens(message.content),
+          originalBytes: Buffer.byteLength(message.content, "utf8"),
+          trimmedAt: compactedAt,
+        });
+        if (stored) keepArtifactKeys.add(paths.key);
+        return {
+          ...base,
+          content: buildToolResultStrippedStub(
+            message.toolUseId,
+            typeof message.toolName === "string" ? message.toolName : undefined,
+            message.content.length,
+          ),
+          meta: {
+            ...meta,
+            ...(stored ? {} : { artifactUnavailable: { reason: "artifact-too-large", maxBytes: MAX_TOOL_RESULT_ARTIFACT_BYTES } }),
+            serializedStub: true,
+          },
+        };
+      }
+
       if (truncated) {
         const paths = this.toolResultArtifactPaths(sessionId, message.toolUseId);
         if (!isSerializedStub) {
@@ -2378,6 +2410,7 @@ export class SessionRepository {
               artifactUnavailable ? { artifactUnavailable } : undefined,
             )
         : buildToolResultStrippedStub(
+            message.toolUseId,
             typeof message.toolName === "string" ? message.toolName : undefined,
             message.content.length,
           );

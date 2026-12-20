@@ -11,7 +11,7 @@ import {
   TOOL_RESULT_READ_MIN_CHARS,
 } from "../shared/bounded-tool-output.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { countLines, MAX_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
+import { countLines, MIN_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 import { isValidToolUseId, MAX_TOOL_USE_ID_UTF8_BYTES } from "../shared/tool-use-id.js";
 import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
@@ -44,7 +44,9 @@ function parseBoundedInteger(
   return raw;
 }
 
-function getReader(metadata: Record<string, unknown>): ToolResultChunkReader | null {
+/** The loop's lookup of a tool result it still holds, when the execution context carries one. */
+export function toolResultReaderFrom(metadata: Record<string, unknown> | undefined): ToolResultChunkReader | null {
+  if (metadata === undefined) return null;
   const candidate = metadata[TOOL_RESULT_CHUNK_READER_METADATA_KEY];
   return typeof candidate === "function" ? candidate as ToolResultChunkReader : null;
 }
@@ -58,7 +60,7 @@ function unavailable(message: string, details?: Record<string, unknown>): { outp
 
 function boundedResponse(payload: Record<string, unknown>) {
   const output = JSON.stringify(payload);
-  return estimateTokens(output) <= MAX_TOOL_RESULT_TOKENS
+  return estimateTokens(output) <= MIN_TOOL_RESULT_TOKENS
     ? { output, isError: false }
     : unavailable("tool result response metadata exceeds the bounded payload budget");
 }
@@ -66,6 +68,8 @@ function boundedResponse(payload: Record<string, unknown>) {
 export function createReadToolResultChunkTool(): Tool {
   return createDynamicTool({
     name: READ_TOOL_RESULT_CHUNK_TOOL,
+    // A window of an earlier result: for memory it is as external as the tool that produced it (owner decision 2026-12-21).
+    rereadsToolResult: true,
     description:
       "Reads bounded text from a previous oversized tool_result or captured shell output in the current chat session. " +
       "Pass its toolUseId and an absolute offset, or add a literal query to find the first match at or after that offset. " +
@@ -139,7 +143,7 @@ export function createReadToolResultChunkTool(): Tool {
         return unavailable(errorMessage(err));
       }
 
-      const reader = getReader(ctx.metadata);
+      const reader = toolResultReaderFrom(ctx.metadata);
       if (!reader) {
         return unavailable("tool result chunk reader is not available in this execution context");
       }
@@ -237,7 +241,7 @@ export function createReadToolResultChunkTool(): Tool {
         payloadLimited,
         chunk: window.text,
       });
-      while (estimateTokens(JSON.stringify(buildPayload())) > MAX_TOOL_RESULT_TOKENS && window.text.length > 1) {
+      while (estimateTokens(JSON.stringify(buildPayload())) > MIN_TOOL_RESULT_TOKENS && window.text.length > 1) {
         payloadLimited = true;
         window = readBoundedTextWindow(
           result.content,

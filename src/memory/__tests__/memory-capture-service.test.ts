@@ -160,7 +160,7 @@ describe("MemoryCaptureService", () => {
     expect(saveMemory).not.toHaveBeenCalled();
   });
 
-  it("rejects tainted automatic turns before any model or storage call", async () => {
+  it.each([["attachment"], ["external-tool-result"]] as const)("rejects automatic turns tainted by %s before any model or storage call", async (reason) => {
     const { manager, saveMemory } = makeMemoryManager();
     const { memoryReviewer, review } = makeMemoryReviewer();
     const service = createCaptureService(manager, memoryReviewer);
@@ -170,7 +170,7 @@ describe("MemoryCaptureService", () => {
       input: SOURCE,
       inputOrigin: "user-keyboard",
       stopReason: "end_turn",
-      taintReasons: ["attachment"],
+      taintReasons: [reason],
     });
     await service.runOnIdle();
 

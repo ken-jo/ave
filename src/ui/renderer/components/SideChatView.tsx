@@ -37,7 +37,7 @@ import { parksConversationTurn, sessionOwnedBy } from "./chat-group-session-regi
 import { attachmentRejectionMessage, formatIpcError } from "../format-ipc-error.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { DEFAULT_PROCESSING_DISPLAY_LEVEL } from "../../../shared/processing-display-level.js";
-import { estimateOutgoingUserMessageTokens } from "../../../shared/multimodal-token-estimate.js";
+import { estimateOutgoingUserMessageTokens, type ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import { useContextBudget } from "../hooks/use-context-budget.js";
 import { ComposerContextNotice } from "./ComposerContextNotice.js";
 import { useStatusNotices, type ToastItem } from "../hooks/use-status-bar.js";
@@ -78,6 +78,8 @@ const NO_CHILD_SESSIONS: ReadonlySet<string> = new Set();
 const NO_COMMAND_ACTIONS: never[] = [];
 const NO_INLINE_PLUGINS: never[] = [];
 const NO_QUESTIONS: never[] = [];
+/** Before any runtime is known there is no model to count for; images are counted so no draft is undercounted. */
+const CONSERVATIVE_IMAGE_ROUTE: ImageTokenRoute = { kind: "conservative" };
 const NOOP_SELECT_PLUGIN = () => {};
 
 /** What the composer needs to know about the model it sends to. Inside a conversation tile it comes from the tile's chat
@@ -86,7 +88,7 @@ export type SideChatRuntime = Pick<ChatContextValue,
   | "hasApiKey" | "settingsLoaded" | "onOpenSettings"
   | "subscriptionRuntimePolicy" | "subscriptionImageAttachmentProvider" | "subscriptionFileAttachmentProvider"
   | "subscriptionUnavailableProvider" | "subscriptionPendingProvider"
-  | "llmVendor" | "llmModel" | "llmRouteModalities" | "processingDisplayLevel" | "usageAvailable"
+  | "llmVendor" | "llmModel" | "llmRouteModalities" | "llmImageTokenRoute" | "processingDisplayLevel" | "usageAvailable"
   | "llmContextWindow" | "llmInputLimit" | "autoCompactEnabled" | "busyEnterMode">;
 
 interface SideChatViewProps {
@@ -389,7 +391,7 @@ function SideChatSession({
     entries,
     contextWindow: runtime?.llmContextWindow ?? 0,
     inputLimit: runtime?.llmInputLimit,
-    draftTokenEstimate: estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments),
+    draftTokenEstimate: estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments, runtime?.llmImageTokenRoute ?? CONSERVATIVE_IMAGE_ROUTE),
     enabled: runtime?.usageAvailable !== false,
   });
 

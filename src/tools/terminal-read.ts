@@ -44,6 +44,8 @@ function neutralizeStrings(value: unknown): unknown {
 export function createTerminalReadTool(deps: TerminalReadToolDeps): Tool {
   return createDynamicTool({
     name: "terminal_read",
+    // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     description: t("be_terminalRead.toolDescription"),
     source: "builtin",
     category: "read",

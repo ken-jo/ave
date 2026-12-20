@@ -1258,6 +1258,8 @@ export type AvePreloadApi = {
       | { ok: true; runtimeOverride: number | null; envOverride: number | null; effective: number; provider: string; model: string }
       | { ok: false; error: string }
     >;
+    /** Present only in the E2E runtime: an empty renderer -> main round trip for the IPC latency bench. */
+    perfNoop?: () => Promise<{ ok: true } | { ok: false; error: string }>;
   };
 };
 

@@ -101,7 +101,8 @@ import { TableDocumentError } from "./table-document-error.js";
 import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
 import { RENAME_FILE_LOCK_CODES, transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
-import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
+import { estimateTokens } from "../shared/token-estimate.js";
 import {
   applyPatchChunks,
   parsePatchEnvelope,
@@ -113,10 +114,17 @@ import {
   forgetFileRead,
   hashAndCountLines,
   lookupFileRead,
+  lookupShownRead,
   recordFileRead,
+  recordReadPointer,
+  recordShownRead,
   sha256Hex,
+  unchangedReadPointer,
   workloadFileReadKey,
+  type ShownReadRecord,
 } from "./file-read-state.js";
+import { toolResultReaderFrom, type ToolResultChunkReader } from "./tool-result-chunk.js";
+import { toolResultContentReachesWire } from "../engine/wire-serialize.js";
 import type {
   BrokeredWorkloadCapability,
   WorkloadToolCorrelationAuthority,
@@ -425,6 +433,10 @@ abstract class FileTool<TSchema extends z.ZodTypeAny> extends ZodTool<TSchema> {
 
 export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
   readonly name = "read_file";
+  // No writes, no card of its own: adjacent reads may run concurrently. Its only session state is the read-staleness
+  // record (recordFileRead), which no permission decision reads; edit tools compare it with the file's current hash in
+  // their handlers, so the worst race between two reads of one file is a refusal that asks for a re-read.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Read a UTF-8 text file from the workspace. Returns a header line (path, line range, total lines) " +
@@ -513,8 +525,13 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       await handle.close();
     }
     ctx.fileTargetSeal?.verify();
-    const shown = fitReadWindow(displayHostPath(target), input.offset, window.lines, whole.lineCount);
+    const shown = fitReadWindow(
+      displayHostPath(target), input.offset, window.lines, whole.lineCount,
+      toolOutputTokenBudget(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),
+    );
     const sessionId = sessionIdOf(ctx);
+    let unchangedSince: ShownReadRecord | undefined;
+    const toolUseId = ctx.metadata?.toolUseId;
     if (sessionId !== undefined) {
       const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);
       ctx.fileTargetSeal?.verify();
@@ -523,6 +540,32 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
         size: whole.size,
         sha256: whole.sha256,
       });
+      const shownRead: ShownReadRecord | undefined = typeof toolUseId === "string" ? {
+        sha256: whole.sha256,
+        offset: input.offset ?? 0,
+        limit: input.limit,
+        toolUseId,
+        outputSha256: sha256Hex(shown.output),
+        outputLength: shown.output.length,
+      } : undefined;
+      unchangedSince = shownRead && stillShown(lookupShownRead(sessionId, key), shownRead, toolResultReaderFrom(ctx.metadata));
+      if (shownRead && !unchangedSince) recordShownRead(sessionId, key, shownRead);
+      // The loop marks the row it appends for this result as a pointer to that earlier result.
+      if (unchangedSince && typeof toolUseId === "string") recordReadPointer(sessionId, toolUseId, unchangedSince.toolUseId);
+    }
+    if (unchangedSince) {
+      const first = (input.offset ?? 0) + 1;
+      return {
+        output: unchangedReadPointer(displayHostPath(target), unchangedSince.toolUseId, first, first + shown.lineCount - 1, whole.lineCount),
+        isError: false,
+        metadata: {
+          path: target,
+          truncated: window.truncated || shown.lineCount < window.lines.length,
+          lineCount: shown.lineCount,
+          totalLines: whole.lineCount,
+          unchangedSince: unchangedSince.toolUseId,
+        },
+      };
     }
     return {
       output: shown.output,
@@ -536,6 +579,25 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       },
     };
   }
+}
+
+/** The earlier result names the same bytes and window, and the loop still holds it, sending exactly what it showed: then the
+ * model already has this text. Any gap in that proof (no lookup, the row gone, rewritten or stubbed on the wire) means it may
+ * not, and the caller sends the text again. */
+function stillShown(
+  earlier: ShownReadRecord | undefined,
+  now: ShownReadRecord,
+  reader: ToolResultChunkReader | null,
+): ShownReadRecord | undefined {
+  if (!earlier || !reader || earlier.toolUseId === now.toolUseId) return undefined;
+  if (earlier.sha256 !== now.sha256 || earlier.offset !== now.offset || earlier.limit !== now.limit) return undefined;
+  if (earlier.outputSha256 !== now.outputSha256 || earlier.outputLength !== now.outputLength) return undefined;
+  const row = reader(earlier.toolUseId);
+  if (row?.toolName !== "read_file" || row.isError === true || !toolResultContentReachesWire(row.meta)) return undefined;
+  // The loop may append a directory-instruction block after the tool's own text.
+  const tail = row.content.slice(earlier.outputLength);
+  if (tail !== "" && !tail.startsWith("\n\n")) return undefined;
+  return sha256Hex(row.content.slice(0, earlier.outputLength)) === earlier.outputSha256 ? earlier : undefined;
 }
 
 const LINE_NUMBER_WIDTH = 6;
@@ -580,11 +642,14 @@ function fitReadWindow(
   offset: number,
   lines: readonly string[],
   totalLines: number,
+  // The cap less the room kept for host notes appended after the tool returns.
+  outputTokens: number,
 ): { output: string; lineCount: number; linesCut: number } {
+  const over = (text: string): boolean => estimateTokens(text) > outputTokens;
   const linesCutIn = (count: number, maxChars: number): number =>
     lines.slice(0, count).filter((line) => line.length > maxChars).length;
   const full = renderNumberedRead(path, offset, lines, totalLines, null);
-  if (!trimOversizedToolResult(full).truncated) {
+  if (!over(full)) {
     return { output: full, lineCount: lines.length, linesCut: linesCutIn(lines.length, MAX_READ_LINE_CHARS) };
   }
   const continuation = (count: number): string | null =>
@@ -597,7 +662,7 @@ function fitReadWindow(
   let high = lines.length - 1;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (trimOversizedToolResult(render(mid)).truncated) high = mid - 1;
+    if (over(render(mid))) high = mid - 1;
     else low = mid;
   }
   if (low > 0) return { output: render(low), lineCount: low, linesCut: linesCutIn(low, MAX_READ_LINE_CHARS) };
@@ -605,7 +670,7 @@ function fitReadWindow(
   let most = MAX_READ_LINE_CHARS;
   while (fewest < most) {
     const mid = Math.ceil((fewest + most) / 2);
-    if (trimOversizedToolResult(render(1, mid)).truncated) most = mid - 1;
+    if (over(render(1, mid))) most = mid - 1;
     else fewest = mid;
   }
   return { output: render(1, Math.max(fewest, 1)), lineCount: 1, linesCut: 1 };
@@ -1000,6 +1065,8 @@ export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
 
 export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
   readonly name = "list_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "List files and directories under a workspace path. Returns JSON with path, entries and truncated; each " +
@@ -1054,6 +1121,8 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
 
 export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
   readonly name = "glob_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Find files by glob pattern under the workspace. Searches paths, not file contents.";
@@ -1109,6 +1178,8 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
 
 export class GrepFilesTool extends FileTool<typeof GrepFilesInputSchema> {
   readonly name = "grep_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description = GREP_FILES_DESCRIPTION;
   readonly inputSchema = GrepFilesInputSchema;
