@@ -319,6 +319,7 @@ describe("Browser surface guide dock", () => {
       if (this.matches('[data-testid="pane"]')) return box(0, 600);
       if (this.hasAttribute("data-guide-dock")) return box(dockTop, DOCK_HEIGHT);
       if (this.matches('[data-testid="strip"]')) return box(dockTop + DOCK_HEIGHT, stripHeight);
+      if (this.matches('[data-testid="nested-chrome"]')) return box(dockTop + DOCK_HEIGHT, 20);
       return box(0, 24);
     });
     setup(<BrowserPane api={makeApi()} />);
@@ -330,6 +331,21 @@ describe("Browser surface guide dock", () => {
     strip.setAttribute("data-testid", "strip");
     strip.setAttribute("data-native-page-chrome", "background");
     await act(async () => { screen.getByTestId("pane").insertBefore(strip, screen.getByTestId("page")); });
+    await settle();
+    expect(maxHeight()).toBe("344px");
+    // Chrome inside counted chrome, or inside the dock's own tools (where the Library opens), is not counted again.
+    const nested = () => {
+      const chrome = document.createElement("div");
+      chrome.setAttribute("data-testid", "nested-chrome");
+      chrome.setAttribute("data-native-page-chrome", "background");
+      return chrome;
+    };
+    const tools = card()?.parentElement?.parentElement;
+    if (!tools) throw new Error("No tools root");
+    await act(async () => {
+      strip.append(nested());
+      tools.append(nested());
+    });
     await settle();
     expect(maxHeight()).toBe("344px");
     // The address row grows: the dock moves down while the pane keeps its size.

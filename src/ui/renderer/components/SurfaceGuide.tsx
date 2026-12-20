@@ -98,21 +98,25 @@ function useDockCap(dock: HTMLElement | null): number | null {
       setCap(null);
       return;
     }
-    const chromeIn = () => pane.querySelectorAll<HTMLElement>("[data-native-page-chrome]");
+    const root = dock.parentElement;
+    // Page chrome below the dock, outermost only: chrome nested in other chrome, or in the dock's own tools (the Library), is
+    // already inside a counted or uncounted box.
+    const chromeBelow = () => [...pane.querySelectorAll<HTMLElement>("[data-native-page-chrome]")].filter((chrome) =>
+      !chrome.contains(dock) && !root?.contains(chrome) && !pane.contains(chrome.parentElement?.closest("[data-native-page-chrome]") ?? null));
     const measure = () => {
       const top = dock.getBoundingClientRect().top;
-      let chromeBelow = 0;
-      for (const chrome of chromeIn()) {
+      let below = 0;
+      for (const chrome of chromeBelow()) {
         const rect = chrome.getBoundingClientRect();
-        if (!chrome.contains(dock) && rect.top >= top) chromeBelow += rect.height;
+        if (rect.top >= top) below += rect.height;
       }
-      const free = pane.getBoundingClientRect().bottom - top - DOCK_PADDING_BOTTOM - chromeBelow - DOCK_PAGE_RESERVE;
+      const free = pane.getBoundingClientRect().bottom - top - DOCK_PADDING_BOTTOM - below - DOCK_PAGE_RESERVE;
       setCap(Math.max(DOCK_CARD_MIN_HEIGHT, Math.floor(free)));
     };
     // The address row, the tools and an observation strip move the dock or take page height without resizing the pane.
     const sizes = new ResizeObserver(measure);
     const watch = () => {
-      for (const box of [pane, ...pane.children, ...chromeIn()]) sizes.observe(box);
+      for (const box of [pane, ...pane.children, ...chromeBelow()]) sizes.observe(box);
       measure();
     };
     watch();
