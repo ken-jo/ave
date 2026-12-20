@@ -434,8 +434,9 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       expect(resumedControl).toMatchObject({ mode: "agent-active", owner: beforeTakeover.owner });
       await expect.poll(() => resumeAgent !== undefined).toBe(true);
       expect(pausedResult).toMatch(/"error"\s*:/);
-      // Exact Resume continuation text from mutationTarget in src/tools/browser-tools-execute.ts (not exported).
-      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot() before sending page input.");
+      // Resume resets hand-back snapshots, so the held click needs a fresh snapshot: runMutation in
+      // src/tools/browser-tools-execute.ts (not exported). The script result is truncated, so match its leading part.
+      expect(pausedResult).toContain("The user changed this page; take a snapshot first.");
       await page.getByTestId("chat-side-panel-close").click();
       await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).attached).toBe(false);
       await composer.focus();
