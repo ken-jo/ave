@@ -1901,7 +1901,7 @@ describe("browser tools", () => {
     const agent = await h.agentTab("https://a.example/");
     takeOver = () => h.tabs.userInput(agent.guest.id);
     const input = { tabId: agent.handle, url: "https://b.example/next" };
-    const result = await h.run(...(kind === "direct" ? [BROWSER_TOOL.navigate, input] as const : [BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input)] as const));
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input) : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input));
     expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
     expect(result).toMatchObject({ isError: true, output: expect.stringContaining("browser control is paused; ask the user to resume this tab") });
     expect(h.tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
