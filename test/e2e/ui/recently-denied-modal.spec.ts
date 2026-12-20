@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron } from "./seeded-electron.js";
+import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron, SEEDED_SESSION_ID } from "./seeded-electron.js";
 import { makeTestT } from "./i18n.js";
 
 // This independently seeded harness uses Korean regardless of the shared fixture locale.
@@ -54,9 +54,18 @@ test.describe("recent denial history modal", () => {
         category: "write",
         inputSummary: LONG_INPUT_SUMMARY,
         reason: "Nobody can approve this request; do not retry.",
+        sessionId: SEEDED_SESSION_ID,
       }]) + "\n",
       "utf-8",
     );
+    // The composer counts only its own chat's denials, so boot resumes the chat the denial belongs to.
+    const sessionsDir = resolve(aveHome, "sessions");
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(resolve(sessionsDir, `${SEEDED_SESSION_ID}.jsonl`), "\n", "utf-8");
+    writeFileSync(resolve(sessionsDir, `${SEEDED_SESSION_ID}.meta.json`), `${JSON.stringify({ title: "Denied request" })}\n`, "utf-8");
+    writeFileSync(resolve(sessionsDir, ".active-session.json"), `${JSON.stringify({
+      mainActiveMode: "resume", mainActiveSessionId: SEEDED_SESSION_ID, updatedAt: new Date().toISOString(),
+    })}\n`, "utf-8");
 
     app = await launchElectron({
       args: [MAIN_ENTRY, `--user-data-dir=${userDataDir}`, "--no-sandbox"],
