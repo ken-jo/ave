@@ -22,6 +22,26 @@ import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
 import { excludeExitingTestIds } from "./live-locator.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * An elevated Windows token (hosted runners) makes BUILTIN\Administrators the owner of what this fixture creates, and Ave
+ * repairs only a home its own account owns, as a home Ave creates is. An elevated run hands the seeded tree to the current
+ * account; an unelevated run already owns it.
+ */
+async function ownSeededHomeOnWindows(home: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  // System32 by absolute path: a Git for Windows PATH carries its own whoami.
+  const system32 = resolve(process.env.SystemRoot ?? "C:\\Windows", "System32");
+  const run = (file: string, args: string[]) => new Promise<string>((done, fail) => {
+    execFile(resolve(system32, file), args, { windowsHide: true }, (error, stdout) => error ? fail(error) : done(stdout));
+  });
+  // High (or System) mandatory level: the token that creates objects owned by Administrators.
+  if (!/"S-1-16-(?:12288|16384)"/u.test(await run("whoami.exe", ["/groups", "/fo", "csv", "/nh"]))) return;
+  const sid = (await run("whoami.exe", ["/user", "/fo", "csv", "/nh"])).trim().split(",")
+    .map(field => field.trim().replace(/^"|"$/g, "")).find(field => /^S-1-5-21-\d+-\d+-\d+-\d+$/.test(field));
+  if (!sid) throw new Error("The seeded home needs the current account SID");
+  await run("icacls.exe", [home, "/setowner", `*${sid}`, "/T", "/Q"]);
+}
 const electronProcesses = new WeakMap<ElectronApplication, ReturnType<ElectronApplication["process"]>>();
 const closedElectronProcesses = new WeakSet<ReturnType<ElectronApplication["process"]>>();
 const electronCloseReceipts = new WeakMap<ElectronApplication, { closed: Promise<void>; isClosed(): boolean }>();
@@ -332,6 +352,7 @@ export async function launchSeededElectron(opts: {
     );
 
     await opts.prepareHome?.(aveHome);
+    await ownSeededHomeOnWindows(tempHome);
     owner?.starting();
     app = await launchElectron({
       args: [opts.mainEntry ?? MAIN_ENTRY, `--user-data-dir=${userDataDir}`, "--no-sandbox", ...(opts.launchArgs ?? [])],
