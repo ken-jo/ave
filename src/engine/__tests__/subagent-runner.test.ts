@@ -1815,7 +1815,7 @@ describe("SubAgentRunner — what each tool scope grants", () => {
     registry.register(createDynamicTool({
       name: "read_outline", description: "Read outline", source: "builtin", category: "read",
       isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "retained outline ".repeat(900), isError: false }),
+      execute: async () => ({ output: "retained outline ".repeat(7_000), isError: false }),
     }));
     const provider = new ScriptedProvider([
       [{ type: "tool_call", id: "child-result", name: "read_outline", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
@@ -1833,7 +1833,7 @@ describe("SubAgentRunner — what each tool scope grants", () => {
       const messages = provider.observedMessages.at(-1) ?? [];
       const own = messages.find((m) => m.role === "tool_result" && m.toolUseId === "own-read");
       const foreign = messages.find((m) => m.role === "tool_result" && m.toolUseId === "foreign-read");
-      expect(JSON.parse(String(own?.content))).toMatchObject({ toolUseId: "child-result", chunk: "retained outline ".repeat(900).slice(0, 500) });
+      expect(JSON.parse(String(own?.content))).toMatchObject({ toolUseId: "child-result", chunk: "retained outline ".repeat(7_000).slice(0, 500) });
       expect(JSON.parse(String(foreign?.content))).toMatchObject({ error: "toolUseId was not found in the current in-memory session" });
     } finally { restore.hasProviderSpy.mockRestore(); restore.refreshProviderSpy.mockRestore(); }
   });

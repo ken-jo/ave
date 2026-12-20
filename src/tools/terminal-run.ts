@@ -351,6 +351,8 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
 
   const tool = createDynamicTool({
     name: TERMINAL_RUN_TOOL_NAME,
+    // Its result is fenced terminal output Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     description: t("be_terminalRun.toolDescription"),
     source: "builtin",
     category: "shell",

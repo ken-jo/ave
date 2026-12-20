@@ -124,6 +124,12 @@ export class MemoryRetrievalIndex {
   private readonly options: MemoryRetrievalIndexOptions;
   private provider: Promise<MemoryEmbeddingProvider> | undefined;
   private readonly queryVectors = new Map<string, Float32Array>();
+  /**
+   * Whether this instance has re-read every note once. Whether a note is held out depends on the provenance manifest as well as on
+   * the note's bytes, and the manifest can change without the note changing (a replaced or deleted manifest at boot, the one-shot
+   * re-admission), so the listing alone cannot tell. One full pass per process, and another after `recheckAllNotes`, settles it.
+   */
+  private fullPassDone = false;
 
   constructor(options: MemoryRetrievalIndexOptions) {
     this.options = options;
@@ -173,6 +179,11 @@ export class MemoryRetrievalIndex {
       }
       this.indexFile(db, filename, stat, row?.rowid);
     });
+  }
+
+  /** Re-read every note at the next query, for a provenance change that left the note files as they were. */
+  recheckAllNotes(): void {
+    this.fullPassDone = false;
   }
 
   /**
@@ -281,6 +292,7 @@ export class MemoryRetrievalIndex {
       if (!isMissingPathError(error)) throw error;
       names = [];
     }
+    const trustListing = this.fullPassDone;
     db.transaction(() => {
       for (const filename of names) {
         const row = rows.get(filename);
@@ -290,11 +302,12 @@ export class MemoryRetrievalIndex {
           if (row) this.removeRow(db, row.rowid, filename);
           continue;
         }
-        if (row && row.size === stat.size && row.mtimeMs === stat.mtimeMs) continue;
+        if (trustListing && row && row.size === stat.size && row.mtimeMs === stat.mtimeMs) continue;
         this.indexFile(db, filename, stat, row?.rowid);
       }
       for (const row of rows.values()) this.removeRow(db, row.rowid, row.filename);
     })();
+    this.fullPassDone = true;
   }
 
   private statNote(filename: string): { size: number; mtimeMs: number } | null {

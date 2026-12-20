@@ -45,7 +45,7 @@ import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
+import { nextToolTrustOrigin, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { isHostExitAbort } from "./turn-journal.js";
@@ -82,6 +82,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
+import { toolResultCaps } from "../../shared/tool-result-trim.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
 import {
@@ -138,13 +139,15 @@ export async function queryLoop(
       requestAnchor?: RequestAnchor;
       permissionUserIntent?: string;
       rolePrompt?: ActiveRolePrompt;
-      onMemoryCaptureTaint?: (reason: "staged-guidance") => void;
+      onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
       onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
       memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
+      isMemoryExternalToolResult?: () => boolean;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -181,6 +184,11 @@ export async function queryLoop(
     const subscriptionUsageIsOpaque = subscriptionRuntime !== undefined;
     const runtimeContextBudget = contextBudgetForCurrentRuntime(self);
     const model = runtimeContextBudget.model;
+    // One set of result limits per turn, from this route's window: read_file fits to the per-result cap, the history
+    // marks against it, and each round's results together stay within the round budget.
+    const turnToolResultCaps = toolResultCaps(runtimeContextBudget);
+    self.history.setToolResultCaps(turnToolResultCaps);
+    const turnToolResultTokenCap = turnToolResultCaps.perResult;
     // Subscription reasoning never inherits inactive API-key settings.
     // API thinking budgets share the route-resolved effective output limit.
     const effectiveOutput = runtimeContextBudget.output;
@@ -1727,6 +1735,7 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          toolResultTokenCap: turnToolResultTokenCap,
         });
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
@@ -1779,12 +1788,14 @@ export async function queryLoop(
           ...(bounds.turnMessageId !== undefined ? { turnMessageId: bounds.turnMessageId } : {}),
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
+          ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
             ownedOutputCaptures.add(capture);
@@ -2040,6 +2051,12 @@ export async function queryLoop(
       if (rationaleBatch.rationaleUsage) {
         recordProviderUsage(rationaleBatch.rationaleUsage, false);
       }
+      // Memory only (owner decision 2026-12-21): external tool output blocks memory writes and capture for the rest of the turn. It does
+      // not change the permission trust origin, so the other-principal floor and its tree rows are untouched.
+      if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
+        toolResultProducerIn(self.history.getMessages()))) {
+        bounds.onMemoryCaptureTaint?.("external-tool-result");
+      }
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
       if (nextTrustOrigin !== toolTrustOrigin) {
         toolTrustOrigin = nextTrustOrigin;
@@ -2060,6 +2077,11 @@ export async function queryLoop(
       // Synthetic terminal results have no invocation callback; completed calls are already stored.
       await pendingToolResult;
       for (const result of toolResults) await appendToolResult(result);
+      // Before the next request carries this round, hold its results to the round budget.
+      self.history.enforceToolResultRoundBudget([
+        ...pendingToolCallsCapped.map((tc) => tc.id),
+        ...toolUsesForExecutor.map((toolUse) => toolUse.id),
+      ]);
       if (abortSignal?.aborted) {
         log.info(
           `queryLoop: EARLY-EXIT(tool-abort) — round=${roundIndex} toolResults=${toolResults.length}`,

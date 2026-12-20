@@ -4,7 +4,17 @@ import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
-import { AveHomeInputSizeLimitError, readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import {
+  AveHomeInputSizeLimitError,
+  aveHomeMemoryNoteProvenance,
+  isMemoryNoteFilename,
+  completeAveHomeMemoryNoteReadmissionSync,
+  forgetAveHomeInputSync,
+  isAveHomeMemoryNoteReadmissionDue,
+  readAveHomeInputSync,
+  recordAveHomeInputWriteSync,
+  writeAveHomeInputFileSync,
+} from "../shared/ave-home-trust.js";
 import { createLogger } from "../lib/logger.js";
 import {
   WindowsAveHomeDaclRefusedError,
@@ -78,6 +88,18 @@ function readUtf8FileSnapshotIfPresent(path: string, maxBytes = Number.POSITIVE_
       try { closeSync(fd); } catch { /* ignore */ }
     }
   }
+}
+
+/** A note held out of prompts and recall: no provenance entry matches its bytes (owner decision 2026-12-21). */
+export interface HeldOutMemoryNote {
+  filename: string;
+  /** Masked and bounded, like a history title. */
+  title: string;
+}
+
+export interface MemoryNoteReadmission {
+  readmitted: number;
+  heldOut: HeldOutMemoryNote[];
 }
 
 export interface MemoryManagerOptions {
@@ -483,7 +505,7 @@ export class MemoryManager implements PromptMemorySource {
       memoryDir: this.memoryDir,
       ensureDir: (dir) => { this.files.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE }); },
       normalizer: createTextNormalizer(DEFAULT_TEXT_NORMALIZER_ID),
-      isNoteFilename: (filename) => filename.endsWith(".md") && !this.isMemoryIndexFilename(filename),
+      isNoteFilename: isMemoryNoteFilename,
       readNote: (filename) => this.readIndexedNote(filename),
       ...(options?.retrieval?.embeddings ? { embeddings: options.retrieval.embeddings } : {}),
     });
@@ -680,7 +702,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      this.files.write(join(this.memoryDir, filename), storedContent, "utf-8");
+      this.writeNote(join(this.memoryDir, filename), storedContent);
       written = filename;
       // Keep generated overviews out of navigation indexes and ordinary memory selection.
       this.removeMemoryIndexEntryLocked(filename, indexPath);
@@ -719,8 +741,9 @@ export class MemoryManager implements PromptMemorySource {
 
   readManagedMemoryAt(filename: string, id: string, options: ProjectScopedMemoryOptions): NoteEntry | undefined {
     const safeFilename = this.validateDeletableMemoryFilename(filename);
-    const snapshot = readUtf8FileSnapshotIfPresent(join(this.memoryDir, safeFilename), MAX_MANAGED_MEMORY_FILE_BYTES);
-    if (!snapshot || snapshot.tooLarge) return undefined;
+    const path = join(this.memoryDir, safeFilename);
+    const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
+    if (!snapshot || snapshot.tooLarge || this.isHeldOutNote(path, snapshot.content)) return undefined;
     const parsed = this.parseMemoryNote(snapshot.content);
     if (parsed.invalidMetadata || !parsed.metadata || parsed.metadata.id !== id) return undefined;
     const title = parsed.content.match(/^#\s+([^\r\n]+)/)?.[1]?.trim() || safeFilename.replace(/\.md$/i, "");
@@ -730,7 +753,7 @@ export class MemoryManager implements PromptMemorySource {
 
   watchMemoryNotes(onChange: () => void): () => void {
     const watcher = watch(this.memoryDir, { persistent: false }, (_eventType, filename) => {
-      if (filename === null || filename.endsWith(".md")) onChange();
+      if (filename === null || filename.toLowerCase().endsWith(".md")) onChange();
     });
     watcher.on("error", onChange);
     return () => watcher.close();
@@ -900,7 +923,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      this.files.write(join(this.memoryDir, filename), storedContent, "utf-8");
+      this.writeNote(join(this.memoryDir, filename), storedContent);
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, filename, input.title, input.content);
@@ -989,7 +1012,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      this.files.write(join(this.memoryDir, found.filename), storedContent, "utf-8");
+      this.writeNote(join(this.memoryDir, found.filename), storedContent);
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, found.filename, input.title, input.content);
@@ -1109,12 +1132,13 @@ export class MemoryManager implements PromptMemorySource {
           throw new Error("deleteMemory: memory does not belong to the selected scope");
         }
         deletedId = entry.id;
-        priorContent = snapshot.content;
+        // A held-out note's bytes are not handed back for undo: restoring them would record them as written by Ave.
+        priorContent = this.isHeldOutNote(path, snapshot.content) ? null : snapshot.content;
         deletedEntry = entry;
       }
       // Deleting removes the text the history kept; if that cannot be done the memory stays and the delete fails.
       if (deletedId) await this.history.scrub(deletedId);
-      unlinkIfPresent(path);
+      this.removeNote(path);
       this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
       // Legacy notes have no id, and the id is a memory's identity, so only managed deletions are recorded.
       if (deletedId) await this.history.record({ memoryId: deletedId, op: "deleted", actor });
@@ -1155,7 +1179,7 @@ export class MemoryManager implements PromptMemorySource {
         const holder = this.findExistingManagedMemory(title, metadata.scope);
         if (holder && holder.metadata.id.toLowerCase() !== metadata.id.toLowerCase()) return;
       }
-      this.files.write(path, priorContent, "utf-8");
+      this.writeNote(path, priorContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, safeFilename, title, body);
       } else {
@@ -1195,7 +1219,7 @@ export class MemoryManager implements PromptMemorySource {
       if (!parsed.metadata || parsed.invalidMetadata) throw new Error("deleteMemoryIfUnchanged: not a managed memory");
       deletedId = parsed.metadata.id;
       await this.history.scrub(deletedId);
-      unlinkIfPresent(path);
+      this.removeNote(path);
       this.removeMemoryIndexEntryLocked(safeFilename, indexPath);
       await this.history.record({ memoryId: deletedId, op: "deleted", actor });
       outcome = "deleted";
@@ -1225,9 +1249,10 @@ export class MemoryManager implements PromptMemorySource {
     let outcome = "changed" as "restored" | "changed";
     await withAveHomeAuthorityLock(indexPath, async () => {
       if (existsSync(path)) return;
-      if (this.findManagedMemoryById(metadata.id.toLowerCase())) return;
-      if (this.findExistingManagedMemory(title, metadata.scope)) return;
-      this.files.write(path, priorContent, "utf-8");
+      // A held-out note still holds its id and title: the restore never duplicates it.
+      if (this.findManagedMemoryById(metadata.id.toLowerCase(), { includeHeldOut: true })) return;
+      if (this.findExistingManagedMemory(title, metadata.scope, { includeHeldOut: true })) return;
+      this.writeNote(path, priorContent);
       let indexed = false;
       try {
         if (metadata.scope.type === "global") {
@@ -1250,6 +1275,7 @@ export class MemoryManager implements PromptMemorySource {
           }
         }
         this.files.remove(path, { force: true });
+        forgetAveHomeInputSync(path);
         throw error;
       }
       outcome = "restored";
@@ -1460,9 +1486,8 @@ export class MemoryManager implements PromptMemorySource {
     options: MemoryReadOptions & { excludeMarkedMemory?: boolean; includeOtherProjects?: true } = {},
   ): NoteEntry[] {
     return readdirIfPresent(dir)
-      .filter((filename) => filename.endsWith(".md"))
+      .filter((filename) => isMemoryNoteFilename(filename))
       .flatMap((filename) => {
-        if (this.isMemoryIndexFilename(filename)) return [];
         const entry = this.readMarkdownEntry(dir, filename, options);
         if (!entry) return [];
         return (options.includeOtherProjects ? !noteIsExpired(entry) : this.matchesMemoryRead(entry, options)) ? [entry] : [];
@@ -1473,10 +1498,16 @@ export class MemoryManager implements PromptMemorySource {
       );
   }
 
-  /** One note file parsed into an entry, with no scope filter; `null` when missing, too large or invalid. */
+  /**
+   * One note file parsed into an entry, with no scope filter; `null` when missing, too large, invalid or held out. The one read
+   * point for listings, the retrieval index and the re-check of every selected note, so a held-out note is never indexed or injected.
+   */
   private readMarkdownEntry(dir: string, filename: string, options: { excludeMarkedMemory?: boolean } = {}): NoteEntry | null {
-    const snapshot = readUtf8FileSnapshotIfPresent(join(dir, filename), MAX_LEGACY_MEMORY_FILE_BYTES);
+    const path = join(dir, filename);
+    const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
     if (!snapshot || snapshot.tooLarge) return null;
+    // Only a note Ave wrote reaches prompts, recall, consolidation or the memory map (owner decision 2026-12-21).
+    if (this.isHeldOutNote(path, snapshot.content)) return null;
     if (this.hasMemoryMarker(snapshot.content) && snapshot.size > MAX_MANAGED_MEMORY_FILE_BYTES) return null;
     const parsed = this.parseMemoryNote(snapshot.content);
     if (parsed.invalidMetadata || (options.excludeMarkedMemory && this.hasMemoryMarker(snapshot.content))) return null;
@@ -1908,12 +1939,16 @@ export class MemoryManager implements PromptMemorySource {
   private findExistingManagedMemory(
     title: string,
     scope: MemoryScope,
+    lookup: { includeHeldOut?: true } = {},
   ): { filename: string; metadata: MemoryMetadataV1 } | undefined {
     const matches: Array<{ filename: string; metadata: MemoryMetadataV1; mtimeMs: number }> = [];
     for (const filename of readdirIfPresent(this.memoryDir)) {
-      if (!filename.endsWith(".md") || this.isMemoryIndexFilename(filename)) continue;
-      const snapshot = readUtf8FileSnapshotIfPresent(join(this.memoryDir, filename), MAX_MANAGED_MEMORY_FILE_BYTES);
+      if (!isMemoryNoteFilename(filename)) continue;
+      const path = join(this.memoryDir, filename);
+      const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge) continue;
+      // A same-title save never takes metadata from a held-out note; it gets a file of its own.
+      if (!lookup.includeHeldOut && this.isHeldOutNote(path, snapshot.content)) continue;
       const parsed = this.parseMemoryNote(snapshot.content);
       if (!parsed.metadata || parsed.invalidMetadata) continue;
       if (parsed.metadata.derivation) continue;
@@ -1937,11 +1972,14 @@ export class MemoryManager implements PromptMemorySource {
 
   private findManagedMemoryById(
     id: string,
+    lookup: { includeHeldOut?: true } = {},
   ): { filename: string; title: string; content: string; metadata: MemoryMetadataV1 } | undefined {
     for (const filename of readdirIfPresent(this.memoryDir)) {
-      if (!filename.endsWith(".md") || this.isMemoryIndexFilename(filename)) continue;
-      const snapshot = readUtf8FileSnapshotIfPresent(join(this.memoryDir, filename), MAX_MANAGED_MEMORY_FILE_BYTES);
+      if (!isMemoryNoteFilename(filename)) continue;
+      const path = join(this.memoryDir, filename);
+      const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge) continue;
+      if (!lookup.includeHeldOut && this.isHeldOutNote(path, snapshot.content)) continue;
       const parsed = this.parseMemoryNote(snapshot.content);
       if (!parsed.metadata || parsed.invalidMetadata || parsed.metadata.id.toLowerCase() !== id) continue;
       const title = parsed.content.match(/^#\s+([^\r\n]+)/)?.[1]?.trim();
@@ -2081,7 +2119,7 @@ export class MemoryManager implements PromptMemorySource {
       filename.trim() === "" ||
       filename.includes("\0") ||
       basename(filename) !== filename ||
-      !filename.endsWith(".md")
+      !filename.toLowerCase().endsWith(".md")
     ) {
       throw new Error("deleteMemory: invalid memory filename");
     }
@@ -2089,6 +2127,90 @@ export class MemoryManager implements PromptMemorySource {
       throw new Error("deleteMemory: MEMORY.md is an index file and cannot be deleted as a memory entry");
     }
     return filename;
+  }
+
+  /** Whether these exact bytes of a user-store note lack Ave's provenance entry (owner decision 2026-12-21). Other stores read as before. */
+  private isHeldOutNote(path: string, content: string): boolean {
+    return aveHomeMemoryNoteProvenance(path, content) === "held-out";
+  }
+
+  /** Every note write records the digest of its bytes, so the note is admitted as one Ave wrote. */
+  private writeNote(path: string, content: string): void {
+    recordAveHomeInputWriteSync(path, content, () => this.files.write(path, content, "utf-8"));
+  }
+
+  /** A deleted note drops its entry, so its old bytes restored from elsewhere are not admitted. */
+  private removeNote(path: string): void {
+    // Entry first: if the manifest cannot be written the delete fails with the file still there, never a stale entry for bytes
+    // that could be put back later.
+    forgetAveHomeInputSync(path);
+    unlinkIfPresent(path);
+  }
+
+  /** Notes held out of prompts and recall because Ave cannot confirm it wrote them; titles only, for the memory panel and the report. */
+  listHeldOutMemoryNotes(): HeldOutMemoryNote[] {
+    const heldOut: HeldOutMemoryNote[] = [];
+    for (const filename of readdirIfPresent(this.memoryDir)) {
+      if (!isMemoryNoteFilename(filename)) continue;
+      const path = join(this.memoryDir, filename);
+      const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
+      if (!snapshot || snapshot.tooLarge || !this.isHeldOutNote(path, snapshot.content)) continue;
+      const parsed = this.parseMemoryNote(snapshot.content);
+      const title = parsed.content.match(/^#\s+([^\r\n]+)/)?.[1]?.trim();
+      heldOut.push({ filename, title: historyText(title || filename.replace(/\.md$/i, "")) });
+    }
+    return heldOut.sort((left, right) => left.filename.localeCompare(right.filename));
+  }
+
+  /**
+   * The one-shot re-admission at the first attended session (owner decision 2026-12-21): a held-out managed note written before note
+   * provenance existed is admitted only when the newest row of Ave's own change history for its id is not a deletion, is not unsure, and
+   * names this exact body digest, masked title and scope. Id-less legacy notes and generated overviews have no such row and stay held
+   * out. The window closes afterwards, so the history, which is not itself a trust input, is never an admission source again.
+   * Returns undefined when the re-admission already ran or this store is not under the home manifest.
+   */
+  async readmitLegacyMemoryNotesOnce(): Promise<MemoryNoteReadmission | undefined> {
+    if (!isAveHomeMemoryNoteReadmissionDue()) return undefined;
+    const indexPath = join(this.memoryDir, "MEMORY.md");
+    let result: MemoryNoteReadmission | undefined;
+    await withAveHomeAuthorityLock(indexPath, async () => {
+      if (!isAveHomeMemoryNoteReadmissionDue()) return;
+      // Only the user's store is under the home manifest; another store (side chat, sub-agents) must never close the window.
+      if (aveHomeMemoryNoteProvenance(join(this.memoryDir, "provenance-probe.md"), "") === "ungated") return;
+      const { newest, unsure } = await this.history.readNewestRows();
+      const vouched: Array<{ path: string; content: string }> = [];
+      for (const filename of readdirIfPresent(this.memoryDir)) {
+        if (!isMemoryNoteFilename(filename)) continue;
+        const path = join(this.memoryDir, filename);
+        const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
+        if (!snapshot || snapshot.tooLarge || !this.isHeldOutNote(path, snapshot.content)) continue;
+        if (this.historyVouchesFor(snapshot.content, newest, unsure)) vouched.push({ path, content: snapshot.content });
+      }
+      const readmitted = completeAveHomeMemoryNoteReadmissionSync(vouched);
+      result = { readmitted, heldOut: this.listHeldOutMemoryNotes() };
+    });
+    // Re-admitted notes keep their bytes, so the retrieval index re-reads every note to pick them up.
+    if (result?.readmitted) this.retrieval.recheckAllNotes();
+    return result;
+  }
+
+  private historyVouchesFor(
+    content: string,
+    newest: ReadonlyMap<string, import("./memory-history.js").MemoryHistoryRow>,
+    unsure: (memoryId: string) => boolean,
+  ): boolean {
+    const parsed = this.parseMemoryNote(content);
+    if (!parsed.metadata || parsed.invalidMetadata || parsed.metadata.derivation) return false;
+    const id = parsed.metadata.id.toLowerCase();
+    const row = newest.get(id);
+    if (!row || row.op === "deleted" || unsure(id)) return false;
+    const title = parsed.content.match(/^#\s+([^\r\n]+)/)?.[1]?.trim();
+    if (!title) return false;
+    // The body as the save and restore paths digest it: the visible text after the title heading.
+    const body = parsed.content.replace(/^#\s+[^\r\n]+(?:\r?\n)*/, "").trim();
+    return row.fields?.contentDigest === sha256Text(body)
+      && row.fields.title === historyText(title)
+      && row.fields.scope === parsed.metadata.scope.type;
   }
 
   private isMemoryIndexFilename(filename: string): boolean {
