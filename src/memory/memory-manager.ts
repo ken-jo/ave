@@ -7,14 +7,13 @@ import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFile
 import {
   AveHomeInputSizeLimitError,
   aveHomeMemoryNoteProvenance,
-  isMemoryNoteFilename,
   completeAveHomeMemoryNoteReadmissionSync,
   forgetAveHomeInputSync,
   isAveHomeMemoryNoteReadmissionDue,
   readAveHomeInputSync,
-  recordAveHomeInputWriteSync,
   writeAveHomeInputFileSync,
 } from "../shared/ave-home-trust.js";
+import { isMemoryNoteFilename } from "../shared/memory-note-name.js";
 import { createLogger } from "../lib/logger.js";
 import {
   WindowsAveHomeDaclRefusedError,
@@ -2031,7 +2030,7 @@ export class MemoryManager implements PromptMemorySource {
 
   /** Every note write records the digest of its bytes, so the note is admitted as one Ave wrote. */
   private writeNote(path: string, content: string): void {
-    recordAveHomeInputWriteSync(path, content, () => this.files.write(path, content, "utf-8"));
+    writeHomeDocSync(path, content);
   }
 
   /** A deleted note drops its entry, so its old bytes restored from elsewhere are not admitted. */
