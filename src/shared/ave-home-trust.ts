@@ -8,6 +8,7 @@
  * these files as before, the same scope slice 1 gives `isInRefusedAveHome`.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats, type WriteFileOptions } from "node:fs";
+import { isMemoryNoteFilename } from "./memory-note-name.js";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -132,17 +133,6 @@ const COVERED_FILES: readonly string[] = Object.freeze([
  * confinement and are never listed in the home review. A note without a matching entry is only held out of prompts and recall.
  */
 const MEMORY_NOTE_DIRECTORY = "memories";
-const MEMORY_INDEX_KEY = "memory.md";
-
-/**
- * The one name rule for memory notes, shared by the memory store (which files it reads as notes) and this gate (which files carry
- * provenance): every `*.md` in the store except the `MEMORY.md` index, dot names included. A file the store reads is therefore always
- * either admitted or held out, never ungated.
- */
-export function isMemoryNoteFilename(name: string): boolean {
-  const folded = name.toLowerCase();
-  return folded.endsWith(".md") && folded !== MEMORY_INDEX_KEY;
-}
 
 function isMemoryNoteKey(folded: readonly string[]): boolean {
   const [directory, name] = folded;
