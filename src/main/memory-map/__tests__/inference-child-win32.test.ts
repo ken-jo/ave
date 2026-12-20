@@ -292,7 +292,8 @@ it('streams verified bytes through the container holder and releases it', async 
   expect(spawnHost).not.toHaveBeenCalled();
 });
 
-it('runs a development build\'s container child from the staged copy and grants nothing outside it', async () => {
+// Host path semantics: the read root is the Windows folder of the staged image.
+it.runIf(process.platform === 'win32')('runs a development build\'s container child from the staged copy and grants nothing outside it', async () => {
   const { _resetMxcDevHolderHostForTest, setMxcDevHolderHost } = await import('../../../permissions/mxc-holder-host.js');
   setProcessPlatform('win32');
   vi.stubEnv('SystemRoot', FIXTURE_SYSTEM_ROOT);
