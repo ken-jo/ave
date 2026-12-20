@@ -875,7 +875,11 @@ describe("SettingsService marketplace defaults", () => {
     await service.setSecret(key, "fr-secret");
     type Internals = {
       saveSettings(settings: unknown): Promise<void>;
-      secretStore: { deleteMany(keys: string[]): Promise<number> };
+      secretStore: {
+        deleteMany(keys: string[]): Promise<number>;
+        get(key: string): Promise<string | null>;
+        getMany(keys: readonly string[]): Promise<Map<string, string | null>>;
+      };
     };
     const internals = service as unknown as Internals;
     const realSave = (settings: unknown) => (SettingsService.prototype as unknown as Internals).saveSettings.call(service, settings);
@@ -894,6 +898,7 @@ describe("SettingsService marketplace defaults", () => {
     expect(service.get("marketplace").installedProviderPresets[0]?.baseUrl).toBe("https://elsewhere.example/v1");
     expect(await service.getSecret(key)).toBeNull();
     expect(await service.getEncryptedSecret(key)).toBeNull();
+    expect(await service.getSecrets([key])).toEqual(new Map([[key, null]]));
 
     // The next save that lands deletes it.
     await service.setPluginConfig("sample", { mode: "fast" });
@@ -904,6 +909,12 @@ describe("SettingsService marketplace defaults", () => {
     // A key entered for the new address is handed out again.
     await service.setSecret(key, "fr-new-secret");
     expect(await service.getSecret(key)).toBe("fr-new-secret");
+    // One read of the document answers every key, each exactly as getSecret would.
+    const get = vi.spyOn(internals.secretStore, "get");
+    const getMany = vi.spyOn(internals.secretStore, "getMany");
+    expect(await service.getSecrets([key, "llm.apiKey.openai", key])).toEqual(new Map([[key, "fr-new-secret"], ["llm.apiKey.openai", null]]));
+    expect(getMany).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it("holds a preset key back while its old address is saved back, then hands it out again", async () => {

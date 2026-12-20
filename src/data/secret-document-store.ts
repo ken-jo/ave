@@ -420,6 +420,20 @@ export class SecretDocumentStore {
     validateSecretKey(key);
     const state = this.readCommittedState();
     await this.assertCompatibleCommittedDocument(state);
+    return this.committedValue(state, key);
+  }
+
+  /** `get` for each key, all against one committed document. */
+  async getMany(keys: readonly string[]): Promise<Map<string, string | null>> {
+    for (const key of keys) validateSecretKey(key);
+    const state = this.readCommittedState();
+    await this.assertCompatibleCommittedDocument(state);
+    const values = new Map<string, string | null>();
+    for (const key of keys) values.set(key, await this.committedValue(state, key));
+    return values;
+  }
+
+  private async committedValue(state: StoredState, key: string): Promise<string | null> {
     if (!Object.hasOwn(state.document.entries, key)) return null;
     const entry = state.document.entries[key];
     if (entry.encoding === "plain-development") {

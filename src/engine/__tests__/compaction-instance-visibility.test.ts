@@ -28,6 +28,7 @@ import { projectScheduleRunHistory } from "../turn/schedule-run-context.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 withSourceHostResources();
 
@@ -237,6 +238,7 @@ describe("hidden compaction instance persistence", () => {
       ...baseDeps.settingsService,
       get: (key: string) => key === "llm" ? llm : get(key as never),
       getSecret: async (key: string) => secrets.get(key) ?? null,
+      getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
     } as ConversationLoopDeps["settingsService"];
     if (selected) {
       const choices = await systemSubagentModelOptions(settingsService);

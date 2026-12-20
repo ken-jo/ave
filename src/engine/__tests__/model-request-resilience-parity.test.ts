@@ -19,6 +19,7 @@ import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { createSystemSubagentProviderPlan } from "../system-subagent-route.js";
 import { buildProvider } from "../turn/provider.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 /**
  * Recovery from transient failures, measured at the wire. This file uses only what the base branch also has, so the
@@ -107,6 +108,7 @@ function settingsService(llm: LLMSettings) {
   return {
     get: (key: string) => key === "llm" ? structuredClone(llm) : { installedProviderPresets: [] },
     getSecret: async () => "fixture-key",
+    getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
   };
 }
 

@@ -10,6 +10,7 @@ import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
 import { compactWithBoundary } from "../structured-compact.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -68,6 +69,7 @@ function fixture(
     ...deps.settingsService,
     get: (key: string) => key === "llm" ? llm : get(key as never),
     getSecret: () => "fixture-secret",
+    getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
   } as unknown as ConversationLoopDeps["settingsService"];
   return { loop: new ConversationLoop(deps), calls, llm };
 }

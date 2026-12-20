@@ -75,6 +75,17 @@ describe("SecretDocumentStore committed-document reads", () => {
     expect(reads.count).toBe(1);
   });
 
+  it("answers several keys from one read, each as get would", async () => {
+    const writer = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    await writer.set("alpha", "first");
+    await writer.set("beta", "second");
+    const store = new SecretDocumentStore({ path, policy: "packaged", encryption: encryption() });
+    reads.count = 0;
+    expect(await store.getMany(["alpha", "missing", "beta"])).toEqual(new Map([["alpha", "first"], ["missing", null], ["beta", "second"]]));
+    expect(reads.count).toBe(1);
+    for (const key of ["alpha", "missing", "beta"]) expect(await store.getMany([key])).toEqual(new Map([[key, await store.get(key)]]));
+  });
+
   it("still decrypts on every get rather than retaining plaintext", async () => {
     const enc = encryption();
     const store = new SecretDocumentStore({ path, policy: "packaged", encryption: enc });

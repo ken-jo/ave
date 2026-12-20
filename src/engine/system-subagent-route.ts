@@ -134,10 +134,12 @@ export async function systemSubagentModelOptions(settingsService: SettingsServic
     route, models: catalog.optionsFor(route.vendor, route),
     plan: createSystemSubagentProviderPlan({ settingsService, networkFetch: fetch }, route.vendor, "", route),
   }] : []);
+  const secretKeys = targets.flatMap(({ plan }) => plan?.secretKey ? [plan.secretKey] : []);
+  const secrets = secretKeys.length > 0 ? await settingsService.getSecrets(secretKeys) : new Map<string, string | null>();
   const options: JudgeModelRef[] = [];
   for (const { route, models, plan } of targets) {
     if (!plan) continue;
-    const apiKey = plan.secretKey ? await settingsService.getSecret(plan.secretKey) : null;
+    const apiKey = plan.secretKey ? secrets.get(plan.secretKey) ?? null : null;
     if (!plan.isConnected(apiKey)) continue;
     for (const model of models) options.push({ vendor: route.vendor, model, route });
   }
