@@ -2776,7 +2776,8 @@ Key boundaries:
   and keeps across an in-place reinstall). A version-only update keeps it and
   moves it to the update's new stamp once the registry commits that stamp and the
   update's generation publishes, so an update that rolls back keeps the old one; a
-  scope or source change asks again. Uninstall drops it and disable keeps it; boot
+  scope or source change asks again. The pin is the declared-scope hash (owner
+  2026-12-21). Uninstall drops it and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
   for another install (none while any entry fails to load). An approval for an
   earlier install never approves a reinstall, so a removal that failed to save is
@@ -2791,8 +2792,13 @@ Key boundaries:
   also passes the application-home floor, because extension storage sits in the
   app home and the host confines the path. Any other ask is denied. The card
   appears when an extension starts running unapproved after an install, update
-  or enable, so its startup work has already been denied; allowing it restarts
-  the running extension, whose startup then runs inside the approved scope. Boot starts installed extensions without such an event, so the
+  or enable, so its startup work has already been denied. Any Allow (this card,
+  the first-launch card or the Review row) restarts the running, enabled
+  extension so its startup runs inside the approved scope; a second Allow of the
+  same scope restarts nothing. The restart is best-effort: a failed restart (a
+  local build, a queued all-plugin lifecycle change) is not retried, keeps the
+  approval, takes effect at the next start, and raises a notice saying so.
+  Boot starts installed extensions without such an event, so the
   first interactive launch of this version shows one card listing every enabled
   extension with a declared scope and no approval, each with its own Allow, and
   a Later that leaves the Review badge in its settings. Only the first window
