@@ -7,6 +7,7 @@ import { writeFile } from "node:fs/promises";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron, setWindowSize } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
+import { windowsOsInput } from "./windows-os-input.js";
 
 test.use({ trace: "on" });
 for (const width of [1360, 900]) {
@@ -17,7 +18,7 @@ for (const width of [1360, 900]) {
 test("@os-focus parked agent click preserves native composer focus", () => exerciseParkedClick(true));
 test("@os-focus presented agent click preserves native composer focus", () => exerciseParkedClick(true, false, false, true));
 test("@os-focus visible user takeover restores native keyboard ownership before agent resume", () => exerciseParkedClick(true, true));
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test("@os-focus native pointer takeover routes OS keystrokes before the agent resumes", () => exerciseParkedClick(true, true, true));
 }
 
@@ -369,7 +370,13 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
           const content = owner.getContentBounds();
           return { x: Math.round(content.x + origin.x + rect.x * target.getZoomFactor()), y: Math.round(content.y + origin.y + rect.y * target.getZoomFactor()) };
         }, { windowId: host.windowId, targetId });
-        await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to click at {(item 1 of argv as integer), (item 2 of argv as integer)}\nend run', String(point.x), String(point.y)]);
+        if (process.platform === "win32") {
+          const osInput = await windowsOsInput(ctx.app, host.windowId);
+          await osInput(["mousemove", "--sync", String(point.x), String(point.y)]);
+          await osInput(["click", "1"]);
+        } else {
+          await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to click at {(item 1 of argv as integer), (item 2 of argv as integer)}\nend run', String(point.x), String(point.y)]);
+        }
       } else {
         const focus = await page.evaluate(async target => {
           const tabs = window.aveApi.browserTabs;
@@ -400,7 +407,11 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).focusedContentsId).toBe(targetId);
       }
       if (osTyping) {
-        await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "PAGEKEYS"]);
+        if (process.platform === "win32") {
+          await (await windowsOsInput(ctx.app, host.windowId))(["type", "--", "PAGEKEYS"]);
+        } else {
+          await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "PAGEKEYS"]);
+        }
       } else {
         await ctx.app.evaluate(({ webContents }, id) => {
           const target = webContents.fromId(id);
@@ -437,7 +448,11 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).focusedContentsId).toBe(host.chromeId);
       }
       if (osTyping) {
-        await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "HOSTKEYS"]);
+        if (process.platform === "win32") {
+          await (await windowsOsInput(ctx.app, host.windowId))(["type", "--", "HOSTKEYS"]);
+        } else {
+          await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "HOSTKEYS"]);
+        }
       } else {
         await page.keyboard.type("HOSTKEYS");
       }
