@@ -180,7 +180,8 @@ original folder identities and markers, the row-13 move fixtures, the denied
 sibling and the unchanged canary.
 
 The executable control and boundary attempt both use the same ordinary image
-from the protected install. The required order is authenticated `creating`,
+from the protected install. A development build's staged holder copy is not
+evidence for this contract; packaged verification runs only. The required order is authenticated `creating`,
 independent `image-held`, `image-boundary-attempt` in the boundary case only,
 then `spawning`, `native-created` and `substitution-result`. The held and
 observed paths and file identities from the volume root's child through the

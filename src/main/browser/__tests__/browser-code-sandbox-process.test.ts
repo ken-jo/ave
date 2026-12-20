@@ -4,7 +4,7 @@ import { browserCodeHolderFixture } from "../../../__tests__/support/browser-cod
 import { mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser-code-sandbox-bundle.js";
@@ -164,6 +164,7 @@ import {
   BrowserCodeHostRefusalError,
   BrowserCodeSandboxProcessError,
   buildCodeSandboxNodeArgs,
+  buildWindowsCodeSandboxHolderRequest,
   resolveCodeSandboxPosixReadRoots,
   resolveCodeSandboxReadRoots,
   runBrowserCodeInChild,
@@ -581,6 +582,30 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(args.at(-1)).toBe(join(bundleDir, CODE_SANDBOX_CHILD_FILE));
 
     await expect.poll(getManagedChildProcessCount, { timeout: 5_000 }).toBe(0);
+  });
+
+  it("runs a development build's Windows container child from the staged copy and grants nothing outside it", async () => {
+    const { _resetMxcDevHolderHostForTest, setMxcDevHolderHost } = await import("../../../permissions/mxc-holder-host.js");
+    const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+    const layoutDir = originalFs.mkdtempSync(join(cacheDir, "dev-holder-"));
+    onTestFinished(() => originalFs.rmSync(layoutDir, { recursive: true, force: true, maxRetries: 5 }));
+    const staged = join(layoutDir, "runtime", "mxc-dev-holder", "0".repeat(32));
+    const main = join(staged, "resources", "app.asar.unpacked", "app-0123456789abcdef", "dist", "src", "main");
+    originalFs.mkdirSync(main, { recursive: true });
+    originalFs.writeFileSync(join(staged, "electron.exe"), "");
+    originalFs.writeFileSync(join(main, CODE_SANDBOX_CHILD_FILE), "");
+    setProcessPlatform("win32");
+    setMxcDevHolderHost({ executable: join(staged, "electron.exe"), resources: join(staged, "resources"), home: layoutDir,
+      supervisorEntry: join(main, "mxc-extension-supervisor.js"), entries: { [CODE_SANDBOX_CHILD_FILE]: join(main, CODE_SANDBOX_CHILD_FILE) } });
+    onTestFinished(_resetMxcDevHolderHostForTest);
+    const checkout = join(layoutDir, "checkout");
+    const request = buildWindowsCodeSandboxHolderRequest(process.execPath, join(checkout, "dist", "src", "main", CODE_SANDBOX_CHILD_FILE), checkout);
+    const root = originalFs.realpathSync.native(staged);
+    const inside = (path: string) => !relative(root, originalFs.realpathSync.native(path)).startsWith("..");
+    expect(request.args.at(-1)).toBe(join(main, CODE_SANDBOX_CHILD_FILE));
+    const nodeReads = request.args.filter(arg => arg.startsWith("--allow-fs-read=")).map(arg => arg.slice("--allow-fs-read=".length));
+    for (const path of [...request.allowRead, ...request.ownedReadRoots, ...nodeReads]) expect(inside(path), path).toBe(true);
+    expect(request.allowRead).toEqual([root, main]);
   });
 
   it("limits the packaged child to its native bundle and archive paths", () => {

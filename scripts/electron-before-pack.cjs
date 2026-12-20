@@ -12,6 +12,8 @@ module.exports = async function beforePack(context) {
   gitArchPackage?.invalidateWindowsGitArchPackage(projectRoot, windowsArch);
   const { assertMxcVerificationPayload } = await import("./lib/mxc-verification-build.mjs");
   assertMxcVerificationPayload(join(context.packager.projectDir, "dist", "src", "main"));
+  const { assertNoMxcDevHolderPayload } = await import("./lib/mxc-dev-holder-build.mjs");
+  assertNoMxcDevHolderPayload(join(context.packager.projectDir, "dist", "src", "main"));
   const { assertSkillScriptInventory } = await import("./lib/skill-script-inventory.mjs");
   assertSkillScriptInventory(join(context.packager.projectDir, "dist", "skill-scripts"));
   if (platform === "darwin") {

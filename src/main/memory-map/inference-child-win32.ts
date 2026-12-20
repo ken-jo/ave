@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { MxcProcessCleanupError, MxcProcessContractError } from '../../permissions/mxc-extension-errors.js';
+import { mxcHolderAppEntry, mxcHolderExecutable } from '../../permissions/mxc-holder-host.js';
 import { isSandboxHomeUnavailable } from '../../permissions/sandbox-process-home.js';
 import { commitWindowsExtensionStart } from '../../permissions/windows-extension-start-integrity.js';
 import { prepareManagedWindowsProcessHome, spawnMxcBundledHolder } from '../../sandbox/wrap-bundled-command.js';
@@ -103,14 +104,15 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
   const entry = join(mainDir, 'memory-map-child.js');
   const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT });
   if (route === 'mxc') {
-    // Configured read denies omit OS content reachable only through package ACLs.
-    const runtimeReadRoots = [dirname(process.execPath)];
+    // Configured read denies omit OS content reachable only through package ACLs. A development build's container reads only
+    // its staged copy: the holder image folder and the staged entry inside it.
+    const runtimeReadRoots = [dirname(mxcHolderExecutable())];
     assertStillValid();
     const exit = beginWorker?.('container');
     const holder = await spawnMxcBundledHolder({
       label: INFERENCE_CHILD_LABEL,
       command: process.execPath,
-      args: [entry],
+      args: [mxcHolderAppEntry(entry)],
       baseEnv,
       holderEnv: TELEMETRY_OPT_OUT,
       allowRead: runtimeReadRoots,

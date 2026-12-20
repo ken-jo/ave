@@ -556,7 +556,9 @@ async function main() {
 
   // The first main bundle builds and pins the Windows path helper before launch.
   if (process.platform === "win32") pathKindSource = windowsPathKindSourceDigest(repoRoot);
-  spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"]);
+  // Only this watcher builds the development extension holder; release and plain builds leave it out.
+  spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"],
+    { env: { ...process.env, AVE_DEV: "1", AVE_MXC_DEV_HOLDER_BUILD: "1" } });
 
   // Preloads emit the exact .cjs filename the runtime loads, or development can retain a stale preload.
   for (const { tag, entry, out, platform } of devBundles) {

@@ -1,4 +1,5 @@
 import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
+import { mxcHolderWorkloadCommand } from "../permissions/mxc-holder-host.js";
 import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
 import { isOfflineHolderConfinementActive } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -726,8 +727,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   input.managedPython?.assertCurrent();
+  // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
   const executable = input.managedPython?.image ?? posixLaunch?.command
-    ?? withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv));
+    ?? mxcHolderWorkloadCommand(withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv)));
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
   withWindowsRuntimePathFacts(() => {
