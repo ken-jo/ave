@@ -6,7 +6,7 @@ import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
 import type { ToolResult, ToolUseBlock } from "../../tools/executor.js";
 import type { Tool } from "../../tools/base.js";
-import { isTurnStartMessage, type GenericMessage } from "../llm/types.js";
+import { isTurnStartMessage, toolResultRowsWithId, type GenericMessage } from "../llm/types.js";
 
 // Derive taint from pasted and fenced resource material after replay folds attachments into text.
 // Otherwise server-authored content enters the untainted reviewer and cache partition.
@@ -114,12 +114,13 @@ export function roundTookExternalContent(
   return toolUses.some((toolUse) => callTookExternalContent(toolUse, findTool, producerOf));
 }
 
-/** The name of the tool that produced the session's tool result with this id, or undefined when the history does not say. */
-export type ToolResultProducer = (toolUseId: string) => string | undefined;
+/** The names recorded on every session tool result with this id (undefined where a row names none); empty when there is none. */
+export type ToolResultProducer = (toolUseId: string) => ReadonlyArray<string | undefined>;
 
 /**
  * Whether one call brings external content into the turn. A call that re-reads an earlier tool result (`rereadsToolResult`) is as
- * external as that result's producer; a producer the history does not name, or another re-reader, counts as external.
+ * external as that result's producer. Ids can repeat, so every row with the id counts: the call is external when any of them came
+ * from an external tool or another re-reader, names no producer, or when no row exists.
  */
 function callTookExternalContent(
   call: { name: string; input?: Record<string, unknown> },
@@ -129,21 +130,18 @@ function callTookExternalContent(
   const tool = findTool(call.name);
   if (tool?.source !== "builtin" || tool.rereadsToolResult !== true) return isExternalContentTool(tool);
   const toolUseId = call.input?.toolUseId;
-  const producerName = typeof toolUseId === "string" ? producerOf(toolUseId) : undefined;
-  if (producerName === undefined) return true;
-  const producer = findTool(producerName);
-  return producer?.rereadsToolResult === true || isExternalContentTool(producer);
+  const producers = typeof toolUseId === "string" ? producerOf(toolUseId) : [];
+  if (producers.length === 0) return true;
+  return producers.some((name) => {
+    if (name === undefined) return true;
+    const producer = findTool(name);
+    return producer?.rereadsToolResult === true || isExternalContentTool(producer);
+  });
 }
 
-/** The producer lookup over a session history: the tool name recorded on the tool_result row with that id. */
+/** The producer lookup over a session history, through the same row lookup the chunk reader uses. */
 export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolResultProducer {
-  return (toolUseId) => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (message?.role === "tool_result" && message.toolUseId === toolUseId) return message.toolName;
-    }
-    return undefined;
-  };
+  return (toolUseId) => toolResultRowsWithId(messages, toolUseId).map((row) => row.toolName);
 }
 
 /**

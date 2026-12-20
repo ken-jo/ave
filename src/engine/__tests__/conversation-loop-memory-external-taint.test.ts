@@ -251,3 +251,25 @@ describe("same-round memory_write and web_fetch", () => {
     expect(hookInput?.memoryCaptureTaint).toContain("external-tool-result");
   });
 });
+
+describe("a reused tool-call id", () => {
+  it("taints the chunk re-read when any result with that id came from an external tool", async () => {
+    const store = writeStore();
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registryWith(store, "web_fetch", "read_file"), disableSessionPersistence: true }));
+    // OpenAI-compatible backends may reuse ids such as call_0 across turns.
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
+      [{ type: "tool_call", id: "call_0", name: "web_fetch", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "fetched" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "tool_call", id: "call_0", name: "read_file", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "read" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "tool_call", id: "tu-chunk", name: "read_tool_result_chunk", input: { toolUseId: "call_0" } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    await loop.runTurn("fetch it", undefined, undefined, { ...userKeyboardTurn() });
+    await loop.runTurn("read the file", undefined, undefined, { ...userKeyboardTurn() });
+    await loop.runTurn("save that alpha uses pnpm", undefined, undefined, { ...userKeyboardTurn() });
+    expect(loop.readToolResultForChunk("call_0")?.toolName).toBe("web_fetch");
+    expect(store.saveMemory).not.toHaveBeenCalled();
+  });
+});

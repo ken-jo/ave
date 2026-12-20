@@ -67,12 +67,15 @@ describe("external-content classification of production tools", () => {
     ]);
     const find = (name: string) => tools.get(name);
     const producers: Record<string, string> = { "tu-web": "web_fetch", "tu-file": "read_file", "tu-chunk": "read_tool_result_chunk" };
-    const producerOf = (id: string) => producers[id];
+    const producerOf = (id: string) => (id in producers ? [producers[id]] : []);
     const chunk = (toolUseId: string) => [{ id: "c", name: "read_tool_result_chunk", input: { toolUseId } }];
     expect(isExternalContentTool(tools.get("read_tool_result_chunk"))).toBe(false);
     expect(roundTookExternalContent(chunk("tu-web"), find, producerOf)).toBe(true);
     expect(roundTookExternalContent(chunk("tu-file"), find, producerOf)).toBe(false);
     expect(roundTookExternalContent(chunk("tu-missing"), find, producerOf)).toBe(true);
     expect(roundTookExternalContent(chunk("tu-chunk"), find, producerOf)).toBe(true);
+    // A reused id: any external producer among the rows taints.
+    expect(roundTookExternalContent(chunk("call_0"), find, () => ["read_file", "web_fetch"])).toBe(true);
+    expect(roundTookExternalContent(chunk("call_0"), find, () => ["read_file", undefined])).toBe(true);
   });
 });

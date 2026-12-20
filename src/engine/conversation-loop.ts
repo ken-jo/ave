@@ -29,6 +29,7 @@ import type {
   ToolSchema,
   TokenUsage,
 } from "./llm/types.js";
+import { toolResultRowsWithId } from "./llm/types.js";
 import type { ReadableToolResult } from "../tools/tool-result-chunk.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
@@ -862,11 +863,8 @@ export class ConversationLoop {
   }
 
   readToolResultForChunk(toolUseId: string): ReadableToolResult | null {
-    const match = this.history
-      .getMessages()
-      .find((m): m is Extract<GenericMessage, { role: "tool_result" }> =>
-        m.role === "tool_result" && m.toolUseId === toolUseId,
-      );
+    // The same lookup the memory taint reads, so both resolve the same rows by construction.
+    const match = toolResultRowsWithId(this.history.getMessages(), toolUseId)[0];
     if (!match) return null;
     if (match.meta?.outputArtifactUnavailable) return { ...match, content: "", artifactReadUnavailable: true };
     if (match.meta?.outputArtifact !== undefined) {
