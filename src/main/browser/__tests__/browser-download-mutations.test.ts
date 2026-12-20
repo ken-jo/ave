@@ -35,11 +35,12 @@ const PRIMITIVES: Readonly<Record<string, readonly string[]>> = {
 const SHARED_NUMBER_LINES: Readonly<Record<string, readonly string[]>> = {
   "native/windows-path-kind/src/security.rs": ["pub const SE_DACL_PROTECTED: u16 = 0x1000;"],
   "native/windows-path-kind/src/uninstall_dialog/win32.rs": ["const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;"],
-  "native/windows-path-kind/src/job_root_probe/win32.rs": [
-    "const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;",
-    "const OBJ_CASE_INSENSITIVE_DONT_REPARSE: u32 = 0x1040;",
-  ],
+  "native/windows-path-kind/src/job_root_probe/win32.rs": ["const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;"],
   "native/windows-path-kind/src/job_root_probe/format.rs": ["const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;"],
+};
+// Exact lines named next to those flags that match no rule; each must still appear exactly once.
+const NAMED_NUMBER_LINES: Readonly<Record<string, readonly string[]>> = {
+  "native/windows-path-kind/src/job_root_probe/win32.rs": ["const OBJ_CASE_INSENSITIVE_DONT_REPARSE: u32 = 0x1040;"],
   "native/windows-path-kind/src/job_root_probe/process.rs": ["const MAX_CWD_BYTES: usize = 4 * 1024;"],
 };
 const HOST_OWNER = "src/main/browser/browser-download-files.ts";
@@ -85,7 +86,7 @@ function nativeViolations(path: string, text: string): string[] {
   const code = source.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/\/\/[^\n]*/gu, "");
   const violations: string[] = [];
   let mutationCode = code;
-  for (const line of SHARED_NUMBER_LINES[path] ?? []) {
+  for (const line of [...(SHARED_NUMBER_LINES[path] ?? []), ...(NAMED_NUMBER_LINES[path] ?? [])]) {
     const count = code.split("\n").filter((codeLine) => codeLine === line).length;
     if (count !== 1) violations.push(`${path}: shared-number line found ${count} times: ${line}`);
     mutationCode = mutationCode.replace(new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "mu"), "");
