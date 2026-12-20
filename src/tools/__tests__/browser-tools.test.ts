@@ -1986,22 +1986,28 @@ describe("browser tools", () => {
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
   });
 
-  // A script failure that ends only the step (here the call limit) is not the user's Stop: the step keeps its row.
+  // A script failure that ends only the step (here the script throws with the navigation in flight) is not the user's
+  // Stop: the step keeps its row.
   it("does not record a script failure during a pending site card as the user's Stop", async () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
-    const h = harness({ leaveCardUnanswered: true });
+    let cardShown!: () => void;
+    const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+    const h = harness({ leaveCardUnanswered: true, onCard: (card) => { if (card.browserSite !== undefined) cardShown(); } });
     const agent = await h.agentTab("https://a.example/");
+    // The script's read returns only once the site card is open, so its throw lands while the card is pending.
+    const snapshot = h.page.actions.snapshot;
+    h.page.actions.snapshot = async (...args) => { await shown; return snapshot(...args); };
     const before = capture.events.length;
     const code = `const nav = browser.navigate(${JSON.stringify({ tabId: agent.handle, url: "https://b.example/next" })}); nav.catch(() => {});
-      for (let i = 0; i < ${BROWSER_CODE_LIMITS.maxBrowserCalls}; i++) { try { await browser.snapshot({ tabId: ${JSON.stringify(agent.handle)} }); } catch {} }
-      return await nav;`;
+      await browser.snapshot(${JSON.stringify({ tabId: agent.handle })});
+      throw new Error("script failed");`;
     const result = await h.run(BROWSER_TOOL.execute, { code });
     const events = capture.events.slice(before);
     const rows = () => events.filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
     await settleLateRows();
-    expect(result).toMatchObject({ isError: true, output: expect.stringContaining(`Exceeded ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls`) });
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("script failed") });
     expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
     expect(events.filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
     expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
