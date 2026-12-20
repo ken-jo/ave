@@ -798,6 +798,7 @@ export async function executeAuthorizedToolInvocation(
     if (failure !== null) {
       const cancelled = isHostApprovalCancelledDecision(decision);
       // A card its control lifetime cancelled, such as by the user's takeover, reports why that lifetime ended.
+      // The reason is the registry's host text, which safely() already returns as is for the same aborts after approval.
       const ended = cancelled && request.abortSignal?.aborted && !abortSignal?.aborted ? request.abortSignal.reason : undefined;
       throw new BrowserApprovalError(ended instanceof Error ? ended.message : failure.content, failure.permission, cancelled);
     }
