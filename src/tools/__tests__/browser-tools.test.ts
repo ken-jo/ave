@@ -2915,6 +2915,13 @@ describe("browser tools", () => {
     expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
   });
 
+  it("derives the browser_execute host ceiling from the script time cap", () => {
+    const execute = harness().modelTools.find(tool => tool.name === BROWSER_TOOL.execute);
+    // Four script budgets plus 30 s of teardown: 510 s at the 120 s cap.
+    expect(execute?.resolveHostCeilingMs?.()).toBe(TOOL_TIMEOUT_POLICY.browserCodeMaxMs * 4 + 30_000);
+    expect(execute?.resolveHostCeilingMs?.()).toBe(510_000);
+  });
+
   it("teaches scripts with the shipped limits in the browser_execute and browser_search descriptions", async () => {
     const prev = getLocale();
     try {

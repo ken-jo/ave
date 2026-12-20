@@ -654,6 +654,7 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
       description: t("be_browserTools.executeDescription", browserCodeLimits()),
       category: "read",
       isReadOnly: () => true,
+      // Derived from the script time cap, never set on its own: it follows the owner's cap (120 s gives 510 s).
       resolveHostCeilingMs: () => TOOL_TIMEOUT_POLICY.browserCodeMaxMs * 4 + 30_000,
       jsonSchema: object({
         code: { type: "string", minLength: 1, maxLength: 32_768, description: t("be_browserTools.executeCodeDescription") },
