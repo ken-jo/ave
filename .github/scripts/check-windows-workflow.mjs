@@ -78,7 +78,8 @@ const PLAIN_INVOCATION_RE = new RegExp(`^${PLAIN_TOKEN}(?: ${PLAIN_TOKEN})*$`, "
 const POWERSHELL_SHELL_RE = /^(?:pwsh|powershell)(?:\.exe)?(?:\s|$)/i;
 const SETUP_COMMAND = "node ave/.github/scripts/isolate-job-home.mjs";
 const WRAPPER = ["node", ".github/scripts/run-in-job.mjs"];
-const ARM64_BUILD = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64";
+const ARM64_BUILD = "node scripts/build-windows-job.mjs --arch arm64 --fixtures";
+const X64_JOB_BUILD = "node scripts/build-windows-job.mjs --arch x64 --fixtures";
 const X64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mjs x64";
 const X64_PATH_KIND_BUILD = "node scripts/build-windows-path-kind.mjs --arch x64 --fixture";
 const ARM64_RUST_INSTALL = "node .github/scripts/install-windows-path-kind-rust.mjs arm64";
@@ -102,6 +103,7 @@ const PROBE_PREPARATION_PINS = Object.freeze({
 });
 const ARM64_GIT_FIXTURE = "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64";
 const ARM64_TEST = "node scripts/test-windows-path-kind.mjs";
+const ARM64_JOB_TEST = "node scripts/test-windows-job.mjs";
 const ARM64_SELECTION = "needs.build.outputs.windows_arm64_path_kind";
 const ARM64_AGGREGATE = [
   'case "$WINDOWS_ARM64_PATH_KIND:$WINDOWS_ARM64_PATH_KIND_RESULT" in',
@@ -121,10 +123,7 @@ const UNCONTAINED_COMMANDS = new Map([
   ["node .github/scripts/python-archive-cache.mjs", "computes a cache key"],
   [X64_RUST_INSTALL, "installs the pinned compiler and target"],
   [X64_PATH_KIND_BUILD, "builds the classifier and its fixtures"],
-  ...["", " -FailureFixture", " -QueryFailureFixture", " -PolicyReaderFixture"].map(option => [
-    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1${option}`,
-    "builds the containment launcher and its native helpers",
-  ]),
+  [X64_JOB_BUILD, "builds the containment launcher and its fixtures"],
   ["bun run check:plugin-host-protocol-schema", "regenerates and compares a schema"],
   ["node scripts/fetch-mxc.mjs --target win32-x64", "fetches pinned native payloads"],
   ["node .github/scripts/python-download-mirror.mjs", "downloads an interpreter archive"],
@@ -517,6 +516,38 @@ export function checkHelperExecutionOrder(jobId, steps) {
   if (!anchored) throw new Error(`${jobId}: no step for ${trust.what}`);
 }
 
+const JOB_DIGEST_OUTPUTS = {
+  job_sha256: "${{ steps.windows-native-verify.outputs.job_sha256 }}",
+  job_receipt_sha256: "${{ steps.windows-native-verify.outputs.job_receipt_sha256 }}",
+};
+
+function hasJobDigests(step) {
+  return step.env?.AVE_WINDOWS_JOB_SHA256 === "${{ needs.windows-native-preparation.outputs.job_sha256 }}"
+    && step.env.AVE_WINDOWS_JOB_RECEIPT_SHA256 === "${{ needs.windows-native-preparation.outputs.job_receipt_sha256 }}";
+}
+
+// Shards restore the launcher and its fixtures only against the digests the preparation job verified,
+// and build no launcher of their own.
+function checkJobLauncherDigests(jobs) {
+  const preparation = jobs[PREPARATION_JOB];
+  const verify = preparation?.steps?.filter(step => step.id === "windows-native-verify");
+  if (Object.entries(JOB_DIGEST_OUTPUTS).some(([name, value]) => preparation?.outputs?.[name] !== value)
+    || verify?.length !== 1 || verify[0].name !== "Verify native background process ownership") {
+    throw new Error(`${PREPARATION_JOB}: must return the launcher digests verified by the installed-helper check`);
+  }
+  for (const [id, job] of Object.entries(jobs)) {
+    if (id === PREPARATION_JOB || id === ARM64_JOB) continue;
+    for (const step of job.steps ?? []) {
+      if (step.run?.trim() === "node .github/scripts/restore-windows-ci-inputs.mjs" && !hasJobDigests(step)) {
+        throw new Error(`${id}: ${step.name}: restoring helpers needs the producing build's job launcher digests`);
+      }
+      if (/\bbuild-windows-job\b/u.test(step.run ?? "")) {
+        throw new Error(`${id}: ${step.name}: only the preparation and arm64 jobs build the job launcher`);
+      }
+    }
+  }
+}
+
 function checkArm64PathKindJob(jobs) {
   const arm64 = jobs[ARM64_JOB];
   if (arm64?.["runs-on"] !== "windows-11-arm" || !isDeepStrictEqual(arm64.needs, ["build", PREPARATION_JOB])
@@ -550,12 +581,13 @@ function checkArm64PathKindJob(jobs) {
     || test.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}"
     || test?.run?.trimEnd() !== [ARM64_PATH_KIND_BUILD,
       "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_TEST}`,
+      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_JOB_TEST}`,
       "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", `${WRAPPER.join(" ")} ${ARM64_GIT_FIXTURE}`].join("\n")
     || [rust, probe, install, launcher, test].some(step => step["working-directory"] !== "ave" || step.shell !== "powershell")
     || cleanup?.run !== `${SETUP_COMMAND} --cleanup` || cleanup.shell !== "powershell" || !isDeepStrictEqual(cleanup.env, PROBE_BUILD_PINS)
     || cleanup.if !== "always() && env.AVE_CI_JOB_ROOT != ''"
     || arm64.steps.some(step => step["continue-on-error"] !== undefined || (step !== cleanup && step !== artifact && step.if !== undefined))) {
-    throw new Error(`${ARM64_JOB}: expected arm64 setup, contained path-kind test and job-root cleanup`);
+    throw new Error(`${ARM64_JOB}: expected arm64 setup, contained path-kind test, job test and job-root cleanup`);
   }
   const aggregate = jobs["build-and-test"];
   const result = aggregate?.steps?.[0];
@@ -749,6 +781,9 @@ export function checkWindowsWorkflow(workflow, inspect) {
       || step.env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256 !== "${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}") {
       throw new Error(`${step.name}: Windows regression steps must use the producing build's path helper digests`);
     }
+    if (!hasJobDigests(step)) {
+      throw new Error(`${step.name}: Windows regression steps must use the producing build's job launcher digests`);
+    }
   }
   // Matrix copies share this exact template and receive distinct shard IDs.
   const scopes = CONTAINED_JOBS.map(jobId => scopeContainedSteps(steps.filter(step => step.jobId === jobId), jobId));
@@ -764,6 +799,7 @@ export function checkWindowsWorkflow(workflow, inspect) {
     ...inspectedCommandProblems(otherSteps, batches.at(-1)),
   ];
   if (failures.length) throw new Error(failures.join("\n"));
+  checkJobLauncherDigests(jobs);
   const scriptSteps = jobs[SCRIPT_TEST_JOB].steps;
   const scriptInstall = scriptSteps.findIndex(step => step.run === X64_RUST_INSTALL);
   const scriptTest = scriptSteps.findIndex(step => step.name === "Run script tests");

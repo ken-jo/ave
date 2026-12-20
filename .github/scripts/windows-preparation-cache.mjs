@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
-  appendFileSync, copyFileSync, mkdirSync, mkdtempSync,
+  appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync,
   realpathSync, renameSync, rmSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyWindowsPathKindReceipt, windowsPathKindCompiler } from "../../scripts/lib/windows-path-kind-build.mjs";
+import { verifyWindowsJobReceipt } from "../../scripts/lib/windows-job-build.mjs";
 import { windowsJobBuildReceiptPath } from "../../scripts/lib/windows-job-package.mjs";
 import {
   restoreWindowsPreparation, sealWindowsPreparation, verifyInstalledWindowsPreparation,
@@ -13,7 +15,7 @@ import {
 } from "../../scripts/lib/windows-preparation-cache.mts";
 
 function nativeFiles(arch) {
-  // The Rust helper and its hold fixture come from the current preparation build.
+  // The path helper and its hold fixture come from the current preparation build.
   return [
     ...["ave-job", "ave-job-failure", "ave-job-query-failure", "ave-job-policy-reader-test"].map(name => `resources/windows-job/${arch}/${name}.exe`),
     windowsJobBuildReceiptPath(arch).replaceAll("\\", "/"),
@@ -23,11 +25,8 @@ function nativeFiles(arch) {
 function compilerIdentity(root, env) {
   if (!env.ImageOS || !env.ImageVersion) throw new Error("Missing Windows runner image identity");
   const run = (command, args) => execFileSync(command, args, { cwd: root, encoding: "utf8" }).trim();
-  const compiler = JSON.parse(run("powershell.exe", [
-    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/build-windows-job.ps1", "-ToolchainIdentity", "-Arch", process.arch,
-  ]));
   return {
-    image: env.ImageOS, imageVersion: env.ImageVersion, arch: process.arch, compiler,
+    image: env.ImageOS, imageVersion: env.ImageVersion, arch: process.arch,
     rust: windowsPathKindCompiler(root, process.arch),
     node: process.version, bun: run("bun.exe", ["--version"]), git: run("git", ["--version"]),
   };
@@ -63,7 +62,7 @@ async function main(operation, root, env) {
     appendFileSync(outputs, `key=${windowsPreparationKey(manifest)}\n`);
     return;
   }
-  if (key && !/^ave-windows-native-helpers-v5-[a-f0-9]{64}$/u.test(key)) throw new Error("Invalid Windows preparation key");
+  if (key && !/^ave-windows-native-helpers-v6-[a-f0-9]{64}$/u.test(key)) throw new Error("Invalid Windows preparation key");
   const native = nativeFiles(process.arch);
   const destinations = Object.fromEntries(native.map(file => [`native/${file}`, join(root, file)]));
   const required = Object.keys(destinations);
@@ -72,7 +71,11 @@ async function main(operation, root, env) {
       if (!key || !isAbsolute(env.AVE_WINDOWS_PREP_STORE ?? "")) throw new Error("Missing restored helper cache identity");
       await verifyInstalledWindowsPreparation(env.AVE_WINDOWS_PREP_STORE, key, destinations, env.AVE_WINDOWS_PREP_RESTORED_DIGEST);
     }
+    const { sha256 } = verifyWindowsJobReceipt(root, process.arch, { fixtures: true });
     verifyWindowsPathKindReceipt(root, process.arch);
+    // The shards bind the uploaded launcher and its fixtures to these digests.
+    const receiptSha256 = createHash("sha256").update(readFileSync(join(root, windowsJobBuildReceiptPath(process.arch)))).digest("hex");
+    appendFileSync(outputs, `job_sha256=${sha256}\njob_receipt_sha256=${receiptSha256}\n`);
     return;
   }
   if (operation === "restore") {
@@ -106,6 +109,7 @@ async function main(operation, root, env) {
     return;
   }
   if (operation !== "seal") throw new Error("Unknown Windows preparation command");
+  verifyWindowsJobReceipt(root, process.arch, { fixtures: true });
   verifyWindowsPathKindReceipt(root, process.arch);
   for (const file of native) copyOutput(join(root, file), join(store, "native", file));
   const digest = await sealWindowsPreparation(store, key, required);

@@ -144,7 +144,7 @@ describe.runIf(process.platform === "win32")("held working directory under the c
   });
 
   it.for(["abort", "timeout"] as const)("waits on %s for a launcher that cannot prove its job empty and fails the run", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs }, async (end, testContext) => {
-    if (!existsSync(UNQUERYABLE_LAUNCHER)) throw new Error("Build the launcher fixture: bun run build:windows-job -- -QueryFailureFixture");
+    if (!existsSync(UNQUERYABLE_LAUNCHER)) throw new Error("Build the launcher fixture: bun run build:windows-job -- --query-failure-fixture");
     directory = await containerRoute(testContext.skip);
     writeFileSync(join(directory, "spin.cmd"), "@echo.>\"%~dp0echoed\"\r\n@for /l %%i in (1,1,2000000000) do @rem\r\n");
     boundary.unqueryableLaunch = 2; // The parser's held launch must complete first.

@@ -2,25 +2,24 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, win32 } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  hasCppBuildTools,
-  missingBuildToolsMessage,
   prepareWindowsJob,
   windowsJobLauncherPath,
   windowsJobLauncherState,
   windowsJobSources,
 } from "../../scripts/prepare-windows-job.mjs";
 import {
-  WINDOWS_PATH_KIND_PROFILE, WINDOWS_PATH_KIND_PROFILE_SETTINGS, windowsPathKindCompilerCommand,
-  windowsPathKindReceipt, windowsPathKindReceiptPath, windowsPathKindRustflags, windowsPathKindToolPaths,
-  verifyWindowsPathKindReceipt,
+  windowsPathKindCompilerCommand, windowsPathKindReceipt, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt,
 } from "../../scripts/lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
+import { verifyWindowsJobReceipt } from "../../scripts/lib/windows-job-build.mjs";
 import { contentHash as sha256 } from "../../src/__tests__/support/content-hash.js";
+import { stageWindowsJobCheckout } from "../../src/__tests__/support/windows-job-package-fixture.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mjs";
+import { windowsRustTestIdentity } from "../../src/__tests__/support/windows-rust-test-identity.mjs";
 
 const roots: string[] = [];
 const OLD = new Date("2026-01-01T00:00:00Z");
@@ -46,50 +45,12 @@ const RECEIPT = windowsPathKindReceiptPath("x64");
 const PIN = 'channel = "1.92.0"\n';
 const RUST_INPUTS = ["native/windows-path-kind/src/main.rs", "native/windows-path-kind/Cargo.toml",
   "native/windows-path-kind/Cargo.lock", "scripts/build-windows-path-kind.mjs", "scripts/lib/windows-path-kind-build.mjs"];
+const JOB_INPUTS = ["scripts/build-windows-job.mjs", "scripts/lib/windows-job-build.mjs", "native/windows-job/Cargo.toml",
+  "native/windows-job/Cargo.lock", "native/windows-job/src/main.rs", "native/windows-job/README.md"];
 
 function stagePathKind(root: string, machine = 0x8664): void {
   const binary = pathKindPe();
-  const toolchain = /^channel = "(.*)"/mu.exec(readFileSync(join(root, "rust-toolchain.toml"), "utf8"))?.[1];
-  if (!toolchain) throw new Error("Missing fixture toolchain");
-  const rustupRoot = "C:\\example\\.rustup";
-  const host = "x86_64-pc-windows-msvc";
-  const tools = windowsPathKindToolPaths(rustupRoot, toolchain, host);
-  const sysroot = win32.dirname(win32.dirname(tools.rustc));
-  const systemRoot = "C:\\Windows";
-  const programFiles = "C:\\Program Files (x86)";
-  const sdk = win32.join(programFiles, "Windows Kits", "10", "Lib", "10.0.12345.0");
-  const sdkImports = win32.join(sdk, "um", "x64");
-  const msvc = "C:\\example\\VC\\Tools\\MSVC\\14.0.12345\\lib\\x64";
-  const staticCrt = [win32.join(msvc, "libcmt.lib"), win32.join(msvc, "libvcruntime.lib"), win32.join(sdk, "ucrt", "x64", "libucrt.lib")];
-  const rustlib = win32.join(sysroot, "lib", "rustlib");
-  const targetLib = win32.join(rustlib, host, "lib");
-  const suffix = "0123456789abcdef";
-  const files = (paths: string[]) => paths.map((path) => ({ path, sha256: "0".repeat(64) }));
-  const inputs = {
-    systemRoot, sysroot, sdkImports, staticCrt,
-    tools: files([
-      win32.join(programFiles, "Microsoft Visual Studio", "Installer", "vswhere.exe"), ...Object.values(tools),
-      win32.join(sysroot, "bin", `rustc_driver-${suffix}.dll`), win32.join(sysroot, "bin", `std-${suffix}.dll`),
-    ]),
-    rustLibraries: files([
-      ...["alloc", "cfg_if", "compiler_builtins", "core", "getopts", "hashbrown", "panic_abort", "panic_unwind", "proc_macro",
-        "profiler_builtins", "rustc_demangle", "rustc_literal_escaper", "rustc_std_workspace_alloc", "rustc_std_workspace_core",
-        "rustc_std_workspace_std", "std", "std_detect", "sysroot", "test", "unwind", "windows_targets"]
-        .map((name) => win32.join(targetLib, `lib${name}-${suffix}.rlib`)),
-      win32.join(targetLib, `std-${suffix}.dll`), win32.join(targetLib, `std-${suffix}.dll.lib`),
-      ...["intrinsic", "liballoc", "libcore", "libstd"].map((name) => win32.join(rustlib, "etc", `${name}.natvis`)),
-    ]),
-    libraries: files([
-      ...["advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib", "oleaut32.lib", "shell32.lib", "user32.lib", "userenv.lib", "ws2_32.lib"]
-        .map((name) => win32.join(sdkImports, name)),
-      ...staticCrt,
-    ]),
-  };
-  const identity = {
-    toolchain, compiler: `release: ${toolchain}\nhost: ${host}`, host, target: host, rustupRoot, ...tools, inputs,
-    profile: WINDOWS_PATH_KIND_PROFILE, profileSettings: WINDOWS_PATH_KIND_PROFILE_SETTINGS,
-    rustflags: windowsPathKindRustflags(tools.linker, inputs),
-  };
+  const identity = windowsRustTestIdentity(root);
   const targetDir = "C:\\example\\target";
   const invocation = windowsPathKindCompilerCommand(identity, targetDir, "0123456789abcdef");
   const receipt = windowsPathKindReceipt(root, "x64", { identity, invocation, targetDir }, binary);
@@ -150,22 +111,20 @@ function write(root: string, relative: string, time: Date): void {
 function fixtureRoot({ launcher }: { launcher?: Date } = {}): string {
   const root = mkdtempSync(join(tmpdir(), "ave-windows-job-"));
   roots.push(root);
-  for (const source of ["scripts/build-windows-job.ps1", "native/windows-job/launcher.cpp", "native/windows-job/README.md"]) {
-    write(root, source, OLD);
-  }
+  for (const source of JOB_INPUTS) write(root, source, OLD);
   for (const source of RUST_INPUTS) write(root, source, OLD);
   writeFileSync(join(root, "rust-toolchain.toml"), PIN);
+  utimesSync(join(root, "rust-toolchain.toml"), OLD, OLD);
   stagePathKind(root);
   if (launcher) write(root, LAUNCHER, launcher);
   write(root, POLICY_READER_FIXTURE, new Date("2026-04-01T00:00:00Z"));
   return root;
 }
 
-function buildStub(root: string, calls: string[][]) {
-  return (command: string, args: string[]) => {
-    calls.push([command, ...args]);
-    write(root, LAUNCHER, new Date());
-    return { status: 0 };
+function buildStub(root: string, calls: object[]) {
+  return (options: { root: string; arch: string; policyReaderFixture: boolean }) => {
+    calls.push(options);
+    write(root, options.policyReaderFixture ? POLICY_READER_FIXTURE : LAUNCHER, new Date());
   };
 }
 
@@ -221,16 +180,26 @@ describe("windowsJobLauncherState", () => {
     expect(windowsJobLauncherState(fixtureRoot(), { platform: "win32", arch: "x64" })).toEqual({ state: "missing", launcher: LAUNCHER });
   });
 
-  it("reports a launcher older than a nested source or the build script as stale", () => {
+  it("reports a launcher older than a nested crate source or the build recipe as stale", () => {
     const root = fixtureRoot({ launcher: NEW });
-    write(root, "native/windows-job/include/job.h", new Date("2026-03-01T00:00:00Z"));
-    expect(windowsJobSources(root)).toContain(join("native", "windows-job", "include", "job.h"));
+    const nested = join("native", "windows-job", "src", "nested", "job.rs");
+    write(root, "native/windows-job/src/nested/job.rs", new Date("2026-03-01T00:00:00Z"));
+    expect(windowsJobSources(root)).toContain(nested);
     expect(windowsJobLauncherState(root, { platform: "win32", arch: "x64" }))
-      .toEqual({ state: "stale", launcher: LAUNCHER, newer: join("native", "windows-job", "include", "job.h") });
+      .toEqual({ state: "stale", launcher: LAUNCHER, newer: nested });
 
-    const scriptRoot = fixtureRoot({ launcher: NEW });
-    write(scriptRoot, "scripts/build-windows-job.ps1", new Date("2026-03-01T00:00:00Z"));
-    expect(windowsJobLauncherState(scriptRoot, { platform: "win32", arch: "x64" }).state).toBe("stale");
+    for (const recipe of ["scripts/build-windows-job.mjs", "scripts/lib/windows-path-kind-build.mjs", "rust-toolchain.toml"]) {
+      const recipeRoot = fixtureRoot({ launcher: NEW });
+      utimesSync(join(recipeRoot, recipe), new Date("2026-03-01T00:00:00Z"), new Date("2026-03-01T00:00:00Z"));
+      expect(windowsJobLauncherState(recipeRoot, { platform: "win32", arch: "x64" }).state, recipe).toBe("stale");
+    }
+  });
+
+  it("ignores prose beside the crate", () => {
+    const root = fixtureRoot({ launcher: NEW });
+    write(root, "native/windows-job/README.md", new Date("2026-03-01T00:00:00Z"));
+    expect(windowsJobSources(root)).not.toContain(join("native", "windows-job", "README.md"));
+    expect(windowsJobLauncherState(root, { platform: "win32", arch: "x64" }).state).toBe("fresh");
   });
 
   it("reports a launcher newer than every source as fresh", () => {
@@ -248,74 +217,76 @@ describe("prepareWindowsJob", () => {
     const root = fixtureRoot({ launcher: NEW });
     if (state === "stale") write(root, POLICY_READER_FIXTURE, new Date("2025-12-01T00:00:00Z"));
     else rmSync(join(root, POLICY_READER_FIXTURE));
-    const calls: string[][] = [];
-    const build = (command: string, args: string[]) => {
-      calls.push([command, ...args]);
-      write(root, POLICY_READER_FIXTURE, new Date());
-      return { status: 0 };
-    };
-    prepareWindowsJob({ root, platform: "win32", arch: "x64", findBuildTools: () => true, runSync: build,
+    const calls: object[] = [];
+    prepareWindowsJob({ root, platform: "win32", arch: "x64", buildJob: buildStub(root, calls),
       buildPathKind: () => stagePathKind(root), log: () => {} });
-    expect(calls).toEqual([["bun.exe", "run", "build:windows-job", "-Arch", "x64", "-PolicyReaderFixture"]]);
+    expect(calls).toEqual([{ root, arch: "x64", policyReaderFixture: true }]);
   });
 
-  it("builds a missing launcher through build:windows-job for the host architecture", () => {
+  it("builds a missing launcher in process for the host architecture", () => {
     const root = fixtureRoot();
-    const calls: string[][] = [];
+    const calls: object[] = [];
     const lines: string[] = [];
     const found = prepareWindowsJob({
-      root, platform: "win32", arch: "x64", findBuildTools: () => true, runSync: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line),
+      root, platform: "win32", arch: "x64", buildJob: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line),
     });
     expect(found.state).toBe("missing");
-    expect(calls).toEqual([["bun.exe", "run", "build:windows-job", "-Arch", "x64"]]);
+    expect(calls).toEqual([{ root, arch: "x64", policyReaderFixture: false }]);
     expect(lines).toEqual([`[windows-job] building ${LAUNCHER} (missing)`, `[windows-job] up to date: ${POLICY_READER_FIXTURE}`,
       `[windows-path-kind] building ${PATH_KIND} (fresh build)`]);
   });
 
   it("rebuilds a stale launcher and names the newer source", () => {
     const root = fixtureRoot({ launcher: OLD });
-    write(root, "native/windows-job/launcher.cpp", NEW);
-    const calls: string[][] = [];
+    write(root, "native/windows-job/src/main.rs", NEW);
+    const calls: object[] = [];
     const lines: string[] = [];
-    prepareWindowsJob({ root, platform: "win32", arch: "x64", findBuildTools: () => true, runSync: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line) });
+    prepareWindowsJob({ root, platform: "win32", arch: "x64", buildJob: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line) });
     expect(calls).toHaveLength(1);
-    expect(lines).toEqual([`[windows-job] building ${LAUNCHER} (older than ${join("native", "windows-job", "launcher.cpp")})`,
+    expect(lines).toEqual([`[windows-job] building ${LAUNCHER} (older than ${join("native", "windows-job", "src", "main.rs")})`,
       `[windows-job] up to date: ${POLICY_READER_FIXTURE}`, `[windows-path-kind] building ${PATH_KIND} (fresh build)`]);
   });
 
-  it("skips a fresh launcher without looking for the build tools", () => {
+  it("skips a fresh launcher without building it", () => {
     const root = fixtureRoot({ launcher: NEW });
-    const calls: string[][] = [];
     const lines: string[] = [];
     const found = prepareWindowsJob({
       root, platform: "win32", arch: "x64",
-      findBuildTools: () => { throw new Error("must not probe"); }, runSync: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line),
+      buildJob: () => { throw new Error("must not build"); }, buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line),
     });
     expect(found.state).toBe("fresh");
-    expect(calls).toEqual([]);
     expect(lines).toEqual([`[windows-job] up to date: ${LAUNCHER}`, `[windows-job] up to date: ${POLICY_READER_FIXTURE}`,
       `[windows-path-kind] building ${PATH_KIND} (fresh build)`]);
   });
 
-  it.each(["valid", "missing digest", "substituted binary", "substituted receipt", "missing fixture digest", "substituted fixture", "changed source"] as const)("prepares a shard with a %s path helper input", (input) => {
+  function shardRoot() {
     const root = fixtureRoot({ launcher: NEW });
-    const binary = readFileSync(join(root, PATH_KIND));
-    const receipt = readFileSync(join(root, RECEIPT));
+    const job = stageWindowsJobCheckout(root);
     const env = {
       AVE_WINDOWS_TEST_PLAN: "windows-plan.json",
-      AVE_WINDOWS_PATH_KIND_SHA256: input === "missing digest" ? undefined : sha256(binary),
-      AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: sha256(receipt),
-      AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: input === "missing fixture digest" ? undefined : sha256(readFileSync(join(root, HOLD_FIXTURE))),
+      AVE_WINDOWS_JOB_SHA256: job.sha256 as string | undefined,
+      AVE_WINDOWS_JOB_RECEIPT_SHA256: job.receiptSha256,
+      AVE_WINDOWS_PATH_KIND_SHA256: sha256(readFileSync(join(root, PATH_KIND))) as string | undefined,
+      AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: sha256(readFileSync(join(root, RECEIPT))),
+      AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: sha256(readFileSync(join(root, HOLD_FIXTURE))) as string | undefined,
     };
-    if (input === "substituted binary") writeFileSync(join(root, PATH_KIND), Buffer.concat([binary, Buffer.from("changed")]));
-    if (input === "substituted receipt") writeFileSync(join(root, RECEIPT), Buffer.concat([receipt, Buffer.from("\n")]));
-    if (input === "substituted fixture") writeFileSync(join(root, HOLD_FIXTURE), "changed");
-    if (input === "changed source") write(root, "native/windows-path-kind/src/extra.rs", OLD);
-    const builds: object[] = [];
     const prepare = () => prepareWindowsJob({
       root, platform: "win32", arch: "x64", env, log: () => {},
-      buildPathKind: (options) => { builds.push(options); },
+      buildJob: () => { throw new Error("must not build the job launcher"); },
+      buildPathKind: () => { throw new Error("must not build the path helper"); },
     });
+    return { root, env, prepare };
+  }
+
+  it.each(["valid", "missing digest", "substituted binary", "substituted receipt", "missing fixture digest", "substituted fixture", "changed source"] as const)("prepares a shard with a %s path helper input", (input) => {
+    const { root, env, prepare } = shardRoot();
+    const binary = readFileSync(join(root, PATH_KIND));
+    if (input === "missing digest") env.AVE_WINDOWS_PATH_KIND_SHA256 = undefined;
+    if (input === "missing fixture digest") env.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256 = undefined;
+    if (input === "substituted binary") writeFileSync(join(root, PATH_KIND), Buffer.concat([binary, Buffer.from("changed")]));
+    if (input === "substituted receipt") writeFileSync(join(root, RECEIPT), Buffer.concat([readFileSync(join(root, RECEIPT)), Buffer.from("\n")]));
+    if (input === "substituted fixture") writeFileSync(join(root, HOLD_FIXTURE), "changed");
+    if (input === "changed source") write(root, "native/windows-path-kind/src/extra.rs", OLD);
     const failures = {
       "missing digest": /Missing the producing build's digest/u,
       "substituted binary": /is not the output of the producing build/u,
@@ -326,14 +297,32 @@ describe("prepareWindowsJob", () => {
     };
     if (input === "valid") expect(prepare().state).toBe("fresh");
     else expect(prepare).toThrow(failures[input]);
-    expect(builds).toEqual([]);
   });
+
+  it.each(["missing digest", "substituted launcher", "substituted receipt", "substituted fixture", "changed source"] as const)(
+    "refuses a shard with a %s job launcher input without Rust", (input) => {
+      const { root, env, prepare } = shardRoot();
+      if (input === "missing digest") env.AVE_WINDOWS_JOB_SHA256 = undefined;
+      if (input === "substituted launcher") writeFileSync(join(root, LAUNCHER), Buffer.concat([readFileSync(join(root, LAUNCHER)), Buffer.from("x")]));
+      if (input === "substituted receipt") writeFileSync(join(root, `${LAUNCHER}.build.json`), Buffer.concat([readFileSync(join(root, `${LAUNCHER}.build.json`)), Buffer.from("\n")]));
+      if (input === "substituted fixture") writeFileSync(join(root, POLICY_READER_FIXTURE), "changed");
+      if (input === "changed source") write(root, "native/windows-job/src/extra.rs", OLD);
+      const failures = {
+        "missing digest": /Missing the producing build's digest for .*ave-job\.exe/u,
+        "substituted launcher": /ave-job\.exe is not the output of the producing build/u,
+        "substituted receipt": /ave-job\.exe\.build\.json is not the output of the producing build/u,
+        "substituted fixture": /ave-job-policy-reader-test\.exe is not the output of the producing build/u,
+        "changed source": /native-source fingerprint does not match this checkout/u,
+      };
+      expect(prepare).toThrow(failures[input]);
+    },
+  );
 
   it("does nothing off Windows", () => {
     const root = fixtureRoot();
-    const calls: string[][] = [];
+    const calls: object[] = [];
     const lines: string[] = [];
-    expect(prepareWindowsJob({ root, platform: "darwin", arch: "arm64", runSync: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line) }).state).toBe("skip");
+    expect(prepareWindowsJob({ root, platform: "darwin", arch: "arm64", buildJob: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: (line) => lines.push(line) }).state).toBe("skip");
     expect([calls, lines]).toEqual([[], []]);
   });
 
@@ -347,10 +336,12 @@ describe("prepareWindowsJob", () => {
     if (change === "lockfile") writeFileSync(join(root, "native/windows-path-kind/Cargo.lock"), "changed");
     if (change === "toolchain") writeFileSync(join(root, "rust-toolchain.toml"), 'channel = "1.92.1"\n');
     if (change === "wrong machine") stagePathKind(root, 0xaa64);
+    // The toolchain pin is also a job launcher input; the other changes are path-helper only.
+    if (change === "toolchain") utimesSync(join(root, "rust-toolchain.toml"), OLD, OLD);
     const builds: object[] = [];
     prepareWindowsJob({
       root, platform: "win32", arch: "x64", log: () => {},
-      runSync: () => { throw new Error("must not rebuild the job launcher"); },
+      buildJob: () => { throw new Error("must not rebuild the job launcher"); },
       buildPathKind: (options) => { builds.push(options); },
     });
     expect(builds).toEqual([{ root, arch: "x64", fixture: true }]);
@@ -364,44 +355,19 @@ describe("prepareWindowsJob", () => {
       .toThrow(/link failed.*run: bun run build:windows-path-kind/u);
   });
 
-  it("fails without the C++ build tools, naming the toolchain and the command, and does not build", () => {
+  it("names the pinned toolchain failure and the manual command when the launcher cannot be built", () => {
     const root = fixtureRoot();
-    const calls: string[][] = [];
-    const run = () => prepareWindowsJob({ root, platform: "win32", arch: "x64", findBuildTools: () => false, runSync: buildStub(root, calls), buildPathKind: () => stagePathKind(root), log: () => {} });
-    expect(run).toThrow(missingBuildToolsMessage(LAUNCHER));
-    expect(missingBuildToolsMessage(LAUNCHER)).toContain("Visual Studio C++ build tools (MSVC");
-    expect(missingBuildToolsMessage(LAUNCHER)).toMatch(/run: bun run build:windows-job$/);
-    expect(calls).toEqual([]);
+    const run = () => prepareWindowsJob({
+      root, platform: "win32", arch: "x64", log: () => {},
+      buildJob: () => { throw new Error("Rust 1.92.0 is not installed"); }, buildPathKind: () => stagePathKind(root),
+    });
+    expect(run).toThrow(`Windows job launcher ${LAUNCHER} build failed: Rust 1.92.0 is not installed. To build manually, run: bun run build:windows-job`);
   });
 
-  it("fails when the build fails or leaves no up-to-date launcher", () => {
+  it("fails when the build leaves no up-to-date launcher", () => {
     const root = fixtureRoot();
-    const options = { root, platform: "win32" as const, arch: "x64", findBuildTools: () => true, log: () => {} };
-    expect(() => prepareWindowsJob({ ...options, runSync: () => ({ status: 1 }) })).toThrow("bun run build:windows-job -Arch x64 failed (exit 1)");
-    expect(() => prepareWindowsJob({ ...options, runSync: () => ({ status: 0 }) })).toThrow("did not produce an up-to-date");
-  });
-});
-
-describe("hasCppBuildTools", () => {
-  const programFilesX86 = "C:\\Program Files (x86)";
-
-  it("is false without vswhere or without an MSVC installation", () => {
-    expect(hasCppBuildTools({ programFilesX86: "", runSync: () => { throw new Error("must not run"); } })).toBe(false);
-    expect(hasCppBuildTools({ programFilesX86, exists: () => false, runSync: () => { throw new Error("must not run"); } })).toBe(false);
-    expect(hasCppBuildTools({ programFilesX86, exists: () => true, runSync: () => ({ status: 0, stdout: "\r\n" }) })).toBe(false);
-    expect(hasCppBuildTools({ programFilesX86, exists: () => true, runSync: () => ({ status: 1, stdout: "" }) })).toBe(false);
-  });
-
-  it("asks vswhere for the component build-windows-job.ps1 requires", () => {
-    const calls: [string, string[]][] = [];
-    expect(hasCppBuildTools({
-      programFilesX86, exists: () => true,
-      runSync: (command, args) => { calls.push([command, args]); return { status: 0, stdout: "C:\\VS\\BuildTools\r\n" }; },
-    })).toBe(true);
-    expect(calls[0][0]).toContain(join("Microsoft Visual Studio", "Installer", "vswhere.exe"));
-    expect(calls[0][1]).toEqual(expect.arrayContaining(["-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"]));
-    const buildScript = readFileSync(resolve("scripts/build-windows-job.ps1"), "utf8");
-    expect(buildScript).toContain("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64");
+    expect(() => prepareWindowsJob({ root, platform: "win32", arch: "x64", log: () => {}, buildJob: () => {} }))
+      .toThrow(`bun run build:windows-job did not produce an up-to-date ${LAUNCHER}`);
   });
 });
 
@@ -419,7 +385,7 @@ describe("Windows job launcher preparation wiring", () => {
 describe("Windows path helper packaging", () => {
   // Hooks run in one packager process; a child keeps the hooks and their recorded build in one module graph.
   const PACKAGING = [
-    "const [lib, digest, hooks, root, bundlePin, archivePin, step, change] = process.argv.slice(1);",
+    "const [lib, digest, hooks, root, bundlePin, archivePin, step, change, jobFixture] = process.argv.slice(1);",
     "const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');",
     "const { join } = await import('node:path');",
     "const { transformSync } = await import('esbuild');",
@@ -434,19 +400,10 @@ describe("Windows path helper packaging", () => {
     "const build = { binarySha256: createHash('sha256').update(bytes).digest('hex'), imageSha256: windowsPeImageDigest(bytes), " +
       "ownerClaimBinarySha256: createHash('sha256').update(claim).digest('hex'), ownerClaimImageSha256: windowsPeImageDigest(claim) };",
     "const sha256 = text => createHash('sha256').update(text).digest('hex');",
-    "const jobBytes = 'job helper fixture'; const jobSha256 = sha256(jobBytes);",
-    "const jobSources = { 'native/windows-job/launcher.cpp': 'fixture source', 'scripts/build-windows-job.ps1': 'fixture compiler' };",
-    "for (const [file, contents] of Object.entries(jobSources)) {",
-    "  mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), contents);",
-    "}",
-    "const sourceHashes = Object.fromEntries(Object.entries(jobSources).map(([file, contents]) => [file, sha256(contents)]));",
-    "const jobSourceSha256 = sha256(JSON.stringify(Object.entries(sourceHashes)));",
-    "const stageJob = base => {",
-    "  mkdirSync(join(base, 'resources/windows-job/x64'), { recursive: true });",
-    "  writeFileSync(join(base, 'resources/windows-job/x64/ave-job.exe'), jobBytes);",
-    "};",
-    "stageJob(root); stageJob(appOutDir);",
-    "writeFileSync(join(root, 'resources/windows-job/x64/ave-job.exe.build.json'), JSON.stringify({ arch: 'x64', sha256: jobSha256, sources: sourceHashes }));",
+    "const { stageWindowsJobCheckout, windowsJobPe } = await import(jobFixture);",
+    "const { sha256: jobSha256, sourceSha256: jobSourceSha256 } = stageWindowsJobCheckout(root, 'x64');",
+    "mkdirSync(join(appOutDir, 'resources/windows-job/x64'), { recursive: true });",
+    "writeFileSync(join(appOutDir, 'resources/windows-job/x64/ave-job.exe'), windowsJobPe('x64'));",
     "const compile = pin => transformSync('export const runtimePin = __AVE_WINDOWS_PATH_KIND_SHA256__;', { " +
       "format: 'esm', minify: true, define: { __AVE_WINDOWS_PATH_KIND_SHA256__: '__aveWindowsPathKindPin' }, " +
       "banner: [packaging.windowsPathKindBundlePinDeclaration(pin), packaging.windowsOwnerClaimBundlePinDeclaration(build.ownerClaimImageSha256), " +
@@ -464,7 +421,7 @@ describe("Windows path helper packaging", () => {
     "writeFileSync(join(bundleDir, 'chunks/chunk-ABC.js'), chunk);",
     "const manifest = { windowsPathKind: { ...pin, bundleSha256: inventory(changeBytes(bundled)) } };",
     "writeFileSync(join(bundleDir, 'bundle-manifest.json'), JSON.stringify(manifest));",
-    "if (change === 'stale-job-source') writeFileSync(join(root, 'native/windows-job/launcher.cpp'), 'updated source');",
+    "if (change === 'stale-job-source') writeFileSync(join(root, 'native/windows-job/src/main.rs'), 'updated source');",
     "packaging.recordWindowsPathKindPackageBuild({ appOutDir, arch: 'x64', manifest, receiptPath, build, bundleDir, jobRoot: root });",
     "const archiveInput = join(root, 'asar-input');",
     "const archiveBundle = join(archiveInput, 'dist/src/main');",
@@ -529,6 +486,7 @@ describe("Windows path helper packaging", () => {
       pathToFileURL(resolve("scripts/lib/windows-path-kind-image-digest.mjs")).href,
       pathToFileURL(resolve("scripts/package.json")).href,
       root, windowsPeImageDigest(bundlePin), windowsPeImageDigest(archivePin), step, change,
+      pathToFileURL(resolve("src/__tests__/support/windows-job-package-fixture.mjs")).href,
     ], { encoding: "utf8", windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
   }
 
@@ -650,12 +608,13 @@ describe("Windows path helper packaging", () => {
 
 describe("Windows CI path helper restore", () => {
   const digestNames = ["AVE_WINDOWS_PATH_KIND_SHA256", "AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256",
-    "AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256"] as const;
+    "AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256", "AVE_WINDOWS_JOB_SHA256", "AVE_WINDOWS_JOB_RECEIPT_SHA256"] as const;
   const queryFailure = join(dirname(LAUNCHER), "ave-job-query-failure.exe");
   const launcherReceipt = `${LAUNCHER}.build.json`;
 
   function restoreFixture() {
     const root = fixtureRoot();
+    const job = stageWindowsJobCheckout(root);
     const inputs = join(root, ".windows-native-inputs");
     const helper = readFileSync(join(root, PATH_KIND));
     const receipt = readFileSync(join(root, RECEIPT));
@@ -666,13 +625,9 @@ describe("Windows CI path helper restore", () => {
       const target = join(inputs, file);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture
-        : [OWNER_CLAIM, OWNER_CLAIM_FIXTURE, GIT_ARCH, NOTIFICATION_CLEANUP, NOTIFICATION_CLEANUP_FIXTURE,
-            UNINSTALL_DIALOG_OBSERVER, OWNER_FLOW_PROBE, UNINSTALL_DIALOG_PROBE,
-            NATIVE_TEST_FIXTURE, ARGV_ECHO_FIXTURE, MXC_KERNEL_OBJECTS_PROBE, JOB_ROOT_PROBE, JOB_ROOT_PROBE_FIXTURE].includes(file) ? readFileSync(join(root, file)) : "fixture");
+        : readFileSync(join(root, file)));
     }
-    rmSync(join(root, PATH_KIND));
-    rmSync(join(root, RECEIPT));
-    rmSync(join(root, HOLD_FIXTURE));
+    for (const file of [PATH_KIND, RECEIPT, HOLD_FIXTURE, LAUNCHER, launcherReceipt, queryFailure, POLICY_READER_FIXTURE]) rmSync(join(root, file));
     const runnerTemp = join(root, "runner-temp");
     const mirror = join(runnerTemp, "python-release-mirror");
     mkdirSync(mirror, { recursive: true });
@@ -683,7 +638,8 @@ describe("Windows CI path helper restore", () => {
       return spawnSync(process.execPath, [resolve(".github/scripts/restore-windows-ci-inputs.mjs")], { cwd: root, encoding: "utf8", windowsHide: true, env });
     };
     return { root, inputs, restore, produced: { AVE_WINDOWS_PATH_KIND_SHA256: sha256(helper),
-      AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: sha256(receipt), AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: sha256(holdFixture) } };
+      AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: sha256(receipt), AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: sha256(holdFixture),
+      AVE_WINDOWS_JOB_SHA256: job.sha256, AVE_WINDOWS_JOB_RECEIPT_SHA256: job.receiptSha256 } };
   }
 
   it.skipIf(process.arch !== "x64")("rejects an independently substituted helper and matching receipt before promoting them", () => {
@@ -706,6 +662,28 @@ describe("Windows CI path helper restore", () => {
       expect(result.stderr).toContain("Missing the producing build's digest");
     }
     expect(existsSync(join(root, PATH_KIND))).toBe(false);
+  });
+
+  it.skipIf(process.arch !== "x64").each([
+    ["launcher", LAUNCHER, /ave-job\.exe is not the output of the producing build/u],
+    ["query-failure fixture", join(dirname(LAUNCHER), "ave-job-query-failure.exe"), /ave-job-query-failure\.exe is not the output of the producing build/u],
+    ["policy reader fixture", POLICY_READER_FIXTURE, /ave-job-policy-reader-test\.exe is not the output of the producing build/u],
+  ] as const)("rejects a substituted job %s before promoting any helper", (_name, file, failure) => {
+    const { root, inputs, restore, produced } = restoreFixture();
+    writeFileSync(join(inputs, file), Buffer.concat([readFileSync(join(inputs, file)), Buffer.from("x")]));
+    const result = restore(produced);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(failure);
+    expect([existsSync(join(root, PATH_KIND)), existsSync(join(root, LAUNCHER))]).toEqual([false, false]);
+  });
+
+  it.skipIf(process.arch !== "x64")("rejects a job launcher whose sources differ from the checkout before promotion", () => {
+    const { root, restore, produced } = restoreFixture();
+    writeFileSync(join(root, "native/windows-job/src/main.rs"), "changed");
+    const result = restore(produced);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("native-source fingerprint does not match this checkout");
+    expect(existsSync(join(root, LAUNCHER))).toBe(false);
   });
 
   it.skipIf(process.arch !== "x64")("rejects a substituted hold fixture before promoting the helper", () => {
@@ -763,8 +741,9 @@ describe("Windows CI path helper restore", () => {
     expect(sha256(readFileSync(join(root, PATH_KIND)))).toBe(produced.AVE_WINDOWS_PATH_KIND_SHA256);
     expect(sha256(readFileSync(join(root, HOLD_FIXTURE)))).toBe(produced.AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256);
     expect(existsSync(join(root, queryFailure))).toBe(true);
-    expect(readFileSync(join(root, launcherReceipt), "utf8")).toBe("fixture");
+    expect(sha256(readFileSync(join(root, launcherReceipt)))).toBe(produced.AVE_WINDOWS_JOB_RECEIPT_SHA256);
     verifyWindowsPathKindReceipt(root, "x64");
+    verifyWindowsJobReceipt(root, "x64", { uploadedFixtures: true });
   });
 
   it("passes the designated build's digests from the preparation job to both restore steps", () => {
@@ -778,8 +757,12 @@ describe("Windows CI path helper restore", () => {
       + `          AVE_WINDOWS_PATH_KIND_SHA256: \${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}\n`
       + `          AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: \${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}\n`
       + `          AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: \${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}\n`
+      + `          AVE_WINDOWS_JOB_SHA256: \${{ needs.windows-native-preparation.outputs.job_sha256 }}\n`
+      + `          AVE_WINDOWS_JOB_RECEIPT_SHA256: \${{ needs.windows-native-preparation.outputs.job_receipt_sha256 }}\n`
       + "        run: node .github/scripts/restore-windows-ci-inputs.mjs\n";
     expect(workflow.split(restore)).toHaveLength(3);
+    expect(workflow).toContain(`      job_sha256: \${{ steps.windows-native-verify.outputs.job_sha256 }}`);
+    expect(workflow).toContain(`      job_receipt_sha256: \${{ steps.windows-native-verify.outputs.job_receipt_sha256 }}`);
     const builder = readFileSync(resolve("scripts/build-windows-path-kind.mjs"), "utf8");
     expect(builder).toContain(`binary_sha256=\${binarySha256}\\nreceipt_sha256=\${receiptSha256}\\n`);
     expect(builder).toContain(`hold_fixture_sha256=\${holdFixtureSha256}\\n`);

@@ -410,7 +410,7 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
 
   it("reports a short command as failed when its directory no longer stands at the end of the run", async () => {
     const fixture = join(process.cwd(), "resources", "windows-path-kind", process.arch, "ave-path-kind-hold-fixture.exe");
-    if (!existsSync(fixture)) throw new Error("Build the hold fixture: bun run build:windows-job -- -Helper path-kind -HoldFixture");
+    if (!existsSync(fixture)) throw new Error("Build the hold fixture: bun run build:windows-path-kind -- --fixture");
     mkdirSync(join(directory, "current"));
     const { input, context } = await authorizedContext("current");
     spawnBoundary.helperExe = fixture;
@@ -429,7 +429,7 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
     ["fails when the directory no longer stands for", "lost", true],
   ] as const)("%s a PowerShell command on the plain host route", async (_name, recheck, failed) => {
     const fixture = join(process.cwd(), "resources", "windows-path-kind", process.arch, "ave-path-kind-hold-fixture.exe");
-    if (!existsSync(fixture)) throw new Error("Build the hold fixture: bun run build:windows-job -- -Helper path-kind -HoldFixture");
+    if (!existsSync(fixture)) throw new Error("Build the hold fixture: bun run build:windows-path-kind -- --fixture");
     mkdirSync(join(directory, "current"));
     const plan = getHostShellExecutionPlan();
     const input = { command: "Set-Content -LiteralPath marker -Value held; Write-Output ('pinned' + 'run')", cwd: "current", timeoutSeconds: 30 };

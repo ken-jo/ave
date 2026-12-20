@@ -14,7 +14,7 @@ The general setup is in [Getting started](./getting-started.md). This page cover
 
 Both Bun and Node.js must be on `PATH`: Bun is the package manager, and the launcher and several build scripts run the system `node`. PowerShell, Windows Terminal and cmd all work.
 
-Optional, only for background shell commands (see section 5): C++ build tools that `vswhere` can find.
+Optional, only for background shell commands (see section 5): the pinned Rust toolchain from `rust-toolchain.toml`, plus the MSVC static CRT and Windows SDK libraries that `vswhere` can find.
 
 ## 2. Install and run from source
 
@@ -169,7 +169,7 @@ After rebuilding, choose **Reload local content**. Review changed executable byt
 
 ## 5. Windows-specific features
 
-- **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the C++ build tools. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
+- **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the pinned Rust toolchain from `rust-toolchain.toml` plus the Windows SDK and MSVC static CRT libraries. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
 - **Windows installer.** Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none.
 
 ## 6. Path-sensitive validation

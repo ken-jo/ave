@@ -1,23 +1,16 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { contentHash } from "../../src/__tests__/support/content-hash.js";
+import { buildWindowsJob } from "../../scripts/build-windows-job.mjs";
 import { assertPackagedWindowsJob, pinWindowsJob, recordWindowsJobPackageBuild, WINDOWS_CONTAINED_JOB_LAUNCHER, windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
+import { contentHash } from "../../src/__tests__/support/content-hash.js";
+import { stageWindowsJobCheckout, windowsJobPe } from "../../src/__tests__/support/windows-job-package-fixture.mjs";
 
-vi.mock("node:child_process", async importOriginal => ({
-  ...await importOriginal<typeof import("node:child_process")>(),
-  execFileSync: vi.fn(),
-}));
+vi.mock("../../scripts/build-windows-job.mjs", () => ({ buildWindowsJob: vi.fn() }));
 
 describe("Windows job helper package pin", () => {
   let root: string;
-  const bytes = "job helper bytes";
-  const sha256 = contentHash(bytes);
-  const sources = { "native/windows-job/launcher.cpp": "launcher source", "scripts/build-windows-job.ps1": "compiler recipe" };
-  const sourceHashes = Object.fromEntries(Object.entries(sources).map(([file, text]) => [file, contentHash(text)]));
-  const sourceSha256 = contentHash(JSON.stringify(Object.entries(sourceHashes)));
 
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), "ave-job-pin-")); });
   afterEach(() => {
@@ -26,84 +19,78 @@ describe("Windows job helper package pin", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function writeHelper(path: string, contents: string): void {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, contents);
-    writeFileSync(`${path}.build.json`, JSON.stringify({ arch: "x64", sha256: contentHash(contents), sources: sourceHashes }));
-  }
-
-  function launcherPath(): string {
-    for (const [file, text] of Object.entries(sources)) {
-      const path = join(root, file);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
-    }
-    return join(root, "resources", "windows-job", "x64", "ave-job.exe");
-  }
-
-  it("pins the restored launcher in a contained build when its native fingerprint matches", () => {
-    const launcher = launcherPath();
-    writeHelper(launcher, bytes);
+  it("pins the restored launcher in a contained build when its audited receipt matches", () => {
+    const { launcher, sha256, sourceSha256 } = stageWindowsJobCheckout(root);
 
     expect(pinWindowsJob(root, "x64", { containedLauncher: launcher })).toEqual({ sha256, sourceSha256 });
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(buildWindowsJob).not.toHaveBeenCalled();
   });
 
-  it("rebuilds a present launcher for normal installer bundling", () => {
+  it("rebuilds a present launcher into a private directory for normal installer bundling", () => {
     vi.stubEnv(WINDOWS_CONTAINED_JOB_LAUNCHER, undefined);
-    const launcher = launcherPath();
-    writeHelper(launcher, "old helper");
-    vi.mocked(execFileSync).mockImplementation((_file, args) => {
-      const list = args as string[];
-      expect(list).toContain("-OutputDirectory");
-      const output = list[list.indexOf("-OutputDirectory") + 1];
-      expect(output).not.toBe(dirname(launcher));
-      writeHelper(join(output, "ave-job.exe"), bytes);
-      return Buffer.alloc(0);
+    const { launcher, sha256, sourceSha256, receipt } = stageWindowsJobCheckout(root);
+    writeFileSync(launcher, "old helper");
+    vi.mocked(buildWindowsJob).mockImplementation(({ root: buildRoot, arch, outDir = "" } = {}) => {
+      expect([buildRoot, arch]).toEqual([root, "x64"]);
+      expect(outDir).not.toBe(dirname(launcher));
+      writeFileSync(join(outDir, "ave-job.exe"), windowsJobPe());
+      writeFileSync(join(outDir, "ave-job.exe.build.json"), JSON.stringify(receipt));
+      return { sha256, sourceSha256, receiptSha256: "", launcher: join(outDir, "ave-job.exe") };
     });
 
     expect(pinWindowsJob(root, "x64")).toEqual({ sha256, sourceSha256 });
-    expect(execFileSync).toHaveBeenCalledOnce();
+    expect(buildWindowsJob).toHaveBeenCalledOnce();
     expect(pinWindowsJob(root, "x64", { containedLauncher: launcher })).toEqual({ sha256, sourceSha256 });
   });
 
+  it("refuses a rebuilt launcher that imports an unapproved DLL", () => {
+    vi.stubEnv(WINDOWS_CONTAINED_JOB_LAUNCHER, undefined);
+    const { receipt } = stageWindowsJobCheckout(root);
+    const linked = windowsJobPe("x64", "ucrtbase.dll");
+    vi.mocked(buildWindowsJob).mockImplementation(({ outDir = "" } = {}) => {
+      writeFileSync(join(outDir, "ave-job.exe"), linked);
+      writeFileSync(join(outDir, "ave-job.exe.build.json"), JSON.stringify({ ...receipt, sha256: contentHash(linked) }));
+      return { sha256: "", sourceSha256: "", receiptSha256: "", launcher: "" };
+    });
+
+    expect(() => pinWindowsJob(root, "x64")).toThrow(/unapproved DLL: ucrtbase\.dll/u);
+  });
+
   it("refuses to relink a contained launcher with a stale native-source fingerprint", () => {
-    const launcher = launcherPath();
-    writeHelper(launcher, bytes);
-    writeFileSync(join(root, "native", "windows-job", "launcher.cpp"), "updated source");
+    const { launcher } = stageWindowsJobCheckout(root);
+    writeFileSync(join(root, "native", "windows-job", "src", "main.rs"), "updated source");
 
     expect(() => pinWindowsJob(root, "x64", { containedLauncher: launcher })).toThrow(/native-source fingerprint/u);
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(buildWindowsJob).not.toHaveBeenCalled();
   });
 
   it("checks the staged and packaged bytes against the bundle pin", () => {
-    const launcher = launcherPath();
+    const { sha256, sourceSha256 } = stageWindowsJobCheckout(root);
     const appOutDir = join(root, "install");
     const packagedHelper = join(appOutDir, "resources", "windows-job", "x64", "ave-job.exe");
-    writeHelper(launcher, bytes);
     expect(windowsJobBundlePinDeclaration(sha256)).toContain(JSON.stringify(sha256));
     recordWindowsJobPackageBuild({ root, appOutDir, arch: "x64", sha256, sourceSha256 });
-    writeHelper(packagedHelper, bytes);
+    mkdirSync(dirname(packagedHelper), { recursive: true });
+    writeFileSync(packagedHelper, windowsJobPe());
     expect(() => assertPackagedWindowsJob(appOutDir, "x64")).not.toThrow();
     expect(() => assertPackagedWindowsJob(appOutDir, "arm64")).toThrow(/arm64 main bundle pin/u);
-    writeHelper(packagedHelper, "changed during signing");
+    writeFileSync(packagedHelper, "changed during signing");
     expect(() => assertPackagedWindowsJob(appOutDir, "x64")).toThrow(/packaged Windows job helper/u);
   });
 
   it("rejects a staged helper with different bytes from the producing build", () => {
-    const launcher = launcherPath();
-    writeHelper(launcher, "different job helper");
+    const { launcher, sha256, sourceSha256 } = stageWindowsJobCheckout(root);
+    writeFileSync(launcher, Buffer.concat([windowsJobPe(), Buffer.from("different")]));
     expect(() => recordWindowsJobPackageBuild({
       root, appOutDir: join(root, "install"), arch: "x64", sha256, sourceSha256,
     })).toThrow(/staged Windows job helper/u);
   });
 
   it("refuses a package from an existing bundle when its producing fingerprint is stale", () => {
-    const launcher = launcherPath();
-    writeHelper(launcher, bytes);
+    const { sha256 } = stageWindowsJobCheckout(root);
     expect(() => recordWindowsJobPackageBuild({
       root, appOutDir: join(root, "install"), arch: "x64", sha256, sourceSha256: contentHash("older sources"),
     })).toThrow(/native-source fingerprint/u);
-    expect(execFileSync).not.toHaveBeenCalled();
+    expect(buildWindowsJob).not.toHaveBeenCalled();
   });
 });

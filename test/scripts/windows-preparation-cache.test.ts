@@ -12,7 +12,7 @@ import { createTmpDirTracker } from "../../src/__tests__/support/tmp-dir-teardow
 const tracker = createTmpDirTracker();
 const makeDir = () => tracker.track(mkdtempSync(join(tmpdir(), "win-preparation-")));
 afterAll(() => tracker.cleanup());
-const identity = { image: "windows", imageVersion: "1", compiler: { msvc: "14.44", sdk: "10.0.26100" } } satisfies WindowsPreparationManifest["identity"];
+const identity = { image: "windows", imageVersion: "1", rust: { toolchain: "1.92.0", sdk: "10.0.26100" } } satisfies WindowsPreparationManifest["identity"];
 
 describe("Windows preparation inputs", () => {
   it("changes the key when a tracked source, lockfile, runner image, compiler or SDK changes", async () => {
@@ -27,12 +27,12 @@ describe("Windows preparation inputs", () => {
     git("add", "native/helper.cpp", "bun.lock");
     const manifest = await windowsPreparationInputs(root, identity);
     const key = windowsPreparationKey(manifest);
-    expect(key).toMatch(/^ave-windows-native-helpers-v5-[a-f0-9]{64}$/u);
+    expect(key).toMatch(/^ave-windows-native-helpers-v6-[a-f0-9]{64}$/u);
     expect(Object.keys(manifest.files)).toEqual(["bun.lock", "native/helper.cpp"]);
     for (const changed of [
       { ...identity, imageVersion: "2" },
-      { ...identity, compiler: { ...identity.compiler, msvc: "14.45" } },
-      { ...identity, compiler: { ...identity.compiler, sdk: "10.0.26200" } },
+      { ...identity, rust: { ...identity.rust, toolchain: "1.93.0" } },
+      { ...identity, rust: { ...identity.rust, sdk: "10.0.26200" } },
     ]) expect(windowsPreparationKey(await windowsPreparationInputs(root, changed))).not.toBe(key);
     writeFileSync(source, "changed");
     expect(windowsPreparationKey(await windowsPreparationInputs(root, identity))).not.toBe(key);
