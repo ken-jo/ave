@@ -202,7 +202,7 @@ describe("no model request leaves after the route retires", () => {
     } as unknown as Parameters<typeof createSystemSubagentProviderPlan>[0], "deepseek");
     const provider = plan?.build("fixture-key");
     assert(provider);
-    const reviewer = new LlmReviewerProviderAdapter(provider);
+    const reviewer = new LlmReviewerProviderAdapter(provider, "ave.reviewer");
     const complete = () => {
       const pending = reviewer.complete({ model: "deepseek-v4-pro", systemPrompt: "sys", userPrompt: "review" })
         .catch((error: unknown) => error);

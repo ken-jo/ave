@@ -690,6 +690,14 @@ export interface StreamTurnParams {
    * prefixes by a caller key forward it; the rest ignore it.
    */
   promptCacheKey?: string;
+  /**
+   * The call class this request belongs to (chat round, reviewer, compaction...). It names the
+   * SDK telemetry span and the per-request usage record. Absent is recorded as `ave.unclassified`,
+   * never as a chat round; a guard test keeps every production caller naming one.
+   */
+  functionId?: import("../telemetry/model-call-ids.js").ModelCallFunctionId;
+  /** Caller-side identity and projection for the usage record; read only while telemetry records. */
+  usageContext?: import("../telemetry/model-call-usage.js").ModelCallUsageContext;
   /** Abort signal to cancel the streaming request. Providers forward to the underlying SDK when supported. */
   abortSignal?: AbortSignal;
 }
@@ -725,6 +733,8 @@ export interface StructuredOutputRequest {
   outputTokenLimit: number;
   abortSignal: AbortSignal;
   onUsage: (usage: TokenUsage) => void;
+  /** The call class; see `StreamTurnParams.functionId`. */
+  functionId: import("../telemetry/model-call-ids.js").ModelCallFunctionId;
 }
 
 export interface LLMProvider {

@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
@@ -575,7 +576,10 @@ export class ConversationLoop {
   ): Promise<string> {
     const llm = this.deps.settingsService.get("llm");
     const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
-    const options = { ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }) };
+    const options = {
+      functionId: MODEL_CALL_FUNCTION_IDS.compaction,
+      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+    };
     if (selection.unavailableLabel) {
       throw new Error(`Compaction model unavailable: ${selection.unavailableLabel}`);
     }

@@ -52,6 +52,8 @@ type Recorded = Pick<StreamTurnParams, "systemPrompt" | "messages" | "tools">;
 class RecordingProvider implements LLMProvider {
   readonly vendor = "claude" as const;
   readonly requests: Recorded[] = [];
+  /** The call class and usage-record context each request named. */
+  readonly usage: Array<Pick<StreamTurnParams, "functionId" | "usageContext">> = [];
   /** How many compactions had run when each request was sent. */
   readonly compactionsBefore: number[] = [];
   /** A `"fail"` entry receives the request, then fails it the way a dropped connection does. */
@@ -59,6 +61,7 @@ class RecordingProvider implements LLMProvider {
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
+    this.usage.push(structuredClone({ functionId: input.functionId, usageContext: input.usageContext }));
     this.compactionsBefore.push(vi.mocked(compactWithBoundary).mock.calls.length);
     const next = this.script.shift();
     if (!next) throw new Error("script exhausted");
@@ -355,6 +358,29 @@ describe("request history is append-only", () => {
     const sent = JSON.stringify(provider.requests[0]?.messages);
     expect(sent).toContain("<turn-context>");
     expect(sent).not.toContain("Only items that changed");
+  });
+
+  it("names every chat round as ave.turn with its session, turn, round and projection for the usage record", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    const loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    toolHooks.tick = () => undefined;
+    provider.script.push(toolCall("toolu_tick", "tick"), answer("done"));
+
+    await loop.runTurn("check the value", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.usage).toHaveLength(2);
+    const [first, second] = provider.usage;
+    expect(first?.functionId).toBe("ave.turn");
+    expect(second?.functionId).toBe("ave.turn");
+    expect(first?.usageContext?.sessionId).toBe(loop.sessionId);
+    expect(second?.usageContext?.sessionId).toBe(loop.sessionId);
+    expect(first?.usageContext?.turnId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second?.usageContext?.turnId).toBe(first?.usageContext?.turnId);
+    expect(second?.usageContext?.round).toBe((first?.usageContext?.round ?? 0) + 1);
+    expect(first?.usageContext?.projection?.systemPromptTokens).toBeGreaterThan(0);
+    expect(second?.usageContext?.projection?.messageTokens).toBeGreaterThan(first?.usageContext?.projection?.messageTokens ?? 0);
   });
 
   it("writes turn context for new input only: the first request and injected guidance, not a tool or nudge round", async () => {

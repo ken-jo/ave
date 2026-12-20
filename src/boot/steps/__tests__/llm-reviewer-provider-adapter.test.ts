@@ -1,6 +1,7 @@
 /** Check stream-to-completion behavior across every supported provider, including aborts, errors, ignored events, and usage defaults. */
 import { describe, it, expect } from "vitest";
 import { LlmReviewerProviderAdapter } from "../reviewer-wiring.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../../../engine/telemetry/model-call-ids.js";
 import type {
   LLMProvider,
   StreamEvent,
@@ -45,7 +46,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
       ],
       vendor,
     );
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     const result = await adapter.complete({
       model: "gpt-5",
@@ -67,7 +68,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
       ],
       vendor,
     );
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     const result = await adapter.complete({
       model: "gpt-5",
@@ -88,7 +89,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
       ],
       vendor,
     );
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     await expect(
       adapter.complete({ model: "gpt-5", systemPrompt: "s", userPrompt: "u" }),
@@ -101,7 +102,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
       [{ type: "error", error: "declined", code: "provider-refusal", classification: "refusal" }],
       vendor,
     );
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     const thrown = await adapter.complete({ model: "gpt-5", systemPrompt: "s", userPrompt: "u" })
       .then(() => undefined, (error: unknown) => error);
@@ -124,7 +125,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
         };
       },
     };
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     await expect(
       adapter.complete({
@@ -156,7 +157,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
       ],
       vendor,
     );
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     const result = await adapter.complete({
       model: "gpt-5",
@@ -184,7 +185,7 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
         };
       },
     };
-    const adapter = new LlmReviewerProviderAdapter(provider);
+    const adapter = new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer);
 
     await adapter.complete({
       model: "claude-sonnet-4-6",
@@ -201,5 +202,32 @@ describe.each(VENDORS)("LlmReviewerProviderAdapter [vendor=%s]", (vendor) => {
       { role: "user", content: "reviewer-user" },
     ]);
     expect(params.abortSignal).toBe(controller.signal);
+  });
+
+  it("names its call class on the provider request and keeps cache and reasoning usage", async () => {
+    let params: StreamTurnParams | undefined;
+    const provider: LLMProvider = {
+      vendor,
+      streamTurn(p: StreamTurnParams): AsyncIterable<StreamEvent> {
+        params = p;
+        return (async function* () {
+          yield { type: "text_delta", text: "{}" } as StreamEvent;
+          yield {
+            type: "message_complete",
+            stopReason: "end_turn",
+            usage: { inputTokens: 2_400, outputTokens: 310, cacheReadTokens: 1_900, cacheWriteTokens: 120, reasoningTokens: 260 },
+          } as StreamEvent;
+        })();
+      },
+    };
+
+    const result = await new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.reviewer).complete({
+      model: "m", systemPrompt: "s", userPrompt: "u",
+    });
+
+    expect(params?.functionId).toBe("ave.reviewer");
+    expect(result).toMatchObject({
+      tokensIn: 2_400, tokensOut: 310, cacheReadTokens: 1_900, cacheWriteTokens: 120, reasoningTokens: 260,
+    });
   });
 });
