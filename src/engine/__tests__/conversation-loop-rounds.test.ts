@@ -1226,6 +1226,71 @@ describe("ConversationLoop queryLoop", () => {
     },
   );
 
+  it.each([32_000, 200_000])(
+    "after a %i-token turn whose protected rounds were stubbed to fit, the next turn's small round does not compact again",
+    async (window) => {
+      const ROUNDS = 5;
+      const usable = getUsableContext(window);
+      const preflight = getPreflightThreshold(window);
+      const caps = toolResultCaps({ usableContext: usable, preflight });
+      const fullRead = "R".repeat((Math.floor(caps.perRound / 2) - 1) * 4);
+      // A read of a twentieth of the threshold: it fits under the fit step's margin, not on top of a request just under
+      // the threshold.
+      const smallRead = "S".repeat(Math.floor(preflight / 20) * 4);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "returns a result", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { small: { type: "boolean" } } },
+        execute: async (input) => ({ output: (input as { small?: boolean }).small ? smallRead : fullRead, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      let step = 0;
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          step += 1;
+          if (step <= ROUNDS) {
+            yield { type: "tool_call", id: `r${step}-a`, name: "probe", input: {} };
+            yield { type: "tool_call", id: `r${step}-b`, name: "probe", input: {} };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          if (step === ROUNDS + 2) {
+            yield { type: "tool_call", id: "small", name: "probe", input: { small: true } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const loop = windowLoop(window, toolRegistry);
+      await loop.resetAndResume(WINDOW_LOOP_SESSION_ID);
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const firstTurnCompactions = vi.fn();
+      await loop.runTurn("read them round after round", { onCompactStarted: firstTurnCompactions }, undefined, {
+        ...userKeyboardTurn(),
+      });
+      // The fit step ran: the five protected rounds could not be summarized away.
+      expect(firstTurnCompactions).toHaveBeenCalled();
+      const stubbedAfterFirst = loop.getHistory().getMessages().filter((m) => m.role === "tool_result" && m.meta?.truncated);
+      expect(stubbedAfterFirst.length).toBeGreaterThan(0);
+
+      const secondTurnCompactions = vi.fn();
+      const second = await loop.runTurn("one more small file", { onCompactStarted: secondTurnCompactions }, undefined, {
+        ...userKeyboardTurn(),
+      });
+      expect(second.text).toContain("done");
+      expect(secondTurnCompactions).not.toHaveBeenCalled();
+      for (const request of requests) {
+        expect(estimateMessagesTokens(request.messages) + estimateTokens(request.systemPrompt ?? "")).toBeLessThanOrEqual(usable);
+      }
+    },
+  );
+
   it("directory instructions on a result the round budget stubs reach the model whole on the next result", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-round-budget-agents-"));
     try {

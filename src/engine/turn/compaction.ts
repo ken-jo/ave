@@ -615,20 +615,26 @@ function tracePreflightGuard(
   self.tracer.step("PREFLIGHT_GUARD", { outcome, reason, ...extra });
 }
 
+/** Where the fit step stops, as a share of the threshold: far enough under it that the next request, which adds a
+ * reply and a new message or round, does not cross it again and compact once more. */
+const STUB_FIT_TARGET_SHARE = 0.9;
+
 /**
  * Compaction keeps the most recent tool rounds verbatim, and a few cap-sized rounds alone can exceed the window. When
- * the request is still at or over the compaction threshold, the largest results (protected or not) become retrievable
- * stubs until it is under it: each call keeps its result row and recovery id, so no pair is broken and nothing is
- * dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is stubbed.
+ * the request is still at or over the compaction threshold, results (protected or not) become retrievable stubs until
+ * it is at or under STUB_FIT_TARGET_SHARE of it: each call keeps its result row and recovery id, so no pair is broken
+ * and nothing is dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is
+ * stubbed.
  */
 function stubToolResultsToFit(self: ConversationLoop, projectionContext: RequestProjectionContext, threshold: number): string[] {
-  if (threshold <= 0) return [];
-  const stubbed = self.history.stubLargestToolResultsUntil(() => projectionContext.estimateCurrent().totalTokens < threshold);
+  if (threshold <= 0 || projectionContext.estimateCurrent().totalTokens < threshold) return [];
+  const target = Math.floor(threshold * STUB_FIT_TARGET_SHARE);
+  const stubbed = self.history.stubLargestToolResultsUntil(() => projectionContext.estimateCurrent().totalTokens <= target);
   if (stubbed.length === 0) return stubbed;
   const after = projectionContext.estimateCurrent().totalTokens;
   self.lastContextInputTokens = after;
   self.lastContextInputProjectionTokens = after;
-  log.info(`preflight: stubbed ${stubbed.length} tool result(s) to fit under ${threshold} tokens — estimatedAfter=${after}`);
+  log.info(`preflight: stubbed ${stubbed.length} tool result(s) to fit at or under ${target} tokens — estimatedAfter=${after}`);
   return stubbed;
 }
 
