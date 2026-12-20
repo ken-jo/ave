@@ -1,4 +1,5 @@
 import type { WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import { mxcHolderWorkloadCommand } from "../../permissions/mxc-holder-host.js";
 import type { WindowsExtensionMxcAdmission } from "../../permissions/windows-extension-launch.js";
 import { homedir } from "node:os";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -217,6 +218,8 @@ export async function spawnMxcPluginChild(
   onTerminating?: () => void,
   admission?: WindowsExtensionMxcAdmission & { readonly attempt: WindowsExtensionAttempt },
 ): Promise<MxcPluginChild> {
+  // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
+  intent = { ...intent, command: mxcHolderWorkloadCommand(intent.command) };
   const admitStart = bindAveHomeAuthority();
   let stageStarted = performance.now();
   const logStage = (stage: string): void => {

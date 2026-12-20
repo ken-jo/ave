@@ -99,6 +99,7 @@ const reallowed = (): string[] => [
   join(aveHome(), "mcp-data", "example-server"),
   join(aveHome(), "runtime", "python-envs", "example"),
   join(aveHome(), "runtime", "uv"),
+  join(aveHome(), "runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef"),
 ];
 const withheld = (): string[] => [
   aveHome(),

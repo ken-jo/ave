@@ -3,12 +3,14 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { win32 as winPath } from "node:path";
 import { getConfiguredHostResources, type HostResources } from "../main/host-resources.js";
 import { MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
+import { getMxcDevHolderHost } from "./mxc-holder-host.js";
 declare const __AVE_WINDOWS_JOB_SHA256__: string | null;
 
 export function resolveMxcNativeResources(): string {
   const resources = getConfiguredHostResources();
   if (!resources) throw new MxcImagePathUnverifiedError();
-  return resources.isPackaged ? resources.resourcePath : winPath.join(winPath.dirname(process.execPath), "resources");
+  if (resources.isPackaged) return resources.resourcePath;
+  return getMxcDevHolderHost()?.resources ?? winPath.join(winPath.dirname(process.execPath), "resources");
 }
 
 export function assertMxcBootstrapDigest(file: string, expectedSha256: string): void {

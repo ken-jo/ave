@@ -1,0 +1,240 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, win32 as winPath } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { WindowsDaclFacts } from "../../shared/windows-path-facts.js";
+import {
+  _resetMxcDevHolderForTest, assertMxcDevCheckoutAcl, createMxcDevHolderFiles, MxcDevHolderRefusedError, parseMxcDevHolderPins,
+  prepareMxcDevHolder, stageMxcDevHolder, type MxcDevHolderDependencies, type MxcDevHolderFiles, type MxcDevHolderPins, type MxcDevHolderWrites,
+} from "../mxc-dev-holder.js";
+import { _resetMxcDevHolderHostForTest, getMxcDevHolderHost, mxcHolderWorkloadCommand } from "../mxc-holder-host.js";
+
+const USER = "S-1-5-21-1-2-3-1001";
+const AUTHENTICATED_USERS = "S-1-5-11";
+const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const allow = (sid: string, mask: number, flags = 0) => ({ type: 0, flags, mask, sid });
+
+function facts(dacl: Partial<NonNullable<WindowsDaclFacts["dacl"]>> = {}): WindowsDaclFacts {
+  return {
+    exists: true, canonical: null, volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null, changeTime: null,
+    attributes: 0x10, reparseTag: 0, directory: true, reparseTarget: null, ancestors: [], currentUserSid: USER, elevated: false,
+    dacl: { identity: { volumeSerial: "1", fileId: "1" }, owner: USER, protected: false, nullDacl: false,
+      aces: [allow(USER, 0x1f01ff), allow("S-1-5-18", 0x1f01ff), allow("S-1-5-32-544", 0x1f01ff)], ...dacl },
+  };
+}
+
+const CHECKOUT = "C:\\Users\\alice\\src\\ave";
+const ownerOnly = (paths: readonly string[]) => paths.map(() => facts());
+
+describe("checkout permission gate", () => {
+  it("accepts a checkout only the user, SYSTEM and Administrators can write", () => {
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", ownerOnly)).not.toThrow();
+  });
+
+  it("refuses a checkout another principal can write", () => {
+    const readDacls = (paths: readonly string[]) => paths.map(path => path === CHECKOUT
+      ? facts({ aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts());
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", readDacls)).toThrow(`${CHECKOUT} is writable by ${AUTHENTICATED_USERS}`);
+  });
+
+  it("refuses a pins file another principal can write and a folder owned by another principal", () => {
+    const pins = winPath.join(CHECKOUT, "dist", "src", "main", "mxc-dev-holder-pins.json");
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === pins
+      ? facts({ aces: [allow("S-1-15-3-1024-1", 0x2)] }) : facts()))).toThrow(/writable by S-1-15-3-1024-1/u);
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path.endsWith("node_modules")
+      ? facts({ owner: AUTHENTICATED_USERS }) : facts()))).toThrow(/owned by S-1-5-11/u);
+  });
+
+  it("lets others create beside an ancestor but not move or relabel it", () => {
+    const ancestor = "C:\\Users\\alice";
+    const withAncestor = (mask: number) => (paths: readonly string[]) => paths.map(path => path === ancestor
+      ? facts({ aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, mask)] }) : facts());
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x4))).not.toThrow();
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x10000))).toThrow(/C:\\Users\\alice is writable/u);
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", withAncestor(0x40000))).toThrow(MxcDevHolderRefusedError);
+  });
+
+  it("ignores inherit-only and deny entries and refuses a link or unreadable permissions", () => {
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(() => facts({
+      aces: [allow(USER, 0x1f01ff), allow(AUTHENTICATED_USERS, 0x1301bf, 0x08), { type: 1, flags: 0, mask: 0x1301bf, sid: AUTHENTICATED_USERS }],
+    })))).not.toThrow();
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === CHECKOUT
+      ? { ...facts(), reparseTag: 0xa000000c, attributes: 0x410 } : facts()))).toThrow(/a link/u);
+    expect(() => assertMxcDevCheckoutAcl(CHECKOUT, "x64", paths => paths.map(path => path === CHECKOUT
+      ? { ...facts(), dacl: null } : facts()))).toThrow(/unreadable/u);
+  });
+});
+
+describe("development holder pins", () => {
+  const job = "a".repeat(64);
+  const text = (extra: Record<string, unknown> = {}) => JSON.stringify({ version: 1, arch: "x64", job,
+    electron: { "electron.exe": "b".repeat(64) }, sdk: {}, supervisor: { "mxc-extension-supervisor.js": "c".repeat(64) }, ...extra });
+
+  it("accepts pins for this architecture and job helper", () => {
+    expect(parseMxcDevHolderPins(text(), "x64", job).electron["electron.exe"]).toBe("b".repeat(64));
+  });
+
+  it("refuses another architecture, another job helper, a path escape or a bad digest", () => {
+    expect(() => parseMxcDevHolderPins(text(), "arm64", job)).toThrow(/do not match this build/u);
+    expect(() => parseMxcDevHolderPins(text(), "x64", "d".repeat(64))).toThrow(/do not match this build/u);
+    expect(() => parseMxcDevHolderPins(text({ supervisor: { "mxc-extension-supervisor.js": "c".repeat(64), "../x.js": "c".repeat(64) } }),
+      "x64", job)).toThrow(/invalid path/u);
+    expect(() => parseMxcDevHolderPins(text({ sdk: { "koffi/index.js": "zz" } }), "x64", job)).toThrow(/invalid/u);
+  });
+});
+
+let root: string;
+let checkout: string;
+let home: string;
+
+/** A staging fixture: checkout files with pins, an Ave home, and plain-fs writes. */
+function fixture(): { pins: MxcDevHolderPins; deps: MxcDevHolderDependencies } {
+  checkout = join(root, "checkout");
+  home = join(root, "home");
+  mkdirSync(join(home, "runtime"), { recursive: true });
+  const write = (relative: string, content: string) => {
+    const file = join(checkout, relative);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+    return sha(content);
+  };
+  const pins: MxcDevHolderPins = {
+    arch: "x64",
+    job: write("resources/windows-job/x64/ave-job.exe", "job"),
+    electron: { "electron.exe": write("node_modules/electron/dist/electron.exe", "electron"),
+      "ffmpeg.dll": write("node_modules/electron/dist/ffmpeg.dll", "ffmpeg"), "icudtl.dat": write("node_modules/electron/dist/icudtl.dat", "icu") },
+    sdk: { "koffi/index.js": write("node_modules/koffi/index.js", "koffi") },
+    supervisor: { "mxc-extension-supervisor.js": write("dist/src/main/mxc-extension-supervisor.js", "entry"),
+      "chunks/a.js": write("dist/src/main/chunks/a.js", "chunk") },
+  };
+  const writes: MxcDevHolderWrites = {
+    mkdir: path => mkdirSync(path),
+    copy: (source, target) => { mkdirSync(dirname(target), { recursive: true }); copyFileSync(source, target); },
+    write: (path, content) => writeFileSync(path, content, { flag: "wx" }),
+    unlink: path => unlinkSync(path),
+    remove: path => rmSync(path, { recursive: true, force: true }),
+  };
+  const files: MxcDevHolderFiles = {
+    holdFile: path => existsSync(path) ? { digest: sha(readFileSync(path)), release: () => {} } : undefined,
+    holdDirectory: () => ({ release: () => {} }),
+  };
+  return { pins, deps: { files, writes, readDacls: ownerOnly, checkout, home, arch: "x64", jobSha256: pins.job, assertRuntimeBoundary: () => {} } };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "mxc-dev-holder-"));
+});
+afterEach(() => {
+  _resetMxcDevHolderForTest();
+  _resetMxcDevHolderHostForTest();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe.runIf(process.platform === "win32")("development holder staging", () => {
+  it("stages the pinned payload in the installed layout and reuses it only while it verifies", () => {
+    const { pins, deps } = fixture();
+    const first = stageMxcDevHolder(pins, deps);
+    expect(first.copied).toBe(8);
+    expect(first.host.executable).toBe(join(first.root, "electron.exe"));
+    expect(readFileSync(join(first.host.resources, "windows-job", "x64", "ave-job.exe"), "utf8")).toBe("job");
+    expect(readFileSync(join(first.host.resources, "app.asar.unpacked", "node_modules", "koffi", "index.js"), "utf8")).toBe("koffi");
+    expect(JSON.parse(readFileSync(join(first.host.resources, "mxc", "x64", "supervisor-runtime-pins.json"), "utf8")))
+      .toEqual({ version: 1, arch: "x64", files: { "electron.exe": pins.electron["electron.exe"], "ffmpeg.dll": pins.electron["ffmpeg.dll"] } });
+    expect(readFileSync(first.host.supervisorEntry, "utf8")).toBe("entry");
+    expect(readFileSync(join(dirname(first.host.supervisorEntry), "chunks", "a.js"), "utf8")).toBe("chunk");
+
+    const second = stageMxcDevHolder(pins, deps);
+    expect([second.reused, second.copied]).toEqual([8, 0]);
+
+    // A staged file that no longer has its pin is replaced from the checkout, never reused.
+    writeFileSync(second.host.executable, "replaced");
+    const third = stageMxcDevHolder(pins, deps);
+    expect([third.reused, third.copied]).toEqual([7, 1]);
+    expect(readFileSync(third.host.executable, "utf8")).toBe("electron");
+  });
+
+  it("refuses when the checkout copy does not match its pin", () => {
+    const { pins, deps } = fixture();
+    writeFileSync(join(checkout, "node_modules", "electron", "dist", "ffmpeg.dll"), "changed after the build");
+    expect(() => stageMxcDevHolder(pins, deps)).toThrow(/staged ffmpeg\.dll does not match its pin/u);
+  });
+
+  it("drops an earlier supervisor copy beside the current one", () => {
+    const { pins, deps } = fixture();
+    const first = stageMxcDevHolder(pins, deps);
+    writeFileSync(join(checkout, "dist", "src", "main", "chunks", "a.js"), "chunk 2");
+    const next = stageMxcDevHolder({ ...pins, supervisor: { ...pins.supervisor, "chunks/a.js": sha("chunk 2") } }, deps);
+    expect(next.root).toBe(first.root);
+    expect(existsSync(first.host.supervisorEntry)).toBe(false);
+    expect(readFileSync(join(dirname(next.host.supervisorEntry), "chunks", "a.js"), "utf8")).toBe("chunk 2");
+  });
+});
+
+describe("the packaged gate", () => {
+  it("refuses a packaged run before reading the checkout", () => {
+    const { deps } = fixture();
+    let read = false;
+    expect(() => prepareMxcDevHolder(true, { ...deps, readDacls: (paths) => { read = true; return ownerOnly(paths); } }))
+      .toThrow("Development extension host refused: a packaged build never uses the development holder");
+    expect(read).toBe(false);
+    expect(getMxcDevHolderHost()).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")("runs an unpackaged development build from its staged copy", () => {
+    const { pins, deps } = fixture();
+    writeFileSync(join(checkout, "dist", "src", "main", "mxc-dev-holder-pins.json"), JSON.stringify({ version: 1, ...pins }));
+    prepareMxcDevHolder(false, deps);
+    const host = getMxcDevHolderHost();
+    expect(host?.executable).toMatch(/[\\/]runtime[\\/]mxc-dev-holder[\\/][0-9a-f]{32}[\\/]electron\.exe$/u);
+    expect(mxcHolderWorkloadCommand(process.execPath)).toBe(host?.executable);
+    expect(mxcHolderWorkloadCommand("C:\\Tools\\other.exe")).toBe("C:\\Tools\\other.exe");
+  });
+
+  it.runIf(process.platform === "win32")("refuses an unpackaged run from a checkout another principal can write", () => {
+    const { deps } = fixture();
+    expect(() => prepareMxcDevHolder(false, { ...deps, readDacls: paths => paths.map(path => path === checkout
+      ? facts({ aces: [allow(AUTHENTICATED_USERS, 0x1301bf)] }) : facts()) })).toThrow(/is writable by S-1-5-11/u);
+    expect(getMxcDevHolderHost()).toBeUndefined();
+  });
+});
+
+describe.runIf(process.platform === "win32")("held staged files", () => {
+  it("denies writes, renames and deletes while held and reads the digest through the held handle", () => {
+    const file = join(root, "image.exe");
+    writeFileSync(file, "pinned bytes");
+    const files = createMxcDevHolderFiles();
+    const held = files.holdFile(file);
+    expect(held?.digest).toBe(sha("pinned bytes"));
+    expect(() => writeFileSync(file, "swapped")).toThrow(/EBUSY|EPERM/u);
+    expect(() => renameSync(file, `${file}.old`)).toThrow(/EBUSY|EPERM/u);
+    expect(() => unlinkSync(file)).toThrow(/EBUSY|EPERM/u);
+    held?.release();
+    writeFileSync(file, "swapped");
+    const again = files.holdFile(file);
+    expect(again?.digest).toBe(sha("swapped"));
+    again?.release();
+    expect(files.holdFile(join(root, "missing.exe"))).toBeUndefined();
+  });
+
+  it("denies renaming a held staged folder and refuses a held file that does not match its pin", () => {
+    const { pins, deps } = fixture();
+    const files = createMxcDevHolderFiles();
+    const held: { release(): void }[] = [];
+    const tracking: MxcDevHolderFiles = {
+      holdFile: path => { const hold = files.holdFile(path); if (hold) held.push(hold); return hold; },
+      holdDirectory: path => { const hold = files.holdDirectory(path); held.push(hold); return hold; },
+    };
+    try {
+      const staged = stageMxcDevHolder(pins, { ...deps, files: tracking });
+      expect(() => renameSync(staged.root, `${staged.root}.old`)).toThrow(/EBUSY|EPERM/u);
+      expect(() => writeFileSync(staged.host.executable, "swapped")).toThrow(/EBUSY|EPERM/u);
+      for (const hold of staged.holds) hold.release();
+      writeFileSync(join(checkout, "node_modules", "electron", "dist", "electron.exe"), "rebuilt");
+      writeFileSync(staged.host.executable, "swapped");
+      expect(() => stageMxcDevHolder(pins, { ...deps, files: tracking })).toThrow(/staged electron\.exe does not match its pin/u);
+    } finally {
+      for (const hold of held) hold.release();
+    }
+  });
+});

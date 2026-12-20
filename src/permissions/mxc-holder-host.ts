@@ -1,0 +1,32 @@
+/** The Electron image and resources a Windows holder runs from. An installed build uses its own; a development build uses
+ * the copy its development holder staged and holds (`mxc-dev-holder.ts`, the only caller of `setMxcDevHolderHost`). */
+export interface MxcDevHolderHost {
+  readonly executable: string;
+  readonly resources: string;
+  readonly supervisorEntry: string;
+}
+
+let devHost: MxcDevHolderHost | undefined;
+
+export function setMxcDevHolderHost(host: MxcDevHolderHost): void {
+  if (devHost !== undefined && devHost.executable !== host.executable) throw new Error("Development holder host is already set");
+  devHost = Object.freeze({ ...host });
+}
+
+export function getMxcDevHolderHost(): MxcDevHolderHost | undefined {
+  return devHost;
+}
+
+/** The Electron image a Windows holder starts in place of this process's own image. */
+export function mxcHolderExecutable(): string {
+  return devHost?.executable ?? process.execPath;
+}
+
+/** A Windows holder workload naming this process's own image runs the holder image instead. */
+export function mxcHolderWorkloadCommand(command: string): string {
+  return process.platform === "win32" && command === process.execPath ? mxcHolderExecutable() : command;
+}
+
+export function _resetMxcDevHolderHostForTest(): void {
+  devHost = undefined;
+}

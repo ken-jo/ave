@@ -4,7 +4,7 @@ import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { WINDOWS_DRIVE_FIXED } from "../shared/windows-drive-type.js";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
-import { hasUntrustedInstallWriters } from "./mxc-install-acl.js";
+import { FILE_WRITE_RIGHTS, FOLDER_WRITE_RIGHTS, hasUntrustedInstallWriters, hasUntrustedWriters } from "./mxc-install-acl.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 
 export interface MxcHeldSupervisorImage {
@@ -129,7 +129,11 @@ export function holdMxcSupervisorImage(
   managedPythonImage?: string,
   managedPythonImageSha256?: string,
   expectedImageIdentity?: string,
+  /** A development build's staged copy: the anchor is the staged root, its chain may also be written by the user who
+   * staged it, and the held image must have the pinned digest. Its only caller is `mxc-dev-staged-image.ts`. */
+  devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> },
 ): MxcHeldSupervisorImage {
+  if (devStaged !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
   if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
@@ -224,9 +228,12 @@ export function holdMxcSupervisorImage(
     // Protect the install root's reachability through its own parents as well as the image below it.
     // An attribute-only writer can change reparse metadata even while another handle withholds write sharing.
     for (const held of [...handles].reverse()) {
-      if (hasUntrustedInstallWriters(readDacl(held.handle), held.directory)) throw new MxcInstallAclWeakError();
+      const weak = devStaged === undefined ? hasUntrustedInstallWriters(readDacl(held.handle), held.directory)
+        : hasUntrustedWriters(readDacl(held.handle), held.directory ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS, devStaged.trustedWriters);
+      if (weak) throw new MxcInstallAclWeakError();
     }
     const heldImage = handles[handles.length - 1];
+    if (devStaged !== undefined) assertHeldImageDigest(kernel, heldImage.handle, devStaged.imageSha256);
     for (const held of handles.slice(0, -1)) verifyOrdinary(held);
     // For both SDK calls, Ave retains ordinary ancestors and the leaf with read-only sharing,
     // checks the install chain and ACLs, derives the native path and volume from the held leaf,

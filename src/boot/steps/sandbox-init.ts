@@ -892,7 +892,7 @@ async function detectWindowsBootInputs(
     const { MxcCapabilityUnavailableError } = await import("../../permissions/mxc-extension-errors.js");
     try {
       const { assertMxcHolderRuntime } = await import("../../permissions/mxc-extension-process.js");
-      assertMxcHolderRuntime();
+      await assertMxcHolderRuntime();
       extensionMxc = { state: "available" };
     } catch (error) {
       if (workerRequested && !(error instanceof MxcCapabilityUnavailableError)) {
