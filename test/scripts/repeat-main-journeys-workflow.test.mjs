@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { sep } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
 import { EVIDENCE_ARTIFACT, observationCommand, REPEAT_JOB, ROUNDS, START_MARKER, SUITES, WORKFLOW_FILE } from "../../scripts/repeat-main-journeys.mjs";
@@ -124,7 +125,8 @@ test("reuses the background UI display, packages and Playwright invocation", () 
   const packages = (steps) => steps.find((step) => step.name === "Install background UI runtime dependencies").with.packages;
   assert.equal(packages(repeat.steps), packages(ciUi));
   const ciRun = ciUi.find((step) => step.name === "Verify background approvals and keyboard authority").run;
-  const approval = observationCommand(SUITES[0], "test-results/background");
+  // Compare with "/" so the expectation holds on any host's path separator.
+  const approval = observationCommand(SUITES[0], "test-results/background").map((arg) => arg.split(sep).join("/"));
   const quoted = approval.map((arg) => (arg.includes(" ") ? `'${arg}'` : arg)).join(" ");
   assert.ok(ciRun.includes(quoted), quoted);
   assert.ok(packageLinux.runs.steps.find((step) => step.name === "Run packaged smoke and escape gate").run.includes("xvfb-run -a node"));

@@ -12,7 +12,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const WORKFLOW_FILE = "repeat-main-journeys.yml";
@@ -209,6 +209,17 @@ export function observationCommand(suite, dir) {
   return ["dbus-run-session", "--", "bash", "-euo", "pipefail", "-c", PACKAGED_SESSION, "bash", suite.id, ...suite.command];
 }
 
+/**
+ * The loop needs POSIX process groups (a detached leader, then a signal to -pid). Windows
+ * has neither, and a negative-pid kill there would leave the observation waiting.
+ */
+export function requireProcessGroups(platform = process.platform) {
+  if (platform === "win32") fail("repeat-main-journeys run is Linux-only: observations need POSIX process groups");
+}
+
+/** Evidence paths in records and the summary always use "/", whatever the host. */
+const evidencePath = (evidence, path) => relative(evidence, path).split(sep).join("/");
+
 function signalGroup(pid, signal) {
   try {
     process.kill(-pid, signal);
@@ -219,6 +230,7 @@ function signalGroup(pid, signal) {
 
 /** Run one observation in its own process group under a hard deadline. */
 export function executeObservation(argv, { cwd, env, log, deadlineMs }) {
+  requireProcessGroups();
   const fd = openSync(log, "w");
   const started = Date.now();
   let child;
@@ -276,8 +288,8 @@ export async function runSample({ evidence, identity, budgetEndsAt, tempRoot, cw
       const log = join(dir, "output.log");
       const results = suite.kind === "playwright" ? join(dir, "results.json") : undefined;
       const record = {
-        ...identity, suite: suite.id, iteration, log: relative(evidence, log),
-        ...(results ? { results: relative(evidence, results) } : {}),
+        ...identity, suite: suite.id, iteration, log: evidencePath(evidence, log),
+        ...(results ? { results: evidencePath(evidence, results) } : {}),
       };
       const deadlineMs = suite.deadlineMinutes * MINUTE;
       if (now() + deadlineMs > budgetEndsAt) {
@@ -546,8 +558,10 @@ function textFiles(dir) {
 /** Redact every text evidence file in place, then classify and write the summary. */
 export function reportSample({ evidence, env = process.env, now = Date.now }) {
   const records = readJson(join(evidence, "observations.json"));
-  const paths = [[homedir(), "<runner-home>"]];
-  for (const record of Array.isArray(records) ? records : []) if (typeof record?.home === "string") paths.push([record.home, "<observation-home>"]);
+  const homes = [[homedir(), "<runner-home>"]];
+  for (const record of Array.isArray(records) ? records : []) if (typeof record?.home === "string") homes.push([record.home, "<observation-home>"]);
+  // JSON evidence holds the same paths with escaped separators on Windows.
+  const paths = homes.flatMap(([path, label]) => [[path, label], [JSON.stringify(path).slice(1, -1), label]]);
   const redaction = { secrets: [env.GITHUB_TOKEN, env.GH_TOKEN], paths };
   for (const file of textFiles(evidence)) writeFileSync(file, redactText(readFileSync(file, "utf8"), redaction));
   const plan = readJson(join(evidence, "plan.json"));
@@ -594,6 +608,7 @@ async function main([command, ...args]) {
     return 0;
   }
   if (command === "run") {
+    requireProcessGroups();
     const evidence = resolve(option(args, "--evidence"));
     const jobMinutes = minutes(args, "--job-minutes");
     const reserveMinutes = minutes(args, "--reserve-minutes");

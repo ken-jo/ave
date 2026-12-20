@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import test from "node:test";
 import {
-  actionsReader, attemptEnteredRepetition, classifySample, EVIDENCE_ARTIFACT, executeObservation, listPages, observationCommand, planRequest,
+  actionsReader, attemptEnteredRepetition, requireProcessGroups, classifySample, EVIDENCE_ARTIFACT, executeObservation, listPages, observationCommand, planRequest,
   playwrightObservation, redactText, renderSummary, REPEAT_JOB, reportSample, ROUNDS, runSample, sampleIdentity,
   samplingHistory, scriptObservation, START_MARKER, SUITES, WORKFLOW_PATH,
 } from "../../scripts/repeat-main-journeys.mjs";
@@ -218,7 +218,7 @@ test("plans four suites with zero-retry Playwright and the existing packaged com
   assert.deepEqual(SUITES.map(({ id }) => id), ["approval-ui", "packaged-smoke", "escape-gate", "main-journeys"]);
   assert.equal(ROUNDS, 3);
   for (const entry of SUITES.filter(({ kind }) => kind === "playwright")) {
-    const argv = observationCommand(entry, "/evidence/round-1/x");
+    const argv = observationCommand(entry, "/evidence/round-1/x").map((arg) => arg.split(sep).join("/"));
     assert.deepEqual(argv.slice(0, 4), ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24"]);
     assert.deepEqual(argv.slice(4, 7), ["bun", "run", "test:ui-e2e"]);
     assert.deepEqual(argv.slice(7, 7 + entry.specs.length), entry.specs);
@@ -302,12 +302,22 @@ test("keeps observation temp paths no deeper than the background UI job's", asyn
   // ci.yml background-ui: mktemp -d "$RUNNER_TEMP/background-ui-home.XXXXXX" with tmp/ inside.
   const precedent = "/background-ui-home.XXXXXX/tmp".length;
   for (const temp of temps) {
-    assert.ok(temp.startsWith(`${dir}/rmj-`), temp);
+    assert.ok(temp.startsWith(join(dir, "rmj-")), temp);
     assert.ok(temp.length - dir.length <= precedent, temp);
   }
 });
 
-test("a real observation records its exit, and a deadline kills its process group", async (t) => {
+test("the loop refuses Windows with a clear Linux-only error instead of waiting", () => {
+  assert.throws(() => requireProcessGroups("win32"), /Linux-only: observations need POSIX process groups/u);
+  for (const platform of ["linux", "darwin"]) assert.doesNotThrow(() => requireProcessGroups(platform));
+  if (process.platform === "win32") {
+    assert.throws(() => executeObservation([process.execPath, "-e", ""], { cwd: ".", env: {}, log: "unused.log", deadlineMs: 1 }), /Linux-only/u);
+  }
+});
+
+const POSIX_PROCESS_GROUPS = { skip: process.platform === "win32" && "requires POSIX process groups (the loop is Linux-only)" };
+
+test("a real observation records its exit, and a deadline kills its process group", POSIX_PROCESS_GROUPS, async (t) => {
   const dir = await scratch(t);
   const env = { PATH: process.env.PATH };
   const clean = await executeObservation([process.execPath, "-e", "console.log('observed'); process.exit(3)"], { cwd: dir, env, log: join(dir, "clean.log"), deadlineMs: 30_000 });
@@ -566,7 +576,7 @@ test("report redacts evidence in place, writes the matrix and stays red after re
         const cases = env.PLAYWRIGHT_JSON_OUTPUT_NAME.includes("approval-ui") ? APPROVAL_CASES(failing ? "failed" : "passed") : JOURNEY_CASES();
         await writeFile(env.PLAYWRIGHT_JSON_OUTPUT_NAME, report(cases));
       } else {
-        await writeFile(log, `${env.HOME} ${SUITES.find(({ id }) => log.includes(`/${id}/`)).passMarker}x\n`);
+        await writeFile(log, `${env.HOME} ${SUITES.find(({ id }) => log.split(/[\\/]/u).includes(id)).passMarker}x\n`);
       }
       return { exit: failing ? 1 : 0, signal: null, timedOut: false, durationMs: 1500 };
     },
