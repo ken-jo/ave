@@ -200,7 +200,7 @@ describe("MemorySearchPanel", () => {
   it("lists memories the memory manager retired and restores one on request (owner decision 2026-12-21)", async () => {
     const api = memorySearchPanelApi() as unknown as ReturnType<typeof makeMockAveApi>["api"];
     const retired = [
-      { retiredFile: "20261221010101-aaaaaaaa-old-office.md", id: "aaaaaaaa-1111-4111-8111-111111111111", title: "사무실 위치", scope: "project" as const, reason: "새 주소로 대체됨", decidedBy: "memory-manager" as const },
+      { retiredFile: "20261221010101-aaaaaaaa-old-office.md", id: "aaaaaaaa-1111-4111-8111-111111111111", title: "사무실 위치", scope: "project" as const, reason: "새 주소로 대체됨", decidedBy: "memory-manager" as const, retiredAt: "2026-12-21T01:01:01.000Z" },
       { retiredFile: "20261221010102-bbbbbbbb-trip.md", id: "bbbbbbbb-1111-4111-8111-111111111111", title: "출장 일정", scope: "global" as const, decidedBy: "expired" as const },
     ];
     let summaries: object = { ...summariesForNotes([]), retired };
@@ -214,6 +214,7 @@ describe("MemorySearchPanel", () => {
     expect(within(section).getByText("정리된 메모리 (2개)")).toBeTruthy();
     expect(section.textContent).toContain("새 주소로 대체됨");
     expect(section.textContent).toContain("종료 날짜가 지남");
+    expect(section.querySelector("time")?.getAttribute("dateTime")).toBe("2026-12-21T01:01:01.000Z");
     await setupUser().click(within(section).getByRole("button", { name: "사무실 위치 복원" }));
     expect(api.memoryRestoreRetired).toHaveBeenCalledWith("20261221010101-aaaaaaaa-old-office.md", { ...PROJECT, includeUnscoped: false });
     expect((await screen.findByTestId("memory-panel-toast")).textContent).toContain("복원함: 사무실 위치");

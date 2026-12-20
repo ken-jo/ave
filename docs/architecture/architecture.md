@@ -1696,7 +1696,8 @@ its history row leaves no row and no mark.
 Memory note provenance (owner decision 2026-12-21). Each note in the user's
 `memories/` store (every `memories/*.md`, dot names and any letter case
 included, except the `MEMORY.md` index; the store and the manifest share this
-one name rule, so a file the store reads is never ungated) has an entry
+one name rule, so a file the store reads is never ungated; retired copies in
+`memories/retired/*.md` follow the same rule) has an entry
 in the home content trust manifest: the SHA-256 of the bytes Ave last wrote,
 recorded through the manifest's write intent like any covered input and dropped
 when Ave deletes the note, before the file goes, so a delete that cannot record
@@ -1817,8 +1818,10 @@ run on it; preference refresh, recap and skill lessons stay on chat.
 - Capture. A short reply (at most 24 characters and four words) is reviewed
   together with the question that ends the assistant answer just before the
   turn's row; the memory must be what the user affirmed, with evidence quoted
-  from either. A question from a turn that called an external-content tool is
-  never paired, so the per-turn taint is not carried into the next turn. Before compaction rewrites history, the user rows it drops are
+  from either. The pair is reviewed only when automatic capture admitted the
+  question's own turn (keyboard input, complete, no taint of any kind), and a
+  question from a turn that called an external-content tool is never offered,
+  so a per-turn taint is not carried into the next turn. Before compaction rewrites history, the user rows it drops are
   queued for one harvest. Rows carry no input origin, so the harvest reads only
   turns automatic capture itself admitted (keyboard, complete, untainted,
   DLP-clean), held in process memory, newest first up to 6,000 characters; it

@@ -148,7 +148,7 @@ type PanelToast =
   | { kind: "message"; text: string };
 
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, loading, refresh } = useMemorySearch(api, project);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
@@ -381,6 +381,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
               <span className="min-w-0 flex-1 truncate">
                 <span className="font-medium">{item.title}</span>
                 <span className="text-muted-foreground"> · {item.decidedBy === "expired" ? t("memorySearchPanel.retiredExpired") : item.reason ?? t("memorySearchPanel.retiredByManager")}</span>
+                {item.retiredAt && <time dateTime={item.retiredAt} className="text-muted-foreground"> · {new Date(item.retiredAt).toLocaleDateString(locale)}</time>}
               </span>
               <Button size="sm" variant="ghost" disabled={busy} aria-label={t("memorySearchPanel.retiredRestoreAriaLabel", { title: item.title })}
                 onClick={() => void handleRestoreRetired(item.retiredFile, item.title)}>{t("memorySearchPanel.retiredRestore")}</Button>

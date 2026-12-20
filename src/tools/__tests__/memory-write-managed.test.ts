@@ -50,7 +50,18 @@ describe("memory_write through the memory manager", () => {
     const result = await tool.execute({ title: "Vacation moved", content: "Vacation starts December 27." }, ctx);
     expect(JSON.parse(result.output)).toMatchObject({ saved: true, op: "created", decision: "DELETE", retired: [old.entry.id] });
     expect(notices.saved).toHaveBeenCalledOnce();
+    // The notice names what the save retired, so its undo can bring it back.
+    expect(notices.saved.mock.calls[0]?.[2]).toMatchObject({ retired: [{ entry: { id: old.entry.id, title: "Vacation" } }] });
     expect(store.listMemoryEntries().map((entry) => entry.title)).toEqual(["Vacation moved"]);
+  });
+
+  it("tells the user when the selected memory manager model is unavailable", async () => {
+    const { MemoryManagerModelUnavailableError } = await import("../../memory/memory-manager-model-route.js");
+    await store.saveMemory("Coffee", "The user likes light roast coffee.", { source: "user" }, "user");
+    const { tool, notices, reviewer } = setup(() => "unused");
+    reviewer.review.mockRejectedValueOnce(new MemoryManagerModelUnavailableError(new Error("unavailable")));
+    await tool.execute({ title: "Coffee taste", content: "Light roast coffee." }, ctx);
+    expect(notices.saved.mock.calls[0]?.[2]).toMatchObject({ managerUnavailable: true });
   });
 
   it("runs only after the taint check: a tainted turn never reaches the model", async () => {

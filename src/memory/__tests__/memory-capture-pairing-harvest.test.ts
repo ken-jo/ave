@@ -47,8 +47,9 @@ function service(review: MemoryCaptureReviewer["review"], withWriter = false) {
   });
 }
 
-function automatic(input: string, messageId: string, precedingAssistantText?: string) {
+function automatic(input: string, messageId: string, precedingAssistantText?: string, precedingTurnMessageId?: string) {
   return {
+    ...(precedingTurnMessageId ? { precedingTurnMessageId } : {}),
     sessionId: SESSION_ID,
     turnMessageId: messageId,
     input,
@@ -76,11 +77,24 @@ describe("short-reply pairing", () => {
   it("reviews a short reply together with the preceding question and accepts evidence from the question", async () => {
     const review = vi.fn<MemoryCaptureReviewer["review"]>(async () => captured({}));
     const capture = service(review);
-    capture.enqueueAutomatic(automatic("bun", id(1), QUESTION));
+    capture.enqueueAutomatic(automatic("Set up the repository for me please", id(1)));
+    capture.enqueueAutomatic(automatic("bun", id(2), QUESTION, id(1)));
     await capture.runOnIdle();
-    expect(review).toHaveBeenCalledWith("capture", expect.stringContaining(JSON.stringify(QUESTION)), expect.anything());
-    expect(review.mock.calls[0]?.[1]).toContain(JSON.stringify("bun"));
+    const paired = review.mock.calls.find(([, prompt]) => prompt.includes(JSON.stringify(QUESTION)));
+    expect(paired?.[1]).toContain(JSON.stringify("bun"));
     expect(store.listMemoryEntries().map((entry) => entry.title)).toEqual(["Package manager"]);
+  });
+
+  it("pairs only with a question whose turn capture admitted: a tainted or unknown turn's question is not used", async () => {
+    const review = vi.fn<MemoryCaptureReviewer["review"]>(async () => captured({}));
+    const capture = service(review);
+    // The question's turn came from another agent (or carried an attachment, guidance, external output): never admitted.
+    capture.enqueueAutomatic({ ...automatic("Set up the repository for me please", id(1)), inputOrigin: "agent-message" });
+    capture.enqueueAutomatic(automatic("bun", id(2), QUESTION, id(1)));
+    capture.enqueueAutomatic(automatic("yes", id(3), QUESTION, id(9)));
+    await capture.runOnIdle();
+    expect(review.mock.calls.some(([, prompt]) => prompt.includes(QUESTION))).toBe(false);
+    expect(store.listMemoryEntries()).toEqual([]);
   });
 
   it("without the question a bare short reply has no evidence and nothing is saved", async () => {
@@ -99,7 +113,7 @@ describe("short-reply pairing", () => {
       { role: "user", content: "bun", meta: { messageId: id(2) } },
       { role: "assistant", content: "Switched." },
     ];
-    expect(precedingAssistantAnswer(messages, id(2), localTools)).toEqual({ precedingAssistantText: QUESTION });
+    expect(precedingAssistantAnswer(messages, id(2), localTools)).toEqual({ precedingAssistantText: QUESTION, precedingTurnMessageId: id(1) });
     expect(precedingAssistantAnswer(messages, id(1), localTools)).toEqual({});
     expect(precedingAssistantAnswer(messages, undefined, localTools)).toEqual({});
     // Without the tool lookup the question's turn cannot be checked for external content, so nothing is paired.
@@ -119,7 +133,7 @@ describe("short-reply pairing", () => {
     const local = fetched.map((message) => message.role === "assistant" && message.toolCalls
       ? { ...message, toolCalls: [{ id: "call_1", name: "read_file", input: { path: "README.md" } }] }
       : message.role === "tool_result" ? { ...message, toolName: "read_file" } : message);
-    expect(precedingAssistantAnswer(local, id(2), localTools)).toEqual({ precedingAssistantText: QUESTION });
+    expect(precedingAssistantAnswer(local, id(2), localTools)).toEqual({ precedingAssistantText: QUESTION, precedingTurnMessageId: id(1) });
   });
 });
 

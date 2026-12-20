@@ -3,7 +3,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { loadBundledModelCatalog } from "../core/model-catalog/bundled.js";
 import type { RunModelSettings } from "../shared/run-model-settings.js";
 import { detectFromStream, type DetectorResult } from "../engine/checkpoint-detector.js";
-import type { GenericMessage, TokenUsage, TokenUsageByModel } from "../engine/llm/types.js";
+import { isTurnStartMessage, type GenericMessage, type TokenUsage, type TokenUsageByModel } from "../engine/llm/types.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
 import type { IdleSchedulerService } from "../main/idle-scheduler.js";
 import type { SettingsService } from "../data/settings-store.js";
@@ -212,17 +212,18 @@ function replaceLastAssistantOutput(
 }
 
 /**
- * The assistant answer the user was replying to: the last assistant text before the row that opened this turn. Capture
- * uses it only to pair a short reply ("yes", "그걸로") with the question it answers. Without the turn's own row id the
- * reply cannot be placed, so nothing is paired. A question from a turn that took external content (web, MCP, plugin or
- * other external tool output) is never paired: the memory taint is per turn, and pairing would carry that turn's content into
- * this one's capture. Without the tool lookup that check cannot run, so nothing is paired either.
+ * The assistant answer the user was replying to: the last assistant text before the row that opened this turn, with the id of
+ * the row that opened the question's own turn. Capture uses them only to pair a short reply ("yes", "그걸로") with the question
+ * it answers, and pairs only when it admitted that earlier turn itself (no taint of any kind). Without the turn's own row id
+ * the reply cannot be placed, so nothing is paired. A question from a turn that took external content (web, MCP, plugin or
+ * other external tool output) is never offered: the memory taint is per turn, and pairing would carry that turn's content
+ * into this one's capture. Without the tool lookup that check cannot run, so nothing is offered either.
  */
 export function precedingAssistantAnswer(
   messages: readonly GenericMessage[],
   turnMessageId: string | undefined,
   findTool: ((name: string) => Tool | undefined) | undefined,
-): { precedingAssistantText?: string } {
+): { precedingAssistantText?: string; precedingTurnMessageId?: string } {
   if (turnMessageId === undefined || findTool === undefined) return {};
   const turnIndex = messages.findIndex((message) => message.role === "user" && message.meta?.messageId === turnMessageId);
   if (turnIndex <= 0) return {};
@@ -232,7 +233,10 @@ export function precedingAssistantAnswer(
     if (!message) continue;
     if (message.role === "user") return {};
     if (message.role !== "assistant" || message.meta?.systemNotice || message.meta?.failedTurn) continue;
-    if (typeof message.content === "string" && message.content.trim()) return { precedingAssistantText: message.content };
+    if (typeof message.content !== "string" || !message.content.trim()) continue;
+    const opener = messages.slice(0, i).findLast((row) => isTurnStartMessage(row));
+    const openerId = opener?.meta?.messageId;
+    return openerId === undefined ? {} : { precedingAssistantText: message.content, precedingTurnMessageId: openerId };
   }
   return {};
 }

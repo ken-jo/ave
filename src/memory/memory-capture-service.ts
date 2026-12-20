@@ -59,6 +59,8 @@ export interface AutomaticMemoryCaptureRequest extends ProjectScopedMemoryOption
   taintReasons?: readonly MemoryCaptureTaintReason[];
   /** The assistant message the user was answering; used only to pair a short reply with its question. */
   precedingAssistantText?: string;
+  /** The row that opened the question's turn; the pair is reviewed only when this service admitted that turn. */
+  precedingTurnMessageId?: string;
 }
 
 /** Rows a compaction is about to drop, by their user message ids. Only rows this service saw as eligible are harvested. */
@@ -169,7 +171,11 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
       log.warn("automatic capture skipped: sensitive input");
       return;
     }
-    const pairedQuestion = shortReplyQuestion(source, request.precedingAssistantText);
+    // The question's turn must be one this service admitted itself: keyboard input, complete, and free of every taint (external
+    // tool output, attachments, other origins, guidance). Otherwise the question may carry content the user never typed.
+    const questionTurnAdmitted = request.precedingTurnMessageId !== undefined
+      && (this.eligibleTurns.get(request.sessionId) ?? []).some((turn) => turn.messageId === request.precedingTurnMessageId);
+    const pairedQuestion = questionTurnAdmitted ? shortReplyQuestion(source, request.precedingAssistantText) : undefined;
     const reviewed = pairedQuestion ? pairedSource(pairedQuestion, source) : source;
     if (pairedQuestion && (maskSensitiveData(reviewed).detections.length > 0 || scrubSecretsForLLM(reviewed) !== reviewed)) {
       log.warn("automatic capture skipped: sensitive question");

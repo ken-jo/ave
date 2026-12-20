@@ -1216,7 +1216,9 @@ export class MemoryManager implements PromptMemorySource {
   listRetiredMemories(options: ProjectScopedMemoryOptions): RetiredMemorySummary[] {
     const retiredDir = join(this.memoryDir, RETIRED_MEMORY_DIR);
     const listed: RetiredMemorySummary[] = [];
-    for (const name of readdirIfPresent(retiredDir)) {
+    // Names start with the retirement stamp, so newest first is a name sort, and reading stops once the list is full.
+    for (const name of readdirIfPresent(retiredDir).sort((left, right) => right.localeCompare(left))) {
+      if (listed.length >= MAX_LISTED_RETIRED_MEMORIES) break;
       const copy = this.readRetiredCopy(name);
       if (!copy || !this.memoryScopeVisibleForMutation(copy.entry, options)) continue;
       const record = this.readRetirementRecord(join(retiredDir, `${name}.json`));
@@ -1228,9 +1230,7 @@ export class MemoryManager implements PromptMemorySource {
         ...record,
       });
     }
-    return listed
-      .sort((left, right) => right.retiredFile.localeCompare(left.retiredFile))
-      .slice(0, MAX_LISTED_RETIRED_MEMORIES);
+    return listed;
   }
 
   /**
