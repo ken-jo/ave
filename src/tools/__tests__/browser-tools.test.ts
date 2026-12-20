@@ -3410,7 +3410,7 @@ describe("browser tools", () => {
       expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
     });
 
-    it.skipIf(process.platform === "win32")("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
+    it("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
       // PreToolUse hook denying inner click halts script even inside try/catch.
       const hHook = harness({ mode: "allow" });
       const tab = await hHook.agentTab("https://app.example/");
@@ -3454,7 +3454,7 @@ describe("browser tools", () => {
       expect(headlessDenied.isError).toBe(true);
     });
 
-    it.skipIf(process.platform === "win32").each(["strict", "auto", "allow"] as const)("applies exact same single-path permission gates inside browser_execute under %s mode", async (mode) => {
+    it.each(["strict", "auto", "allow"] as const)("applies exact same single-path permission gates inside browser_execute under %s mode", async (mode) => {
       // Exact this-site grant allows inner eval and GET fetch.
       const hAllowed = harness({ mode });
       const tab = await hAllowed.agentTab("https://app.example/dashboard");
@@ -3496,7 +3496,7 @@ describe("browser tools", () => {
       expect(hExfil.cards.some((c) => c.reasonCode === "exfiltration-guardrail")).toBe(true);
     });
 
-    it.skipIf(process.platform === "win32")("shares the browser call limit across captures and other operations", async () => {
+    it("shares the browser call limit across captures and other operations", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       const result = await h.run(BROWSER_TOOL.execute, {
@@ -3509,7 +3509,7 @@ describe("browser tools", () => {
       expect(h.page.calls.filter(call => call.action === "screenshot")).toHaveLength(1);
     });
 
-    it.skipIf(process.platform === "win32").each(["late", "stuck"])("drains a %s first readback before another SDK screenshot can run", async outcome => {
+    it.each(["late", "stuck"])("drains a %s first readback before another SDK screenshot can run", async outcome => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
@@ -3565,7 +3565,7 @@ describe("browser tools", () => {
       } finally { first.resolve(); }
     }, 20_000);
 
-    it.skipIf(process.platform === "win32")("serializes simultaneous screenshots through individual admissions and rejects mutating fetch", async () => {
+    it("serializes simultaneous screenshots through individual admissions and rejects mutating fetch", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
