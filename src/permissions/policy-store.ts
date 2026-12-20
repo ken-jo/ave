@@ -191,7 +191,7 @@ async function loadPolicySources(userPath: string, adminPath: string, onStep?: P
   const userStarted = performance.now();
   const userPending = readPolicyFile(userPath);
   onStep?.("policy-user-sync", performance.now() - userStarted);
-  // On Windows the admin read's native snapshot is synchronous and only its absence probe awaits, so the two are timed apart.
+  // The admin read is asynchronous on every platform; admin-sync times only its synchronous start.
   const adminStarted = performance.now();
   const adminPending = readPolicyFile(adminPath, true);
   onStep?.("policy-admin-sync", performance.now() - adminStarted);
