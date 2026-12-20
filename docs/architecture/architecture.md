@@ -1504,26 +1504,50 @@ recall for the skills loaded in the turn changes. Each write is spent at the
 round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
-Tool results are capped once, when they enter history, and never change after
-that. The cap is set per turn from the route's window: the room between the
-compaction threshold and the usable window (`toolResultTokenCap`), so a result
-that arrives just under the threshold still fits, bounded by
-`MIN_TOOL_RESULT_TOKENS` (2,000) and `MAX_TOOL_RESULT_TOKENS` (25,000, Claude
-Code's Read default; Codex uses 10,000 per model). A 200K window gets the full
-25,000, the 128K fallback about 19,600 and a 32K model about 5,100. Before a turn
-sets one, an append uses the floor, as does a tool call with no model round
-behind it. `read_file` fits its line window to the
-same cap the history applies, so a read is never stubbed. A result over the cap
-is marked `truncated` at append, and every request sends the same bounded
-head/tail stub with its original size and `toolUseId`; the full text stays
-recoverable through `read_tool_result_chunk` (below). The stub and every chunk
-page fit under the floor, so recovery works on the smallest window. VS Code
-Copilot caps a result at 50% of the window because it has no recovery path.
+Tool results are capped once, when they enter history, and do not change after
+that except at a window shrink (below). The limits are set per turn from the
+route's window (`toolResultCaps`). The room between the compaction threshold and
+the usable window bounds both one result and one round's results together, so a
+round that starts under the threshold still fits the usable window however many
+calls it makes. One result's cap is that room bounded by `MIN_TOOL_RESULT_TOKENS`
+(2,000) and `MAX_TOOL_RESULT_TOKENS` (25,000, Claude Code's Read default; Codex
+uses 10,000 per model). A 200K window gets 25,000 per result and 32,000 per
+round, the 128K fallback about 19,600 for each, and a 32K model about 5,100.
+Before a turn sets them, an append uses the floor, as does a tool call with no
+model round behind it. `read_file` fits its line window to the same per-result
+cap the history applies, less a tenth (at most 1,000 tokens) left for the hook
+feedback or pre-hook note the host appends after the tool returns, so a read is
+not stubbed. A result over the cap is marked `truncated` at append, and every
+request sends the same bounded head/tail stub with its original size and
+`toolUseId`; the full text stays recoverable through `read_tool_result_chunk`
+(below). Before the next request carries a round, the history stubs the round's
+largest results (those over the floor) until the round fits its budget. The
+choice depends only on the results, not on the order they finished, and those
+rows have not been sent, so the request prefix stays append-only. The host runs
+at most `MAX_TOOL_CALLS_PER_ROUND` calls per round, and five cap-sized results
+pass the room on every window. The stub and every chunk page fit under the
+floor, so recovery works on the smallest window. VS Code Copilot caps a result
+at 50% of the window because it has no recovery path.
+
 Restore (reload, compaction, image eviction) never measures against the current
-cap: a held mark stays while its content is over the floor, and an unmarked row
-is marked only over the ceiling. A row is therefore capped once, by the turn that
-appended it, even after a switch to a smaller model; compaction owns that
-case. There is no later stubbing of older results inside a turn. Session files saved before this rule can hold
+cap. A held mark stays while its content is over the floor, and an unmarked row
+is marked only over the ceiling, so a reload or an in-place restore sends the
+rows it sent before. The history records the largest cap its unmarked rows came
+in under (the ceiling after a restore). When a turn sets a smaller cap (a switch
+to a smaller window), every held unmarked result over the new cap is marked.
+That costs one cache break at that turn; after it every request fits the new
+window and append-only resumes. A larger cap un-marks nothing.
+
+For a fixed read-heavy session (8 files of 1,500 source-like lines read whole,
+one read per round, `scripts/perf/bench-tool-result-window.ts`), the 200K window
+needed 97 requests at the 2,000-token cap and 9 at the current cap. The first
+compaction came before request 63 against 7: the same history size triggers it,
+so it comes after the same amount of file content, in fewer requests. Input
+resent before that compaction fell from about 4.2M tokens to about 0.39M. On
+the 128K fallback the figures were 97 against 17 requests and 1.6M against 0.32M
+tokens; on 32K, 97 against 48 and 98K against 38K. The round budget does not
+change these sequential reads; it only stubs parallel results that would not
+fit together. There is no later stubbing of older results inside a turn. Session files saved before this rule can hold
 `compactedAt` rows; they still serialize as the stub they were saved as, so a
 reload sends the same bytes.
 

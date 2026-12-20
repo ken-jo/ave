@@ -65,12 +65,15 @@ export function toolResultCaps(budget: ToolResultBudget): ToolResultCaps {
  */
 export const TOOL_RESULT_STUB_TOKENS = Math.ceil((TOOL_RESULT_WIRE_MAX_CHARS * 1.3) / 4) + 1;
 
+/** Host notes appended after a tool returns (hook feedback, a pre-hook note) are short, fixed-size text. */
+const HOST_NOTE_HEADROOM_TOKENS = 1_000;
+
 /**
- * Room a fitted result leaves under its cap for what the host appends after the tool returns (hook feedback, a
- * pre-hook note), so those notes do not push a read just over the cap and get it stubbed whole.
+ * Room a fitted result leaves under its cap for what the host appends after the tool returns, so those notes do not
+ * push a read just over the cap and get it stubbed whole: a tenth of the cap, at most the note headroom.
  */
 export function toolOutputTokenBudget(capTokens: number): number {
-  return assertToolResultTokenCap(capTokens) - Math.floor(capTokens / 10);
+  return assertToolResultTokenCap(capTokens) - Math.min(Math.floor(capTokens / 10), HOST_NOTE_HEADROOM_TOKENS);
 }
 
 /** A cap must come from {@link toolResultTokenCap} or one of the bounds; anything else is a caller bug. */

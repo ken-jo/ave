@@ -131,8 +131,9 @@ describe("toolResultCaps: the round budget comes from the same room", () => {
     expect(TOOL_RESULT_STUB_TOKENS).toBeLessThan(MIN_TOOL_RESULT_TOKENS);
   });
 
-  it("leaves a tenth of the cap for host notes appended after a tool returns", () => {
-    expect(toolOutputTokenBudget(MAX_TOOL_RESULT_TOKENS)).toBe(22_500);
+  it("leaves a tenth of the cap, at most 1,000 tokens, for host notes appended after a tool returns", () => {
+    expect(toolOutputTokenBudget(MAX_TOOL_RESULT_TOKENS)).toBe(24_000);
+    expect(toolOutputTokenBudget(5_120)).toBe(4_608);
     expect(toolOutputTokenBudget(MIN_TOOL_RESULT_TOKENS)).toBe(1_800);
     expect(() => toolOutputTokenBudget(MIN_TOOL_RESULT_TOKENS - 1)).toThrow(/tool result cap must be an integer/);
   });
