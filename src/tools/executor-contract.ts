@@ -172,9 +172,10 @@ export interface ExecuteOptions {
   browserAction?: import("./base.js").Tool;
   /** Called once, right before the bound browser action executes (after its approval), unless it was aborted first. */
   onBrowserActionActing?: () => void;
-  /** Called once, with the model-facing reason, when the host records its refusal of the bound browser action: before
-   * the refusal's own bookkeeping awaits, so browser_execute stops its other calls before one approved meanwhile acts. */
-  onBrowserActionRefused?: (reason: string) => void;
+  /** Called at most once per bound browser action, when the host fixes its refusal: before the refusal's bookkeeping,
+   * post hooks or audit await, so browser_execute stops its other calls before one approved meanwhile acts. The
+   * refused result still follows and carries the refusal's text. */
+  onBrowserActionRefused?: () => void;
   /** Final model-facing result, after invocation cleanup; awaited before ordered execution continues. */
   onToolResult?: (result: ToolResult) => void | Promise<void>;
   sessionId?: string;

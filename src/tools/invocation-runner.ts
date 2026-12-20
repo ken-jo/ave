@@ -456,8 +456,12 @@ export async function runToolInvocation(
             trustOrigin: provenanceTrustOrigin(RULE_PROVENANCE, "deny", opts.permissionContext?.trustOrigin ?? "unknown" as const), tool: toolUse.name,
             source: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.source ?? "builtin" as const,
             category: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.category ?? "meta" as const, hookChain };
-          await commitTerminalRow(services.invocationTerminal, (row) => row({
-            entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" }));
+          await commitTerminalRow(services.invocationTerminal, (row) => {
+            const written = row({ entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" });
+            // Claimed as a refusal: a browser_execute run stops its other calls before the row's write awaits.
+            if (services.invocationTerminal.denyKind === "denied") opts.onBrowserActionRefused?.();
+            return written;
+          });
         }
         if (denied) {
           const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
@@ -588,8 +592,6 @@ async function runToolInvocationAttempt(
     let denialRecorded = false;
     // A deny row this invocation writes while returning a plain error rather than a host refusal.
     let denialIsNotRefusal = false;
-    // The refusal's model-facing text where its audit text differs; the run stop must not show the audit text.
-    let refusalContent: string | undefined;
     // The invocation's own row writers, one per kind a deny row records: its permission denials, and the
     // cancellations (a user abort or the host's stop of a call no permission refused).
     const auditToolCallAs = (kind: TerminalDenyKind) => async (...args: AuditToolCallArgs): Promise<void> => {
@@ -609,7 +611,7 @@ async function runToolInvocationAttempt(
       // awaits below (Recently denied history), so a sibling approved while they run never acts. The refused result
       // follows. For a browser action, a denied, erroring row is the refusal its result reports as hostRefused.
       if (terminal.denyKind === "denied" && denied?.decision === "deny" && args[6] === true && !denialIsNotRefusal) {
-        opts.onBrowserActionRefused?.(refusalContent ?? args[5]);
+        opts.onBrowserActionRefused?.();
       }
       if (terminal.denyKind !== undefined && args[14] !== "user-abort" && args[14] !== "host-shutdown") {
         observeShellRefusal(args[4], terminal.denyKind);
@@ -698,7 +700,6 @@ async function runToolInvocationAttempt(
     resolvedTool = tool;
     if (!tool) {
       const durationMs = Date.now() - startTime;
-      refusalContent = t("be_executor.toolNotFound", { name: toolUse.name });
       await auditCurrentToolCall(sessionId, toolUse.name, "builtin", "high", toolUse.input, t("be_executor.toolNotFoundAudit"), true, startTime, { decision: "deny", reason: t("be_executor.toolNotFoundAudit"), provenance: RULE_PROVENANCE }, Infinity, permissionContext, undefined, executionCwd);
       callbacks?.onToolEnd?.(toolUse.name, t("be_executor.toolNotFound", { name: toolUse.name }), true, meta, undefined, durationMs);
       return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: t("be_executor.toolNotFound", { name: toolUse.name }), is_error: true, hostRefused: true, durationMs });
@@ -885,7 +886,6 @@ async function runToolInvocationAttempt(
           decision: "deny", provenance: RULE_PROVENANCE,
           reason: `model-hidden tool '${toolUse.name}' is not model-callable (origin: ${invocationOrigin ?? "model"})`,
           };
-        refusalContent = modelFacing;
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, toolUse.input, deny.reason, true, startTime, deny, Infinity, permissionContext, invocationCategory, executionCwd);
         callbacks?.onToolEnd?.(toolUse.name, modelFacing, true, meta, undefined, durationMs);
         return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: modelFacing, is_error: true, hostRefused: true, durationMs });
@@ -3242,6 +3242,7 @@ async function runToolInvocationAttempt(
       executionCwd,
       auditCurrentToolCall,
       auditCancelledToolCall,
+      ...(opts.onBrowserActionRefused ? { onBrowserActionRefused: opts.onBrowserActionRefused } : {}),
       terminalClaimed: () => services.invocationTerminal.state !== "open",
       auditCurrentPermissionAsk,
       withHostShellExecutionPlan,

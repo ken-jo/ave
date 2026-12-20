@@ -893,8 +893,9 @@ export async function executeAuthorizedToolInvocation(
           stepLifecycleSignal: AbortSignal | undefined,
           browserAction: Tool,
           onActing: (() => void) | undefined,
-          onRefused: ((reason: string) => void) | undefined,
+          onRefused: (() => void) | undefined,
         ) => {
+          let refusalHeard = false;
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
             ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
@@ -915,7 +916,8 @@ export async function executeAuthorizedToolInvocation(
               abortSignal: stepSignal,
               browserAction,
               ...(onActing ? { onBrowserActionActing: onActing } : {}),
-              ...(onRefused ? { onBrowserActionRefused: onRefused } : {}),
+              // Several stages may each see the same refusal; the run hears it once.
+              ...(onRefused ? { onBrowserActionRefused: () => { if (refusalHeard) return; refusalHeard = true; onRefused(); } } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
@@ -931,7 +933,7 @@ export async function executeAuthorizedToolInvocation(
           };
         };
         return {
-          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void, onRefused?: (reason: string) => void) => {
+          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void, onRefused?: () => void) => {
             // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
             const action = browserActionToolOf(tool, name);
             if (!action) {
@@ -1479,11 +1481,15 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
-                  // A browser_execute inner call stopped after its approval (a page dialog) never acts; once past this point
-                  // it is acting, and a dialog opening now lets it finish.
+                  // A browser_execute inner call stopped after its approval (a run refusal or a page dialog) never acts. It is
+                  // acting from its first page action, which the handler reports once any site card inside it resolved;
+                  // a run stop then lets it finish.
                   if (isBrowserActionTool(tool)) {
                     signal?.throwIfAborted();
-                    context.onBrowserActionActing?.();
+                    ctx.browserActionActing = () => {
+                      signal.throwIfAborted();
+                      context.onBrowserActionActing?.();
+                    };
                   }
                   return tool.execute(finalInput, ctx);
                 },
@@ -1939,6 +1945,14 @@ export async function executeAuthorizedToolInvocation(
     }
   }
 
+  // The outcome is fixed here, before post hooks and the final audit await: a refusal stops a browser_execute run's
+  // other calls now, and the result below reports it as the same refusal.
+  const auditedPermissionResult = authorizationRequired || effectNoApprover
+    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
+    : permissionResult;
+  const hostRefused = isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny");
+  if (hostRefused) context.onBrowserActionRefused?.();
+
   try {
   // ── Step 7: PostHook + Feedback Merge ───────────
   if (!resolvedPluginOperation && !handlerAdmissionBlocked) {
@@ -2026,12 +2040,6 @@ export async function executeAuthorizedToolInvocation(
     hookChainFromDispatch("post", scriptPost),
     latePermissionHookChain,
   );
-  const auditedPermissionResult = authorizationRequired || effectNoApprover
-    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
-    : permissionResult;
-  const hostRefused = isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny");
-  // A handler's refusal stops a browser_execute run's other calls before the final audit awaits.
-  if (hostRefused) context.onBrowserActionRefused?.(content);
   await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, displayContent, isError, startTime, auditedPermissionResult, rateResult.remaining, invocationPermissionContext, invocationCategory, executionCwd, targetFilePath, terminationReason, successHookChain);
   if (rationaleResumeContext?.started) {
     rationaleResumeContext.terminalizationAttempted = true;

@@ -73,6 +73,9 @@ export interface ToolExecutionContext {
   onBrowserSiteRevoked?: (urlOrOrigin: string, listener: () => void) => () => void;
   /** Host-built per-hop egress & network-rule check for read-only same-origin browser_fetch. */
   checkBrowserFetchTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
+  /** A browser action reports its first page action, after any site card inside its handler resolved; throws instead
+   * when its browser_execute run already stopped it. */
+  browserActionActing?: () => void;
   /** Host-built single-path invocation runner for confined browser_execute SDK calls. */
   runBrowserCodeCall?: (
     targetToolName: import("../shared/browser-tools.js").BrowserToolName,
@@ -80,8 +83,8 @@ export interface ToolExecutionContext {
     signal?: AbortSignal,
     /** Called right before the action executes, after its approval; a call not yet acting is stopped by a page dialog. */
     onActing?: () => void,
-    /** Called once when the host refuses the action, as it decides, before the refused result returns. */
-    onRefused?: (reason: string) => void,
+    /** Called at most once when the host refuses the action, as it decides, before the refused result returns. */
+    onRefused?: () => void,
   ) => Promise<{ content: string; isError: boolean; hostRefused?: true; image?: ToolResultImage }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
