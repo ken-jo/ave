@@ -482,7 +482,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
     // Not awaited: a restart also waits for the plugin's startup work. Both failures (a local build, a queued all-plugin
     // mutation) repeat on retry, so the approval stays for the next start and a notice says so.
-    const { name } = manifest;
+    const name = manifest.name ?? pluginId;
     void Promise.resolve()
       .then(() => deps.pluginRuntime.restartPlugin(pluginId, { skipPreparation: true }))
       .then((result) => result !== "failed", (error: unknown) => {
