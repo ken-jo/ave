@@ -31,8 +31,14 @@ export function onPluginBackgroundEffectsAnswered(listener: (pluginId: string) =
  * plugin is enabled or reinstalled, or its Review row asks. Boot starts installed plugins with no such event, so the first
  * interactive launch first shows one card listing every unapproved plugin, and holds the per-plugin cards until it closes.
  */
-export function PluginBackgroundEffectsPrompt({ onNotice }: { onNotice?: (notice: NoticeInput) => void } = {}) {
+export function PluginBackgroundEffectsPrompt({ onNotice, onOpenPluginSettings }: {
+  onNotice?: (notice: NoticeInput) => void;
+  onOpenPluginSettings?: (pluginId: string) => void;
+} = {}) {
   const { t } = useTranslation();
+  const notify = useRef({ onNotice, onOpenPluginSettings });
+  notify.current = { onNotice, onOpenPluginSettings };
+  const noticed = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   // The approval is saved either way; a plugin that could not restart keeps its denied startup work until its next start.
   const noteRestart = useCallback((approval: { restartFailed?: true }, name: string) => {
@@ -170,6 +176,24 @@ export function PluginBackgroundEffectsPrompt({ onNotice }: { onNotice?: (notice
     }
   }, [finishUpgrade, noteRestart, t]);
 
+  // Once the first-launch card is no longer owed, each launch names every enabled plugin whose declared scope is still
+  // unapproved, with a link to its Review row. The notice itself approves nothing.
+  const noticeUnapproved = useCallback(async (api: ReturnType<typeof getApi>): Promise<void> => {
+    const cards = await Promise.resolve().then(() => api.listPluginCards()).catch(() => []);
+    for (const card of cards) {
+      if (card.loadStatus === "disabled" || noticed.current.has(card.id) || current.current?.pluginId === card.id) continue;
+      const result = await Promise.resolve().then(() => api.getPluginBackgroundEffects(card.id)).catch(() => null);
+      if (!result?.ok || !result.declared || result.approved || noticed.current.has(card.id)) continue;
+      noticed.current.add(card.id);
+      const { onNotice: show, onOpenPluginSettings: open } = notify.current;
+      show?.({
+        severity: "warning",
+        message: t("pluginBackgroundEffectsNotice.unapproved", { name: result.name }),
+        ...(open ? { action: { label: t("pluginConfigTab.backgroundEffectsReview"), run: () => open(card.id) } } : {}),
+      });
+    }
+  }, [t]);
+
   useEffect(() => {
     let api: ReturnType<typeof getApi>;
     try {
@@ -198,6 +222,7 @@ export function PluginBackgroundEffectsPrompt({ onNotice }: { onNotice?: (notice
         }
         if (result?.ok && !incomplete.current) void Promise.resolve().then(() => api.finishPluginBackgroundEffectsUpgrade()).catch(() => undefined);
         release();
+        if (result?.ok) void noticeUnapproved(api);
       }, () => {
         if (!cancelled) release();
       });
@@ -214,7 +239,7 @@ export function PluginBackgroundEffectsPrompt({ onNotice }: { onNotice?: (notice
       cancelled = true;
       window.removeEventListener("focus", onFocus);
     };
-  }, [pump]);
+  }, [noticeUnapproved, pump]);
 
   useEffect(() => {
     const onReview = (event: Event) => enqueue((event as CustomEvent<string>).detail, true);

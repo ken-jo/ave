@@ -1715,6 +1715,11 @@ export function App() {
     setSettingsTab(normalizeSettingsTab(tab));
     setActiveView("settings");
   }, []);
+  const [pluginSettingsRequest, setPluginSettingsRequest] = useState<{ pluginId: string } | null>(null);
+  const openPluginSettings = useCallback((pluginId: string) => {
+    setPluginSettingsRequest({ pluginId });
+    onOpenSettings("plugin-config");
+  }, [onOpenSettings]);
   // Updates install only through marketplace review.
   const reviewMarketplaceUpdates = useCallback((updates: PackageUpdateView[]) => {
     requestUpdateReview(updates);
@@ -2637,6 +2642,7 @@ export function App() {
           api={api}
           initialTab={settingsTab}
           sectionTarget={target?.section}
+          pluginTarget={pluginSettingsRequest}
           requireSectionVisibility={target?.onVisible !== undefined}
           onSectionApplied={handleSettingsSectionApplied}
           onSaved={handleInlineSettingsSaved}
@@ -3424,7 +3430,7 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
-            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} />
+            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}

@@ -28,6 +28,7 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     llm: false,
     saveError: null as string | null,
     restartFailed: false,
+    loadStatus: "loaded",
   };
   const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => state.running
     ? {
@@ -57,6 +58,7 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     value: {
       getPluginBackgroundEffects,
       approvePluginBackgroundEffects,
+      listPluginCards: vi.fn(async () => [{ id: ID, name: "Digest Plugin", loadStatus: state.loadStatus }]),
       ...(upgrade === undefined ? {} : { getPluginBackgroundEffectsUpgrade, finishPluginBackgroundEffectsUpgrade }),
       onPluginRuntimeUpdated: subscribe(runtime),
       onPluginEnabledChanged: subscribe(enabled),
@@ -356,5 +358,39 @@ describe("the first-launch background effects card", () => {
     empty.started();
     await answer("허용");
     expect(empty.finishPluginBackgroundEffectsUpgrade).not.toHaveBeenCalled();
+  });
+});
+
+describe("the launch notice for unapproved background effects", () => {
+  it("names each enabled plugin with an unapproved scope once, and its Review link opens that plugin without approving", async () => {
+    const host = fakeHost({ reviews: [] });
+    const notice = vi.fn();
+    const openSettings = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={openSettings} />);
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(1));
+    const [shown] = notice.mock.calls[0] as [{ severity: string; message: string; action: { label: string; run: () => void } }];
+    expect(shown).toMatchObject({ severity: "warning", message: expect.stringContaining("Digest Plugin"), action: { label: "검토" } });
+    act(() => shown.action.run());
+    expect(openSettings).toHaveBeenCalledWith(ID);
+    noCard();
+
+    host.started();
+    await card();
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(host.approvePluginBackgroundEffects).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["approved", (host: ReturnType<typeof fakeHost>) => host.state.approved.add(A)],
+    ["undeclared", (host: ReturnType<typeof fakeHost>) => { host.state.sha = null; }],
+    ["disabled", (host: ReturnType<typeof fakeHost>) => { host.state.loadStatus = "disabled"; }],
+  ])("is not shown for a plugin that is %s", async (_label, arrange) => {
+    const host = fakeHost({ reviews: [] });
+    arrange(host);
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={vi.fn()} />);
+    await waitFor(() => expect(host.finishPluginBackgroundEffectsUpgrade).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(notice).not.toHaveBeenCalled();
   });
 });
