@@ -63,7 +63,8 @@ export interface MemoryWriteToolDeps {
 }
 
 // Saves an active memory at once (owner decision 2026-11-04); the user is notified and can undo.
-// DLP, length, invisible-text and marker checks stay; a tainted turn (external or non-keyboard input) cannot write memory.
+// DLP, length, invisible-text and marker checks stay; a tainted turn (non-keyboard input, or external tool output taken in the turn:
+// owner decision 2026-12-21) cannot write memory.
 // Ordinary auto-approval still honors explicit deny, strict mode, staged-origin gates, and tool-call audit.
 export function createMemoryWriteTool(deps: MemoryWriteToolDeps): Tool {
   return createDynamicTool({
@@ -117,7 +118,9 @@ export function createMemoryWriteTool(deps: MemoryWriteToolDeps): Tool {
       if (ctx.metadata?.memoryWriteTainted !== false) {
         deps.notices.skipped(target, "external-context");
         return {
-          output: "memory_write: not saved (external-context): this turn includes input that did not come from the user's keyboard.",
+          output: ctx.metadata?.memoryExternalToolResult === true
+            ? "memory_write: not saved (external-tool-result): this turn took in web, browser, MCP, plugin or other external tool output, so memory cannot be written in it. If the user wants this saved, they can ask for it in a fresh turn."
+            : "memory_write: not saved (external-context): this turn includes input that did not come from the user's keyboard.",
           isError: true,
         };
       }

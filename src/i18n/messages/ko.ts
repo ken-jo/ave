@@ -4144,6 +4144,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "memorySearchPanel.useRead": "읽음",
   "memorySearchPanel.useFilter": "사용 유형 필터",
   "memorySearchPanel.useIncomplete": "일부 사용 기록을 읽지 못했거나 오래된 기록이 정리되었습니다.",
+  "memorySearchPanel.heldOut": "사용 안 함: Ave 가 직접 쓴 메모인지 확인할 수 없어 프롬프트와 검색에서 뺀 메모 ({count}개): {titles}",
   "memorySearchPanel.historyIncomplete": "일부 변경이 기록되지 않았을 수 있습니다. 기록을 쓰는 중에 오류가 있었습니다.",
   "memorySearchPanel.noHistory": "아직 변경 이력이 없습니다",
   "memorySearchPanel.created": "새로 저장",

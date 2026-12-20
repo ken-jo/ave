@@ -209,7 +209,8 @@ export interface MessageMeta {
    * Tool-result generic size cap marker (Issue #902).
    *
    * Set by `ConversationHistory.append`/`restore` on tool_result messages
-   * whose raw content exceeds `MAX_TOOL_RESULT_TOKENS` (shared/tool-result-trim.ts). The in-memory
+   * whose raw content exceeds the history's cap: the model round's `toolResultTokenCap`, between
+   * `MIN_TOOL_RESULT_TOKENS` and `MAX_TOOL_RESULT_TOKENS` (shared/tool-result-trim.ts). The in-memory
    * `content` stays raw verbatim; this field records the original size so
    * provider serialization can substitute a stub and session persistence can
    * keep the raw payload in a file-backed artifact.
@@ -332,6 +333,18 @@ export function latestUserPromptIndex(messages: readonly GenericMessage[]): numb
 export function isTurnStartMessage(message: GenericMessage): message is Extract<GenericMessage, { role: "user" }> {
   return message.role === "user" && message.meta?.compactBoundary !== true
     && message.meta?.withinTurn !== true && message.meta?.reasoningNudge !== true;
+}
+
+/**
+ * Every tool_result row with this id, oldest first. Ids can repeat (OpenAI-compatible backends reuse `call_0`), so the chunk reader
+ * and the memory taint both read this one lookup: the reader serves the first row, and the taint weighs every row.
+ */
+export function toolResultRowsWithId(
+  messages: readonly GenericMessage[],
+  toolUseId: string,
+): Array<Extract<GenericMessage, { role: "tool_result" }>> {
+  return messages.filter((message): message is Extract<GenericMessage, { role: "tool_result" }> =>
+    message.role === "tool_result" && message.toolUseId === toolUseId);
 }
 
 /** A turn start the user typed: not a row the host injected (an agent message, guidance, reports, hook feedback, the

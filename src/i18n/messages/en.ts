@@ -4142,6 +4142,7 @@ export const en = {
   "memorySearchPanel.useRead": "Read",
   "memorySearchPanel.useFilter": "Filter use log",
   "memorySearchPanel.useIncomplete": "Some use records may be missing or older records have been removed.",
+  "memorySearchPanel.heldOut": "Not used: Ave cannot confirm it wrote these notes, so they stay out of prompts and search ({count}): {titles}",
   "memorySearchPanel.historyIncomplete": "Some changes were not recorded. This history may be incomplete.",
   "memorySearchPanel.noHistory": "No recorded changes",
   "memorySearchPanel.created": "Saved",
