@@ -15,6 +15,8 @@ const COPY_NAME = /^executable-(?:[0-9a-f]{64}|[A-Za-z0-9]{6})(?:\.stale)?$/u;
 const LEASE_NAME = /^lease-([1-9]\d{0,9})$/u;
 // This process's holds per copy directory; the first hold writes `lease-<pid>` so another Ave process keeps the copy.
 const holds = new Map<string, number>();
+// Lease writes and unlinks per directory run in order, so a late unlink never removes a newer hold's lease.
+const leaseOps = new Map<string, Promise<void>>();
 // Runtime directories swept by this process; later pins sweep again only after they publish a new copy.
 const swept = new Set<string>();
 
@@ -22,28 +24,44 @@ function runtimeName(platform: NodeJS.Platform): string {
   return platform === "win32" ? "runtime.exe" : "runtime";
 }
 
+function leaseOp(directory: string, op: () => Promise<void>): Promise<void> {
+  const next = (leaseOps.get(directory) ?? Promise.resolve()).then(op);
+  leaseOps.set(directory, next.catch(() => undefined));
+  return next;
+}
+
+function drop(directory: string): boolean {
+  const count = holds.get(directory) ?? 0;
+  if (count > 1) holds.set(directory, count - 1);
+  else holds.delete(directory);
+  return count <= 1;
+}
+
 async function hold(directory: string): Promise<void> {
   const count = holds.get(directory) ?? 0;
   holds.set(directory, count + 1);
   if (count) return;
   try {
-    await fs.writeFile(join(directory, `lease-${process.pid}`), "", { flag: "wx", mode: 0o600 });
+    await leaseOp(directory, async () => {
+      if (!holds.has(directory)) return;
+      try {
+        await fs.writeFile(join(directory, `lease-${process.pid}`), "", { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        // A lease left under this pid by an exited process is adopted; the sweep only accepts regular lease files.
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    });
   } catch (error) {
-    // A lease left under this pid by an exited process is adopted; the sweep only accepts regular lease files.
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
-    holds.delete(directory);
+    drop(directory);
     throw error;
   }
 }
 
 async function release(directory: string): Promise<void> {
-  const count = holds.get(directory) ?? 0;
-  if (count > 1) {
-    holds.set(directory, count - 1);
-    return;
-  }
-  holds.delete(directory);
-  await fs.unlink(join(directory, `lease-${process.pid}`)).catch(() => undefined);
+  if (!drop(directory)) return;
+  await leaseOp(directory, async () => {
+    if (!holds.has(directory)) await fs.unlink(join(directory, `lease-${process.pid}`));
+  }).catch(() => undefined);
 }
 
 function moveHold(from: string, to: string): void {
@@ -62,8 +80,9 @@ function processAlive(pid: number): boolean {
   }
 }
 
+// This process's own hold counts whatever the lease files say; a lease under this pid without a hold is from an exited process.
 function leased(directory: string, pids: readonly number[]): boolean {
-  return pids.some((pid) => pid === process.pid ? holds.has(directory) : processAlive(pid));
+  return holds.has(directory) || pids.some((pid) => pid !== process.pid && processAlive(pid));
 }
 
 // The lease pids of an Ave copy, or null when the entry is not exactly one: a real directory (never a link or junction) holding only regular
@@ -191,6 +210,13 @@ export async function openClaudeCodeRuntimeCopy(
   const keyed = join(runtimeDirectory, `executable-${sourceHash}`);
   const reused = await reuseCopy(keyed, runtime, sourceHash, platform);
   const directory = reused ?? await createCopy(source, keyed, runtime, sourceHash, platform, trustInputs);
+  // Each handle drops its hold once, however often release and reject are called.
+  let held = true;
+  const releaseOnce = async (): Promise<void> => {
+    if (!held) return;
+    held = false;
+    await release(directory);
+  };
   return Object.freeze({
     executable: join(directory, runtime),
     admitted: async () => {
@@ -198,9 +224,9 @@ export async function openClaudeCodeRuntimeCopy(
       swept.add(runtimeDirectory);
       await sweepStaleCopies(runtimeDirectory, directory, runtime).catch(() => undefined);
     },
-    release: () => release(directory),
+    release: releaseOnce,
     reject: async () => {
-      await release(directory);
+      await releaseOnce();
       await removeCopy(directory, runtime).catch(() => false);
     },
   });

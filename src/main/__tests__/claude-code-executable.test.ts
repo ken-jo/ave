@@ -392,9 +392,12 @@ describe("subscription runtime copies across starts", () => {
   async function exitedPid(): Promise<number> {
     const [command, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/c", "exit 0"]] : ["/bin/sh", ["-c", ":"]];
     const child = execFile(command, args as string[]);
-    await new Promise((resolve) => child.once("exit", resolve));
-    if (child.pid === undefined) throw new Error("Fixture process did not start");
-    return child.pid;
+    await new Promise((resolve) => child.once("close", resolve));
+    const pid = child.pid;
+    if (pid === undefined) throw new Error("Fixture process did not start");
+    // Windows keeps an exited pid visible until the last process handle closes.
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })), { timeout: 5000 });
+    return pid;
   }
 
   it("reuses the sealed copy when the source is unchanged and still authenticates it", async () => {
@@ -414,6 +417,41 @@ describe("subscription runtime copies across starts", () => {
         f.discovery.platform, process.arch, RELEASE_FETCH);
       await expect(second.verify()).resolves.toBeUndefined();
     } finally { await second.discard(); }
+  });
+
+  it("keeps the lease of a hold taken while an earlier release is still removing its lease", async () => {
+    const f = await fixture();
+    const first = await pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    const directory = dirname(first.executable);
+    const lease = join(directory, `lease-${process.pid}`);
+    let openUnlink!: () => void;
+    const unlinkGate = new Promise<void>((resolve) => { openUnlink = resolve; });
+    let sawReuse!: () => void;
+    const reuseStarted = new Promise<void>((resolve) => { sawReuse = resolve; });
+    const unlink = fs.unlink.bind(fs);
+    const readdir = fs.readdir.bind(fs);
+    vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+      if (String(path) === lease) await unlinkGate;
+      return unlink(path);
+    });
+    vi.spyOn(fs, "readdir").mockImplementation(((path: string, ...args: unknown[]) => {
+      if (String(path) === directory) sawReuse();
+      return (readdir as (...values: unknown[]) => unknown)(path, ...args);
+    }) as typeof fs.readdir);
+    const released = first.discard();
+    const pinning = pinClaudeCodeExecutable(f.source, f.runtime, f.discovery, RELEASE_FETCH);
+    await reuseStarted;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    openUnlink();
+    await released;
+    const second = await pinning;
+    try {
+      expect(second.executable).toBe(first.executable);
+      expect(readdirSync(directory)).toContain(`lease-${process.pid}`);
+      await first.discard();
+      expect(readdirSync(directory)).toContain(`lease-${process.pid}`);
+    } finally { await second.discard(); }
+    expect(readdirSync(directory)).toEqual([basename(first.executable)]);
   });
 
   it("replaces a tampered copy at the keyed name instead of authenticating it", async () => {
