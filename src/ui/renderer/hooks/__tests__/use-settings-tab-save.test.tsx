@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { userEvent } from "@testing-library/user-event";
 import { Tabs, TabsContent, TabsTrigger, VerticalTabsList } from "../../../../components/ui/tabs.js";
 import type { AveApi } from "../../types.js";
 import { useSettingsTab } from "../use-settings-tab.js";
@@ -20,6 +20,21 @@ async function hydrated(api: AveApi) {
   await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
   await act(async () => {});
   return hook;
+}
+
+// The same wiring as SettingsContent: automatic activation on the wide layout reports the tab as it changes.
+function Harness({ api }: { api: AveApi }) {
+  const { settingsTab, setSettingsTab } = useSettingsTab(api);
+  return (
+    <Tabs orientation="vertical" activationMode="automatic" value={settingsTab} onValueChange={setSettingsTab}>
+      <VerticalTabsList>
+        <TabsTrigger value="appearance">Appearance</TabsTrigger>
+        <TabsTrigger value="permissions">Permissions</TabsTrigger>
+      </VerticalTabsList>
+      <TabsContent value="appearance">appearance</TabsContent>
+      <TabsContent value="permissions">permissions</TabsContent>
+    </Tabs>
+  );
 }
 
 describe("useSettingsTab persistence", () => {
@@ -55,21 +70,7 @@ describe("useSettingsTab persistence", () => {
 
   it("sends one update for one click on a settings tab", async () => {
     const { api, updateSettings } = fakeApi("appearance");
-    function Harness() {
-      const { settingsTab, setSettingsTab } = useSettingsTab(api);
-      // The same wiring as SettingsContent: automatic activation on the wide layout reports the tab as it changes.
-      return (
-        <Tabs orientation="vertical" activationMode="automatic" value={settingsTab} onValueChange={setSettingsTab}>
-          <VerticalTabsList>
-            <TabsTrigger value="appearance">Appearance</TabsTrigger>
-            <TabsTrigger value="permissions">Permissions</TabsTrigger>
-          </VerticalTabsList>
-          <TabsContent value="appearance">appearance</TabsContent>
-          <TabsContent value="permissions">permissions</TabsContent>
-        </Tabs>
-      );
-    }
-    render(<Harness />);
+    render(<Harness api={api} />);
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
     await act(async () => {});
     await userEvent.click(screen.getByText("Permissions"));
