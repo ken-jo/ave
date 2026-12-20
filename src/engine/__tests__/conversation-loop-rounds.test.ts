@@ -1226,6 +1226,74 @@ describe("ConversationLoop queryLoop", () => {
     },
   );
 
+  it("directory instructions on a result the round budget stubs reach the model whole on the next result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-round-budget-agents-"));
+    try {
+      const project = join(dir, "project");
+      mkdirSync(join(project, "pkg"), { recursive: true });
+      const MARKER = "PKG-RULE: run the package gate before commit";
+      // Longer than a stub's tail preview, as real instruction files are, so a stub cannot show their start.
+      writeFileSync(join(project, "pkg", "AGENTS.md"), `${MARKER}\n${"- keep this rule\n".repeat(400)}`);
+      // About 24K tokens each: whole under a 200K window's cap, so only the round budget can stub them.
+      const body = "P".repeat(24_000 * 4);
+      const toolRegistry = new ToolRegistry();
+      toolRegistry.register(createDynamicTool({
+        name: "probe", description: "reads a file", source: "builtin", category: "read",
+        isReadOnly: () => true, jsonSchema: { type: "object", properties: { path: { type: "string" } } },
+        execute: async (input) => ({ output: (input as { path: string }).path.endsWith("small.ts") ? "small" : body, isError: false }),
+      }));
+      toolRegistry.register(createReadToolResultChunkTool());
+      const requests: Array<Pick<StreamTurnParams, "systemPrompt" | "messages">> = [];
+      const provider: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+          requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages }));
+          if (requests.length === 1) {
+            for (let i = 0; i < MAX_TOOL_CALLS_PER_ROUND; i += 1) {
+              yield { type: "tool_call", id: `read-${i}`, name: "probe", input: { path: `pkg/file-${i}.ts` } };
+            }
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          if (requests.length === 2) {
+            yield { type: "tool_call", id: "read-small", name: "probe", input: { path: "pkg/small.ts" } };
+            yield { type: "message_complete", stopReason: "tool_use" };
+            return;
+          }
+          yield { type: "text_delta", text: "done" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        },
+      } as LLMProvider;
+      const loop = windowLoop(200_000, toolRegistry);
+      loop.initializeConversation("main", { projectRoot: project, projectName: "project" });
+      (loop as { provider: LLMProvider | null }).provider = provider;
+
+      const turn = await loop.runTurn("read the package", undefined, undefined, { ...userKeyboardTurn() });
+
+      expect(turn.text).toContain("done");
+      expect(requests).toHaveLength(3);
+      const wholeOnWire = (request: Pick<StreamTurnParams, "messages">): string => JSON.stringify(
+        prepareMarkedToolResultsForWire(request.messages as GenericMessage[]).filter((m) => m.role === "tool_result"),
+      );
+      const rows = loop.getHistory().getMessages().filter(
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+      );
+      const roundRows = rows.filter((m) => m.toolUseId.startsWith("read-") && m.toolUseId !== "read-small");
+      // The first read carried the instructions, which made it the largest, so the round budget stubbed it.
+      const carrier = roundRows.find((m) => m.content.includes(MARKER));
+      expect(carrier?.meta?.truncated).toBeDefined();
+      expect(wholeOnWire(requests[1] as Pick<StreamTurnParams, "messages">)).not.toContain(MARKER);
+      // A stubbed row no longer counts as carrying them, so the next eligible result attaches them again, whole.
+      expect(carrier?.meta?.directoryInstructions).toBeUndefined();
+      const next = rows.find((m) => m.toolUseId === "read-small");
+      expect(next?.content).toContain(MARKER);
+      expect(next?.meta?.truncated).toBeUndefined();
+      expect(wholeOnWire(requests[2] as Pick<StreamTurnParams, "messages">)).toContain(MARKER);
+    } finally {
+      await cleanupTmpDir(dir);
+    }
+  });
+
   it("a switch to a smaller window marks the oversized held results once, so the next request fits; switching back keeps the marks", async () => {
     const toolRegistry = new ToolRegistry();
     // About 24K tokens: whole under a 200K window's cap, far over a 32K window's.

@@ -139,8 +139,10 @@ export class ConversationHistory {
     return stubbed;
   }
 
+  /** Mark a held result as a stub. Its directory instructions no longer reach the model, so they are un-recorded and
+   * attach again to the next eligible result. */
   private stubToolResult(row: ToolResultRow): void {
-    this.updateRowMeta(row, { truncated: measureToolResult(row.content) });
+    this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
   }
 
   append(message: GenericMessage, provenance?: HistoryAppendProvenance): StoredMessage {
