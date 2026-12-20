@@ -61,7 +61,7 @@ import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
 import { fenceBrowserContent } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
-import { BROWSER_READ_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
@@ -2090,7 +2090,7 @@ describe("browser tools", () => {
     expect(delta.output).toContain("no changes");
     const full = await run(BROWSER_TOOL.snapshot, { tabId: agent.handle, interactive: true, maxChars: 50_000 });
     expect(full.output).toContain('Article 299 with a long headline" [ref=e300]');
-    const meta = trimOversizedToolResult(full.output);
+    const meta = trimOversizedToolResult(full.output, MIN_TOOL_RESULT_TOKENS);
     expect(meta.truncated).toBeDefined();
     const chunk = await createReadToolResultChunkTool().execute({ toolUseId: "toolu_full", query: "Article 299" }, {
       cwd: dir, extraAllowedDirectories: [], metadata: { [TOOL_RESULT_CHUNK_READER_METADATA_KEY]: () => ({ toolUseId: "toolu_full", toolName: BROWSER_TOOL.snapshot, content: full.output, meta }) },

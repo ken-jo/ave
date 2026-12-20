@@ -193,6 +193,8 @@ export interface ExecuteOptions {
   a2aCausalContext?: A2AAgentCausalContext;
   abortSignal?: AbortSignal;
   toolResultChunkReader?: ToolResultChunkReader;
+  /** The model round's result cap (`toolResultTokenCap`); without one, `MIN_TOOL_RESULT_TOKENS`. */
+  toolResultTokenCap?: number;
   toolOutputCaptureFactory?: ToolOutputCaptureFactory;
   permissionContext?: ToolPermissionContext;
   executionCwd?: string;

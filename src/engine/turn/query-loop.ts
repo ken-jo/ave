@@ -82,6 +82,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
+import { toolResultCaps } from "../../shared/tool-result-trim.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import {
   authorizationRequiredStateOf,
@@ -180,6 +181,11 @@ export async function queryLoop(
     const subscriptionUsageIsOpaque = subscriptionRuntime !== undefined;
     const runtimeContextBudget = contextBudgetForCurrentRuntime(self);
     const model = runtimeContextBudget.model;
+    // One set of result limits per turn, from this route's window: read_file fits to the per-result cap, the history
+    // marks against it, and each round's results together stay within the round budget.
+    const turnToolResultCaps = toolResultCaps(runtimeContextBudget);
+    self.history.setToolResultCaps(turnToolResultCaps);
+    const turnToolResultTokenCap = turnToolResultCaps.perResult;
     // Subscription reasoning never inherits inactive API-key settings.
     // API thinking budgets share the route-resolved effective output limit.
     const effectiveOutput = runtimeContextBudget.output;
@@ -1726,6 +1732,7 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          toolResultTokenCap: turnToolResultTokenCap,
         });
         const meta = directoryInstructions
           ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
@@ -1784,6 +1791,7 @@ export async function queryLoop(
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
             ownedOutputCaptures.add(capture);
@@ -2059,6 +2067,11 @@ export async function queryLoop(
       // Synthetic terminal results have no invocation callback; completed calls are already stored.
       await pendingToolResult;
       for (const result of toolResults) await appendToolResult(result);
+      // Before the next request carries this round, hold its results to the round budget.
+      self.history.enforceToolResultRoundBudget([
+        ...pendingToolCallsCapped.map((tc) => tc.id),
+        ...toolUsesForExecutor.map((toolUse) => toolUse.id),
+      ]);
       if (abortSignal?.aborted) {
         log.info(
           `queryLoop: EARLY-EXIT(tool-abort) — round=${roundIndex} toolResults=${toolResults.length}`,
