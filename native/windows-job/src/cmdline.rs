@@ -1,4 +1,4 @@
-// Raw command-line and path parsing over UTF-16 units, matching the MSVC runtime calls launcher.cpp used.
+// Raw command-line and path parsing over UTF-16 units, matching the MSVC runtime's argument rules.
 
 use crate::win32;
 
