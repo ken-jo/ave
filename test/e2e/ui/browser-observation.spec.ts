@@ -155,7 +155,7 @@ for (const type of ['touchstart', 'touchend', 'touchcancel', 'click', 'mousedown
       if (!window) throw new Error("Browser fixture window unavailable");
       const { width, height } = window.getContentBounds();
       return { width, height };
-    }).then((size) => matchesNativeSize(size, { width: 1280, height: 860 }))).toBe(true);
+    }).then((size) => ({ size, matches: matchesNativeSize(size, { width: 1280, height: 860 }) }))).toMatchObject({ matches: true });
     await page.evaluate(async () => {
       await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback-browser");
       const mode = await window.ave.permission.setMode("strict");
