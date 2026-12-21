@@ -37,6 +37,7 @@ import type { PricingOverride } from "../shared/pricing-overrides.js";
 import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 import type { JudgeModelRef } from "../permissions/judge/judge-settings.js";
 import { isCompactionModelSelection } from "../shared/compaction-model.js";
+import { isMemoryManagerModelSelection } from "../shared/memory-manager-model.js";
 import {
   sanitizePluginConfig,
   sanitizePluginConfigKey,
@@ -371,6 +372,8 @@ interface LlmFallbackEntry {
 export interface LLMSettings {
   /** Saved summarizer destination and model. Null follows the current chat model. */
   compactionModelSelection?: JudgeModelRef | null;
+  /** Saved memory manager destination and model (write decisions, retirement, pre-compaction harvest). Null follows the current chat model. */
+  memoryManagerModelSelection?: JudgeModelRef | null;
   /** Legacy model id retained only when its stored route cannot be migrated. */
   compactionModel?: string;
   /** Legacy authentication route used only to migrate compactionModel. */
@@ -412,6 +415,7 @@ export interface LLMSettings {
 /** Patch shape for `SettingsService.patch()`. Vendor blocks are partial so a UI save touching a single vendor doesn't have to send every default or marketplace provider block. */
 export interface LLMSettingsPatch {
   compactionModelSelection?: JudgeModelRef | null;
+  memoryManagerModelSelection?: JudgeModelRef | null;
   compactionModel?: string;
   compactionModelRoute?: string;
   activeChatRuntime?: ActiveChatRuntime;
@@ -441,6 +445,10 @@ export interface ChatSettings {
   /** Host progress nudges report rounds, elapsed time, and failures at a policy-controlled cadence; zero disables them.
    * Nudges are transient wire guidance, with progress.nudge recording the decision rather than persisting stale numbers. */
   progressNudgeRounds: number;
+  /** Interactive main chats on Anthropic's own endpoint ask for a one-hour prompt-cache lifetime on every breakpoint but
+   * the newest, so a pause between turns longer than five minutes still reads the cache. A custom base URL, headless and
+   * exec runs, unattended stages, routines and sub-agents always keep the provider's default five minutes. */
+  promptCacheExtendedTtl: boolean;
 }
 
 /** A renderer patch named a field that is invalid at the live settings boundary. Disk recovery is deliberately different: malformed persisted settings
@@ -496,6 +504,9 @@ export interface FeatureFlags {
   /** When true, idle IDLE_SCAN may send eligible active global and current explicit-project raw memories to the
    * configured LLM to update a derived long-term overview. Default false: manual consolidation remains available. */
   idleMemoryConsolidation?: boolean;
+  /** When true, memory recall adds cosine similarity from the local embedding model (the memory map's model, run in its
+   * inference child) to BM25. Default false: recall is lexical and the model is never loaded for it. */
+  memoryRetrievalEmbeddings?: boolean;
   /** Review verified skill invocations at task or session completion. */
   automaticSkillMemory?: boolean;
   /** Allow a separate model request for main chat follow-ups. */
@@ -1400,6 +1411,11 @@ export class SettingsService {
         && (!isCompactionModelSelection(partial.llm.compactionModelSelection)
           || (partial.llm.compactionModelSelection !== null && !partial.llm.compactionModelSelection?.route))) {
         throw new Error("Invalid compaction model selection");
+      }
+      if (Object.hasOwn(partial.llm, "memoryManagerModelSelection")
+        && (!isMemoryManagerModelSelection(partial.llm.memoryManagerModelSelection)
+          || (partial.llm.memoryManagerModelSelection !== null && !partial.llm.memoryManagerModelSelection?.route))) {
+        throw new Error("Invalid memory manager model selection");
       }
       const nextLlm = mergeLlmPatch(
         this.settings.llm,

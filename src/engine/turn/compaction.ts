@@ -27,11 +27,11 @@ import {
   getModelPreflightThreshold,
   getModelPreflightThresholdSource,
   getModelUsableContext,
-  PROMPT_CACHE_LIFETIME_MS,
   type PreflightThresholdSource,
   type WireEstimateRoute,
 } from "../auto-compact.js";
 import { t } from "../../i18n/index.js";
+import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import { createLogger } from "../../lib/logger.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../shared/model-host-policy.js";
@@ -334,7 +334,7 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
   const budget = contextBudgetForCurrentRuntime(self);
   if (request.identity !== budget.identity || request.params.promptCacheKey !== self.sessionId) return undefined;
-  if (Date.now() - request.sentAt > PROMPT_CACHE_LIFETIME_MS) return undefined;
+  if (Date.now() - request.sentAt > promptCacheLifetimeMs(request.writtenCacheTtl)) return undefined;
   if (!self.history.holdsUnchanged(request.heldRows)) return undefined;
   const prefixTokens = self.projectProviderRequestInput({
     systemPrompt: request.params.systemPrompt,
@@ -518,6 +518,28 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
     }
   }
 
+/**
+ * Before the rewrite drops rows, hand the user rows it drops to memory capture for one bounded harvest. Queuing is all
+ * that happens here: the harvest runs later in the capture queue, so it can never fail or delay the compaction.
+ */
+function queueMemoryHarvest(
+  self: ConversationLoop,
+  sessionId: string,
+  messagesBefore: readonly import("../llm/types.js").GenericMessage[],
+  newHistory: readonly import("../llm/types.js").GenericMessage[],
+): void {
+  const enqueueHarvest = self.deps.memoryCaptureService?.enqueueHarvest;
+  if (!enqueueHarvest) return;
+  try {
+    const kept = new Set(newHistory.flatMap((message) => message.meta?.messageId ? [message.meta.messageId] : []));
+    const messageIds = messagesBefore.flatMap((message) =>
+      message.role === "user" && message.meta?.messageId && !kept.has(message.meta.messageId) ? [message.meta.messageId] : []);
+    if (messageIds.length > 0) enqueueHarvest.call(self.deps.memoryCaptureService, { sessionId, messageIds });
+  } catch (error) {
+    log.warn(`applyBoundaryToSession: memory harvest was not queued — ${(error as Error).message}`);
+  }
+}
+
 export async function applyBoundaryToSession(
   self: ConversationLoop,
     result: import("../structured-compact.js").CompactWithBoundaryResult,
@@ -531,6 +553,7 @@ export async function applyBoundaryToSession(
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const sessionId = self.sessionId;
+    queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
       await self.deps.memoryManager.sessions.keepTranscriptTitle(sessionId, messagesBefore);
@@ -713,7 +736,7 @@ export function clearAgedToolResultsAtTurnStart(
     preflight,
     armedAbove: self.toolResultClearArmedAbove,
     // No request with reported cache use since the session started or resumed: nothing is known to be cached.
-    cacheLapsed: self.lastPromptCacheWriteAt === undefined || Date.now() - self.lastPromptCacheWriteAt > PROMPT_CACHE_LIFETIME_MS,
+    cacheLapsed: self.promptCacheWarmUntil === undefined || Date.now() > self.promptCacheWarmUntil,
   });
   self.toolResultClearArmedAbove = pass.armedAbove;
   if (pass.cleared === 0) return;

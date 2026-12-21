@@ -3638,6 +3638,15 @@ describe("SettingsService chat normalization", () => {
     expect(s.get("chat").progressNudgeRounds).toBe(0);
   });
 
+  it("asks for the one-hour prompt cache by default and keeps an explicit off, ignoring a mistyped value", async () => {
+    const s = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(s.get("chat").promptCacheExtendedTtl).toBe(true);
+    await s.patch({ chat: { ...s.get("chat"), promptCacheExtendedTtl: false } });
+    expect(s.get("chat").promptCacheExtendedTtl).toBe(false);
+    await s.patch({ chat: { ...s.get("chat"), promptCacheExtendedTtl: "yes" as never } });
+    expect(s.get("chat").promptCacheExtendedTtl).toBe(true);
+  });
+
   it("rejects a mistyped cadence rather than disabling the notification", async () => {
     const s = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     await s.patch({ chat: { ...s.get("chat"), progressNudgeRounds: "often" as never } });

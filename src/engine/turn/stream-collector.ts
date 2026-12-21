@@ -43,6 +43,7 @@ export interface StreamCollectParams {
   // Prefill marks the final assistant row as a partial response to continue verbatim.
   continuationPrefill?: boolean;
   promptCacheKey?: string;
+  promptCacheTtl?: StreamTurnParams["promptCacheTtl"];
   /** The call class and, for chat rounds, the round's identity and projection; see `StreamTurnParams`. */
   functionId?: StreamTurnParams["functionId"];
   usageContext?: StreamTurnParams["usageContext"];
@@ -147,6 +148,7 @@ export async function collectRoundStream(
         : { thinkingBudgetTokens: llmSettings.thinkingBudgetTokens }),
       ...(continuationPrefill ? { continuationPrefill: true } : {}),
       ...(params.promptCacheKey === undefined ? {} : { promptCacheKey: params.promptCacheKey }),
+      ...(params.promptCacheTtl === undefined ? {} : { promptCacheTtl: params.promptCacheTtl }),
       // API limits resolve before collection; managed runtimes own their protocol output controls.
       ...(llmSettings.outputTokenLimit === undefined
         ? {}

@@ -505,6 +505,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:memory:index:sections:update",
         "ave:memory:index:update-if-unchanged",
         "ave:memory:long-term:refresh",
+        "ave:memory:retired:restore",
         "ave:memory:sessions:list",
         "ave:memory:sessions:search",
         "ave:memory:summaries-get",

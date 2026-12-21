@@ -4,7 +4,7 @@ import { browserCodeHolderFixture } from "../../../__tests__/support/browser-cod
 import { mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildBrowserCodeSandboxChild } from "../../../__tests__/support/browser-code-sandbox-bundle.js";
@@ -73,7 +73,7 @@ vi.mock("../../../lib/logger.js", async importOriginal => {
     createCompactLogger: (name: string) => {
       if (name !== "browser-code-sandbox") return actual.createCompactLogger(name);
       warn.mockImplementation(record => compactCapture.warn(record));
-      return { warn };
+      return { warn, debug: vi.fn() };
     },
     createLogger: (name: string, bestEffort?: boolean) =>
       name === "browser-code-sandbox" ? { warn } : actual.createLogger(name, bestEffort),
@@ -164,12 +164,14 @@ import {
   BrowserCodeHostRefusalError,
   BrowserCodeSandboxProcessError,
   buildCodeSandboxNodeArgs,
+  buildWindowsCodeSandboxHolderRequest,
   resolveCodeSandboxPosixReadRoots,
   resolveCodeSandboxReadRoots,
   runBrowserCodeInChild,
 } from "../browser-code-sandbox-process.js";
 import { encodeCodeSandboxFrame } from "../browser-code-sandbox-protocol.js";
 import { getManagedChildProcessCount } from "../../managed-child-processes.js";
+import { releaseBrowserCodeStandbys } from "../browser-code-standby.js";
 
 describe("browser-code-sandbox child process confinement", () => {
   let route: Awaited<ReturnType<typeof browserCodeHolderFixture>>;
@@ -581,6 +583,55 @@ describe("browser-code-sandbox child process confinement", () => {
     expect(args.at(-1)).toBe(join(bundleDir, CODE_SANDBOX_CHILD_FILE));
 
     await expect.poll(getManagedChildProcessCount, { timeout: 5_000 }).toBe(0);
+  });
+
+  it.skipIf(process.platform === "win32")("starts a session's standby in the same offline holder, with the same flags, and runs one script in it", async () => {
+    const dispatch = async () => ({
+      ok: true as const,
+      result: { ok: true, isError: false, header: { tabId: "tab-7" }, body: "button Ok", raw: "", hasImage: false },
+    });
+    const code = "const snap = await browser.snapshot({ interactive: true }); return snap.body;";
+    try {
+      const first = await runBrowserCodeInChild({ code, dispatch, standbyKey: "holder-session" });
+      expect(first.confinement).toBe(process.platform === "darwin" ? "macos-seatbelt" : "linux-container");
+      // The run's own holder and the session's standby, launched by the same holder route with identical arguments.
+      await expect.poll(() => runtime.spawnArgs.length, { timeout: 10_000 }).toBe(2);
+      expect(runtime.spawnArgs[1]).toEqual(runtime.spawnArgs[0]);
+      expect(runtime.unconfinedSpawns).toEqual([]);
+
+      const second = await runBrowserCodeInChild({ code, dispatch, standbyKey: "holder-session" });
+      expect(second).toMatchObject({ value: "button Ok", confinement: first.confinement });
+      // The second run took the standby: the only new holder is the next standby.
+      await expect.poll(() => runtime.spawnArgs.length, { timeout: 10_000 }).toBe(3);
+      expect(runtime.seatbeltCalls + runtime.linuxCalls).toBe(3);
+    } finally {
+      releaseBrowserCodeStandbys(() => true);
+    }
+    await expect.poll(getManagedChildProcessCount, { timeout: 10_000 }).toBe(0);
+  });
+
+  it("runs a development build's Windows container child from the staged copy and grants nothing outside it", async () => {
+    const { _resetMxcDevHolderHostForTest, setMxcDevHolderHost } = await import("../../../permissions/mxc-holder-host.js");
+    const originalFs = createRequire(import.meta.url)("original-fs") as typeof import("node:fs");
+    const layoutDir = originalFs.mkdtempSync(join(cacheDir, "dev-holder-"));
+    onTestFinished(() => originalFs.rmSync(layoutDir, { recursive: true, force: true, maxRetries: 5 }));
+    const staged = join(layoutDir, "runtime", "mxc-dev-holder", "0".repeat(32));
+    const main = join(staged, "resources", "app.asar.unpacked", "app-0123456789abcdef", "dist", "src", "main");
+    originalFs.mkdirSync(main, { recursive: true });
+    originalFs.writeFileSync(join(staged, "electron.exe"), "");
+    originalFs.writeFileSync(join(main, CODE_SANDBOX_CHILD_FILE), "");
+    setProcessPlatform("win32");
+    setMxcDevHolderHost({ executable: join(staged, "electron.exe"), resources: join(staged, "resources"), home: layoutDir,
+      supervisorEntry: join(main, "mxc-extension-supervisor.js"), entries: { [CODE_SANDBOX_CHILD_FILE]: join(main, CODE_SANDBOX_CHILD_FILE) } });
+    onTestFinished(_resetMxcDevHolderHostForTest);
+    const checkout = join(layoutDir, "checkout");
+    const request = buildWindowsCodeSandboxHolderRequest(process.execPath, join(checkout, "dist", "src", "main", CODE_SANDBOX_CHILD_FILE), checkout);
+    const root = originalFs.realpathSync.native(staged);
+    const inside = (path: string) => !relative(root, originalFs.realpathSync.native(path)).startsWith("..");
+    expect(request.args.at(-1)).toBe(join(main, CODE_SANDBOX_CHILD_FILE));
+    const nodeReads = request.args.filter(arg => arg.startsWith("--allow-fs-read=")).map(arg => arg.slice("--allow-fs-read=".length));
+    for (const path of [...request.allowRead, ...request.ownedReadRoots, ...nodeReads]) expect(inside(path), path).toBe(true);
+    expect(request.allowRead).toEqual([root, main]);
   });
 
   it("limits the packaged child to its native bundle and archive paths", () => {

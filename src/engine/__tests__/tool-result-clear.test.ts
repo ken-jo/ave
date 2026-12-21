@@ -9,9 +9,8 @@ import {
   estimateMessagesTokens,
   TOOL_RESULT_CLEAR_KEEP_TURNS,
   TOOL_RESULT_CLEAR_MIN_TOKENS,
-  PROMPT_CACHE_LIFETIME_MS,
 } from "../auto-compact.js";
-import { PROMPT_CACHE_TTL_MS } from "../llm/vercel/prompt-cache.js";
+import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { unchangedReadPointer } from "../../tools/file-read-state.js";
 import { orphanReadPointerText, prepareMarkedToolResultsForWire, toolResultContentReachesWire } from "../wire-serialize.js";
@@ -163,8 +162,9 @@ describe("clearAgedToolResults", () => {
     expect(wire.filter((row) => row.role === "assistant").map((row) => row.content)).toContain("done 7");
   });
 
-  it("judges a lapsed cache by the TTL the cache breakpoints ask for", () => {
-    expect(PROMPT_CACHE_LIFETIME_MS).toBe(PROMPT_CACHE_TTL_MS);
+  it("judges a lapsed cache by the lifetime the request's older message breakpoint asked for", () => {
+    expect(promptCacheLifetimeMs(undefined)).toBe(5 * 60 * 1000);
+    expect(promptCacheLifetimeMs("1h")).toBe(60 * 60 * 1000);
   });
 
   it("omits a reasoning-only row whose thinking is withheld instead of sending an empty assistant message", () => {

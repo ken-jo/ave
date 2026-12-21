@@ -107,8 +107,9 @@ function readLines(output: string): string[] {
   return output.split("\n").slice(1).map((line) => line.replace(/^ *\d+\t/, ""));
 }
 
-function portablePath(path: string): string {
-  return path.replace(/\\/g, "/");
+// list_files / glob_files text: a root header line, then one entry per line with its path first.
+function listingRows(output: string): string[] {
+  return output.split("\n").slice(1).filter((line) => line.length > 0).map((line) => line.split("\t")[0]);
 }
 
 beforeEach(() => {
@@ -595,15 +596,36 @@ describe("file native tools", () => {
     );
 
     expect(result.isError).toBe(false);
-    const body = parse(result.output);
-    const entries = body.entries as Array<{ relativePath: string; type: string }>;
-    expect(entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ relativePath: "README.md", type: "file" }),
-        expect.objectContaining({ relativePath: "src", type: "directory" }),
-        expect.objectContaining({ relativePath: "src/a.ts", type: "file" }),
-      ]),
-    );
+    const [header, ...lines] = result.output.split("\n");
+    expect(header).toBe(workDir);
+    expect(lines).toEqual(expect.arrayContaining([
+      `README.md\t${statSync(join(workDir, "README.md")).size}`,
+      "src/",
+      `src/a.ts\t${statSync(join(workDir, "src", "a.ts")).size}`,
+    ]));
+    expect(result.output).not.toContain(join(workDir, "src"));
+    expect(result.metadata).toMatchObject({ path: workDir, truncated: false });
+  });
+
+  it("list_files adds a modification time only when asked", async () => {
+    const plain = await new ListFilesTool().execute({ path: ".", depth: 1, limit: 20 }, ctx());
+    expect(plain.output.split("\n").slice(1).every((line) => line.split("\t").length <= 2)).toBe(true);
+    const timed = await new ListFilesTool().execute({ path: ".", depth: 1, limit: 20, includeMtime: true }, ctx());
+    const readme = timed.output.split("\n").find((line) => line.startsWith("README.md\t"));
+    const mtime = new Date(Math.trunc(statSync(join(workDir, "README.md")).mtimeMs / 1000) * 1000).toISOString().replace(".000Z", "Z");
+    expect(readme).toBe(`README.md\t${statSync(join(workDir, "README.md")).size}\t${mtime}`);
+    // The walk stats files only, so a directory keeps both placeholders.
+    expect(timed.output.split("\n")).toContain("src/\t-\t-");
+  });
+
+  // Windows file names cannot hold a tab or a double quote.
+  it.skipIf(process.platform === "win32")("list_files and glob_files write a name holding a tab or a leading quote as a JSON string", async () => {
+    writeFileSync(join(workDir, "evil\tname.ts"), "x", "utf8");
+    writeFileSync(join(workDir, "\"quoted.ts"), "x", "utf8");
+    const listed = await new ListFilesTool().execute({ path: ".", depth: 1, limit: 50 }, ctx());
+    expect(listed.output.split("\n")).toEqual(expect.arrayContaining([`${JSON.stringify("evil\tname.ts")}\t1`, `${JSON.stringify("\"quoted.ts")}\t1`]));
+    const globbed = await new GlobFilesTool().execute({ path: ".", pattern: "*.ts", limit: 50 }, ctx());
+    expect(listingRows(globbed.output)).toEqual(expect.arrayContaining([JSON.stringify("evil\tname.ts"), JSON.stringify("\"quoted.ts")]));
   });
 
   it("glob_files matches paths without reading file contents", async () => {
@@ -613,11 +635,15 @@ describe("file native tools", () => {
     );
 
     expect(result.isError).toBe(false);
-    const body = parse(result.output);
-    const matches = body.matches as string[];
-    expect(matches).toHaveLength(2);
-    expect(matches.some((p) => portablePath(p).endsWith("src/a.ts"))).toBe(true);
-    expect(matches.some((p) => portablePath(p).endsWith("src/nested/b.ts"))).toBe(true);
+    const [header] = result.output.split("\n");
+    expect(header).toBe(`${workDir}\tsrc/**/*.ts`);
+    expect(listingRows(result.output).sort()).toEqual(["src/a.ts", "src/nested/b.ts"]);
+    expect(result.metadata).toMatchObject({ path: workDir, pattern: "src/**/*.ts", matchCount: 2 });
+  });
+
+  it("glob_files on a file root names the file relative to its folder", async () => {
+    const result = await new GlobFilesTool().execute({ path: "README.md", pattern: "*.md", limit: 20 }, ctx());
+    expect(result.output).toBe(`${workDir}\t*.md\nREADME.md`);
   });
 
   it("grep_files matches content lines with file and line", async () => {
@@ -660,14 +686,12 @@ describe("file native tools", () => {
 
     const listed = await new ListFilesTool().execute({ path: ".", depth: 4, limit: 50 }, ctx());
     expect(listed.isError).toBe(false);
-    const entries = parse(listed.output).entries as Array<{ relativePath: string }>;
-    expect(entries.map((entry) => entry.relativePath)).not.toEqual(
-      expect.arrayContaining([".env", ".ssh", ".ssh/id_rsa", ".ave/secrets/token.txt"]),
-    );
+    const rows = listingRows(listed.output);
+    for (const hidden of [".env", ".ssh/", ".ssh/id_rsa", ".ave/secrets/token.txt"]) expect(rows).not.toContain(hidden);
 
     const globbed = await new GlobFilesTool().execute({ path: ".", pattern: "**/.env", limit: 50 }, ctx());
     expect(globbed.isError).toBe(false);
-    expect(parse(globbed.output).matches).toEqual([]);
+    expect(listingRows(globbed.output)).toEqual([]);
 
     for (const outputMode of ["content", "files_with_matches", "count"] as const) {
       const grepped = await new GrepFilesTool().execute({ path: ".", pattern: "needle", limit: 50, outputMode }, ctx());
@@ -688,15 +712,13 @@ describe("file native tools", () => {
 
     const listed = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 1000 }, ctx());
     expect(listed.isError, listed.output).toBe(false);
-    const entries = parse(listed.output).entries as Array<{ relativePath: string }>;
-    expect(entries.map((entry) => entry.relativePath)).toEqual(kept);
+    expect(listingRows(listed.output)).toEqual(kept);
+    expect(listed.output.split("\n")[0]).toBe(join(workDir, "wide"));
 
     const limited = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 100 }, ctx());
     expect(limited.isError, limited.output).toBe(false);
-    const page = parse(limited.output);
-    expect((page.entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath))
-      .toEqual(kept.slice(0, 100));
-    expect(page.truncated).toBe(true);
+    expect(listingRows(limited.output)).toEqual(kept.slice(0, 100));
+    expect(limited.output.split("\n")[0]).toBe(`${join(workDir, "wide")}\ttruncated`);
   });
 
   it("list judges an entry again when it turns into a link to a secret folder while an earlier entry is read", async () => {
@@ -721,7 +743,7 @@ describe("file native tools", () => {
       const listed = await new ListFilesTool().execute({ path: "swap", depth: 1, limit: 50 }, ctx());
       expect(listed.isError, listed.output).toBe(false);
       expect(swapped).toBe(true);
-      expect((parse(listed.output).entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath)).toEqual(["a.txt"]);
+      expect(listingRows(listed.output)).toEqual(["a.txt"]);
     } finally {
       statSpy.mockRestore();
       syncBuiltinESMExports();
@@ -878,8 +900,7 @@ describe("file native tools", () => {
     );
 
     expect(result.isError).toBe(false);
-    const body = parse(result.output);
-    expect(body.matches).toEqual([expect.stringContaining("zzz-target.ts")]);
+    expect(listingRows(result.output)).toEqual(["zzz-target.ts"]);
   });
 
   it("grep_files scans beyond early non-matching files before applying the match limit", async () => {

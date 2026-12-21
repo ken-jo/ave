@@ -27,7 +27,7 @@ import {
   ApprovalGate,
   type ApprovalSurfaceResolver,
 } from "../permissions/approval-gate.js";
-import { loadPolicy } from "../permissions/policy-store.js";
+import { loadPolicy, type PolicyLoadStep } from "../permissions/policy-store.js";
 import { registerStandardCategories } from "../permissions/category-registry.js";
 import { ConversationLoop } from "../engine/conversation-loop.js";
 import type { RationaleCoordinatorFactory } from "../engine/turn/rationale-conversation-orchestration.js";
@@ -131,9 +131,10 @@ export async function createApprovalGate(
   /** Where each card is drawn, resolved per request; null for a headless run. */
   surface: ApprovalSurfaceResolver | null,
   notificationService?: NotificationService,
+  onPolicyStep?: PolicyLoadStep,
 ): Promise<ApprovalGate> {
 
-  const bootPolicy = await loadPolicy();
+  const bootPolicy = await loadPolicy(undefined, undefined, onPolicyStep);
   return new ApprovalGate(
     surface,
     bootPolicy,

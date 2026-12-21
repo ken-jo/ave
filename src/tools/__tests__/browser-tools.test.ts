@@ -1,3 +1,4 @@
+import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -59,7 +60,7 @@ import { captureBrowserPage } from "../../main/browser/browser-capture.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
-import { fenceBrowserContent } from "../browser-tools-execute.js";
+import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
 import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
@@ -194,6 +195,9 @@ function codeCall(tool: BrowserToolName, input: Record<string, unknown>): { code
   if (!method) throw new Error(`no browser method for ${tool}`);
   return { code: `const r = await browser.${method}(${JSON.stringify(input)}); if (!r.ok) throw new Error(r.raw); return { header: r.header, body: r.body };` };
 }
+
+/** Lets a handler that outlived its settled call write anything it still would. */
+const settleLateRows = () => new Promise((resolve) => setTimeout(resolve, 100));
 
 describe("browser tools", () => {
   // Model-side browser work runs as browser_execute scripts; without the holder fixture they run unconfined.
@@ -1924,6 +1928,149 @@ describe("browser tools", () => {
     }
   });
 
+  // Stop ends the call at its open card: the call's one row is the cancellation, never the admission's bare allow.
+  it.each([
+    ["site", "direct"], ["site", "scripted"], ["destination", "direct"], ["destination", "scripted"],
+  ] as const)("records Stop during a pending %s card as the call's cancellation (%s)", async (card, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    // The destination rule also asks at admission; that card is answered, and Stop lands on the in-call destination card.
+    const h = harness({ onCard: (pending) => {
+      if (card === "site" ? pending.browserSite !== undefined : pending.reasonCode === "destination-rule-ask") stop.abort();
+    } });
+    const agent = await h.agentTab("https://a.example/");
+    if (card === "destination") await h.manager.addRulePersist({ pattern: "WebFetch(domain:b.example)", action: "ask" }, { kind: "user" });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = () => capture.events.slice(before);
+    // The admission's ask is not a terminal row; every other decision row of the call is.
+    const rows = (tool: string) => events().filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
+    await vi.waitFor(() => expect(rows(BROWSER_TOOL.navigate)).toHaveLength(1));
+    // The handler keeps running after the Stop settled the call; a late second row would land by now.
+    await settleLateRows();
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    if (card === "destination") expect(h.cards.filter((pending) => pending.reasonCode === "destination-rule-ask")).toHaveLength(1);
+    expect(rows(BROWSER_TOOL.navigate)).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", terminationReason: "user-abort" })]);
+    // The dispatcher itself was admitted and running; a Stop mid-execution keeps its allow.
+    if (kind === "scripted") expect(rows(BROWSER_TOOL.execute)).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+    expect(h.manager.browserSites.allows(HOST_SESSION, "https://b.example/next")).toBe(false);
+  });
+
+  // A card the person answered is closed: a Stop while the page loads keeps the admission's allow as the call's row.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop lands after the site card was answered (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const navigate = h.page.actions.navigate;
+    h.page.actions.navigate = async (target, url, origin) => {
+      await target.authorizeSite?.(url);
+      stop.abort();
+      return navigate(target, url, origin);
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+  });
+
+  // A card wait that throws never reaches its admission. The site gate keeps that failure for its request and the click
+  // goes on; the card is closed, so a Stop while the click settles keeps the click's allow.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop follows a site card wait that threw (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const wait = vi.spyOn(h.gate, "requestAndWait").mockRejectedValueOnce(new Error("card integrity failure"));
+    let event: Parameters<CdpSession["onEvent"]>[0] = () => {};
+    const cdp: CdpSession = { send: async () => {}, onEvent: (listener) => { event = listener; return () => {}; } };
+    h.page.actions.click = async (target) => {
+      if (!target.authorizeSite) throw new Error("Missing site authorization");
+      const gate = await gateBrowserSiteNavigation(cdp, "main", { active: () => !target.signal.aborted, signal: target.signal, authorize: target.authorizeSite });
+      event("Fetch.requestPaused", { requestId: "original", frameId: "main", resourceType: "Document", request: { url: "https://b.example/" } });
+      try {
+        await vi.waitFor(() => expect(gate.waiting()).toBe(false));
+      } finally { gate(); }
+      stop.abort();
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, ref: "e1" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.click, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.click);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+  });
+
+  // A script failure that ends only the step (here the script throws with the navigation in flight) is not the user's
+  // Stop: the step keeps its row.
+  it("does not record a script failure during a pending site card as the user's Stop", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    let cardShown!: () => void;
+    const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+    const h = harness({ leaveCardUnanswered: true, onCard: (card) => { if (card.browserSite !== undefined) cardShown(); } });
+    const agent = await h.agentTab("https://a.example/");
+    // The script's read returns only once the site card is open, so its throw lands while the card is pending.
+    const snapshot = h.page.actions.snapshot;
+    h.page.actions.snapshot = async (...args) => { await shown; return snapshot(...args); };
+    const before = capture.events.length;
+    const code = `const nav = browser.navigate(${JSON.stringify({ tabId: agent.handle, url: "https://b.example/next" })}); nav.catch(() => {});
+      await browser.snapshot(${JSON.stringify({ tabId: agent.handle })});
+      throw new Error("script failed");`;
+    const result = await h.run(BROWSER_TOOL.execute, { code });
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("script failed") });
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
+  });
+
+  // A Stop that lands before the site card opens settles the call; no card opens afterwards to be cancelled.
+  it.each(["direct", "scripted"] as const)("opens no site card after Stop lands before it (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    // The navigation's first destination check runs inside its site authorization, right before the site card.
+    let armed = true;
+    const check = h.manager.checkNetworkRules.bind(h.manager);
+    vi.spyOn(h.manager, "checkNetworkRules").mockImplementation(async (...args) => {
+      const rules = await check(...args);
+      if (armed) { armed = false; stop.abort(); }
+      return rules;
+    });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(stop.signal.aborted).toBe(true);
+    expect(events().filter((event) => event.event === "approval_requested" || event.event === "approval_cancelled")).toEqual([]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+  });
+
   it("defaults to an owned background tab when none is shown", async () => {
     const { run, page, agentTab, tabs } = harness();
     const agent = await agentTab("https://a.example/");
@@ -2995,6 +3142,49 @@ describe("browser tools", () => {
     }
   });
 
+  it("lists every browser.* method signature in the browser_execute description, so a script needs no browser_search round", async () => {
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const first = harness().modelTools;
+        const execute = first.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        for (const method of Object.keys(BROWSER_CODE_METHODS)) {
+          expect(execute, `${locale} ${method}`).toMatch(new RegExp(`(^|\\n)${method}\\(\\{ `, "u"));
+        }
+        // The call shape the measured model got wrong, the result shape scripts read, and one working flow.
+        expect(execute).toContain("tabNew({ url: string })");
+        expect(execute).toContain("header.tabId");
+        expect(execute).toContain("JSON.parse(r.body)");
+        expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
+        // Actions that load a page already wait for it, so nothing the model reads may teach a fixed sleep after one.
+        expect(execute).toContain(BROWSER_CODE_PAGE_LOAD_GUARANTEE);
+        expect(execute).not.toMatch(/timeMs:\s*\d/u);
+        expect(browserWorkflowGuidance()).toContain("browser.wait({ text }) instead of polling loops or fixed sleeps");
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain("waiting up to about 2 s for its content");
+        // The guarantee states its bound and what it does not cover, and every action whose settle waits.
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain(`waiting up to about ${(TOOL_TIMEOUT_POLICY.browserContentSettleMs + 500) / 1000} s for its content`);
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain("A navigation the page starts later (a timer or a script redirect after the call returns) is not waited for");
+        const wait = searchBrowserCodeCatalog({ method: "wait" }).text;
+        expect(wait).toContain("timeMs alone is a fixed sleep");
+        for (const action of ["navigate", "tabNew", "click", "type", "pressKey", "select", "hover", "drag", "scroll", "eval"]) {
+          expect(wait, action).toMatch(new RegExp(`\\b${action}\\b`, "u"));
+        }
+        expect(searchBrowserCodeCatalog({ method: "click" }).text)
+          .toContain(`Returns after a page load it starts has committed, waiting up to about ${(TOOL_TIMEOUT_POLICY.browserContentSettleMs + 500) / 1000} s for content`);
+        // Static text: the description is part of the cached prompt prefix.
+        const again = harness().modelTools.map(tool => tool.description);
+        expect(again).toEqual(first.map(tool => tool.description));
+        const search = first.find(tool => tool.name === BROWSER_TOOL.search)?.description ?? "";
+        expect(search).not.toMatch(/before writing a script/u);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+  });
+
   it("requires the exact option value from the snapshot in both select descriptions", async () => {
     const prev = getLocale();
     try {
@@ -3445,13 +3635,20 @@ describe("browser tools", () => {
       const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
       let clickDenied!: () => void;
       const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
-      // The write's card is answered allow only after the hook refused the click and that refusal reached the run.
+      let releaseHistory!: () => void;
+      const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
+      // The write's card is answered allow after the hook refused the click, while the refused click is still writing its
+      // Recently denied entry: the run must stop on the refusal as the host decides it, not when the refused call returns.
       const h = harness({ mode: "strict", onCard: async (card) => {
         if (card.toolName !== BROWSER_TOOL.type) return;
         typeCardShown();
         await denied;
         await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releaseHistory, 100);
       } });
+      const history = h.manager.getRecentlyDenied()!;
+      const append = history.append.bind(history);
+      history.append = async (...entry) => { await historyHeld; return append(...entry); };
       const opener = await h.agentTab("https://app.example/form");
       const user = h.userTab("https://bank.example/");
       h.hooks.registerPreHook("deny-click-after-card", async ({ toolName }) => {
@@ -3472,6 +3669,93 @@ describe("browser tools", () => {
       expect(h.gate.pendingCount).toBe(0);
       expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
       expect(elapsed).toBeLessThan(5_000);
+    });
+
+    // A navigation on page A and a write on page B, run concurrently.
+    function navigateAndTypeScript(a: string, b: string): { code: string } {
+      return { code: `
+        await Promise.all([
+          browser.navigate({ tabId: ${JSON.stringify(a)}, url: "https://elsewhere.example/" }),
+          browser.type({ tabId: ${JSON.stringify(b)}, ref: "e2", text: "never-runs" }),
+        ]);
+        return "finished";
+      ` };
+    }
+
+    it("stops a concurrent write waiting on its card when another call's site card is denied, before the denied call's post hooks finish", async () => {
+      let siteCardShown!: () => void;
+      const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
+      let releasePostHooks!: () => void;
+      const postHooksHeld = new Promise<void>((resolve) => { releasePostHooks = resolve; });
+      // The navigation's site card is denied; the write's card is answered allow after that, while the navigation's post
+      // hooks still run: the run must stop on the denial as the host fixes it, not once the denied call returns.
+      const h = harness({ mode: "strict", denySite: true, onCard: async (card) => {
+        if (card.browserSite) { siteCardShown(); return; }
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        await siteCard;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releasePostHooks, 100);
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPostHook("hold-navigation", async ({ toolName }) => {
+        if (toolName === BROWSER_TOOL.navigate) await postHooksHeld;
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, navigateAndTypeScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "navigate")).toBe(false);
+      const typeCard = h.cards.find((card) => card.toolName === BROWSER_TOOL.type);
+      expect(h.cards.filter((card) => card.browserSite)).toHaveLength(1);
+      expect(typeCard).toBeDefined();
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(typeCard?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("stops a concurrent navigation still waiting on its site card when a hook refuses another call, and withdraws the card", async () => {
+      let siteCardShown!: () => void;
+      const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
+      // No card is answered: the navigation has not touched the page while its site card waits, so the refusal stops it.
+      const h = harness({ mode: "strict", leaveCardUnanswered: true, approvalWaitMs: 10_000, onCard: (card) => {
+        if (card.browserSite) siteCardShown();
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPreHook("deny-type-after-site-card", async ({ toolName }) => {
+        if (toolName !== BROWSER_TOOL.type) return { action: "allow" };
+        await siteCard;
+        return { action: "deny", reason: "hook blocked the write" };
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, navigateAndTypeScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      expect(result.output).toContain("hook blocked the write");
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "navigate")).toBe(false);
+      expect(h.cards.map((card) => card.browserSite)).toEqual(["https://elsewhere.example:443"]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("aborts a call that joins the run after a sibling's refusal stopped it, as in the gap before its start", () => {
+      const run = watchRunStop(1);
+      const refuser = run.begin();
+      // The sibling's refusal is fixed after a new call checked for a stop and before that call joined the run.
+      refuser.refused();
+      const late = run.begin();
+      expect(late.signal.aborted).toBe(true);
+      expect(refuser.signal.aborted).toBe(false);
+      late.end();
+      refuser.settled("refused");
+      refuser.end();
+      run.stop();
     });
 
     it("lets the dialog-opening click finish its press when a concurrent same-page write is stopped, and keeps the tab usable", async () => {

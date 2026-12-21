@@ -27,6 +27,7 @@ import { assertCliBundleBoundary } from "./lib/cli-bundle-boundary.mjs";
 import { readBuildSourceIdentity } from "./lib/build-source-identity.mjs";
 import { MAIN_BUNDLE_EXTERNALS } from "./lib/main-bundle-externals.mjs";
 import { mxcVerificationBuild, mxcVerificationEntries } from "./lib/mxc-verification-build.mjs";
+import { MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild, writeMxcDevHolderPins } from "./lib/mxc-dev-holder-build.mjs";
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import {
@@ -67,6 +68,14 @@ const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
 const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);
 await buildSkillScripts();
 if (!mxcVerificationBuild()) rmSync(resolve(outdir, "mxc-packaged-probe.js"), { force: true });
+const devHolder = mxcDevHolderBuild() && process.platform === "win32";
+rmSync(resolve(outdir, MXC_DEV_HOLDER_PINS_FILE), { force: true });
+const writeDevHolderPins = (metafile) => {
+  if (!devHolder) return;
+  const launcherPins = JSON.parse(readFileSync(resolve(repoRoot, "src", "permissions", "mxc-launcher-pins.json"), "utf8"));
+  const written = writeMxcDevHolderPins({ repoRoot, outdir, metafile, arch: process.arch, jobSha256, launcherPins });
+  if (!written) process.stderr.write("[esbuild-main] development holder pins skipped: Electron runtime or job helper is missing\n");
+};
 
 const buildOptions = {
   // esbuild uses the caller's cwd for the module-label comments it emits. Pin
@@ -94,6 +103,7 @@ const buildOptions = {
     __AVE_WINDOWS_JOB_SHA256__: jobSha256 === null ? "null" : WINDOWS_JOB_BUNDLE_PIN,
     __AVE_MACOS_DIR_OPS_SHA256__: dirOpsSha256 === null ? "null" : MACOS_DIR_OPS_BUNDLE_PIN,
     __AVE_MACOS_HOLDER_SWEEP_SHA256__: holderSweepSha256 === null ? "null" : MACOS_HOLDER_SWEEP_BUNDLE_PIN,
+    __AVE_MXC_DEV_HOLDER__: devHolder ? "true" : "false",
   },
   charset: "utf8",
   legalComments: "none",
@@ -135,7 +145,9 @@ if (!watchMode) {
 }
 
 if (watchMode) {
-  const ctx = await context(buildOptions);
+  const ctx = await context({ ...buildOptions, plugins: [{ name: "mxc-dev-holder-pins", setup(build) {
+    build.onEnd((result) => { if (result.errors.length === 0 && result.metafile) writeDevHolderPins(result.metafile); });
+  } }] });
   await ctx.watch();
   process.stdout.write(`[esbuild-main] watching -> ${outfile}\n`);
 } else {
@@ -203,6 +215,8 @@ if (watchMode) {
     absWorkingDir: repoRoot,
   });
   bundleManifest.mxcVerificationBuild = mxcVerificationBuild();
+  bundleManifest.mxcDevHolder = devHolder;
+  writeDevHolderPins(result.metafile);
   writeFileSync(manifestPath, `${JSON.stringify(bundleManifest, null, 2)}\n`, "utf8");
   const receipt = process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT;
   if (receipt && pathKindSha256 !== null) {

@@ -10,6 +10,7 @@ import { endShellSession } from "../../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
 import { withSummaryBoundary } from "../structured-compact.js";
+import { latestSystemPromptSha256 } from "./host-parts.js";
 import { createLogger } from "../../lib/logger.js";
 import { projectBasename, projectRootEquals } from "../../shared/project-identity.js";
 import { createWorkspaceRootRevocationFilter } from "../../permissions/workspace-root-lifecycle.js";
@@ -130,7 +131,8 @@ function applyFreshSessionState(
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
   self.rememberCachedChatRequest(undefined);
-  self.lastPromptCacheWriteAt = undefined;
+  self.promptCacheWarmUntil = undefined;
+  self.lastSentSystemPromptSha256 = undefined;
   self.rateLimitRecoveryAttempted = false;
   // The next turn awaits the rebuild through whenProviderReady and reports a failure with providerBuildError.
   void self.resetSessionModelOverride().catch(() => undefined);
@@ -435,7 +437,9 @@ async function loadHeldSession(
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
     self.rememberCachedChatRequest(undefined);
-    self.lastPromptCacheWriteAt = undefined;
+    self.promptCacheWarmUntil = undefined;
+    // A resident change while the session was closed (AGENTS.md, locale) still withholds replayed thinking on its first turn.
+    self.lastSentSystemPromptSha256 = latestSystemPromptSha256(self.history.getMessages());
     // Use maximum checkpoint number, not filtered array length, to prevent number reuse.
     self.compactNum = sessionMeta?.checkpoints?.reduce(
       (max, c) => Math.max(max, c.compactNum ?? 0),

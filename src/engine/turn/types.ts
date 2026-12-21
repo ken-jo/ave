@@ -80,6 +80,8 @@ export type TurnDecisionKind =
   | "image.placeholder"
   // At a turn boundary, older large tool results become a stub that names them, in one batch.
   | "tool_result.clear"
+  // At a turn boundary, the system prompt differs from the one the last request carried (a resident change).
+  | "system_prompt.changed"
   // In-turn preflight invokes summary compaction.
   | "compact.auto"
   | "early_exit";
@@ -281,7 +283,8 @@ export interface ConversationLoopDeps {
   supportsA2AParentDelivery?: boolean;
   memoryManager: MemoryManager;
   // Explicit memory writes require the host-owned review gate.
-  memoryCaptureService?: Pick<MemoryCaptureService, "captureExplicit">;
+  /** `enqueueHarvest` reads memory candidates out of rows a compaction is about to drop. */
+  memoryCaptureService?: Pick<MemoryCaptureService, "captureExplicit"> & Partial<Pick<MemoryCaptureService, "enqueueHarvest">>;
   // Recap generation shares the no-tool reviewer lane.
   memoryReviewer?: Pick<MemoryReviewerService, "review">;
   // Executor-side directory grants must notify permission views in every renderer window.
@@ -381,6 +384,13 @@ export interface PreflightGuardOptions {
   intraTurn?: boolean;
 }
 
+/** The scope, role preset and session a turn's context is rendered for: the same ones the turn sends with. */
+export interface TurnContextRequest {
+  scope: ToolScope;
+  rolePrompt: ActiveRolePrompt | undefined;
+  sessionId: string;
+}
+
 export interface ToolScope {
   workspace?: string;
   /** The conversation the turn's requests are for. */
@@ -456,6 +466,8 @@ export interface CachedChatRequest {
   /** The route identity the request was sent on (contextBudgetForCurrentRuntime().identity). */
   identity: string;
   sentAt: number;
+  /** The cache lifetime the provider confirmed for this request (writtenPromptCacheTtl); unset means five minutes. */
+  writtenCacheTtl?: import("../llm/types.js").PromptCacheTtl;
   /** The held history rows the request carried, to prove later that none of them changed. */
   heldRows: import("../conversation-history.js").HeldRowsSnapshot;
   /** Summary-input keys of the rows the request carried: `id:<messageId>` and `run:<scheduleRunId>`. */

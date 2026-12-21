@@ -1112,6 +1112,22 @@ describe("shutdown hooks", () => {
     );
   });
 
+  it("ends idle browser code standbys at quit and starts none after it", async () => {
+    vi.resetModules();
+    const { runShutdownHooks } = await configuredShutdown();
+    const standbys = await import("../browser/browser-code-standby.js");
+    const release = vi.fn();
+    standbys.putBrowserCodeStandby("session-1", { release });
+    const run = standbys.beginBrowserCodeStandbyRun("session-2");
+    expect(standbys.browserCodeStandbyRunMayArm(run)).toBe(true);
+
+    runShutdownHooks();
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(standbys.hasBrowserCodeStandby("session-1")).toBe(false);
+    expect(standbys.browserCodeStandbyRunMayArm(run)).toBe(false);
+  });
+
   it("contains a throwing hook so the ones after it still run", async () => {
     vi.resetModules();
     const { registerShutdownHook, runShutdownHooks } = await configuredShutdown();

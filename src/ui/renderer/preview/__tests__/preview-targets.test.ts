@@ -261,6 +261,31 @@ describe("collectChatPreviewModel", () => {
     expect(model.files.some((item) => item.path === "config.json")).toBe(false);
   });
 
+  it.each([
+    { root: "/workspace", expected: ["/workspace/docs/architecture.md", "/workspace/docs/a b/architecture-v4.md"] },
+    { root: "C:\\work space", expected: ["C:\\work space\\docs\\architecture.md", "C:\\work space\\docs\\a b\\architecture-v4.md"] },
+  ])("promotes the matches of a glob_files text result under $root", ({ root, expected }) => {
+    const entries: ChatEntry[] = [
+      toolGroup([
+        {
+          toolUseId: "glob-text",
+          name: "glob_files",
+          displayOrder: 0,
+          status: "done",
+          category: "read",
+          input: { pattern: "**/*architecture*.md", path: root },
+          result: `${root}\t**/*architecture*.md\ttruncated\ndocs/architecture.md\ndocs/a b/architecture-v4.md\n"docs/cut`,
+        },
+      ], "g-glob-text"),
+    ];
+
+    const model = collectChatPreviewModel({ entries, attachments: [] });
+
+    // The cut last line names no path.
+    expect(model.targets.filter((tgt) => tgt.id.startsWith("glob-match:")).map((tgt) => "path" in tgt ? tgt.path : "")).toEqual(expected);
+    expect(model.targets.some((tgt) => tgt.kind === "json" || tgt.kind === "tool-result")).toBe(false);
+  });
+
   it("does not turn a glob pattern into a file target, but promotes its matches (diagnosis ③)", () => {
     const entries: ChatEntry[] = [
       toolGroup([

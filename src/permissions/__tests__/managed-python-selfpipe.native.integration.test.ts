@@ -182,7 +182,7 @@ it.runIf(process.platform === "win32" && process.arch === "x64")(
       const identity = getHostWxcExecIdentity();
       assertHostWxcExecPin(identity);
       publishWindowsExtensionBootLauncher(identity);
-      assertMxcHolderRuntime();
+      await assertMxcHolderRuntime();
       const { substrate } = planWindowsSandbox({
         shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
       });

@@ -57,6 +57,16 @@ export type MemorySummariesResult =
       limited?: true;
       /** Notes held out because Ave cannot confirm it wrote them (owner decision 2026-12-21); masked titles only. */
       heldOut?: Array<{ filename: string; title: string }>;
+      /** Memories the memory manager retired (owner decision 2026-12-21: automatic, but visible and reversible); masked titles only. */
+      retired?: Array<{
+        retiredFile: string;
+        id: string;
+        title: string;
+        scope: "global" | "project";
+        retiredAt?: string;
+        reason?: string;
+        decidedBy?: "memory-manager" | "expired";
+      }>;
     }
   | { ok: false; error: "project-not-allowed" | "read-failed" | "unauthorized-frame" };
 

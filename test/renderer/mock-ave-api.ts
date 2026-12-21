@@ -939,6 +939,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     }),
     memoryDeleteEntry: vi.fn(async () => ({ ok: true })),
     memoryUndo: vi.fn(async () => ({ ok: true, undone: "deleted", title: "" })),
+    memoryRestoreRetired: vi.fn(async () => ({ ok: true, title: "" })),
     onMemorySaveResult: vi.fn((_handler: (event: unknown) => void) => () => {}),
     memorySearchEntries: vi.fn(async () => []),
     memoryGetIndex: vi.fn(async () => memoryIndex),

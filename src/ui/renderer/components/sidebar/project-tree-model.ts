@@ -1,4 +1,5 @@
 import { projectRootEquals } from "../../../../shared/project-identity.js";
+import { SESSION_LIST_MAX_LIMIT } from "../../../../shared/session-lookup.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 
@@ -77,6 +78,9 @@ export function bucketEntries(
   return out;
 }
 
+/** The conversation a sub-agent row nests under, if it names one. */
+const subAgentOriginId = (session: SessionSummary): string | undefined => session.family === "subagent" ? session.originSessionId : undefined;
+
 /** The listed conversation a surface goes under: the one that created it, else (a sub-agent's page whose sub-agent is not
  * listed) that creator's parent, the same fallback as sub-agent nesting, else the conversation whose work panel holds it
  * (owner decision 2026-12-11: the panel belongs to the conversation). So a sub-agent's page in its parent's panel stays under
@@ -100,7 +104,7 @@ export function nestSessionEntries(
   const sessions = new Map(entries.flatMap((entry) => entry.kind === "session" ? [[entry.session.id, entry] as const] : []));
   const parentOf = new Map<string, string>();
   for (const [id, entry] of sessions) {
-    const origin = entry.session.family === "subagent" ? entry.session.originSessionId : undefined;
+    const origin = subAgentOriginId(entry.session);
     const parent = origin ? sessions.get(origin) : undefined;
     if (origin && parent && origin !== id && (entry.session.projectRoot === undefined && parent.session.projectRoot === undefined || projectRootEquals(entry.session.projectRoot, parent.session.projectRoot))) parentOf.set(id, origin);
   }
@@ -160,6 +164,43 @@ export function entryHoldsActive(
   below: (entry: TreeEntry) => readonly TreeEntry[] = sessionChildren,
 ): boolean {
   return isActive(entry) || below(entry).some((child) => entryHoldsActive(child, isActive, below));
+}
+
+/** The conversation branches the person opened or closed, oldest choice first. */
+export type SessionBranches = Readonly<Record<string, boolean>>;
+/** How many branch choices the sidebar keeps, newest first; an older choice, a deleted conversation's included, ages out. Main
+ * reads children for at most SESSION_LIST_MAX_LIMIT parents. */
+export const SESSION_BRANCH_MEMORY = 50;
+
+/** Records a choice as the newest one; past the bound the oldest choices go. */
+export function rememberSessionBranch(current: SessionBranches, id: string, open: boolean): SessionBranches {
+  const ids = [...Object.keys(current).filter((each) => each !== id), id].slice(-SESSION_BRANCH_MEMORY);
+  return Object.fromEntries(ids.map((each) => [each, each === id ? open : current[each] === true]));
+}
+
+/** The conversation the tree treats as selected: an open sub-agent, else the current conversation while it is on screen. */
+export function selectedTreeSessionId(activeSubAgentSessionId: string | undefined, conversationSurfaceVisible: boolean, currentSessionId: string | undefined): string | undefined {
+  return activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
+}
+
+/** Whether a listed conversation has rows below it, by the parent rules `nestSessionEntries` nests with and the expander's
+ * `hasChildren`: a sub-agent it started, or a page or terminal it created, its sub-agent created, or its panel holds. It leaves
+ * out the tree's same-project and cycle checks, so it errs toward yes; pass the rows the tree nests over (`projectSessions`). */
+export function sessionHasRowsBelow(
+  id: string,
+  sessions: readonly SessionSummary[],
+  surfaces: readonly Pick<SidebarSurface, "creator" | "panelOwner">[],
+): boolean {
+  const listed = new Set(sessions.map((session) => session.id));
+  if (!listed.has(id)) return false;
+  return sessions.some((session) => session.id === id ? session.hasChildren === true : subAgentOriginId(session) === id)
+    || surfaces.some((surface) => surfaceParentSessionId(surface, (each) => listed.has(each)) === id);
+}
+
+/** The parents main reads children for: the selection first, then open branches, newest first, within main's bound. */
+export function expandedParentIds(branches: SessionBranches, selectedId: string | undefined): string[] {
+  const open = Object.keys(branches).filter((id) => branches[id]).reverse();
+  return [...new Set([...(selectedId ? [selectedId] : []), ...open])].slice(0, SESSION_LIST_MAX_LIMIT);
 }
 
 /** A selected or running descendant, or a page or terminal below that is shown now, must remain visible through every ancestor. */

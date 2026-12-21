@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VercelUnifiedProvider } from "../adapter.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
 import type { StructuredOutputRequest } from "../../types.js";
+import { TransientStructuredOutputError } from "../../structured-output-error.js";
 
 const SCHEMA: StructuredOutputRequest["schema"] = {
   type: "object",
@@ -63,7 +64,9 @@ describe("native structured output wire", () => {
       getRetiredModelId: noRetirementEvidence,
     });
     for (const prompt of ["First turn", "Next turn"]) {
-      await expect(provider.generateStructured({ ...request(model, "catalogModel" in fixture ? fixture.catalogModel : undefined), prompt })).rejects.toThrow();
+      // The fixture answers 503, which the adapter reports as transient so the caller may retry.
+      await expect(provider.generateStructured({ ...request(model, "catalogModel" in fixture ? fixture.catalogModel : undefined), prompt }))
+        .rejects.toBeInstanceOf(TransientStructuredOutputError);
     }
     expect(fetch).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetch.mock.calls) {
@@ -74,6 +77,49 @@ describe("native structured output wire", () => {
       expect(body.tool_choice).toBeUndefined();
       expect(body.stream).not.toBe(true);
     }
+  });
+
+  it.each([
+    // Reasoning that cannot be turned off is held to the requested level (the nearest accepted one at or below it).
+    { vendor: "claude", model: "claude-opus-5-5", suffix: "/messages", effortField: ["output_config", "effort"], sent: "low" },
+    { vendor: "claude", model: "claude-fable-5-1", suffix: "/messages", effortField: ["output_config", "effort"], sent: "low" },
+    // The catalog states no off switch for this entry, so it is held to the level as well.
+    { vendor: "claude", model: "claude-opus-4-8", suffix: "/messages", effortField: ["output_config", "effort"], sent: "low" },
+    { vendor: "openai", model: "gpt-6.1-sol", suffix: "/responses", openaiWire: "responses", effortField: ["reasoning", "effort"], sent: "low" },
+    { vendor: "openai", model: "gpt-5-pro", suffix: "/responses", openaiWire: "responses", effortField: ["reasoning", "effort"], sent: "high" },
+    // An OpenAI model that accepts `none` is told so: omitting the field leaves its documented default (medium).
+    { vendor: "openai", model: "gpt-5.4", suffix: "/responses", openaiWire: "responses", effortField: ["reasoning", "effort"], sent: "none" },
+    { vendor: "openai", model: "gpt-6-sol", suffix: "/responses", openaiWire: "responses", effortField: ["reasoning", "effort"], sent: "none" },
+    // A Claude model with an off switch or a numeric budget gets no thinking setting, so it does not think.
+    { vendor: "claude", model: "claude-sonnet-5", suffix: "/messages", effortField: ["output_config", "effort"], sent: undefined },
+    { vendor: "claude", model: "claude-haiku-4-5", suffix: "/messages", effortField: ["output_config", "effort"], sent: undefined },
+  ] as const)("sends reasoning effort $sent for $vendor $model", async (fixture) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ error: { message: "wire fixture" } }, { status: 503 }));
+    const provider = new VercelUnifiedProvider(fixture.vendor, "fixture-key", undefined, fetch, {
+      ...("openaiWire" in fixture ? { openaiWire: fixture.openaiWire } : {}),
+      getRetiredModelId: noRetirementEvidence,
+    });
+    await expect(provider.generateStructured({ ...request(fixture.model), reasoningEffort: "low" })).rejects.toThrow();
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(new URL(String(url)).pathname.endsWith(fixture.suffix)).toBe(true);
+    const body = JSON.parse(String(init?.body));
+    const [outer, inner] = fixture.effortField;
+    expect(body[outer]?.[inner]).toBe(fixture.sent);
+    if (fixture.vendor === "claude") {
+      expect(body.thinking).toBeUndefined();
+      expect(body.output_config.format).toMatchObject({ type: "json_schema" });
+    } else {
+      expect(body.store).toBe(false);
+    }
+  });
+
+  it("sends no reasoning setting when the caller asks for none", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ error: { message: "wire fixture" } }, { status: 503 }));
+    const provider = new VercelUnifiedProvider("claude", "fixture-key", undefined, fetch, { getRetiredModelId: noRetirementEvidence });
+    await expect(provider.generateStructured(request("claude-opus-5-5"))).rejects.toThrow();
+    const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+    expect(body.output_config.effort).toBeUndefined();
+    expect(body.thinking).toBeUndefined();
   });
 
   it.each([

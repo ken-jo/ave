@@ -83,6 +83,7 @@ import { PricingOverridesSection } from "./PricingOverridesSection.js";
 import { ModelCatalogRefreshSection } from "./ModelCatalogRefreshSection.js";
 import { useTranslation, type I18nContextValue } from "../../../i18n/react.js";
 import { compactionModelSelection } from "../../../shared/compaction-model.js";
+import { memoryManagerModelSelection } from "../../../shared/memory-manager-model.js";
 import { sameSystemSubagentModel, systemSubagentModelKey } from "../../../shared/system-subagent-model.js";
 import type { PermissionJudgeSettings, PermissionJudgeSnapshot } from "../../../shared/permission-judge-settings.js";
 import {
@@ -1429,7 +1430,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const { t } = useTranslation();
   const persistence = useSettingsPersistence(onSaved);
   const editor = useSettingsEditor();
-  useAppSettingsControls(["llm-providers", "llm-compaction", "llm-fallback"]);
+  useAppSettingsControls(["llm-providers", "llm-compaction", "llm-memory-manager", "llm-fallback"]);
   // Inside the settings view the tab starts from what the editor already holds: its settings, and the credential and judge
   // answers it read for them. Mounting the tab again, by opening it or by a search that shows every panel, reads nothing.
   const [mountView] = useState(() => {
@@ -1654,6 +1655,35 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const [compactionSaving, setCompactionSaving] = useState(false);
   const [compactionSaveFailed, setCompactionSaveFailed] = useState(false);
   const compactionModelDirtyRef = useRef(false);
+  // The memory manager model shares the compaction picker's option snapshot and save rules; null follows the chat model.
+  const [memoryManagerModel, setMemoryManagerModel] = useState<JudgeModel | null>(
+    mountView ? memoryManagerModelSelection(mountView.settings.llm) : null);
+  const savedMemoryManagerModelRef = useRef<JudgeModel | null | undefined>(
+    mountView ? memoryManagerModelSelection(mountView.settings.llm) : undefined);
+  const [memoryManagerSaving, setMemoryManagerSaving] = useState(false);
+  const [memoryManagerSaveFailed, setMemoryManagerSaveFailed] = useState(false);
+  const memoryManagerModelDirtyRef = useRef(false);
+  const handleMemoryManagerModelChange = async (nextModel: JudgeModel | null) => {
+    if (memoryManagerSaving || JSON.stringify(nextModel) === JSON.stringify(memoryManagerModel)) return;
+    if (savedMemoryManagerModelRef.current === undefined) { setMemoryManagerSaveFailed(true); return; }
+    setMemoryManagerSaving(true);
+    setMemoryManagerSaveFailed(false);
+    memoryManagerModelDirtyRef.current = true;
+    setMemoryManagerModel(nextModel);
+    try {
+      const result = requirePersistedResult(await api.updateSettings({ llm: { memoryManagerModelSelection: nextModel } }));
+      memoryManagerModelDirtyRef.current = false;
+      const saved = memoryManagerModelSelection(result.llm);
+      savedMemoryManagerModelRef.current = saved;
+      setMemoryManagerModel(saved);
+    } catch {
+      memoryManagerModelDirtyRef.current = false;
+      setMemoryManagerModel(savedMemoryManagerModelRef.current ?? null);
+      setMemoryManagerSaveFailed(true);
+    } finally {
+      setMemoryManagerSaving(false);
+    }
+  };
   const handleCompactionModelChange = async (nextModel: JudgeModel | null) => {
     if (compactionSaving || JSON.stringify(nextModel) === JSON.stringify(compactionModel) && !compactionUnavailableSelection) return;
     if (savedCompactionSelectionRef.current === null) { setCompactionSaveFailed(true); return; }
@@ -1757,6 +1787,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         setCompactionModel(compactSelection.model);
         setCompactionUnavailableSelection(compactSelection.unavailableLabel);
       }
+      const memoryManagerSelection = memoryManagerModelSelection(settings.llm);
+      savedMemoryManagerModelRef.current = memoryManagerSelection;
+      if (!memoryManagerModelDirtyRef.current) setMemoryManagerModel(memoryManagerSelection);
       const cache = settings.llm?.modelListCache ?? {};
       setSavedModelListCache((current) => settingValuesEqual(current, cache) ? current : cache);
       const cachedStates = modelListStatesFromCache(cache, marketplaceProviderPresets);
@@ -3418,6 +3451,30 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
           ))) && <p role="alert" data-testid="compaction-model-unavailable" className="text-micro text-destructive">{t("compactionSettings.selectedUnavailable")}</p>}
           {compactionOptionsFailed && <p role="alert" className="text-micro text-destructive">{t("permissionJudge.readFailed")}</p>}
           {compactionSaveFailed && <p role="alert" className="text-micro text-destructive">{t("compactionSettings.saveFailed")}</p>}
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={t("memoryManagerSettings.title")} id="llm-memory-manager" data-setting-id="llm.memoryManagerModelSelection" data-settings-section="llm-memory-manager" badge={<ImmediateBadge />}>
+        <div className="space-y-2">
+          <Label htmlFor="memory-manager-model">{t("memoryManagerSettings.model")}</Label>
+          <SystemSubagentModelSelect
+            id="memory-manager-model"
+            descriptionId="memory-manager-model-description"
+            snapshot={compactionSnapshot}
+            value={memoryManagerModel ?? undefined}
+            unsetLabel={t("memoryManagerSettings.currentModel")}
+            placeholder={t("memoryManagerSettings.currentModel")}
+            unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
+            disabled={!settingsLoaded || !compactionSnapshot || memoryManagerSaving}
+            onChange={(model) => { void handleMemoryManagerModelChange(model ?? null); }}
+          />
+          <p id="memory-manager-model-description" className="text-micro text-muted-foreground">
+            {t("memoryManagerSettings.description")}
+          </p>
+          {memoryManagerModel && compactionSnapshot && !compactionSnapshot.modelOptions.some(
+            (option) => sameSystemSubagentModel(option, memoryManagerModel),
+          ) && <p role="alert" data-testid="memory-manager-model-unavailable" className="text-micro text-destructive">{t("memoryManagerSettings.selectedUnavailable")}</p>}
+          {memoryManagerSaveFailed && <p role="alert" className="text-micro text-destructive">{t("memoryManagerSettings.saveFailed")}</p>}
         </div>
       </SettingsSection>
 

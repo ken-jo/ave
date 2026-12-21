@@ -108,6 +108,7 @@ Only these keys can be read. Every other setting stays in Ave's Settings.
 | `chat.busyEnterMode` | yes | `steer`, `queue` | What Enter does while a turn runs: steer it, or queue the message. |
 | `chat.autoCompact` | yes | `true` or `false` | Compact long conversations automatically. |
 | `features.automaticSkillMemory` | no | `true` or `false` | Improve skill memory automatically from your own input. Change it in Settings › Chat in Ave; turning it off discards evidence not yet reviewed. |
+| `features.memoryRetrievalEmbeddings` | no | `true` or `false` | Recall memories by meaning as well as by words. Change it in Settings › Chat in Ave; it runs the local embedding model in the background. |
 | `features.idleMemoryConsolidation` | no | `true` or `false` | Tidy memory while Ave is idle. Change it in Settings › Chat in Ave; it runs background model calls with your memories. |
 | `llm.provider` | no | a provider id | The provider the chat uses. Change it in Settings › Model in Ave. |
 | `llm.model` | only when allowed | a model Settings › Model offers for the current provider | The model the chat uses on its current provider. Only while a separate permission reviewer model is selected in Settings › Permissions, and only to a model that leaves that reviewer unchanged. Change it in Settings › Model in Ave. |

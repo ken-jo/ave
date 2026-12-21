@@ -15,7 +15,7 @@ describe('memory runtime packaging', () => {
       const skills = join(root, 'dist', 'skill-scripts');
       mkdirSync(verification, { recursive: true });
       mkdirSync(skills, { recursive: true });
-      writeFileSync(join(verification, 'bundle-manifest.json'), JSON.stringify({ mxcVerificationBuild: false, files: [] }));
+      writeFileSync(join(verification, 'bundle-manifest.json'), JSON.stringify({ mxcVerificationBuild: false, mxcDevHolder: false, files: [] }));
       const script = 'module.exports = {}';
       writeFileSync(join(skills, 'edit-xlsx.cjs'), script);
       writeFileSync(join(skills, 'manifest.json'), JSON.stringify({ version: 1, scripts: { 'edit-xlsx.cjs': createHash('sha256').update(script).digest('hex') } }));

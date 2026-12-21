@@ -34,6 +34,7 @@ export async function launchUiLayerFixture(width: number, options: {
   let phase = 0;
   let tabId = "";
   let buttonRef = "";
+  let refreshButtonRef = false;
   let releaseClick: (() => void) | undefined;
   let finish: (() => void) | undefined;
   let continuation: ((name: string, args: Record<string, unknown>) => void) | undefined;
@@ -112,6 +113,10 @@ export async function launchUiLayerFixture(width: number, options: {
       heldResponses.add(response);
       response.flushHeaders();
     } else {
+      if (refreshButtonRef) {
+        refreshButtonRef = false;
+        buttonRef = /button "Page action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(output))?.[1] ?? "";
+      }
       clicked = true;
       finish = () => respond(response);
       continuation = (name, args) => respond(response, name, args);
@@ -216,6 +221,18 @@ export async function launchUiLayerFixture(width: number, options: {
         continuation(name, args);
         continuation = undefined;
         finish = undefined;
+      },
+      // Refs from before Resume expire; take a fresh snapshot and click with its ref.
+      snapshotPage: async () => {
+        assert(continuation, "The prior fixture tool must finish before taking a snapshot");
+        const previousRef = buttonRef;
+        buttonRef = "";
+        refreshButtonRef = true;
+        continuation("browser_snapshot", { tabId, interactive: true });
+        continuation = undefined;
+        finish = undefined;
+        await expect.poll(() => continuation !== undefined).toBe(true);
+        assert.match(buttonRef, /^e\d+$/, `A fresh snapshot must list the page action (previous ref ${previousRef})`);
       },
       requestPageClick: () => {
         assert(continuation, "The prior fixture tool must finish before clicking the page");

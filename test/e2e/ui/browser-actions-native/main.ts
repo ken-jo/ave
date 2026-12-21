@@ -1,4 +1,5 @@
 import { assertNativeBrowserState, clearNativeBrowserStorage, listenOnLoopback, navigateUnderBootstrapLease } from "../native-browser-state.js";
+import { matchesNativeSize } from "../native-size.js";
 import { configureE2eWindowPolicy } from "../../../../src/main/e2e-window-policy.js";
 import { isBackgroundWindowRuntime, whenFocusEmulated } from "../../../../src/main/e2e-window-presentation.js";
 import { app, BrowserWindow, WebContentsView, nativeImage, type WebContents } from "electron";
@@ -301,7 +302,7 @@ async function reset(): Promise<void> {
   await guest.executeJavaScript(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve({
     width: innerWidth, height: innerHeight, visibility: document.visibilityState
   }))))`).then((viewport: { width: number; height: number; visibility: string }) => {
-    if (viewport.width !== 900 || viewport.height !== 720 || viewport.visibility !== "visible") {
+    if (!matchesNativeSize(viewport, { width: 900, height: 720 }) || viewport.visibility !== "visible") {
       throw new Error(`Native fixture presentation unavailable: ${JSON.stringify(viewport)}`);
     }
   });

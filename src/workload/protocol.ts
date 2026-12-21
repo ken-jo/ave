@@ -396,6 +396,38 @@ const BrokerToolErrorResultSchema = z.object({
   metadata: MetadataSchema.optional(),
 }).strict();
 
+const SkippedUnreadableSchema = z.object({
+  count: z.number().int().nonnegative(),
+  paths: z.array(z.string()),
+}).strict();
+
+/**
+ * The JSON a successful `file.list` result carries in `output`. The host validates it and renders the
+ * same compact text the local route returns, so the model sees one format on every route.
+ */
+export const WorkloadFileListOutputSchema = z.object({
+  path: GuestPathSchema,
+  entries: z.array(z.object({
+    path: GuestPathSchema,
+    relativePath: z.string().min(1),
+    type: z.enum(["file", "directory", "symlink", "other"]),
+    size: z.number().int().nonnegative().optional(),
+    // A file dated before 1970 has a negative mtime; it must not fail the whole listing.
+    mtimeMs: z.number().finite().optional(),
+  }).strict()),
+  truncated: z.boolean(),
+  skippedUnreadable: SkippedUnreadableSchema.optional(),
+}).strict();
+
+/** The JSON a successful `file.glob` result carries in `output`: absolute guest paths under `path`. */
+export const WorkloadFileGlobOutputSchema = z.object({
+  path: GuestPathSchema,
+  pattern: z.string().min(1),
+  matches: z.array(GuestPathSchema),
+  truncated: z.boolean(),
+  skippedUnreadable: SkippedUnreadableSchema.optional(),
+}).strict();
+
 const WorkloadFileReadResultSchema = z.union([
   z.object({
     output: FileOutputSchema,
