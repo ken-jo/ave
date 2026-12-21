@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
@@ -44,11 +45,20 @@ vi.mock("../../permissions/mxc-background-shell-marker.js", async original => ({
   ...await original<typeof import("../../permissions/mxc-background-shell-marker.js")>(),
   recordMxcBackgroundShell: harness.recordOwner,
 }));
+// Drive-letter paths cannot be ranked as POSIX grants. Keep staging and admission real for the marker tests.
+vi.mock("../../permissions/mxc-macos.js", async original => {
+  const actual = await original<typeof import("../../permissions/mxc-macos.js")>();
+  return process.platform !== "win32" ? actual : {
+    ...actual,
+    buildSeatbeltShellRequest: ({ cwd }: { cwd: string }) => ({ request: { process: { cwd } }, grants: { readwrite: [] } }),
+  };
+});
 
 installVerifiedAveHomePrivacy();
 const host = process.platform;
+const posixIt = it.runIf(host === "darwin" || host === "linux");
 
-describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container launch starts no host command", () => {
+describe("a refused POSIX container launch starts no host command", () => {
   let root: string;
   let cwd: string;
   let runtimeRoot: string;
@@ -100,7 +110,7 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     }, lifecycle);
   const authorize = async (grant: () => boolean) => grant();
 
-  it.each(["setting off", "linked worktree with external metadata", "linked worktree with external common directory",
+  posixIt.each(["setting off", "linked worktree with external metadata", "linked worktree with external common directory",
     "gitfile-backed submodule with external metadata"] as const)("stages the baseline request with %s", async mode => {
     const enabled = mode !== "setting off";
     configureEnclosingRepository(() => enabled);
@@ -167,7 +177,7 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     expect(verify).not.toHaveBeenCalled();
   });
 
-  it("refuses a working directory inside another instance's runtime root", async () => {
+  posixIt("refuses a working directory inside another instance's runtime root", async () => {
     const other = join(runtimeRoot, "..", "fedc4321");
     mkdirSync(other);
     await expect(prepareMxcPosixShellLaunch({
@@ -177,33 +187,33 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("refuses when the container probe has no usable route", async () => {
+  posixIt("refuses when the container probe has no usable route", async () => {
     harness.readRoute.mockReturnValue(undefined);
     await expect(prepare()).rejects.toThrow("POSIX container shell route is unavailable");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("keeps a supervisor start refusal on the container route", async () => {
+  posixIt("keeps a supervisor start refusal on the container route", async () => {
     const launch = await prepare();
     harness.startSupervisor.mockImplementation(() => { throw new Error("Container supervisor refused startup"); });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container supervisor refused startup");
   });
 
-  it("refuses when its runtime root is lost before start", async () => {
+  posixIt("refuses when its runtime root is lost before start", async () => {
     const launch = await prepare();
     harness.requireRoot.mockImplementation(() => { throw new Error("Container runtime root is unavailable"); });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container runtime root is unavailable");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("refuses an already prepared request if the route has changed", async () => {
+  posixIt("refuses an already prepared request if the route has changed", async () => {
     const launch = await prepare();
     harness.readRoute.mockReturnValue({ ...harness.route });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container shell route is unavailable");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("refuses when the approved cwd now holds a different directory", async () => {
+  posixIt("refuses when the approved cwd now holds a different directory", async () => {
     const cwdIdentity = captureShellWorkingDirectoryIdentity(cwd);
     expect(cwdIdentity).toBeDefined();
     renameSync(cwd, join(root, "held"));
@@ -212,19 +222,40 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("declines the workload grant when its background owner cannot be recorded", async () => {
+  async function startBackground() {
     const launch = await prepare({ backgroundable: true });
     const grant = vi.fn(() => true);
-    harness.recordOwner.mockRejectedValue(new Error("Could not record the background shell"));
     harness.startSupervisor.mockImplementation((_request, _timeout, _signal, _revoke, _label, _metadata, authorizeRun) => ({
       child: { pid: 42 },
       completion: Promise.resolve().then(() => authorizeRun(grant)),
     }));
-    await expect(launch.start("test:refusal", authorize, () => true).completion).rejects.toThrow("Could not record the background shell");
+    return { grant, completion: launch.start("test:refusal", authorize, () => true).completion };
+  }
+
+  it("declines the workload grant when its background owner cannot be recorded", async () => {
+    harness.recordOwner.mockRejectedValue(new Error("Could not record the background shell"));
+    const { grant, completion } = await startBackground();
+    await expect(completion).rejects.toThrow("Could not record the background shell");
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it("refuses to start an interrupted request", async () => {
+  it("refuses a route replacement while the background marker is pending", async () => {
+    const started = deferred<void>();
+    const marker = deferred<void>();
+    harness.recordOwner.mockImplementation(() => {
+      started.resolve();
+      return marker.promise;
+    });
+    const { grant, completion } = await startBackground();
+    await started.promise;
+    expect(grant).not.toHaveBeenCalled();
+    harness.readRoute.mockReturnValue({ ...harness.route });
+    marker.resolve();
+    await expect(completion).rejects.toThrow("Container shell route is unavailable");
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  posixIt("refuses to start an interrupted request", async () => {
     const launch = await prepare();
     lifecycle.revoke();
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow(/aborted/iu);
