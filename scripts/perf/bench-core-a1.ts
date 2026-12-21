@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { createEventLoopTrace, EVENT_LOOP_TRACE_RESOLUTION_MS } from "../../src/lib/event-loop-trace.js";
 
 if (process.versions.bun) {
   const run = spawnSync("node", ["--import", "tsx", ...process.argv.slice(1)], { stdio: "inherit" });
@@ -11,7 +13,7 @@ if (process.versions.bun) {
 }
 
 const seed = 0x5eed;
-const sessionCount = 500;
+const sessionCount = 200;
 const iterations = 15;
 const home = mkdtempSync(join(tmpdir(), "session-store-"));
 process.env.AVE_HOME = home;
@@ -60,7 +62,13 @@ try {
   const saves: number[] = [];
   const lookups: number[] = [];
   const reads: number[] = [];
+  const trace = createEventLoopTrace("core");
   for (let i = 0; i <= iterations; i++) {
+    if (i === 1) {
+      trace.start();
+      // Arm the sampler after warmup and let the final synchronous lookup register before stopping.
+      await delay(2 * EVENT_LOOP_TRACE_RESOLUTION_MS);
+    }
     rows[199].content = `revision${seed + i}`;
     const start = performance.now();
     await sessions.saveSession(id, rows);
@@ -76,7 +84,10 @@ try {
     }
     if (!sessions.searchSessions(rows[199].content).some((hit) => hit.sessionId === id)) throw new Error("Index mismatch");
   }
-  const result = { host: [platform(), arch(), process.version], seed, sessionCount, iterations, warmups: 1,
+  await delay(2 * EVENT_LOOP_TRACE_RESOLUTION_MS);
+  const eventLoopDelay = trace.finish("session-save-history");
+  if (!eventLoopDelay.samples) throw new Error("No event-loop delay samples");
+  const result = { host: [platform(), arch(), process.version], seed, sessionCount, iterations, warmups: 1, eventLoopDelay,
     saveMs: summarize(saves), historyMs: summarize(lookups), historyTranscriptLoads: summarize(reads) };
   console.log(JSON.stringify(result, null, process.argv.includes("--json") ? 0 : 2));
 } finally {
