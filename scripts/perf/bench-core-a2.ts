@@ -88,16 +88,17 @@ async function shell(root: string) {
 async function cancel() {
   const child = childProcess.spawn("/bin/sh", ["-c", "/bin/sleep 10 & echo ready; wait"], { stdio: ["ignore", "pipe", "ignore"] });
   trackManagedChildProcess(child);
-  const closed = once(child, "close");
+  const closed = new Promise<number>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", () => resolve(performance.now()));
+  });
   await once(child.stdout, "data");
   sync = pgrep = 0;
   const start = performance.now();
-  const completion = forceKillManagedChildProcess(child, "bench");
-  const dispatchMs = performance.now() - start;
-  await completion;
-  await closed;
+  await forceKillManagedChildProcess(child, "bench");
+  const cancelToCloseMs = (await closed) - start;
   if (pgrep !== 2) throw new Error(`Expected two process probes, saw ${pgrep}`);
-  return { dispatchMs, cancelToCloseMs: performance.now() - start, treeProbes: pgrep, syncTreeProbes: sync };
+  return { cancelToCloseMs, treeProbes: pgrep, syncTreeProbes: sync };
 }
 
 try {
