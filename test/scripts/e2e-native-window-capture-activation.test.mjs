@@ -2,38 +2,48 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { captureWithInactiveOwner } from "../e2e/ui/native-window-capture-activation.ts";
+import { captureWithInactiveOwner, destroyCaptureOwner } from "../e2e/ui/native-window-capture-activation.ts";
 
-function scenario({ activateAt, failAt, styleWriteFails, ready = true, observerLost } = {}) {
-  const observer = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+function scenario({ activateAt, failAt, styleFailures = 0, ready = true, observerLost, restoreThrows = false, retryUnavailable } = {}) {
   const events = [];
   let focusable = false;
   let noActivate = true;
   let activated = false;
+  let destroyed = false;
   const step = (name) => {
     events.push(name);
     if (name === activateAt) activated = true;
     if (name === failAt) throw new Error(`failed at ${name}`);
   };
-  setImmediate(() => {
-    step("hook");
-    observer.stdout.write(ready ? "ready\n" : "hook unavailable\n");
-  });
-  observer.stdin.on("finish", () => {
-    if (observerLost) {
-      observer.stdout.end();
-      observer.emit("close", 0);
-      return;
+  const startObserver = () => {
+    if (retryUnavailable && events.includes("hook")) throw new Error("cannot start observer");
+    const observer = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+    activated = false;
+    setImmediate(() => {
+      step("hook");
+      observer.stdout.write(!ready ? "hook unavailable\n" : noActivate ? "ready\n" : "WS_EX_NOACTIVATE-missing-before-capture\n");
+    });
+    observer.stdin.on("finish", () => {
+      if (observerLost) {
+        observer.stdout.end();
+        observer.emit("close", 0);
+        return;
+      }
+      step("readback");
+      const result = !noActivate ? "WS_EX_NOACTIVATE-not-restored" : activated ? "owner-activated" : "restored";
+      observer.stdout.end(`${result}\n`);
+      observer.emit("close", result === "restored" ? 0 : 5);
+    });
+    return observer;
+  };
+  const capture = captureWithInactiveOwner(startObserver, async (enabled) => {
+    if (!enabled && restoreThrows) {
+      step("restore");
+      throw new Error("restore unavailable");
     }
-    step("readback");
-    assert.equal(focusable, false);
-    const result = !noActivate ? "WS_EX_NOACTIVATE-not-restored" : activated ? "owner-activated" : "restored";
-    observer.stdout.end(`${result}\n`);
-    observer.emit("close", result === "restored" ? 0 : 5);
-  });
-  const capture = captureWithInactiveOwner(observer, async (enabled) => {
     focusable = enabled;
-    if (enabled || !styleWriteFails) noActivate = !enabled;
+    if (!enabled && styleFailures > 0) styleFailures--;
+    else noActivate = !enabled;
     await Promise.resolve();
     step(enabled ? "enable" : "restore");
   }, async () => {
@@ -41,8 +51,11 @@ function scenario({ activateAt, failAt, styleWriteFails, ready = true, observerL
     step("capture");
     step("png");
     return "frame";
+  }, async () => {
+    step("destroy");
+    destroyed = true;
   });
-  return { capture, events };
+  return { capture, events, safe: () => destroyed || (!focusable && noActivate) };
 }
 
 test("the hook brackets setup, capture, PNG writing and restoration", async () => {
@@ -63,7 +76,7 @@ for (const activateAt of ["enable", "png", "restore"]) {
   });
 }
 
-for (const failAt of ["enable", "capture", "restore"]) {
+for (const failAt of ["enable", "capture", "png"]) {
   test(`the native style is checked even after failure at ${failAt}`, async () => {
     const { capture, events } = scenario({ failAt });
     await assert.rejects(capture, new RegExp(`failed at ${failAt}`));
@@ -71,16 +84,92 @@ for (const failAt of ["enable", "capture", "restore"]) {
   });
 }
 
-test("a cleared widget flag cannot hide a missing native style", async () => {
-  await assert.rejects(scenario({ styleWriteFails: true }).capture, /WS_EX_NOACTIVATE-not-restored/);
+test("a silent style failure gets a verified retry and still rejects the frame", async () => {
+  const { capture, events, safe } = scenario({ styleFailures: 1 });
+  await assert.rejects(capture, /WS_EX_NOACTIVATE-not-restored/);
+  assert.deepEqual(events.slice(-5), ["restore", "readback", "restore", "hook", "readback"]);
+  assert.ok(safe());
 });
 
-test("a failed readback reports the capture error as its cause", async () => {
-  await assert.rejects(scenario({ failAt: "capture", styleWriteFails: true }).capture, {
-    message: /WS_EX_NOACTIVATE-not-restored/, cause: new Error("failed at capture"),
+for (const failAt of [undefined, "enable", "capture", "png"]) {
+  test(`persistent style failure tears down the owner after ${failAt ?? "success"}`, async () => {
+    const { capture, events, safe } = scenario({ failAt, styleFailures: 2 });
+    await assert.rejects(capture, {
+      message: /WS_EX_NOACTIVATE-not-restored/,
+      ...(failAt && { cause: new Error(`failed at ${failAt}`) }),
+    });
+    assert.equal(events.filter(event => event === "restore").length, 2);
+    assert.equal(events.at(-1), "destroy");
+    assert.ok(safe());
   });
+}
+
+test("a setter throwing before the write cannot strand a focusable owner", async () => {
+  const { capture, events, safe } = scenario({ restoreThrows: true });
+  await assert.rejects(capture, /restore unavailable/);
+  assert.deepEqual(events.slice(-4), ["restore", "readback", "restore", "destroy"]);
+  assert.ok(safe());
 });
 
-test("a clean exit without a positive restoration check fails closed", async () => {
-  await assert.rejects(scenario({ observerLost: true }).capture, /no response/);
+test("a clean exit without restoration proof requires teardown if the retry also loses proof", async () => {
+  const { capture, events, safe } = scenario({ observerLost: true, styleFailures: 1 });
+  await assert.rejects(capture, /no response/);
+  assert.deepEqual(events.slice(-4), ["restore", "restore", "hook", "destroy"]);
+  assert.ok(safe());
+});
+
+test("an unavailable retry observer cannot leave an unverified owner", async () => {
+  const { capture, events, safe } = scenario({ styleFailures: 2, retryUnavailable: true });
+  await assert.rejects(capture, /cannot start observer/);
+  assert.equal(events.at(-1), "destroy");
+  assert.ok(safe());
+});
+
+test("a setter error after the write still gets a native check and a retry", async () => {
+  const { capture, events, safe } = scenario({ failAt: "restore" });
+  await assert.rejects(capture, /failed at restore/);
+  assert.deepEqual(events.slice(-4), ["restore", "readback", "restore", "destroy"]);
+  assert.ok(safe());
+});
+
+test("teardown destroys the specified owner", async () => {
+  let destroyed = false;
+  const owner = { isDestroyed: () => destroyed, destroy: () => { destroyed = true; } };
+  await destroyCaptureOwner({
+    evaluate: async (fn, id) => fn({ BaseWindow: { fromId: key => key === 7 ? owner : null } }, id),
+  }, 7);
+  assert.ok(destroyed);
+});
+
+for (const disconnected of [true, false]) {
+  test(`teardown waits for fixture exit after ${disconnected ? "lost evaluation" : "ineffective destruction"}`, async () => {
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null,
+      kill() {
+        setImmediate(() => {
+          child.exitCode = 1;
+          child.emit("exit", child.exitCode);
+        });
+        return true;
+      },
+    });
+    await destroyCaptureOwner({
+      process: () => child,
+      evaluate: async (fn, id) => {
+        if (disconnected) throw new Error("disconnected");
+        return fn({ BaseWindow: { fromId: () => ({ isDestroyed: () => false, destroy() {} }) } }, id);
+      },
+    }, 7);
+    assert.equal(child.exitCode, 1);
+  });
+}
+
+test("teardown closes the fixture when child termination is refused", async () => {
+  const child = { exitCode: null, signalCode: null, kill: () => false };
+  await destroyCaptureOwner({
+    evaluate: async () => { throw new Error("disconnected"); },
+    process: () => child,
+    close: async () => { child.exitCode = 0; },
+  }, 7);
+  assert.equal(child.exitCode, 0);
 });
