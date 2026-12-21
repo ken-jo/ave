@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { getApi } from "../api-client.js";
+import type { NoticeInput } from "../notification-history.js";
 import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import {
   PluginBackgroundEffectsDialog,
@@ -30,8 +31,14 @@ export function onPluginBackgroundEffectsAnswered(listener: (pluginId: string) =
  * plugin is enabled or reinstalled, or its Review row asks. Boot starts installed plugins with no such event, so the first
  * interactive launch first shows one card listing every unapproved plugin, and holds the per-plugin cards until it closes.
  */
-export function PluginBackgroundEffectsPrompt() {
+export function PluginBackgroundEffectsPrompt({ onNotice, onOpenPluginSettings }: {
+  onNotice?: (notice: NoticeInput) => void;
+  onOpenPluginSettings?: (pluginId: string) => void;
+} = {}) {
   const { t } = useTranslation();
+  const notify = useRef({ onNotice, onOpenPluginSettings });
+  notify.current = { onNotice, onOpenPluginSettings };
+  const noticed = useRef(new Set<string>());
   const [review, setReview] = useState<PluginBackgroundEffectsReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Plugin id -> whether the Review row asked; a request for a plugin already queued only widens to explicit.
@@ -158,6 +165,25 @@ export function PluginBackgroundEffectsPrompt() {
     }
   }, [finishUpgrade, t]);
 
+  // Once the first-launch card is no longer owed, each launch names every enabled plugin whose declared scope is still
+  // unapproved, with a link to its Review row. The notice itself approves nothing.
+  const noticeUnapproved = useCallback(async (api: ReturnType<typeof getApi>): Promise<void> => {
+    const cards = await Promise.resolve().then(() => api.listPluginCards()).catch(() => []);
+    for (const card of cards) {
+      if (card.active !== true || noticed.current.has(card.id) || current.current?.pluginId === card.id) continue;
+      const result = await Promise.resolve().then(() => api.getPluginBackgroundEffects(card.id)).catch(() => null);
+      if (!result?.ok || !result.declared || result.approved || noticed.current.has(card.id)) continue;
+      noticed.current.add(card.id);
+      const { onNotice: show, onOpenPluginSettings: open } = notify.current;
+      show?.({
+        severity: "warning",
+        // An unpinned source can never be approved, so the notice asks for a reinstall instead of a review.
+        message: t(result.reviewSha256 === null ? "pluginBackgroundEffectsNotice.unpinned" : "pluginBackgroundEffectsNotice.unapproved", { name: result.name }),
+        ...(open ? { action: { label: t("pluginConfigTab.backgroundEffectsReview"), run: () => open(card.id) } } : {}),
+      });
+    }
+  }, [t]);
+
   useEffect(() => {
     let api: ReturnType<typeof getApi>;
     try {
@@ -186,6 +212,7 @@ export function PluginBackgroundEffectsPrompt() {
         }
         if (result?.ok && !incomplete.current) void Promise.resolve().then(() => api.finishPluginBackgroundEffectsUpgrade()).catch(() => undefined);
         release();
+        if (result?.ok) void noticeUnapproved(api);
       }, () => {
         if (!cancelled) release();
       });
@@ -202,7 +229,7 @@ export function PluginBackgroundEffectsPrompt() {
       cancelled = true;
       window.removeEventListener("focus", onFocus);
     };
-  }, [pump]);
+  }, [noticeUnapproved, pump]);
 
   useEffect(() => {
     const onReview = (event: Event) => enqueue((event as CustomEvent<string>).detail, true);

@@ -1,7 +1,7 @@
 import { ThemeProvider } from "../../src/ui/renderer/theme/ThemeProvider.js";
 import { DEFAULT_APPEARANCE } from "../../src/shared/appearance-settings.js";
 // Panel tab changes must report to the embedding consumer without an unstable feedback loop.
-import "./setup.js";
+import { setContainerWidths } from "./setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, fireEvent, waitFor } from "@testing-library/react";
 import { useState } from "react";
@@ -142,4 +142,70 @@ it("filters settings in place and announces how many sections match", async () =
   fireEvent.change(getByRole("searchbox", { name: t("settingsContent.search") }), { target: { value: "unmatchable search phrase" } });
   await waitFor(() => expect(announcement.textContent).toBe(t("settingsContent.searchEmpty")));
   expect([...container.querySelectorAll<HTMLElement>("[data-settings-section]")].every((section) => section.hidden)).toBe(true);
+});
+
+describe("plugin settings target", () => {
+  it("opens plugin settings with the asked plugin selected and reports the one-shot target as applied", async () => {
+    const card = (id: string) => ({ id, name: id, description: "", sampleTools: [], capabilities: [], tools: [], loadStatus: "loaded", active: true });
+    const { api } = makeMockAveApi({ pluginCards: [card("first-plugin"), card("second-plugin")] });
+    vi.stubGlobal("ave", makeMockAveNamespace().ns);
+    vi.stubGlobal("aveApi", api);
+    (window as unknown as { aveApi: typeof api }).aveApi = api;
+    const { SettingsInlineView } = await import("../../src/ui/renderer/SettingsInlineView.js");
+    const { TooltipProvider } = await import("../../src/components/ui/tooltip.js");
+    const applied = vi.fn();
+    const view = (target: { pluginId: string }) => (
+      <ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>
+        {withGettingStarted(
+          <SettingsInlineView
+            api={api as never}
+            onSaved={() => {}}
+            initialTab="plugin-config"
+            onTabChange={() => {}}
+            pluginTarget={target}
+            onPluginTargetApplied={applied}
+          />,
+        )}
+      </TooltipProvider></ThemeProvider>
+    );
+    const { findByTestId, queryByTestId, rerender } = render(view({ pluginId: "second-plugin" }));
+    expect(await findByTestId("plugin-config:enabled-toggle:second-plugin")).toBeInTheDocument();
+    expect(queryByTestId("plugin-config:enabled-toggle:first-plugin")).toBeNull();
+    expect(applied).toHaveBeenCalledTimes(1);
+
+    // A second Review for the same plugin selects it again after the user moved to another one.
+    fireEvent.click(await findByTestId("plugin-config:row:first-plugin"));
+    expect(await findByTestId("plugin-config:enabled-toggle:first-plugin")).toBeInTheDocument();
+    rerender(view({ pluginId: "second-plugin" }));
+    expect(await findByTestId("plugin-config:enabled-toggle:second-plugin")).toBeInTheDocument();
+    expect(applied).toHaveBeenCalledTimes(2);
+  });
+
+  it("lands on the plugin's page, not the category list, in the narrow layout", async () => {
+    const card = (id: string) => ({ id, name: id, description: "", sampleTools: [], capabilities: [], tools: [], loadStatus: "loaded", active: true });
+    const { api } = makeMockAveApi({ pluginCards: [card("first-plugin"), card("second-plugin")] });
+    vi.stubGlobal("ave", makeMockAveNamespace().ns);
+    vi.stubGlobal("aveApi", api);
+    (window as unknown as { aveApi: typeof api }).aveApi = api;
+    const { SettingsInlineView } = await import("../../src/ui/renderer/SettingsInlineView.js");
+    const { TooltipProvider } = await import("../../src/components/ui/tooltip.js");
+    const view = (target: { pluginId: string } | null) => (
+      <ThemeProvider initialAppearance={DEFAULT_APPEARANCE}><TooltipProvider>
+        {withGettingStarted(
+          <SettingsInlineView api={api as never} onSaved={() => {}} initialTab="plugin-config" onTabChange={() => {}} pluginTarget={target} />,
+        )}
+      </TooltipProvider></ThemeProvider>
+    );
+    setContainerWidths({ canvasWidth: 500 });
+    try {
+      const { findByTestId, rerender } = render(view(null));
+      const list = await findByTestId("settings-mobile-list");
+      expect(list).not.toHaveClass("hidden");
+      rerender(view({ pluginId: "second-plugin" }));
+      await waitFor(() => expect(list).toHaveClass("hidden"));
+      expect(await findByTestId("plugin-config:enabled-toggle:second-plugin")).toBeInTheDocument();
+    } finally {
+      setContainerWidths({ canvasWidth: Infinity });
+    }
+  });
 });

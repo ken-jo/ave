@@ -8,6 +8,8 @@ export function SettingsInlineView({
   api,
   initialTab,
   sectionTarget = null,
+  pluginTarget = null,
+  onPluginTargetApplied,
   requireSectionVisibility,
   onSectionApplied,
   onSaved,
@@ -22,6 +24,9 @@ export function SettingsInlineView({
   /** The section inside `initialTab` a deep link named, or `null`. One-shot: the panel reports back through
    * `onSectionApplied` and the window drops it. */
   sectionTarget?: string | null;
+  /** A plugin whose settings were asked for; settings opens with it selected. */
+  pluginTarget?: { pluginId: string } | null;
+  onPluginTargetApplied?: () => void;
   requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
   onSaved: () => void;
@@ -43,6 +48,8 @@ export function SettingsInlineView({
       onSaved={onSaved}
       initialTab={initialTab}
       sectionTarget={sectionTarget}
+      pluginTarget={pluginTarget}
+      onPluginTargetApplied={onPluginTargetApplied}
       requireSectionVisibility={requireSectionVisibility}
       onSectionApplied={onSectionApplied}
       onTabChange={onTabChange}
