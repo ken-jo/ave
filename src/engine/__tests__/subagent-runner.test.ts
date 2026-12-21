@@ -63,6 +63,7 @@ import { A2A_ROLE_AGENT, A2ATaskState, type A2AMessage,
 import { A2ASubAgentMessageBus } from "../a2a-subagent-message-bus.js";
 import { SubAgentMessageMailbox } from "../subagent-message-mailbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import type { PromptMemorySource } from "../../memory/memory-manager.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
@@ -108,6 +109,7 @@ function fakeSubAgentMemoryManager(memory: Partial<PromptMemorySource> = {}) {
     // Prompt fixtures must implement the child store reader contract.
     ...makePromptMemorySource(memory),
     sessions: {
+      ...makeTurnJournalStore(),
       saveSession: () => Promise.resolve(),
       saveSessionMetadata: () => Promise.resolve(),
       listSessions: () => [],

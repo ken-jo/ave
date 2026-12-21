@@ -36,7 +36,7 @@ import { getPreflightThreshold, getUsableContext } from "../../shared/context-bu
 import { estimateTokens } from "../../shared/token-estimate.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
-import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 
 type AssistantRoundStopReason =
   Parameters<NonNullable<TurnCallbacks["onAssistantRound"]>>[0]["stopReason"];
@@ -1639,6 +1639,7 @@ describe("ConversationLoop queryLoop", () => {
       },
       toolRegistry,
       memoryManager: { sessions: {
+        ...makeTurnJournalStore(),
         saveSession: () => {}, listSessions: () => [],
         listScheduleRunRecords: () => provider.messages.length === 0 ? [] : [{
           kind: "schedule-run", id: "schedule-result", title: "Check status", recordedAt: Date.now(),
