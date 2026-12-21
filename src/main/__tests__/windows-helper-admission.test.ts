@@ -1,9 +1,10 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
 import { attachWindowsHelper } from "../../shared/windows-native-host.js";
@@ -16,7 +17,6 @@ import { queryWindowsOemCodePage, withWindowsPathKindHelper } from "../windows-p
 vi.unmock("../../shared/windows-drive-locality.js");
 
 const resources = resolve("resources");
-const image = resolve(resources, "ave-core", process.arch, "ave-core.exe");
 const drive = process.env.SystemDrive ?? "C:";
 
 async function observeFact(operation: "descriptor" | "package") {
@@ -43,6 +43,15 @@ async function observeFact(operation: "descriptor" | "package") {
 }
 
 describe.runIf(process.platform === "win32")("path helper admission", () => {
+  let image: string;
+  beforeAll(() => {
+    // The transport suite may hold the resource image open in another worker.
+    const directory = mkdtempSync(resolve(tmpdir(), "daemon-admission-"));
+    execFileSync(process.execPath, ["scripts/build-helper-daemon.mjs", directory], { windowsHide: true });
+    image = resolve(directory, "ave-core.exe");
+    return () => rmSync(directory, { recursive: true, force: true });
+  });
+
   afterEach(() => vi.unstubAllGlobals());
 
   it.each(["missing", "mismatched"])("refuses a %s helper on both transports", async failure => {

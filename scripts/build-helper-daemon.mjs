@@ -15,7 +15,7 @@ const SOURCES = ["native/Cargo.toml", "native/Cargo.lock", "native/ave-core/Carg
   "native/ave-core/src/main.rs", "native/ave-core/src/windows.rs", "native/ave-core/src/service.rs"];
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 
-export function buildHelperDaemon(root = ROOT, arch = process.arch) {
+export function buildHelperDaemon(root = ROOT, arch = process.arch, outDir = join(root, "resources", "ave-core", arch)) {
   if (process.platform !== "win32") throw new Error("The helper daemon requires a Windows build");
   const identity = windowsPathKindCompiler(root, arch);
   const staging = mkdtempSync(join(realpathSync(tmpdir()), "ave-core-"));
@@ -53,7 +53,7 @@ export function buildHelperDaemon(root = ROOT, arch = process.arch) {
     const bytes = readFileSync(join(output, "ave-core.exe"));
     assertWindowsPathKindMachine(bytes, arch);
     assertSystemImports(bytes, "ave-core");
-    const exe = join(root, "resources", "ave-core", arch, "ave-core.exe");
+    const exe = join(outDir, "ave-core.exe");
     const receipt = { arch, sources, identity, imageSha256: windowsPeImageDigest(bytes), binarySha256: sha256(bytes) };
     mkdirSync(dirname(exe), { recursive: true });
     writeFileSync(exe, bytes);
@@ -64,4 +64,6 @@ export function buildHelperDaemon(root = ROOT, arch = process.arch) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildHelperDaemon();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  buildHelperDaemon(ROOT, process.arch, process.argv[2]);
+}
