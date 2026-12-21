@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ElectronApplication } from "playwright";
 import { buildWindowsOsInput } from "../../../scripts/build-windows-os-input.mjs";
+import { electronMainPid } from "./electron-main-pid.js";
 import { REPO_ROOT } from "./seeded-electron.js";
 import { parseOsInputArgs, type WindowsClientArea, windowsOsInputArgv, windowsPhysicalPoint } from "./windows-os-input-args.js";
 
@@ -27,7 +28,7 @@ export async function windowsOsInput(app: ElectronApplication, windowId: number)
     if (!window || window.isDestroyed()) throw new Error("OS input owner window unavailable");
     return { pid: process.pid, hwnd: String(window.getNativeWindowHandle().readUInt32LE(0)) };
   }, windowId);
-  assert.equal(owner.pid, app.process().pid, "OS input targets only the test's Electron process");
+  assert.equal(owner.pid, await electronMainPid(app), "OS input targets only the test's Electron process");
   const call = async (args: readonly string[]) => (await run(helper, [...args])).stdout.trim();
   const foreground = async () => (JSON.parse(await call(["foreground"])) as { hwnd: number }).hwnd;
   return async (args) => {
