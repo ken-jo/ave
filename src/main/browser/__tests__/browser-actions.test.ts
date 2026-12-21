@@ -2044,6 +2044,118 @@ it.each(["allow", "deny", "takeover", "destroy"])("holds the original action lea
   } finally { vi.useRealTimers(); }
 });
 
+describe("settle after an action that loads a new document", () => {
+  const clicked = async (authorizeSite?: (url: string) => Promise<void>) => {
+    const f = adapterFixture({ agent: true, independent: true });
+    Object.assign(f.guest, { focus: vi.fn(), isFocused: () => false });
+    const approved = await f.approve("browser_click");
+    const live = authorizeSite ? { ...approved, authorizeSite } : approved;
+    const ref = /\[ref=(e\d+)\]/.exec((await f.actions.snapshot(live, {})).text)?.[1];
+    if (!ref) throw new Error("Missing input ref");
+    await f.actions.click(live, ref);
+    return { ...f, live };
+  };
+  // The click's link commits the next document, which has not parsed any content yet.
+  const commitEmptyDocument = (f: Awaited<ReturnType<typeof clicked>>) => {
+    f.cdp.events.emit("message", "Page.frameRequestedNavigation", { frameId: "main", disposition: "currentTab" });
+    f.cdp.nodes = [];
+    f.navigate("https://a.example/article/103");
+    f.guest.emit("did-navigate", {}, "https://a.example/article/103", 200, "OK");
+  };
+  const settleOf = (f: Awaited<ReturnType<typeof clicked>>, signal = new AbortController().signal) => {
+    let done = false;
+    const settled = f.actions.settle({ tab: f.tab, signal } as typeof f.live).finally(() => { done = true; });
+    // Observe the outcome now so a rejection that lands while timers advance is not reported as unhandled.
+    const outcome = settled.then(value => ({ value }), (error: unknown) => ({ error }));
+    return { settled, outcome, done: () => done };
+  };
+  // Start settle on an empty new document and stop inside the content wait: every stop must end the wait at once, well before its bound.
+  const stoppedDuringContentWait = async (stop: (f: Awaited<ReturnType<typeof clicked>>, controller: AbortController) => void,
+    authorizeSite?: (url: string) => Promise<void>) => {
+    const f = await clicked(authorizeSite);
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const controller = new AbortController();
+      const pending = settleOf(f, controller.signal);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(pending.done()).toBe(false);
+      stop(f, controller);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(pending.done()).toBe(true);
+      return (await pending.outcome) as { error?: unknown };
+    } finally { vi.useRealTimers(); }
+  };
+
+  it("returns once the new page has content, so a read right after the click sees it without a fixed wait", async () => {
+    const f = await clicked();
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const pending = settleOf(f);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(pending.done()).toBe(false);
+      f.cdp.nodes = page([ax("code", "StaticText", "Inspection code: KX-7742")]);
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending.settled).resolves.toEqual({ url: "https://a.example/article/103" });
+    } finally { vi.useRealTimers(); }
+    const read = await f.actions.readText(await f.approve("browser_click"));
+    expect(read.text).toContain("KX-7742");
+  });
+
+  it("proceeds at the existing content bound when the new page never shows named content", async () => {
+    const f = await clicked();
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const pending = settleOf(f);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserContentSettleMs - 200);
+      expect(pending.done()).toBe(false);
+      await vi.advanceTimersByTimeAsync(800);
+      await expect(pending.settled).resolves.toEqual({ url: "https://a.example/article/103" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops at once with the cancelled error when the caller aborts during the content wait", async () => {
+    const { error } = await stoppedDuringContentWait((_f, controller) => controller.abort(new Error("the turn was cancelled")));
+    expect(error).toMatchObject({ code: "cancelled", message: "nothing more was done: the turn was cancelled" });
+  });
+
+  it("stops at once with the error browser.navigate gives when the tab closes during the content wait", async () => {
+    const { error } = await stoppedDuringContentWait(f => f.guest.emit("destroyed"));
+    // browser.navigate's control lifecycle aborts with this reason when its tab is destroyed.
+    expect(error).toMatchObject({ code: "cancelled", message: "nothing more was done: the browser tab was closed" });
+  });
+
+  it("stops at once with the site refusal when the page loads a refused site during the content wait", async () => {
+    const refusal = new Error("Site approval denied");
+    const { error } = await stoppedDuringContentWait(f => {
+      f.cdp.events.emit("message", "Fetch.requestPaused", {
+        requestId: "redirect", frameId: "main", resourceType: "Document", request: { url: "https://b.example/elsewhere" },
+      });
+    }, async () => { throw refusal; });
+    // browser.navigate's content wait reports a refused site with the gate's own refusal, which is the authorizer's error.
+    expect(error).toBe(refusal);
+  });
+
+  it("reads nothing more after a click that loaded no document", async () => {
+    const f = await clicked();
+    const before = f.cdp.calls.length;
+    await expect(f.actions.settle(f.live)).resolves.toEqual({ url: "https://a.example/form" });
+    expect(f.cdp.calls.slice(before).filter(call => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+
+  it("does not wait for content after a same-document navigation", async () => {
+    const f = await clicked();
+    f.cdp.events.emit("message", "Page.frameRequestedNavigation", { frameId: "main", disposition: "currentTab" });
+    f.cdp.nodes = [];
+    f.guest.emit("did-navigate-in-page", {}, "https://a.example/form#details", true);
+    const before = f.cdp.calls.length;
+    await expect(f.actions.settle(f.live)).resolves.toEqual({ url: "https://a.example/form" });
+    expect(f.cdp.calls.slice(before).filter(call => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+});
+
 it.each(["null", "https://a.example"])("never sends ref-less keys into a child with security origin %s", async origin => {
   const { actions, approve, cdp, guest } = adapterFixture({ agent: true });
   const live = await approve("browser_press_key");
