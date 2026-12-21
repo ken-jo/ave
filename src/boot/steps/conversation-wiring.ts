@@ -28,6 +28,11 @@ import { SkillMemoryStore } from "../../memory/skill-memory-store.js";
 import { observeWorkflowSkillMemory } from "./skill-memory-work-board.js";
 import { hasCurrentSkillMemoryRoutineEvidence } from "../../main/routines-store.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
+import { createMemoryManagerOneShotResolver } from "../../memory/memory-manager-model-route.js";
+import { MemoryLifecycleService } from "../../memory/memory-lifecycle-service.js";
+import { MemoryUsageLog } from "../../memory/memory-usage-log.js";
+import { resolveSystemSubagentRoute } from "../../engine/system-subagent-route.js";
+import { generateTextForRoute } from "../../engine/turn/provider.js";
 import { SubAgentRunner } from "../../engine/subagent-runner.js";
 import { A2ASubAgentMessageBus } from "../../engine/a2a-subagent-message-bus.js";
 import { A2AAgentMessageBus } from "../../engine/a2a-agent-message-bus.js";
@@ -231,11 +236,26 @@ export async function wireConversation(
   const { sideChatMemoryManager, subAgentMemoryManager } = isolatedMemoryManagers;
 
   // Resolve the active provider when queued memory review runs, not when it is queued.
+  const memoryReviewChatOneShot = () => {
+    const call = lateBinding.llmCallerRef.fn;
+    return call ? withCallClass(call, MODEL_CALL_FUNCTION_IDS.memoryReview) : call;
+  };
   const memoryReviewer = new MemoryReviewerService({
-    resolveActiveChatOneShot: () => {
-      const call = lateBinding.llmCallerRef.fn;
-      return call ? withCallClass(call, MODEL_CALL_FUNCTION_IDS.memoryReview) : call;
-    },
+    resolveActiveChatOneShot: () => memoryReviewChatOneShot(),
+    // The Settings-selected memory manager model, resolved per call like the compaction and permission reviewer models.
+    resolveMemoryManagerOneShot: createMemoryManagerOneShotResolver({
+      readLlmSettings: () => settingsService.get("llm"),
+      chatOneShot: () => memoryReviewChatOneShot(),
+      resolveSelected: async (model) => {
+        const route = await resolveSystemSubagentRoute(
+          { settingsService, llmFetch, networkFetch: singleHopNetworkFetch, subscriptionProviderFactory }, model);
+        return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
+          options.signal, {
+            functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
+            ...(options.maxTokens === undefined ? {} : { outputTokenLimit: options.maxTokens }),
+          });
+      },
+    }),
   });
   const skillMemory = new SkillMemoryService(new SkillMemoryStore(), {
     enabled: () => settingsService.get("features")?.automaticSkillMemory === true,
@@ -442,12 +462,20 @@ export async function wireConversation(
     memoryReviewer,
     isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation ?? false,
   });
+  // Automatic forgetting (owner decision 2026-12-21): on by default, soft (retired area), pinned memories untouched.
+  const memoryLifecycleService = new MemoryLifecycleService({
+    memoryManager,
+    memoryReviewer,
+    // A reader on the same file as the writer the prompt builder holds; it never appends.
+    readUsage: () => new MemoryUsageLog({ aveDir: memoryManager.getDir() }).readUsage(),
+  });
   // One idle listener serializes preference refresh before memory consolidation.
   const memoryMaintenanceCoordinator = new MemoryMaintenanceCoordinator({
     memoryCaptureService,
     idleScheduler,
     preferenceRefreshService,
     memoryConsolidationService,
+    memoryLifecycleService,
     getCurrentProject: () => sessionMemoryProject(conversationLoop),
   });
   memoryMaintenanceCoordinator.start();

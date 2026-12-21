@@ -85,6 +85,7 @@ export function pickRedactedSettings(settings: AppSettings): Record<string, unkn
       streamSmoothing: llm.streamSmoothing,
       compactionModel: llm.compactionModel ?? "",
       compactionModelSelection: llm.compactionModelSelection ?? null,
+      memoryManagerModelSelection: llm.memoryManagerModelSelection ?? null,
       fallbackChain: llm.fallbackChain,
       vendors,
     };
