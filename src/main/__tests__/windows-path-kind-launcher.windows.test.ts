@@ -27,6 +27,21 @@ vi.mock("node:child_process", async original => {
 });
 
 const resourcePath = fileURLToPath(new URL("../../../resources/", import.meta.url));
+it.runIf(process.platform === "win32")("retries a failed system directory probe and reuses only its verified answer", () => {
+  configureHostResources({ resourcePath, isPackaged: true });
+  vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(windowsPathKindHelperIn(resourcePath))));
+  try {
+    vi.mocked(spawnSync).mockClear().mockImplementationOnce(() => { throw new Error("probe failed"); });
+    expect(queryWindowsSystemDirectorySync).toThrow("probe failed");
+    const directory = queryWindowsSystemDirectorySync();
+    expect(queryWindowsSystemDirectorySync()).toBe(directory);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.mocked(spawnSync).mockReset();
+    vi.unstubAllGlobals();
+  }
+});
+
 const parentKeys = [
   "HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "PATH", "SYSTEMDRIVE", "SYSTEMROOT",
   "TEMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR", "NODE_V8_COVERAGE", "AVE_PARENT_ONLY",

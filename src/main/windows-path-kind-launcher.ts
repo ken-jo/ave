@@ -488,16 +488,22 @@ export async function queryWindowsSystemDirectory(timeout: number = TOOL_TIMEOUT
   return launch(helper, remaining());
 }
 
+let systemDirectory: { helper: string; path: string } | undefined;
+
 export function queryWindowsSystemDirectorySync(): string {
   if (process.platform !== "win32") throw new Error("Windows system directory query requires Windows");
   return withWindowsPathKindHelper(helper => {
+    // Only the OS directory is boot-stable. The caller still proves the command image at each use.
+    if (pinned() && systemDirectory?.helper === helper) return systemDirectory.path;
     const options = windowsSystemDirectorySpawnOptions(helper);
     const result = spawnSync(helper, ["--system-directory"], options);
     if (isWindowsPathKindHelperTimeout(result.error)) throw helperTimeout("The Windows system directory query", options.timeout);
     if (result.error || result.status !== 0 || result.stderr.length > 0) {
       throw new Error(`Windows system directory query failed. ${REPAIR}`, { cause: result.error });
     }
-    return parseWindowsSystemDirectory(result.stdout);
+    const path = parseWindowsSystemDirectory(result.stdout);
+    if (pinned()) systemDirectory = { helper, path };
+    return path;
   });
 }
 
