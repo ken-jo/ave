@@ -118,7 +118,7 @@ describe.runIf(process.platform === "win32")("staging write admission", () => {
       const staging = join(fixture.home, DEPENDENCY_STAGING_DIR);
       await mkdir(staging);
       const verifiedPath = join(staging, "download");
-      const bytes = archive === "file" ? randomBytes(384 * 1024) : Buffer.from(TAR_XZ_SONAME, "base64");
+      const bytes = archive === "file" ? randomBytes(1536 * 1024) : Buffer.from(TAR_XZ_SONAME, "base64");
       const target = archive === "file" ? join(staging, "bin/tool") : `${verifiedPath}.tar`;
       await writeFile(verifiedPath, bytes);
       let accepted = 0;
@@ -275,7 +275,7 @@ describe("extractVerifiedArtifact", () => {
   });
 
   it.each(["tar.gz", "zip"] as const)("streams a %s file to staging and checks available space between writes", async (archive) => {
-    const content = randomBytes(384 * 1024);
+    const content = randomBytes(1536 * 1024);
     const zip = new AdmZip();
     zip.addFile("bin/tool", content);
     const bytes = archive === "zip" ? zip.toBuffer() : gzipSync(tarOf(tarMember("bin/tool", "0", content)));
@@ -288,8 +288,7 @@ describe("extractVerifiedArtifact", () => {
       requireSpace: async (size) => { writes.push(size); },
       limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: false,
     });
-    expect(writes.length).toBeGreaterThan(1);
-    expect(writes.reduce((total, size) => total + size, 0)).toBe(content.length);
+    expect(writes).toEqual([1024 * 1024, 512 * 1024]);
     expect(tree.entries.get("bin/tool")).toMatchObject({ kind: "file", data: { sha256: sha(content) } });
     expect(sha(await readFile(join(staging, "bin/tool")))).toBe(sha(content));
   });
