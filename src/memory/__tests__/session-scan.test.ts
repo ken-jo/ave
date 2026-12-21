@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, openSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
@@ -7,6 +7,7 @@ import { SessionRepository } from "../session-repository.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
+const OTHER_ID = "bbbbbbbb-1111-4222-8333-444444444444";
 const MIB = 1024 * 1024;
 const run = { routineId: "daily", firedAt: "2026-01-01T00:00:00Z", status: "done" };
 const schedule = { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), title: "Daily", recordedAt: 1234, run };
@@ -25,7 +26,7 @@ vi.mock("../../lib/logger.js", async (load) => {
 });
 vi.mock("node:fs", async (load) => {
   const fs = await load<typeof import("node:fs")>();
-  return { ...fs, openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync) };
+  return { ...fs, openSync: vi.fn(fs.openSync), readFileSync: vi.fn(fs.readFileSync), statSync: vi.fn(fs.statSync) };
 });
 
 describe("sequential session scan", () => {
@@ -45,6 +46,17 @@ describe("sequential session scan", () => {
 
   function write(rows: unknown[]) {
     writeFileSync(path, rows.map(row => `${JSON.stringify(row)}\r\n`).join(""));
+  }
+
+  function prepareCheckpoints(...numbers: number[]) {
+    const checkpointDir = join(dir, ".checkpoints", ID);
+    mkdirSync(checkpointDir, { recursive: true });
+    const checkpoints = numbers.map(compactNum => ({
+      id: "checkpoint", triggeredAt: run.firedAt, trigger: "manual", ctxUsageAtTrigger: 0.8,
+      summary: null, messageCountAtTrigger: 2, compactNum,
+    }));
+    writeFileSync(join(dir, `${ID}.meta.json`), JSON.stringify({ checkpoints }));
+    return numbers.map(compactNum => ({ compactNum, snapshot: join(checkpointDir, `${compactNum}.jsonl`) }));
   }
 
   function compare() {
@@ -125,6 +137,16 @@ describe("sequential session scan", () => {
     expect(compare().messageCount).toBe(3);
   });
 
+  it("preserves calls missing a name or input and orders their results like the full loader", () => {
+    const toolCalls = [{ id: "a" }, { id: "b", name: "read_file" }, { id: "c", input: {} }];
+    write([{ ...calls, toolCalls }, result("c"), result("b"), result("a")]);
+    expect(sessions.loadSession(ID)).toMatchObject([
+      { toolCalls }, { toolUseId: "a" }, { toolUseId: "b" }, { toolUseId: "c" },
+    ]);
+    expect(compare().messageCount).toBe(4);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("matches valid and invalid capture references and clips previews", async () => {
     const capture = sessions.startToolOutputCapture(ID, "a");
     capture.append(Buffer.from("data"));
@@ -152,15 +174,8 @@ describe("sequential session scan", () => {
   it.each([[], [boundary], [boundary, boundary, calls], [{ role: "user", content: "present" }]].map(rows => ({ rows })))(
     "recovers only the latest checkpoint user after leading boundaries %#", async ({ rows }) => {
       write(rows);
-      const checkpointDir = join(dir, ".checkpoints", ID);
-      mkdirSync(checkpointDir, { recursive: true });
-      const checkpoints = [10, 2].map(compactNum => ({
-        id: "checkpoint", triggeredAt: run.firedAt, trigger: "manual", ctxUsageAtTrigger: 0.8,
-        summary: null, messageCountAtTrigger: 2, compactNum,
-      }));
-      writeFileSync(join(dir, `${ID}.meta.json`), JSON.stringify({ checkpoints }));
-      for (const { compactNum } of checkpoints) {
-        writeFileSync(join(checkpointDir, `${compactNum}.jsonl`), [
+      for (const { compactNum, snapshot } of prepareCheckpoints(10, 2)) {
+        writeFileSync(snapshot, [
           JSON.stringify({ role: "user", content: "older" }), "{bad",
           JSON.stringify({ role: "user", content: `last ${compactNum}`, meta: { messageId: "partial" } }),
           JSON.stringify(boundary),
@@ -170,6 +185,62 @@ describe("sequential session scan", () => {
       compare();
     },
   );
+
+  it("never stats or opens an unused checkpoint, even for the final version check", () => {
+    write([{ role: "user", content: "present" }]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    writeFileSync(snapshot, JSON.stringify({ role: "user", content: "previous" }));
+    expect(compare().messageCount).toBe(1);
+    expect(vi.mocked(statSync).mock.calls.filter(([file]) => file === snapshot)).toHaveLength(0);
+    expect(vi.mocked(openSync).mock.calls.filter(([file]) => file === snapshot)).toHaveLength(0);
+  });
+
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "keeps healthy sessions searchable with a looping checkpoint (recovery needed: %s)", async needed => {
+      write([needed ? boundary : { role: "user", content: "present" }]);
+      const [{ snapshot }] = prepareCheckpoints(1);
+      symlinkSync(snapshot, snapshot);
+      writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
+      if (needed) {
+        expect(() => sessions.loadSession(ID)).toThrow(expect.objectContaining({ code: "ELOOP" }));
+        expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(expect.objectContaining({
+          message: expect.stringContaining(ID), cause: expect.objectContaining({ code: "ELOOP" }),
+        }));
+      } else {
+        expect(sessions.loadSession(ID)).toHaveLength(1);
+      }
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
+      if (needed) {
+        expect(sessions.searchSessions("summary")).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
+      } else {
+        expect(sessions.searchSessions("present")).toMatchObject([{ sessionId: ID }]);
+        expect(warn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([false, true])("detects a recovery checkpoint changing during emission (present: %s)", present => {
+    write([boundary]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    if (present) writeFileSync(snapshot, JSON.stringify({ role: "user", content: "old" }));
+    expect(() => sessions.scanSession(ID, { onMessage() {
+      writeFileSync(snapshot, JSON.stringify({ role: "user", content: "replacement" }));
+    } })).toThrow(/changed/i);
+  });
+
+  it("isolates a checkpoint read failure after a successful stat", async () => {
+    write([boundary, { role: "assistant", content: "unrecovered" }]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    mkdirSync(snapshot);
+    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
+    expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(/checkpoint/i);
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
+    expect(sessions.searchSessions("unrecovered")).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
+  });
 
   it("preserves exact duplicate ownership after spilling a large id table", () => {
     const large = "x".repeat(1024);
@@ -203,10 +274,9 @@ describe("sequential session scan", () => {
 
   it("refuses to publish even a completed prefix when a later search source fails", async () => {
     write([{ role: "user", content: "first transcript" }]);
-    const other = "bbbbbbbb-1111-4222-8333-444444444444";
-    writeFileSync(join(dir, `${other}.jsonl`), JSON.stringify({ role: "user" }));
+    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user" }));
     await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toThrow(/missing/i);
-    writeFileSync(join(dir, `${other}.jsonl`), JSON.stringify({ role: "user", content: "second transcript" }));
+    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "second transcript" }));
     await sessions.verifyOrRebuildSearchIndex();
     expect(sessions.searchSessions("transcript")).toHaveLength(2);
   });

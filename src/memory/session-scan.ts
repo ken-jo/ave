@@ -39,6 +39,7 @@ export function isRenderableUserRecord(value: unknown): value is Record<string, 
 }
 
 function checkMessage(row: unknown): asserts row is Record<string, unknown> {
+  // Persisted calls need only an id for result ordering, as in the full loader.
   if (!isRecord(row) || (row.role !== "assistant" && row.role !== "user" && row.role !== "tool_result")
     || (typeof row.content !== "string" && !(row.role === "user" && Array.isArray(row.content)))
     || (row.role === "tool_result" && typeof row.toolUseId !== "string")
@@ -56,37 +57,40 @@ interface SessionSource {
   path: string;
   sessionId: string;
   journal: TurnInflightRecord | null;
-  checkpointPath?: string;
+  checkpointUser?: unknown;
   deriveId(seed: string): string;
   legacyId(index: number, taken: { has(id: string): boolean }): string;
   normalizeCapture(message: unknown): unknown;
 }
 
-function checkpointUser(source: SessionSource) {
-  if (!source.checkpointPath) return;
-  // A journal can add results and answers but never a user. Check before opening the snapshot.
+// A journal can add results and answers but never a user. Check before touching the snapshot.
+export function hasTranscriptUser(path: string) {
   let present = false;
-  scanJsonlFile(source.path, {
+  scanJsonlFile(path, {
     onRecord(row) {
       if (!isScheduleRunRecord(row) && isRenderableUserRecord(row)) present = true;
     },
     onMalformedLine() {}, // The emitting pass reports corruption once.
   });
-  if (present) return;
+  return present;
+}
+
+export function scanCheckpointUser(path: string, sessionId: string) {
   let latest: unknown;
-  scanJsonlFile(source.checkpointPath, {
+  scanJsonlFile(path, {
     onRecord(row) {
       if (isScheduleRunRecord(row)) return;
       checkMessage(row);
       if (isRenderableUserRecord(row)) latest = row;
     },
-    onMalformedLine: () => log.warn({ sessionId: source.sessionId }, "skipping malformed checkpoint snapshot line"),
+    onMalformedLine: () => log.warn({ sessionId }, "skipping malformed checkpoint snapshot line"),
   });
   return latest;
 }
 
-function visitOrdered(source: SessionSource, checkpoint: unknown, emit: (message: unknown) => void, visitor?: SessionVisitor) {
+function visitOrdered(source: SessionSource, emit: (message: unknown) => void, visitor?: SessionVisitor) {
   const { sessionId, journal } = source;
+  let checkpoint = source.checkpointUser;
   const pending: unknown[] = [];
   let batchBytes = 0;
   let toolBatch = false;
@@ -187,12 +191,11 @@ function messageId(row: unknown) {
 /** A unique persisted prefix cannot be displaced. Stop emitting at the first ambiguous id,
  * reserve all later owners, then replay in normalized order to stamp only the deferred suffix. */
 export function scanSessionRows(source: SessionSource, visitor: SessionVisitor) {
-  const checkpoint = checkpointUser(source);
   const owners = new RowOwners();
   let messageCount = 0;
   let emitted = 0;
   try {
-    const scan = visitOrdered(source, checkpoint, row => {
+    const scan = visitOrdered(source, row => {
       const index = messageCount++;
       const id = messageId(row);
       if (!id || owners.has(id)) return;
@@ -201,7 +204,7 @@ export function scanSessionRows(source: SessionSource, visitor: SessionVisitor) 
     }, visitor);
     if (emitted < messageCount) {
       let next = 0;
-      visitOrdered(source, checkpoint, row => {
+      visitOrdered(source, row => {
         const index = next++;
         if (index < emitted) return;
         const normalized = source.normalizeCapture(row);

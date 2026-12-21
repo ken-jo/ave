@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { generate } from "./fixture.js";
 import { measureReader } from "./reader.js";
 import { type Sample, summarize } from "./results.js";
 
@@ -26,8 +27,12 @@ async function run(job: Job, home: string, dir: string) {
   }
 }
 
-const [job, dir] = process.argv.slice(2);
+const [job, dir, size] = process.argv.slice(2);
 const home = process.env.AVE_HOME;
 if (!home || !dir) throw new Error("Missing benchmark directories");
-const stage = await run(job as Job, home, dir);
-writeFileSync(join(home, `${job}.json`), JSON.stringify(stage));
+if (job === "fixture") {
+  generate(home, Number(size));
+} else {
+  const stage = await run(job as Job, home, dir);
+  writeFileSync(join(home, `${job}.json`), JSON.stringify(stage));
+}

@@ -50,7 +50,8 @@ import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import {
-  isCompactBoundaryRecord, isRenderableUserRecord, isScheduleRunRecord, scanSessionRows, storedSchedule, type SessionVisitor,
+  hasTranscriptUser, isCompactBoundaryRecord, isRenderableUserRecord, isScheduleRunRecord,
+  scanCheckpointUser, scanSessionRows, storedSchedule, type SessionVisitor,
 } from "./session-scan.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import {
@@ -503,6 +504,16 @@ function latestCheckpointNumber(metadata: SessionMetadata | null) {
   return metadata?.checkpoints?.reduce<number | undefined>((latest, { compactNum }) =>
     compactNum !== undefined && Number.isInteger(compactNum) && compactNum >= 0
       && (latest === undefined || compactNum > latest) ? compactNum : latest, undefined);
+}
+
+class CheckpointRecoveryError extends Error {}
+
+function withCheckpointRecovery<T>(sessionId: string, read: () => T): T {
+  try {
+    return read();
+  } catch (cause) {
+    throw new CheckpointRecoveryError(`Checkpoint recovery failed for ${sessionId}: ${errorMessage(cause)}`, { cause });
+  }
 }
 
 function findLatestRenderableUserRecord(messages: readonly unknown[]): unknown | null {
@@ -1255,7 +1266,14 @@ export class SessionRepository {
     for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const input = this.rebuildSearchInput(sessionId);
+      let input: IndexedSessionInput | null;
+      try {
+        input = this.rebuildSearchInput(sessionId);
+      } catch (error) {
+        if (!(error instanceof CheckpointRecoveryError)) throw error;
+        log.warn({ sessionId, error }, "skipping session after checkpoint recovery failed");
+        continue;
+      }
       if (input) yield input;
     }
   }
@@ -1303,7 +1321,7 @@ export class SessionRepository {
       return;
     }
     try {
-      // Keep the boot store's plain-id filter and publish only a complete rebuild.
+      // Keep the boot store's plain-id filter and publish the rebuilt rows together.
       const files = sessionFiles.filter(file => /^[0-9a-f-]{8,}\.jsonl$/i.test(file));
       this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs(files));
       log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
@@ -1402,16 +1420,15 @@ export class SessionRepository {
     const live = this.isTurnJournalLive(sessionId);
     const versions = new Map([path, metaPath, journalPath].map(file => [file, fileVersion(file)]));
     const metadata = this.readScanMetadata(sessionId);
+    const journal = this.orphanedTurn(sessionId, "throw");
     const compactNum = latestCheckpointNumber(metadata);
-    let checkpointPath: string | undefined;
-    if (compactNum !== undefined) {
+    const checkpoint = compactNum !== undefined && !hasTranscriptUser(path) ? withCheckpointRecovery(sessionId, () => {
       const snapshot = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
       const version = fileVersion(snapshot);
-      versions.set(snapshot, version);
-      if (version) checkpointPath = snapshot;
-    }
+      return { snapshot, version, user: version ? scanCheckpointUser(snapshot, sessionId) : undefined };
+    }) : undefined;
     const scan = scanSessionRows({
-      path, sessionId, checkpointPath, journal: this.orphanedTurn(sessionId, "throw"),
+      path, sessionId, journal, checkpointUser: checkpoint?.user,
       deriveId: seed => derivedRowId(sessionId, seed),
       legacyId: (index, taken) => legacyRowId(sessionId, index, taken),
       normalizeCapture: message => this.normalizeStoredOutputCapture(sessionId, message),
@@ -1419,6 +1436,11 @@ export class SessionRepository {
     if (live !== this.isTurnJournalLive(sessionId)
       || [...versions].some(([file, version]) => fileVersion(file) !== version)) {
       throw new Error("Session source changed during scan");
+    }
+    if (checkpoint) {
+      withCheckpointRecovery(sessionId, () => {
+        if (fileVersion(checkpoint.snapshot) !== checkpoint.version) throw new Error("Checkpoint changed during scan");
+      });
     }
     return { ...scan, metadata };
   }
@@ -1519,7 +1541,10 @@ export class SessionRepository {
     });
     // Pin before finish publishes or releases its reservation; waiting first permits pruning in the microtask gap.
     let pending = this.unpublishedOutputCaptures.get(sessionId);
-    if (!pending) this.unpublishedOutputCaptures.set(sessionId, pending = new Set());
+    if (!pending) {
+      pending = new Set();
+      this.unpublishedOutputCaptures.set(sessionId, pending);
+    }
     pending.add(capture.captureId);
     return {
       captureId: capture.captureId,

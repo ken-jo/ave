@@ -1,9 +1,43 @@
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { withBenchmarkCleanup } from "../../scripts/perf/transcript-scale/cleanup.js";
 import {
   compareTable,
   parseOptions,
   summarize,
 } from "../../scripts/perf/transcript-scale/results.js";
+import { useTempDirs } from "../../src/__tests__/test-helpers.js";
+
+describe("transcript benchmark cleanup", () => {
+  const makeDir = useTempDirs("transcript-scale-");
+
+  it.each(["SIGINT", "SIGTERM"] as const)("stops work on %s before removing the checkout and fixtures", async signal => {
+    const root = makeDir();
+    const before = process.listeners(signal);
+    const removeWorktree = vi.fn(() => expect(existsSync(root)).toBe(true));
+    await expect(withBenchmarkCleanup(root, removeWorktree, async cancellation => {
+      mkdirSync(join(root, "base"));
+      writeFileSync(join(root, "fixture"), "transcript");
+      const interrupt = process.listeners(signal).find(listener => !before.includes(listener));
+      if (!interrupt) throw new Error("Missing interrupt handler");
+      interrupt(signal);
+      expect(cancellation.aborted).toBe(true);
+      expect(removeWorktree).not.toHaveBeenCalled();
+    })).rejects.toThrow(signal);
+    expect(removeWorktree).toHaveBeenCalledOnce();
+    expect(existsSync(root)).toBe(false);
+    expect(process.listeners(signal)).toEqual(before);
+  });
+
+  it("removes the root and surfaces a failed worktree removal", async () => {
+    const root = makeDir();
+    await expect(withBenchmarkCleanup(root, () => { throw new Error("worktree removal failed"); }, async () => {
+      writeFileSync(join(root, "fixture"), "transcript");
+    })).rejects.toThrow("worktree removal failed");
+    expect(existsSync(root)).toBe(false);
+  });
+});
 
 describe("transcript scale benchmark", () => {
   it("parses binary sizes, a comparison ref and machine-readable output together", () => {

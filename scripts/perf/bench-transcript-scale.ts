@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
-import { generate, MIB, STRIDE } from "./transcript-scale/fixture.js";
+import { runChild, withBenchmarkCleanup } from "./transcript-scale/cleanup.js";
+import { MIB, STRIDE } from "./transcript-scale/fixture.js";
 import { compareTable, ITERATIONS, parseOptions, type SizeRow, type Stage } from "./transcript-scale/results.js";
 import type { Job } from "./transcript-scale/worker.js";
 
@@ -35,35 +36,39 @@ function target(cwd: string, sha: string, scripts: string) {
     seed: 0, turnBytes: STRIDE, warmups: 1, iterations: ITERATIONS, rows,
   };
 
-  function measure(sizeMiB: number) {
+  async function measure(sizeMiB: number, signal: AbortSignal) {
     const home = mkdtempSync(join(root, "fixture-"));
-    function run(job: Job): Stage {
+    function worker(job: Job | "fixture") {
+      return runChild(signal, cwd, "node", [
+        "--expose-gc", "--import", "tsx", join(scripts, "worker.ts"), job, dir, String(sizeMiB),
+      ], { ...process.env, AVE_HOME: home, HOME: home, TMPDIR: home, NODE_ENV: "production" });
+    }
+    async function run(job: Job): Promise<Stage> {
       console.error(`${sha.slice(0, 10)} ${sizeMiB} MiB ${job}`);
       try {
-        execFileSync("node", ["--expose-gc", "--import", "tsx", join(scripts, "worker.ts"), job, dir], {
-          cwd, env: { ...process.env, AVE_HOME: home, HOME: home, TMPDIR: home, NODE_ENV: "production" },
-          stdio: ["ignore", "pipe", "inherit"],
-        });
+        await worker(job);
         return JSON.parse(readFileSync(join(home, `${job}.json`), "utf8"));
       } catch (error) {
+        signal.throwIfAborted();
         return failure(error, job);
       }
     }
 
     try {
       try {
-        generate(home, sizeMiB);
+        await worker("fixture");
       } catch (error) {
+        signal.throwIfAborted();
         const failed = failure(error, "fixture");
         rows.push({ sizeMiB, status: "failed", open: failed, scan: failed });
         return;
       }
-      const scan = run("scan");
-      const open = run("open");
+      const scan = await run("scan");
+      const open = await run("open");
       const row: SizeRow = { sizeMiB, open, scan };
       if (open.status === "ok") {
-        row.renderer = run("renderer");
-        if (sizeMiB === 10) row.fourTiles = run("fourTiles");
+        row.renderer = await run("renderer");
+        if (sizeMiB === 10) row.fourTiles = await run("fourTiles");
       }
       const failed = [open, scan, row.renderer, row.fourTiles].some(stage => stage?.status === "failed");
       rows.push({ ...row, status: failed ? "failed" : "ok" });
@@ -75,10 +80,10 @@ function target(cwd: string, sha: string, scripts: string) {
 }
 
 let attached = false;
-function installBase(sha: string) {
+async function installBase(sha: string, signal: AbortSignal) {
   git("worktree", "add", "--detach", checkout, sha);
   attached = true;
-  execFileSync("bun", ["install", "--frozen-lockfile"], { cwd: checkout, stdio: ["ignore", "pipe", "inherit"] });
+  await runChild(signal, checkout, "bun", ["install", "--frozen-lockfile"]);
   // Use the caller's probes even when the historical checkout predates the benchmark.
   const perf = join(checkout, "scripts/perf");
   mkdirSync(perf, { recursive: true });
@@ -87,12 +92,14 @@ function installBase(sha: string) {
   return target(checkout, sha, scripts);
 }
 
-try {
-  const base = baseSha ? installBase(baseSha) : undefined;
+await withBenchmarkCleanup(root, () => {
+  if (attached) git("worktree", "remove", "--force", checkout);
+}, async signal => {
+  const base = baseSha ? await installBase(baseSha, signal) : undefined;
   const head = target(repo, headSha, harness);
   for (const size of options.sizes) {
-    base?.measure(size);
-    head.measure(size);
+    await base?.measure(size, signal);
+    await head.measure(size, signal);
   }
   if (base) {
     const markdown = compareTable(base.report, head.report);
@@ -101,7 +108,4 @@ try {
       console.log(JSON.stringify({ base: base.report, head: head.report, markdown }, null, 2));
     } else console.log(markdown);
   } else console.log(JSON.stringify(head.report, null, 2));
-} finally {
-  if (attached) git("worktree", "remove", "--force", checkout);
-  rmSync(root, { recursive: true, force: true });
-}
+});
