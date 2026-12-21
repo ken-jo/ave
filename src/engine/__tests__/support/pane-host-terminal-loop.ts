@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 // A pane chat with an explicit session choice allowing its host terminal and an exact command rule.
 // Shared by turn-level tests and the side-chat IPC test driving the real send handler.
 import { afterEach, vi } from "vitest";
@@ -54,9 +55,9 @@ export async function createPaneHostTerminalLoop(
   // The person approves each card once; the record says what had reached the PTY by then and what the card was told.
   const contents = { isDestroyed: () => false, send: (channel: string, request: ApprovalRequest) => {
     if (channel !== IPC_APPROVAL_REQUEST) return;
-    queueMicrotask(() => approvalGate.resolveFromDesktopRenderer(request.id, allowOnceCardAnswer(request), contents as never));
+    queueMicrotask(() => approvalGate.resolveFromDesktopRenderer(request.id, allowOnceCardAnswer(request), testSurface(contents)));
   } };
-  const approvalGate = new ApprovalGate(contents as never);
+  const approvalGate = new ApprovalGate(testSurface(contents));
   const requestAndWait = approvalGate.requestAndWait.bind(approvalGate);
   vi.spyOn(approvalGate, "requestAndWait").mockImplementation((request) => {
     asked.push({

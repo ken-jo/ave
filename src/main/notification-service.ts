@@ -1,3 +1,5 @@
+import { surfaceForContents } from "./approval-surfaces.js";
+import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import { logPermissionEvent } from "../lib/permission-log.js";
 import type { MainWindow } from "./main-window-host.js";
 import { showMainWindowFromNotification } from "./main-window-presentation.js";
@@ -206,15 +208,15 @@ export class NotificationService {
 
   // Never let dependency, window, or delivery failures escape fire(); passive cues must not interrupt host lifecycle. Returns the window that received
   // the history record, so a caller can retract it there, including when an OS notification also fired.
-  fire(opts: FireOptions): WebContents | null {
+  fire(opts: FireOptions): SurfaceRef | null {
     return this.deliver(opts).toast ?? null;
   }
 
-  deliver(opts: FireOptions): { accepted: boolean; toast?: WebContents } {
+  deliver(opts: FireOptions): { accepted: boolean; toast?: SurfaceRef } {
     // Captured outside the try: a toast already on screen stays retractable even if a later step (the audit) throws.
-    let toast: WebContents | undefined;
+    let toast: SurfaceRef | undefined;
     try {
-      const accepted = this.fireUnguarded(opts, (target) => { toast = target; });
+      const accepted = this.fireUnguarded(opts, (target) => { toast = surfaceForContents(target) ?? undefined; });
       return { accepted, ...(toast !== undefined ? { toast } : {}) };
     } catch (err) {
       // Delivery failure must never propagate into the calling flow. The inner OS/toast paths already degrade individually; this catch is the structural

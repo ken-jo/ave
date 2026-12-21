@@ -10,7 +10,8 @@ import { noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { aveHome } from "../../shared/ave-home.js";
+import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../../shared/ave-home.js";
+import { sweepDependencyStaging } from "../../plugins/dependencies/staging.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { registerBootPluginShutdown } from "../../main/app-shutdown.js";
 import { emitEvent, onEvent as onHostEvent } from "../types.js";
@@ -225,6 +226,10 @@ export async function initPluginRuntime(
       log,
     });
   await refreshRegistryEntryCache();
+  // Interrupted runtime-dependency staging never survives a restart; this runs before any install or plugin start.
+  await sweepDependencyStaging(join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY)).catch((error: unknown) => {
+    log.warn("boot: interrupted plugin dependency staging was not removed: %s", errorMessage(error));
+  });
 
   const lateBinding: LateBindingRefs = {
     llmCallerRef: { fn: null },

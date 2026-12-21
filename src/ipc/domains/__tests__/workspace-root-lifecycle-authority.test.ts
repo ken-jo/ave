@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 
@@ -141,7 +142,7 @@ function startDirectoryApproval(remote = true) {
     pairedShareGuard: { isCurrent: () => current, refreshCurrent: refreshController },
   }, sessionId) : undefined;
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const execute = vi.fn(async () => "ok");
   const onTurnDirectoryGrant = vi.fn();
   const loop = makeSubAgentShapedLoop(gate, execute);
@@ -158,9 +159,9 @@ function startDirectoryApproval(remote = true) {
   );
   const answer = async (choice: ApprovalDecision["choice"]) => {
     const { id, nonce, hmac } = await firstApprovalPayload<{ id: string; nonce: string; hmac: string }>(wc);
-    const accepted = await gate.resolveFromDesktopRendererWithFreshIdentity(id, {
+    const accepted = await gate.resolveWithFreshIdentity(id, {
       requestId: id, choice, nonce, hmac, ...(choice === "allow-always" ? { rememberPattern: grantRoot } : {}),
-    }, wc as never);
+    }, { surface: testSurface(wc), frame: "main" });
     expect(accepted?.choice).toBe(choice);
     expect(accepted?.nonce).toBe(nonce);
   };

@@ -5,7 +5,7 @@ import { browserHostIdentity, inspectBrowserTarget } from "./browser-native-targ
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { captureNativeWindow, prepareNativeWindowCapture, sampleNativeWindow } from "./native-window-capture.js";
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => {
     await prepareNativeWindowCapture(testInfo);
   });

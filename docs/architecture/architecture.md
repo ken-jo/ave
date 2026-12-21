@@ -3168,6 +3168,53 @@ Key boundaries:
   approved, with a Review link that opens its Review row (for an unpinned
   source it asks for a reinstall instead); the notice approves nothing.
 
+### Plugin runtime dependencies
+
+A plugin that needs native binaries declares them in `runtimeDependencies`
+(owner decision 2026-12-21). Each entry pins one artifact per platform key
+(`win32-x64`, `darwin-arm64`, `linux-x64` and the like) with an https URL,
+the SHA-256 and exact size of the download, the archive kind (`zip`,
+`tar.gz`, `tar.xz` or a single `file`), `stripComponents` and the paths of its
+executables. The declaration requires `requires.minAppVersion` 0.17.0. It is
+part of the descriptor authority, so a staged manifest that differs stops with
+MANIFEST_MISMATCH. Update review shows changes to declared download hosts
+separately from runtime grants. Approval binds the previous hosts and the
+staged declarations to the single-use plan before any dependency fetch.
+
+Installing these artifacts is host install work, not a plugin effect, and runs
+no plugin code ([permission decision tree](permission-decision-tree.md),
+Standalone reverse HostApi effects). The host seals them during a marketplace
+install or update, before the new generation is promoted, and at first start
+when a root is missing. Downloads use the marketplace network gate with an
+exact size pin. The package byte ceiling applies only to marketplace packages.
+The host streams declared runtime artifacts to private staging, stops at the
+first overrun, checks available space during download and extraction, verifies
+size and digest before reading the archive, and decodes `.xz` only after
+the digest check, up to the output limit. Extraction refuses unportable or
+escaping paths, case collisions, hard links, devices and FIFOs. It allows a
+relative symbolic link only when it resolves inside the root, and allows none on
+Windows. Header parsing checks that the binaries are relocatable: PE imports
+beside the executable, ELF run paths under `$ORIGIN`, and Mach-O load names
+under `@loader_path`, `@rpath` or `@executable_path`. A failure is
+`dependency-not-relocatable`.
+
+A sealed root lives at `runtime/plugin-deps/<plugin>/<dependency>/<seal key>`.
+The seal key hashes the whole artifact entry. Files are read-only, and a
+`.ave-seal.json` mirror records the archive digest and the tree digest. Each
+plugin's dependency receipt names the committed roots and the roots an install
+announced. Before promotion the complete pending set is bound to the registry
+manifest digest. Recovery compares that digest after artifact rollback or commit,
+even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
+lock. Staging under `runtime/.staging` is removed at boot. The first resolution
+of a root in each boot recomputes its tree digest. On Windows each resolution
+rechecks file protection and the digest because files can be replaced. A mismatch is
+`dependency-seal-mismatch`. Uninstall removes the roots and the receipt and keeps
+the plugin's `data/`.
+
+An unattended update seals only from download hosts that the committed
+generation already uses. A new or changed host stops the update as needs-review
+until the user applies it. A hash mismatch is always refused.
+
 ### Process plugin lifecycle
 
 On the macOS and Linux holder routes, admitted process-kind extensions use
@@ -3181,15 +3228,22 @@ the mandatory sandbox command. EOF before the release byte makes the wrapper
 exit without executing the command, including when the host dies during
 registration or immediately after acknowledgment.
 
-Once released, the group is registered with the reaper. If the host dies while
-the reaper is live, the reaper reads EOF on its host-liveness pipe and kills the
-registered groups. If the host observes reaper loss, it stops the process
-plugins it tracks and refuses new launches until recovery. Simultaneous loss
-of the host and reaper can leave a released group without either cleanup path.
-Explicit stop and leader exit also trigger termination of a still-owned group.
-The tracker cancels pending force-kill escalation when it releases the group
-after observing its disappearance. A group that disappears and has its PGID
-reused between observations retains the platform's PGID-reuse risk.
+On release, a short-lived subshell starts a watcher inside the launch group.
+The wrapper waits for the subshell to exit before exec, so the watcher stays
+in the group without joining the outer sandbox process's child list.
+The watcher keeps the read end of the release pipe. The command itself
+closes that descriptor. The host disarms
+the watcher on leader exit. On host EOF the watcher checks the leader and
+can signal only its own group, whose identity its membership pins. The
+registration process acknowledges launches but never signals stored group
+numbers on EOF. If the host observes registration process loss, it stops
+live process plugins and refuses new launches until recovery.
+
+The host can signal a detached group only while it holds the live leader.
+After leader exit, a group probe can block resource release but cannot
+authorize a signal. Surviving descendants may continue until they exit.
+Ungated groups without their own watcher have no group cleanup on host
+death through the registration pipe alone.
 
 Linux tears down the sandbox PID namespace, including descendants in new process
 groups or sessions. On macOS, a descendant that moves to a different process group

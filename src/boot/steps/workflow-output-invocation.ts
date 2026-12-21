@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
+import { isSurfaceAttached, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import type { ApprovalGate } from "../../permissions/approval-gate.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { workflowOutputSessionPrefix } from "../../shared/workflow-run-view.js";
@@ -23,10 +23,10 @@ export function governedWorkflowOutput(registry: ToolRegistry, executor: ToolExe
       const { decl } = output;
       const tool = resolveTool(decl);
       if (!tool || (tool.source !== "plugin" && tool.source !== "mcp")) return "output-execution-not-dispatched";
-      if (!canExecute() || signal.aborted || (!controller && surface?.isDestroyed() !== false && !gate.hasRequestedOutputPage(projectRoot))) return "denied";
+      if (!canExecute() || signal.aborted || (!controller && !isSurfaceAttached(surface) && !gate.hasRequestedOutputPage(projectRoot))) return "denied";
       const sessionId = workflowOutputSessionPrefix(binding.itemId, binding.runId) + randomUUID();
       const remoteControllerAuthority = controller === undefined ? undefined : bindRemoteControllerToSession(controller, sessionId);
-      if (surface && !surface.isDestroyed()) updateApprovalSurface({ kind: "attach", sessionId, surface });
+      if (isSurfaceAttached(surface)) updateApprovalSurface({ kind: "attach", sessionId, surface });
       else updateApprovalSurface({ kind: "attach-project", sessionId, project: { itemId: binding.itemId, projectRoot } });
       let winner: WorkDecisionAuthority | undefined;
       let displayRefused = false;

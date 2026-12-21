@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import * as decisionProjection from "../pipeline/audit-entries.js";
 import { buildApprovalPurposeSuggestion } from "../pipeline/approval-purpose.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -157,12 +158,12 @@ function fixtureManager(mode: "strict" | "auto" | "allow" = "strict") {
 }
 function denyingApprovalGate() {
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   wc.send.mockImplementation((channel: string, request: import("../../permissions/approval-gate.js").ApprovalRequest) => {
     if (channel !== IPC_APPROVAL_REQUEST) return;
     queueMicrotask(() => gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-    }, wc as never));
+    }, testSurface(wc)));
   });
   return { wc, gate };
 }
@@ -326,7 +327,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
 
     const permMgr = fixtureManager();
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(
       registry,
       undefined,
@@ -375,7 +376,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
         if (ch === IPC_APPROVAL_REQUEST) sent.push(req);
       },
     );
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const promise = executor.executeAll(
@@ -417,7 +418,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
 
     const permMgr = fixtureManager();
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const results = await executor.executeAll(
@@ -1496,7 +1497,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
 
     const permMgr = fixtureManager();
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const results = await executor.executeAll(
@@ -1555,7 +1556,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
 
     const permMgr = fixtureManager();
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const results = await executor.executeAll(
@@ -1596,7 +1597,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     };
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     await executor.executeAll(
@@ -2017,7 +2018,7 @@ describe("ToolExecutor — D4 ordered approval/execution (§4.5.3)", () => {
 
     const wc = makeMockWebContents();
     const sent = captureRequests(wc);
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const execPromise = executor.executeAll(
@@ -2066,7 +2067,7 @@ describe("ToolExecutor — D4 ordered approval/execution (§4.5.3)", () => {
 
     const wc = makeMockWebContents();
     const sent = captureRequests(wc);
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const execPromise = executor.executeAll(
@@ -2152,7 +2153,7 @@ describe("ToolExecutor — D4 ordered approval/execution (§4.5.3)", () => {
 
     const wc = makeMockWebContents();
     const sent = captureRequests(wc);
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
     const execPromise = executor.executeAll(
@@ -2252,7 +2253,7 @@ describe("ToolExecutor — D4 ordered approval/execution (§4.5.3)", () => {
     let signalGivenToGate: AbortSignal | undefined;
     let abortedAtRequest: boolean | undefined;
     const surface = makeMockWebContents();
-    const approvalGate = new ApprovalGate(surface as never);
+    const approvalGate = new ApprovalGate(testSurface(surface));
     const requestAndWait = approvalGate.requestAndWait.bind(approvalGate);
     vi.spyOn(approvalGate, "requestAndWait").mockImplementation((req) => {
       signalGivenToGate = req.abortSignal;
@@ -2336,7 +2337,7 @@ describe("ToolExecutor — C1 ask_user_question short-circuit", () => {
     const checkSpy = vi.spyOn(permMgr, "checkDetailed");
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestSpy = vi.spyOn(gate, "requestAndWait");
 
     const executor = new ToolExecutor(
@@ -2395,7 +2396,7 @@ describe("ToolExecutor — agent_spawn (meta + decisionOverride:'ask') permissio
     permMgr.setMode("allow");
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestSpy = vi.spyOn(gate, "requestAndWait");
 
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
@@ -2433,7 +2434,7 @@ describe("ToolExecutor — agent_spawn (meta + decisionOverride:'ask') permissio
       });
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const requestSpy = vi
         .spyOn(gate, "requestAndWait")
         .mockImplementation((request) => answeredApprovalDecision({ requestId: request.id, choice: "deny-once" }, "desk", request.toolName, request.invocationToolUseId));
@@ -2468,7 +2469,7 @@ describe("ToolExecutor — agent_spawn (meta + decisionOverride:'ask') permissio
     await permMgr.addAlwaysAllowedPersist("agent_spawn");
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestSpy = vi
       .spyOn(gate, "requestAndWait")
       .mockImplementation((request) => answeredApprovalDecision({ requestId: request.id, choice: "deny-once" }, "desk", request.toolName, request.invocationToolUseId));
@@ -2500,7 +2501,7 @@ describe("ToolExecutor — agent_spawn (meta + decisionOverride:'ask') permissio
     await permMgr.addAlwaysAllowedPersist("agent_spawn");
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestSpy = vi.spyOn(gate, "requestAndWait");
 
     const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
@@ -2666,7 +2667,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     registry.register(makeReadFileTool(executeSpy));
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
 
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
     const cwdInside = `${process.cwd()}/sample.txt`;
@@ -2686,7 +2687,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     registry.register(makeWriteFileTool(executeSpy));
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
 
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
     const callPromise = executor.executeAll(
@@ -2734,7 +2735,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
     const wc = makeMockWebContents();
     // A short deadline distinguishes immediate Stop handling from gate timeout.
-    const gate = new ApprovalGate(wc as never, undefined, 1_000);
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
     const turn = new AbortController();
 
@@ -2771,7 +2772,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     registry.register(makeWriteFileTool(executeSpy));
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const callPromise = executor.executeAll(
@@ -2801,7 +2802,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteFileTool(executeSpy));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const allowDirectory = vi.fn(async (root: string, _source: "permission-slash", authority?: ApprovalPersistenceGuard) => {
       if (expectedGuard !== undefined) expect(authority).toBe(expectedGuard);
       expect(await authority?.refresh()).toBe(true);
@@ -2880,7 +2881,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteFileTool(executeSpy));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const allowDirectory = vi.fn(async (root: string) => [root]);
     const executor = new ToolExecutor(
       registry, undefined, fixtureManager(), undefined, gate, undefined, undefined,
@@ -2919,7 +2920,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       const registry = new ToolRegistry();
       registry.register(makeWriteFileTool(executeSpy));
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(
         registry,
         undefined,
@@ -2973,7 +2974,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     registry.register(makeWriteFileTool(executeSpy));
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const onTurnDirectoryGrant = vi.fn();
@@ -3012,7 +3013,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     registry.register(makeWriteFileTool(executeSpy));
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const onTurnDirectoryGrant = vi.fn();
@@ -3074,7 +3075,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       const checkDetailed = vi.spyOn(permMgr, "checkDetailed");
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
       const callPromise = executor.executeAll(
@@ -3126,7 +3127,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       permissions.setMode("allow");
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate);
 
       const results = await executor.executeAll(
@@ -3158,7 +3159,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       permissions.setBlockReadsOutsideWorkingDirectories(true);
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate);
 
       const callPromise = executor.executeAll(
@@ -3208,7 +3209,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       registry.register(new WriteFileTool());
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
       const denied = executor.executeAll(
@@ -3243,7 +3244,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       registry.register(new BashTool());
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
       const callPromise = executor.executeAll(
@@ -3290,7 +3291,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       registry.register(new BashTool());
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
       const callPromise = executor.executeAll(
@@ -3335,7 +3336,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       registry.register(new BashTool());
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
       const callPromise = executor.executeAll(
@@ -3383,7 +3384,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       const registry = new ToolRegistry();
       registry.register(new BashTool());
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
       const pending = executor.executeAll(
         [{ id: "shell-two-outside-targets", name: "bash", input: { command, timeoutSeconds: 5 } }],
@@ -3396,7 +3397,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       expect(existsSync(second)).toBe(false);
       gate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac,
-      }, wc as never);
+      }, testSurface(wc));
       const [result] = await pending;
       expect(result.is_error, result.content).toBeUndefined();
       expect(sentApprovalCards(wc)).toHaveLength(1);
@@ -3413,7 +3414,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     registry.register(new BashTool());
 
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const results = await executor.executeAll(
@@ -3438,7 +3439,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       registry.register(new BashTool());
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(
         registry,
         undefined,
@@ -3484,7 +3485,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteFileTool(executeSpy));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const results = await executor.executeAll(
@@ -3526,7 +3527,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       });
 
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const executor = new ToolExecutor(registry, undefined, permMgr, undefined, gate);
 
       const results = await executor.executeAll(
@@ -3806,7 +3807,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const registry = new ToolRegistry();
     registry.register(makeReadFileTool(executeSpy));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const results = await executor.executeAll(
@@ -3833,7 +3834,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteFileTool(executeSpy));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const callPromise = executor.executeAll(
@@ -4031,7 +4032,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       },
     }));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const callPromise = executor.executeAll(
@@ -4092,7 +4093,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       },
     }));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const callPromise = executor.executeAll(
@@ -4130,7 +4131,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
     const registry = new ToolRegistry();
     registry.register(makeReadFileTool(executeSpy));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
 
     const homedir = (await import("node:os")).homedir;
@@ -4868,7 +4869,7 @@ describe("ToolExecutor remote controller session authority", () => {
     const registry = new ToolRegistry();
     registry.register(makeWriteFileTool(vi.fn(async () => "ok")));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never, undefined, 5_000);
+    const gate = new ApprovalGate(testSurface(wc), undefined, 5_000);
     const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
     const sessionId = "controller-directory-card";
     const pending = executor.executeAll([{ id: sessionId, name: "write_file", input: { path: "/var/tmp/some-random-area/file.txt" } }], {
@@ -4876,7 +4877,7 @@ describe("ToolExecutor remote controller session authority", () => {
     });
     const card = await waitForApprovalPayload<{ id: string; nonce: string; hmac: string; kind?: string }>(wc);
     expect(card.kind).toBe("out-of-allowed-dir");
-    await gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac });
+    await gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, "desk");
     await pending;
     expect(capture.events).toContainEqual(expect.objectContaining({ event: "approval_requested", sessionId, requestId: card.id }));
     const [result] = await pending;

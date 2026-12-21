@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 import { join, win32 } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -497,7 +498,7 @@ it("lists an app-control card on the owner page while the work board cannot be r
     cards.push(card);
     cardShown();
   } };
-  const gate = new ApprovalGate(surface as never);
+  const gate = new ApprovalGate(testSurface(surface));
   const approve = buildSingleFlightAgentActionApprover(gate);
   if (!approve) throw new Error("Expected an approver");
   const { h, runtime } = await fixture({}, gate);

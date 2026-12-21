@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -391,7 +392,7 @@ describe("hook command permission admission", () => {
     p.permissionManager.setRules([{ pattern: "Bash(node *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
     const runOnce = async () => {
       const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const pending = runOneHookScript(hook, payload, { authorizeCommand: createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate }) });
       const deadline = Date.now() + 3000;
       while (wc.send.mock.calls.length === 0 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 1));
@@ -419,7 +420,7 @@ describe("hook command permission admission", () => {
     const p = policy();
     p.permissionManager.setMode("strict");
     const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const authorizer = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
     const pending = authorizer(hook, payload, process.cwd());
     await vi.waitFor(() => expect(wc.send).toHaveBeenCalled());
@@ -484,7 +485,7 @@ describe("hook command permission admission", () => {
     // A real authenticated gate answers each card once with `choice`.
     async function runWithGate(p: ReturnType<typeof policy>, choice: "allow-once" | "deny-once") {
       const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const pending = runOneHookScript(hook, payload, { authorizeCommand });
       const deadline = Date.now() + 3000;
@@ -526,7 +527,7 @@ describe("hook command permission admission", () => {
 
     async function admitOnGate(p: ReturnType<typeof policy>, answer: "allow-session" | "deny-once", admitted: RunnableHook = hook, input: ScriptHookStdin = payload, beforeAnswer?: () => void) {
       const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const pending = authorizeCommand(admitted, input, process.cwd());
       const deadline = Date.now() + 3000;
@@ -551,7 +552,7 @@ describe("hook command permission admission", () => {
       beforeAnswer?.();
       gate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: answer === "allow-session" ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac,
-      }, wc as never);
+      }, testSurface(wc));
       return { result: await pending, gate, wc, authorizeCommand };
     }
 
@@ -705,7 +706,7 @@ describe("hook command permission admission", () => {
     const p = policy();
     p.permissionManager.setRules([{ pattern: "Bash(node *)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
     const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
     const pending = runOneHookScript(hook, payload, { authorizeCommand });
     const deadline = Date.now() + 3000;
@@ -742,7 +743,7 @@ describe("hook command permission admission", () => {
           gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac });
         });
       });
-      const gate = new ApprovalGate({ isDestroyed: () => false, send } as never);
+      const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send }));
       const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const authorizeCommand: HookCommandAuthorizer = async (...args) => {
         const admission = await authorize(...args);
@@ -776,7 +777,7 @@ describe("hook command permission admission", () => {
       const wc = { isDestroyed: () => false, send: (_channel: string, request: ApprovalRequest) => {
         if (request.nonce) opened.resolve(request);
       } };
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const commitStagedAllowSaves = vi.spyOn(gate, "commitStagedAllowSaves");
       const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
       const running = authorizeCommand({ ...hook, command: ["printf", "ready"] }, payload, p.root);
@@ -797,7 +798,7 @@ describe("hook command permission admission", () => {
       if (evidence === "lost while open") launcherProof.current = false;
       expect(gate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "allow-always", nonce: request.nonce, hmac: request.hmac,
-      }, wc as never)).toMatchObject({ choice: "allow-always" });
+      }, testSurface(wc))).toMatchObject({ choice: "allow-always" });
       const result = await running;
       expect(result.decision, result.reason).toBe(evidence === "intact" ? "allow" : "deny");
       expect(commitStagedAllowSaves).toHaveBeenCalledTimes(evidence === "lost while open" ? 0 : 1);
@@ -838,7 +839,7 @@ describe("hook command permission admission", () => {
     p.permissionManager.setMode("strict");
     const entered = deferred<ApprovalRequest>();
     const wc = { isDestroyed: () => false, send: (_channel: string, request: ApprovalRequest) => entered.resolve(request) };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
     const authorizeCommand: HookCommandAuthorizer = async (...args) => {
       const admission = await authorize(...args);
@@ -981,7 +982,7 @@ describe("hook command permission admission", () => {
   it("offers an eligible prefix rule through the existing signed shell card", async () => {
     const p = policy();
     const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
     const pending = authorize({ ...hook, command: ["printf", "ready"] }, payload, process.cwd());
     await vi.waitFor(() => expect(wc.send).toHaveBeenCalled());
@@ -996,7 +997,7 @@ describe("hook command permission admission", () => {
     const p = policy();
     p.permissionManager.setMode("strict");
     const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestAndWait = vi.spyOn(gate, "requestAndWait");
     const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
     let current = true;
@@ -1013,7 +1014,7 @@ describe("hook command permission admission", () => {
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining({ remoteControllerAuthority: authority, remoteControllerOrigin: transport === "tailnet" ? "tailnet-controller" : "platform-bridge" }));
     expect(gate.pendingCount).toBe(1);
     if (revoked) { if (transport === "tailnet") ownerAvailable = false; else current = false; }
-    await gate.resolveWithFreshIdentity(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac });
+    await gate.resolveWithFreshIdentity(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, "desk");
     const result = await pending;
     expect(result.decision).toBe(revoked ? "deny" : "allow");
     if (revoked) expect(result.rawStdout).toBe("");
@@ -1028,7 +1029,7 @@ describe("hook command permission admission", () => {
     const p = policy();
     p.permissionManager.setMode("strict");
     const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
     const pending = authorize({ ...hook, command: ["printf", "ready"] }, payload, p.root);
     await vi.waitFor(() => expect(wc.send).toHaveBeenCalled());
@@ -1048,7 +1049,7 @@ describe("hook command permission admission", () => {
       }
       return now;
     });
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(wc));
     expect(await pending).toMatchObject({ decision: change === "neither" ? "allow" : "deny", reason });
     expect(save).toHaveBeenCalledTimes(change === "neither" ? 1 : 0);
   });

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 /** Routes elicitation through host approval; unsupported sampling and roots requests throw. */
 import { describe, it, expect, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -69,7 +70,7 @@ describe("createElicitationResolverFactory", () => {
 
   it.each(["cancelled", "expired"] as const)("cancels when the gate marks the prompt %s", async (reason) => {
     const window = { isDestroyed: () => false, send: vi.fn() };
-    const gate = new ApprovalGate(window as never, undefined, reason === "expired" ? 1 : 1_000);
+    const gate = new ApprovalGate(testSurface(window), undefined, reason === "expired" ? 1 : 1_000);
     const resolve = createElicitationResolverFactory({ approvalGate: gate })("s");
     const pending = resolve("q", { method: "elicitation/create", message: "ok?" });
     expect(window.send).toHaveBeenCalledWith("ave:approval:request", expect.anything());

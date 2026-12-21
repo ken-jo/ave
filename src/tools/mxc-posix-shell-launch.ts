@@ -12,7 +12,6 @@ import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
-import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
@@ -23,7 +22,7 @@ import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentit
 import { policyFloorRow } from "../permissions/policy-model.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
-import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicyAsync, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
@@ -85,10 +84,10 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const admittedPath = (path: string) => inRuntime(path) === undefined && aveHomeReadBoundaryCovering(path) === undefined;
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
-  const mandatory = await runWithSandboxWritePreflight(lifecycle.signal, () => {
+  const mandatory = await runWithSandboxWritePreflight(lifecycle.signal, async () => {
     const allowWrite = input.allowWrite.filter(admittedPath);
-    if (!linux) return { ...buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths), gitControlSnapshot: undefined };
-    const policy = buildMandatorySandboxWritePolicy(allowWrite, undefined, routingPaths,
+    if (!linux) return { ...await buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths), gitControlSnapshot: undefined };
+    const policy = await buildMandatorySandboxWritePolicyAsync(allowWrite, undefined, routingPaths,
       routingPaths.filter(path => path.startsWith("/") && !/[*?[\]]/u.test(path)));
     return {
       ...policy,
@@ -164,6 +163,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     }) }
     : projected ?? seatbeltRequest();
   if (enclosing !== undefined) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
+  const { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } =
+    await import("../permissions/mxc-background-shell-marker.js");
   assertAdmission();
   programs?.validate();
   if (linux) assertShellRuntimeRoot(runtimeRoot);
@@ -173,10 +174,6 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     if (!marked) return rm(staging, { recursive: true });
     if (verifiedExit) return finishMxcBackgroundShell(staging, isAppShutdownStarted());
   });
-  const recordOwner = (pid: number, executable: string): void => {
-    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle);
-    marked = true;
-  };
   // macOS stages the cwd identity its supervisor and workload compare again; Linux stages the request alone, as before.
   const shellStart = cwdIdentity === undefined ? undefined : await stageMxcShellRequest(join(staging, "request.json"), request, cwdIdentity);
   const staged = shellStart ?? await writeMxcShellRequest(join(staging, "request.json"), request);
@@ -221,7 +218,10 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         let environmentReleaseFailure: { error: unknown } | undefined;
         const authorizeEnvironment = (pid: number): boolean => {
           try {
-            if (input.backgroundable) recordOwner(pid, programs.launcher);
+            if (input.backgroundable) {
+              recordMxcBackgroundShell(staging, pid, programs.launcher, input.backgroundHandle);
+              marked = true;
+            }
             return authorizeEnvironmentRelease();
           } catch (error) {
             environmentReleaseFailure = { error };
@@ -237,12 +237,12 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           throw error;
         }
         const pid = launch.child.pid;
-        const marked = pid === undefined ? Promise.resolve() : held.recordLauncher(pid).catch((error: unknown) => {
+        const launcherRecorded = pid === undefined ? Promise.resolve() : held.recordLauncher(pid).catch((error: unknown) => {
           revoke();
           return error;
         });
         const settled = launch.completion.then(exit => ({ exit }), (error: unknown) => ({ error }));
-        const completion = Promise.all([settled, marked]).then(async ([outcome, markerError]) => {
+        const completion = Promise.all([settled, launcherRecorded]).then(async ([outcome, markerError]) => {
           // Quarantine runs after every launch: no exit status or stderr line can prove the command did not start.
           let cleanupNotice: string | undefined;
           // The folders this run held are proved again at exit: one the host replaced meanwhile is a named violation.
@@ -276,7 +276,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           if (input.backgroundable) {
             const pid = launch.child.pid;
             if (pid === undefined) return false;
-            recordOwner(pid, process.execPath);
+            await recordMxcBackgroundShell(staging, pid, process.execPath, input.backgroundHandle, lifecycle.signal);
+            marked = true;
           }
           return authorize(() => {
             assertAdmission();

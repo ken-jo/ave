@@ -90,10 +90,19 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
     // nothing falls between the two; one that arrived both ways is kept once.
     // Parked questions were asked first, so they go ahead.
     let alive = true;
+    // Retirements can overtake the initial snapshot. Only filter that snapshot:
+    // a later live hand-off may bring the same request back.
+    let retired = api.listPendingAskUserQuestions ? new Set<string>() : undefined;
+    const unsubAskTimeout = api.onAskUserQuestionTimeout?.(({ requestId }) => {
+      retired?.add(requestId);
+      setAskQuestions((prev) => prev.filter((q) => q.id !== requestId));
+    });
     void api.listPendingAskUserQuestions?.().then(
       (parked) => {
+        const stale = retired;
+        retired = undefined;
         if (!alive || !Array.isArray(parked)) return;
-        const mine = parked.filter((req) => !drawsOrOwns || drawsOrOwns(req.sessionId));
+        const mine = parked.filter((req) => !stale?.has(req.id) && (!drawsOrOwns || drawsOrOwns(req.sessionId)));
         if (mine.length === 0) return;
         setAskQuestions((prev) => [
           ...mine.filter((req) => !prev.some((p) => p.id === req.id)),
@@ -101,7 +110,7 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
         ]);
       },
       () => {
-        // No snapshot: live requests still arrive on the subscription above.
+        retired = undefined;
       },
     );
     const unsubSpawn = api.onAgentSpawnEvent?.((event) => {
@@ -219,11 +228,6 @@ export function useWorkflowTools(api: AveApi, options: WorkflowToolsOptions = {}
         }
         return next;
       });
-    });
-    // M2: ask-user-question timeout — drop the stale card so the user does not silently click into a no-op. The renderer
-    // subscribes to the explicit timeout channel emitted by AskUserQuestionGate.
-    const unsubAskTimeout = api.onAskUserQuestionTimeout?.(({ requestId }) => {
-      setAskQuestions((prev) => prev.filter((q) => q.id !== requestId));
     });
     return () => {
       alive = false;

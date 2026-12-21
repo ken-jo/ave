@@ -10,6 +10,7 @@ import {
   type ApprovalDecision,
   type DecisionProvenance,
   type ApprovalGate,
+  type ApprovalPort,
 } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "./approval-outcome.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
@@ -174,7 +175,7 @@ export function deriveConservativeRationaleActionSummary(input: {
   });
 }
 
-type RationaleApprovalGate = Pick<ApprovalGate, "cancelPendingRequest"> & Partial<Pick<ApprovalGate, "observePendingApprovals">>;
+type RationaleApprovalGate = Pick<ApprovalGate, "cancelPendingRequest"> & Partial<Pick<ApprovalPort, "observePending">>;
 
 export interface RationaleHostCoordinatorOptions {
   readonly onReviewerChoiceResolved?: (sessionId: string, requestId: string, decision: "allow" | "deny") => void;
@@ -1035,7 +1036,7 @@ export class RationaleHostCoordinator implements RationaleHostRuntime, Rationale
 
     let settleRefusal!: (resolution: Promise<RationaleApprovalResolution | null>) => void;
     const refusalWait = new Promise<RationaleApprovalResolution | null>((resolve) => { settleRefusal = resolve; });
-    const stopObserving = this.#approvalGate.observePendingApprovals?.({
+    const stopObserving = this.#approvalGate.observePending?.({
       onPending: () => {},
       onSettled: (requestId, answer) => {
         if (requestId !== ticketId || input.abortSignal?.aborted || this.#contexts.get(ticketId) !== context) return;

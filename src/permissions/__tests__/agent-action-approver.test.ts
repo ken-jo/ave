@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, expect, it, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { ApprovalGate } from "../approval-gate.js";
@@ -51,7 +52,7 @@ describe("single-flight agent-action approver", () => {
 
   it.each(["denied", "rejected", "expired", "unavailable", "cancelled"] as const)("preserves the %s approval outcome", async (outcome) => {
     const surface = { isDestroyed: () => false, send: vi.fn() };
-    const realGate = new ApprovalGate(outcome === "unavailable" ? null : surface as never, undefined, 10);
+    const realGate = new ApprovalGate(outcome === "unavailable" ? null : testSurface(surface), undefined, 10);
     const requestAndWait = outcome === "denied" ? answeringRequestAndWait(() => ({ choice: "deny-once" }))
       : outcome === "rejected" ? vi.fn(async ({ id }: { id: string }) => ({ requestId: id, choice: "deny-once" as const }))
       : undefined;

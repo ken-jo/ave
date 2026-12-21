@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
@@ -47,6 +48,7 @@ async function freshExecutor(
   const ledger = await import("../invocation-ledger.js");
   // The gate's host-decision markers live in its module, so it comes from the same fresh graph as the executor.
   const { ApprovalGate, IPC_APPROVAL_REQUEST } = await import("../../permissions/approval-gate.js");
+  const hostSurfaces = await import("../../main/approval-surfaces.js");
   const { ToolExecutor } = await import("../executor.js");
   const { ToolRegistry } = await import("../registry.js");
   const { createDynamicTool } = await import("../base.js");
@@ -59,10 +61,10 @@ async function freshExecutor(
   manager.checkDetailed = () => ({ decision: ask ? "ask" : "allow", reason: "shutdown admission probe", provenance: RULE_PROVENANCE });
   const asked = deferred<ApprovalRequest>();
   const cards: ApprovalRequest[] = [];
-  const gate = ask && new ApprovalGate({
+  const gate = ask && new ApprovalGate(testSurface({
     isDestroyed: () => false,
     send: (channel: string, request: ApprovalRequest) => { if (channel === IPC_APPROVAL_REQUEST) { cards.push(request); asked.resolve(request); } },
-  } as never);
+  }, hostSurfaces));
 
   const executes = Array.from({ length: toolCount }, (_, index) => vi.fn(async () => `done ${index}`));
   const registry = new ToolRegistry();

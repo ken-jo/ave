@@ -2,11 +2,11 @@ import { copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { build } from "esbuild";
 import { buildSkillScripts } from "../../../scripts/build-skill-scripts.mjs";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { build } from "esbuild";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
@@ -22,8 +22,6 @@ import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } fr
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, posixContainerOnlyCapability, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import * as runtimePaths from "../../main/runtime-paths.js";
-import { stopWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { detectHostMxcMacShellSupport } from "../../permissions/mxc-macos.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
@@ -32,7 +30,9 @@ import { isWindowsPathAtOrUnder } from "../../permissions/mxc-windows.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { hostScriptRuntimePaths } from "../../main/host-script-runtime.js";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import * as runtimePaths from "../../main/runtime-paths.js";
+import { stopWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
+import { _releaseWindowsHelperPinsForTest, windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { WINDOWS_WORKBOOK_IDENTITY_ENV, XLSX_EDIT_LIMITS } from "../../shared/xlsx-edit.js";
@@ -89,7 +89,7 @@ describe("native governed XLSX command", () => {
       stagePlatformResources(hostResources.resourcePath);
       const pin = windowsPeImageDigest(readFileSync(windowsPathKindHelperIn(hostResources.resourcePath)));
       await buildSkillScripts({ directory: join(windowsBuild, "dist", "skill-scripts") });
-      // Pinning the helper also enables the runtime path-facts worker beside the main bundle.
+      // A pinned parser uses the path-facts worker beside the main bundle.
       const mainDir = join(windowsBuild, "dist", "src", "main");
       await build({
         entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
@@ -97,8 +97,7 @@ describe("native governed XLSX command", () => {
         bundle: true, platform: "node", format: "esm", external: ["koffi"],
         banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(resolve("package.json"))});` },
       });
-      const paths = runtimePaths.getRuntimePaths();
-      vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
+      vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...runtimePaths.getRuntimePaths(), mainDir });
       vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", pin);
     }
     if (linux && hostResources.resourcePath !== resolve("resources")) stagePlatformResources(hostResources.resourcePath);
@@ -479,7 +478,6 @@ describe("native governed XLSX command", () => {
     } finally {
       setAgentObservationSink(undefined);
       await resetOsSandbox();
-      if (windowsBuild) await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -490,7 +488,11 @@ describe("native governed XLSX command", () => {
       vi.unstubAllEnvs();
       if (linuxRuntime !== undefined) rmSync(linuxRuntime, { recursive: true, force: true });
       for (const supervisor of supervisors) supervisor.dispose();
-      if (windowsBuild) rmSync(windowsBuild, { recursive: true, force: true });
+      if (windowsBuild) {
+        await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+        _releaseWindowsHelperPinsForTest();
+        rmSync(windowsBuild, { recursive: true, force: true });
+      }
       rmSync(directory, { recursive: true, force: true });
     }
   }, (TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs) * 3);

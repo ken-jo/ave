@@ -9,7 +9,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry, SANDBOX_GIT_SCAN_DEPTH, snapshotSandboxGitControls } from "../sandbox-write-policy.js";
+import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildMandatorySandboxWritePolicyAsync, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry, SANDBOX_GIT_SCAN_DEPTH, snapshotSandboxGitControls } from "../sandbox-write-policy.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
@@ -33,12 +33,18 @@ vi.mock("node:fs", async (importOriginal) => {
 
 function withPlatform<T>(platform: "darwin" | "linux" | "win32", action: () => T): T {
   const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const restore = () => { Object.defineProperty(process, "platform", descriptor); };
+  Object.defineProperty(process, "platform", { ...descriptor, value: platform });
+  let result: T;
   try {
-    Object.defineProperty(process, "platform", { ...descriptor, value: platform });
-    return action();
-  } finally {
-    Object.defineProperty(process, "platform", descriptor);
+    result = action();
+  } catch (error) {
+    restore();
+    throw error;
   }
+  if (result instanceof Promise) return result.finally(restore) as T;
+  restore();
+  return result;
 }
 
 // Compare accepted drive separators without changing names, entry kinds or directory hints.
@@ -97,10 +103,10 @@ describe("mandatory sandbox control-file writes", () => {
     expect(pin.mock.calls.filter(([paths]) => paths.includes(configuration))).toHaveLength(1);
   });
 
-  it("projects the mandatory macOS floor as literal names and recursive patterns", () => {
+  it("projects the mandatory macOS floor as literal names and recursive patterns", async () => {
     const project = join(root, "project");
     mkdirSync(project);
-    const policy = withPlatform("darwin", () => buildSeatbeltSandboxWritePolicy([project]));
+    const policy = await withPlatform("darwin", () => buildSeatbeltSandboxWritePolicy([project]));
     const names = policy.literalRows.map(row => row.path);
     for (const entry of [".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".config/git",
       ".bashrc", ".zshrc", ".zprofile", ".profile", ".envrc", ".gitconfig", ".npmrc", ".mcp.json",
@@ -115,7 +121,7 @@ describe("mandatory sandbox control-file writes", () => {
     expect(policy.patternRows.every(row => !row.literal)).toBe(true);
   });
 
-  it.runIf(process.platform === "darwin")("holds the protected routing name and its separate physical target", () => {
+  it.runIf(process.platform === "darwin")("holds the protected routing name and its separate physical target", async () => {
     const project = join(root, "project");
     const storage = join(project, "storage");
     const target = join(storage, "config");
@@ -124,7 +130,7 @@ describe("mandatory sandbox control-file writes", () => {
     mkdirSync(storage, { recursive: true });
     writeFileSync(target, "original");
     symlinkSync(target, entry);
-    const mandatory = buildSeatbeltSandboxWritePolicy([project]);
+    const mandatory = await buildSeatbeltSandboxWritePolicy([project]);
     expect(mandatory.routingPins).toContain(entry);
     expect(mandatory.literalRows.some(row => row.path === target)).toBe(true);
     const model = buildPolicyModel({ floors: [...mandatory.literalRows, ...mandatory.patternRows],
@@ -156,7 +162,7 @@ describe("mandatory sandbox control-file writes", () => {
 
   it.runIf(process.platform === "darwin").each(["shell", "holder"] as const)(
     "holds every intermediate routing link in the %s profile",
-    (surface) => {
+    async (surface) => {
       const project = join(root, "project");
       const storage = join(project, "storage");
       const directory = join(project, "physical", "subdir");
@@ -172,7 +178,7 @@ describe("mandatory sandbox control-file writes", () => {
       symlinkSync(nestedLink, bridge);
       symlinkSync("../physical/subdir", nestedLink);
 
-      const mandatory = buildSeatbeltSandboxWritePolicy([project]);
+      const mandatory = await buildSeatbeltSandboxWritePolicy([project]);
       const floors = [...mandatory.literalRows, ...mandatory.patternRows];
       const lookups = posixPolicyLookups(root, true);
       const model = buildPolicyModel({ floors, userGrants: [], extensionManifests: [],
@@ -1083,12 +1089,12 @@ describe("mandatory sandbox control-file writes", () => {
       .toThrow("component limit");
   });
 
-  it.runIf(process.platform === "darwin")("admits a workspace with 66 existing directory components", () => {
+  it.runIf(process.platform === "darwin")("admits a workspace with 66 existing directory components", async () => {
     const project = join(root, ...Array<string>(66).fill("d"));
     mkdirSync(project, { recursive: true });
-    expect(buildSeatbeltSandboxWritePolicy([project]).allowWrite).toEqual([project]);
+    expect((await buildSeatbeltSandboxWritePolicy([project])).allowWrite).toEqual([project]);
     const missing = join(project, ...Array<string>(65).fill("d"));
-    expect(() => buildSeatbeltSandboxWritePolicy([missing])).toThrow("missing ancestor limit");
+    await expect(buildSeatbeltSandboxWritePolicy([missing])).rejects.toThrow("missing ancestor limit");
   });
 
   it("denies linked gitdir, common metadata and their pointer files beyond the admitted root", () => {
@@ -1169,7 +1175,57 @@ describe("mandatory sandbox control-file writes", () => {
     expect(() => buildMandatorySandboxWritePolicy([root])).toThrow("valid UTF-8");
   });
 
-  it("keeps Linux repository discovery within the inclusive depth bound", () => {
+  it("keeps macOS grants and protects pointer targets at and beyond the Linux depth limit after yielding", async () => {
+    const project = join(root, "project");
+    const boundary = join(project, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `level-${i}`));
+    const below = join(boundary, "below");
+    const stores = [join(root, "boundary-store"), join(root, "deeper-store")] as const;
+    mkdirSync(below, { recursive: true });
+    for (const store of stores) mkdirSync(store);
+    for (let i = 0; i < 300; i++) writeFileSync(join(project, String(i)), "");
+    writeFileSync(join(boundary, ".git"), `gitdir: ${stores[0]}\n`);
+    const marker = join(below, ".git");
+    writeFileSync(marker, `gitdir: ${stores[1]}\n`);
+    const roots = [project, ...stores];
+    await withPlatform("darwin", async () => {
+      const policy = await buildSeatbeltSandboxWritePolicy(roots);
+      expect(policy.allowWrite).toEqual(roots);
+      expect(policy.narrowedWriteRoots).toEqual([]);
+      const protectedPaths = policy.literalRows.map(row => row.path);
+      for (const store of stores) {
+        expect(protectedPaths).toContain(join(store, "hooks").replaceAll(sep, "/"));
+      }
+      unlinkSync(marker);
+      symlinkSync(stores[1], marker, "dir");
+      await expect(buildSeatbeltSandboxWritePolicy(roots)).rejects.toThrow("Linked sandbox Git markers are unsupported");
+    });
+  });
+
+  it.runIf(process.platform === "darwin")("services the event loop during a single large directory scan", async () => {
+    const project = join(root, "project");
+    mkdirSync(project);
+    writeFileSync(join(project, "ordinary"), "");
+    const [entry] = filesystem.readdirSync(project, { withFileTypes: true });
+    const openDirectory = vi.mocked(filesystem.opendirSync).getMockImplementation();
+    if (!entry || !openDirectory) throw new Error("Missing directory fixture");
+    let reads = 0;
+    let observed = -1;
+    vi.mocked(filesystem.opendirSync).mockImplementation((...args) => {
+      const directory = openDirectory(...args);
+      if (String(args[0]) === project) vi.spyOn(directory, "readSync").mockImplementation(() => {
+        if (++reads === 1) setImmediate(() => { observed = reads; });
+        return entry;
+      });
+      return directory;
+    });
+    const policy = await buildSeatbeltSandboxWritePolicy([project]);
+    expect(policy.narrowedWriteRoots).toEqual([{ root: project, reason: "entry-budget" }]);
+    expect(reads).toBe(16_385);
+    expect(observed).toBeGreaterThan(0);
+    expect(observed).toBeLessThan(reads);
+  });
+
+  it("keeps Linux repository discovery within the inclusive depth bound", async () => {
     const deepest = join(root, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `nested-${i}`));
     const below = join(deepest, "below");
     mkdirSync(join(deepest, ".git", "modules"), { recursive: true });
@@ -1178,13 +1234,16 @@ describe("mandatory sandbox control-file writes", () => {
     mkdirSync(join(below, ".git"), { recursive: true });
     writeFileSync(join(below, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(below, ".git", "config"), "existing control");
-    const denies = withPlatform("linux", () => buildMandatorySandboxWritePolicy([root])).denyWrite;
+    const expected = withPlatform("linux", () => buildMandatorySandboxWritePolicy([root]));
+    const policy = await withPlatform("linux", () => buildMandatorySandboxWritePolicyAsync([root]));
+    expect(policy).toStrictEqual(expected);
+    const denies = policy.denyWrite;
     expect(nativeDenyRows(denies)).toContain(join(deepest, ".git", "config"));
     expect(nativeDenyRows(denies)).not.toContain(join(deepest, ".git"));
     expect(nativeDenyRows(denies)).not.toContain(join(below, ".git", "config"));
   });
 
-  it("does not traverse Linux dependency or build trees or directory-link cycles", () => {
+  it("does not traverse Linux dependency or build trees or directory-link cycles", async () => {
     for (const name of ["node_modules", ".venv", "vendor", "dist", "build", ".cache"]) {
       mkdirSync(join(root, name, "inner", ".git"), { recursive: true });
     }
@@ -1193,14 +1252,17 @@ describe("mandatory sandbox control-file writes", () => {
     writeFileSync(join(nested, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(nested, ".git", "config"), "existing control");
     symlinkSync(root, join(nested, "cycle"), "dir");
-    const denies = withPlatform("linux", () => buildMandatorySandboxWritePolicy([root])).denyWrite;
+    const expected = withPlatform("linux", () => buildMandatorySandboxWritePolicy([root]));
+    const policy = await withPlatform("linux", () => buildMandatorySandboxWritePolicyAsync([root]));
+    expect(policy).toStrictEqual(expected);
+    const denies = policy.denyWrite;
     expect(nativeDenyRows(denies)).toContain(join(nested, ".git", "config"));
     expect(nativeDenyRows(denies)).not.toContain(join(root, "node_modules", "inner", ".git", "config"));
   });
 
   it.each(["source", "node_modules", "build", ".git/objects"])(
     "discovers macOS deep gitdir pointers through %s trees",
-    (tree) => {
+    async (tree) => {
       const checkout = join(root, "project");
       const nested = join(checkout, tree, "one", "two", "three", "four");
       const metadata = join(root, "storage-without-marker-name");
@@ -1209,6 +1271,7 @@ describe("mandatory sandbox control-file writes", () => {
       writeFileSync(join(metadata, "HEAD"), "ref: refs/heads/main\n");
       writeFileSync(join(nested, ".git"), `gitdir: ${metadata}\n`);
       const policy = withPlatform("darwin", () => buildMandatorySandboxWritePolicy([checkout, metadata]));
+      expect(await withPlatform("darwin", () => buildMandatorySandboxWritePolicyAsync([checkout, metadata]))).toStrictEqual(policy);
       expect(policy.allowWrite).toEqual([checkout, metadata]);
       expect(nativeDenyRows(policy.denyWrite)).toContain(join(nested, ".git"));
       expect(nativeDenyRows(policy.denyWrite)).toContain(join(metadata, "config"));
@@ -1219,7 +1282,7 @@ describe("mandatory sandbox control-file writes", () => {
 
   it.each(["source", "node_modules", "build", ".git/objects"])(
     "refuses macOS deep symbolic markers through %s trees",
-    (tree) => {
+    async (tree) => {
       const checkout = join(root, "project");
       const nested = join(checkout, tree, "one", "two", "three", "four");
       const metadata = join(root, "storage-without-marker-name");
@@ -1228,31 +1291,47 @@ describe("mandatory sandbox control-file writes", () => {
       symlinkSync(metadata, join(nested, ".git"), "dir");
       expect(() => withPlatform("darwin", () => buildMandatorySandboxWritePolicy([checkout, metadata])))
         .toThrow("markers are unsupported");
+      await expect(withPlatform("darwin", () => buildMandatorySandboxWritePolicyAsync([checkout, metadata])))
+        .rejects.toThrow("markers are unsupported");
     },
   );
 
-  it("revokes an incomplete macOS dependency-tree grant while retaining an independent child", () => {
-    const dependency = join(root, "node_modules");
-    const child = join(root, "workspace");
-    mkdirSync(dependency);
-    mkdirSync(child);
-    writeFileSync(join(dependency, "ordinary"), "ordinary");
-    const file = filesystem.readdirSync(dependency, { withFileTypes: true })[0]!;
+  it.each(["sync", "async"])("scans narrow grants first and spends the shared macOS entry budget breadth first (%s)", async mode => {
+    const project = join(root, "project");
+    const dependency = join(project, "node_modules");
+    const sibling = join(project, "source");
+    const deep = join(dependency, "package");
+    const child = join(project, "workspace");
+    for (const path of [deep, sibling, child]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(child, "ordinary"), "ordinary");
+    const file = filesystem.readdirSync(child, { withFileTypes: true })[0]!;
+    const listing = filesystem.readdirSync(project, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const opened: string[] = [];
     const openDirectory = vi.mocked(filesystem.opendirSync).getMockImplementation()!;
     let reads = 0;
     vi.mocked(filesystem.opendirSync).mockImplementation((...args) => {
       const directory = openDirectory(...args);
-      if (String(args[0]) === dependency) vi.spyOn(directory, "readSync").mockImplementation(() => {
-        reads += 1;
-        if (reads > 16_385) throw new Error("Unbounded dependency scan");
+      const path = String(args[0]);
+      opened.push(path);
+      if (path === project) {
+        const pending = [...listing];
+        vi.spyOn(directory, "readSync").mockImplementation(() => pending.shift() ?? null);
+      }
+      if (path === deep) vi.spyOn(directory, "readSync").mockImplementation(() => {
+        if (++reads > 16_385) throw new Error("Unbounded dependency scan");
         return file;
       });
       return directory;
     });
-    const policy = withPlatform("darwin", () => buildMandatorySandboxWritePolicy([root, child]));
+    const policy = await withPlatform("darwin", () => mode === "sync"
+      ? buildMandatorySandboxWritePolicy([project, child])
+      : buildMandatorySandboxWritePolicyAsync([project, child]));
+    expect(opened).toEqual([child, project, dependency, sibling, child, deep]);
+    // One child file twice, three project entries and one package consume six entries before the overflow read.
+    expect(reads).toBe(16_384 - 6 + 1);
     expect(policy.allowWrite).toEqual([child]);
-    expect(reads).toBeLessThanOrEqual(16_385);
-    expect(nativeDenyRows(policy.denyWrite)).not.toContain(root);
+    expect(policy.narrowedWriteRoots).toEqual([{ root: project, reason: "entry-budget" }]);
+    expect(nativeDenyRows(policy.denyWrite)).not.toContain(project);
     expect(nativeDenyRows(policy.denyWrite)).not.toContain(child);
   });
 
@@ -1345,7 +1424,7 @@ describe("mandatory sandbox control-file writes", () => {
     expect(Buffer.byteLength(JSON.stringify(denies))).toBeLessThan(32_768);
   });
 
-  it("revokes a grant with unreadable discovery instead of assuming no repositories exist beneath it", () => {
+  it("revokes a grant with unreadable discovery instead of assuming no repositories exist beneath it", async () => {
     const unreadable = join(root, "unreadable");
     mkdirSync(unreadable);
     const openDirectory = vi.mocked(filesystem.opendirSync).getMockImplementation()!;
@@ -1353,7 +1432,9 @@ describe("mandatory sandbox control-file writes", () => {
       if (String(args[0]) === unreadable) throw Object.assign(new Error("unreadable"), { code: "EACCES" });
       return openDirectory(...args);
     });
-    expect(buildMandatorySandboxWritePolicy([root]).allowWrite).toEqual([]);
+    const policy = buildMandatorySandboxWritePolicy([root]);
+    expect(policy.allowWrite).toEqual([]);
+    if (process.platform !== "win32") expect(await buildMandatorySandboxWritePolicyAsync([root])).toStrictEqual(policy);
   });
 
   it("retains leading space in a valid common-directory name and rejects ambiguous pointers", () => {
@@ -1501,7 +1582,7 @@ describe("mandatory sandbox control-file writes", () => {
     expect(() => buildMandatorySandboxWritePolicy([root]).denyWrite).toThrow("metadata changed during discovery");
   });
 
-  it("bounds metadata policy growth before the entry budget is exhausted", () => {
+  it("bounds metadata policy growth before the entry budget is exhausted", async () => {
     const child = join(root, "child");
     for (let index = 0; index < 180; index++) {
       const marker = join(child, `repository-${index}-${"x".repeat(100)}`, ".git");
@@ -1509,6 +1590,7 @@ describe("mandatory sandbox control-file writes", () => {
       writeFileSync(join(marker, "HEAD"), "ref: refs/heads/main\n");
     }
     const policy = buildMandatorySandboxWritePolicy([root, child]);
+    if (process.platform !== "win32") expect(await buildMandatorySandboxWritePolicyAsync([root, child])).toStrictEqual(policy);
     expect(policy.allowWrite).toEqual([]);
     expect(nativeDenyRows(policy.denyWrite)).not.toContain(root);
     expect(nativeDenyRows(policy.denyWrite)).not.toContain(child);

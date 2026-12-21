@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { expect, test } from "@playwright/test";
 import { inspectBrowserTarget } from "./browser-native-target.js";
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
+import { unscaledAreaCaptureSize } from "./browser-area-capture-size.js";
 import { assertExposedActionPaint, captureOverlay, clickExposedAction, DENIAL_ID, nativePageHole, scrollExposedPage, seedDenialHistory, settleOverlayLayout, typeExposedEditor } from "./browser-ui-overlay-fixtures.js";
 import { setWindowSize } from "./seeded-electron.js";
 import { prepareNativeWindowCapture } from "./native-window-capture.js";
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`native notification popover and capture controls stay usable at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {
@@ -65,17 +66,33 @@ if (process.platform === "darwin") {
         await expect(selector).toBeVisible();
         const bounds = await selector.boundingBox();
         assert(bounds && bounds.width > 200 && bounds.height > 400);
+        const drag = await selector.evaluateHandle(element => {
+          const points: Array<{ x: number; y: number }> = [];
+          const bounds = element.getBoundingClientRect();
+          for (const type of ["pointerdown", "pointerup"] as const) {
+            element.addEventListener(type, event => {
+              if (!(event instanceof PointerEvent)) return;
+              points.push({ x: event.clientX - bounds.x, y: event.clientY - bounds.y });
+            }, { capture: true, once: true });
+          }
+          return points;
+        });
         const start = { x: bounds.x + 35, y: bounds.y + 270 };
         await page.mouse.move(start.x, start.y);
         await page.mouse.down();
         await page.mouse.move(start.x + 160, start.y + 100, { steps: 8 });
         await expect(page.getByTestId("browser-capture-rectangle")).toBeVisible();
         await page.mouse.up();
+        const [dragStart, dragEnd] = await drag.jsonValue();
+        await drag.dispose();
+        assert(dragStart && dragEnd, "Capture drag did not deliver both pointer endpoints");
+        const zoomFactor = await fixture.app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getZoomFactor(), fixture.targetId);
+        assert(zoomFactor);
         await expect(selector).toHaveCount(0);
         const image = page.getByTestId("attachment-chip").getByRole("img", { name: /Image #1|이미지 #1/ });
         await expect(image).toBeVisible();
         expect(await image.evaluate((element: HTMLImageElement) => ({ width: element.naturalWidth, height: element.naturalHeight })))
-          .toEqual({ width: 160, height: 100 });
+          .toEqual(unscaledAreaCaptureSize(dragStart, dragEnd, zoomFactor));
         const data = await image.getAttribute("src");
         assert(data);
         expect(await fixture.app.evaluate(({ nativeImage }, dataUrl) => {

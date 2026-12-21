@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -44,7 +45,7 @@ describe("domain grant management boundary", () => {
     const wc = { send: vi.fn(), isDestroyed: () => false };
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
-    const gate = new ApprovalGate(wc as never, undefined, 5_000);
+    const gate = new ApprovalGate(testSurface(wc), undefined, 5_000);
     const permissionManager = new PermissionManager(join(home, "permissions.json"));
     permissionManager.setMode("strict");
     registerPermissionsHandlers({ conversationLoop: { permissionManager }, approvalGate: gate, settingsService: { get: () => undefined } } as never);
@@ -58,7 +59,7 @@ describe("domain grant management boundary", () => {
       const pending = ask(destination, { attributionKey: first.token, identity: "listener", phase: "name" });
       await vi.waitFor(() => expect(sentApprovalCards(wc)).toHaveLength(1));
       const card = sentApprovalCards<ApprovalRequest>(wc)[0]!;
-      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", egressScope: "always", nonce: card.nonce, hmac: card.hmac }, wc as never);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", egressScope: "always", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
       expect(await pending).toBe(true);
       expect(await ask(destination, { attributionKey: first.token, identity: "listener", phase: "resolved", addresses: ["93.184.215.14"], resolution: "pinned" })).toBe(true);
       const target = { scope: "always", origin: "shell", ...destination, network: "public" };
@@ -75,7 +76,7 @@ describe("domain grant management boundary", () => {
       const afterRevoke = ask(destination, { attributionKey: second.token, identity: "listener", phase: "name" });
       await vi.waitFor(() => expect(sentApprovalCards(wc)).toHaveLength(2));
       const next = sentApprovalCards<ApprovalRequest>(wc)[1]!;
-      gate.resolveFromDesktopRenderer(next.id, { requestId: next.id, choice: "deny-once", nonce: next.nonce, hmac: next.hmac }, wc as never);
+      gate.resolveFromDesktopRenderer(next.id, { requestId: next.id, choice: "deny-once", nonce: next.nonce, hmac: next.hmac }, testSurface(wc));
       expect(await afterRevoke).toEqual({ allow: false, reason: "denied by the user" });
       expect(capture.events).toContainEqual(expect.objectContaining({ event: "egress_grant_revoked", scope: "always", removed: true }));
     } finally {

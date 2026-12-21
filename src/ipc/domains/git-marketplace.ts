@@ -9,7 +9,7 @@ import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { notifyBootstrapStatus } from "../../boot/bootstrap-status.js";
-import { isDevModeUnlocked, isE2eMarketplaceSchedulerRun, isE2eTestRuntime } from "../../boot/dev-flags.js";
+import { isE2eMarketplaceSchedulerRun, isE2eTestRuntime } from "../../boot/dev-flags.js";
 import { emitEvent as emitHostEvent } from "../../boot/types.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { t } from "../../i18n/index.js";
@@ -21,7 +21,7 @@ import { marketplaceEvents, startMarketplaceBackground, whileRunning, type Marke
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
 import { contentInstallRecords, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
-import { MarketplaceService } from "../../marketplace/app/service.js";
+import type { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
@@ -33,10 +33,9 @@ import { migrateLegacyContent } from "../../marketplace/migration/legacy-content
 import { clearKeptArtifacts, createArtifactCache, resolveKeepArtifacts } from "../../marketplace/resolve/artifact-cache.js";
 import { installerGitRoot } from "../../shared/host-git-executable.js";
 import { UPDATE_HISTORY_FILE, updateHistoryStore } from "../../marketplace/updates/history.js";
-import { NetworkGate } from "../../marketplace/net/network-gate.js";
-import { createPinnedFetch } from "../../marketplace/net/pinned-fetch.js";
+import { openMarketplaceNetworkGate } from "../../marketplace/net/host-network-gate.js";
 import { createNodeFolderFs } from "../../marketplace/sources/folder-fs.js";
-import { EMPTY_MARKETPLACE_POLICY, FilePolicySource, type MarketplacePolicy } from "../../marketplace/sources/policy.js";
+import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy } from "../../marketplace/sources/policy.js";
 import { isSourceWarning, type SourceWarning } from "../../marketplace/sources/warnings.js";
 import { SourceRegistry } from "../../marketplace/sources/registry.js";
 import { pluginRegistryOrigins, retainedCommitsFrom } from "../../marketplace/sources/retained.js";
@@ -163,6 +162,8 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
           ...(options.reviewedAppVersion ? { reviewedAppVersion: options.reviewedAppVersion } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.assertConsent ? { assertConsent: options.assertConsent } : {}),
+          ...(options.unattended ? { unattended: true } : {}),
+          ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
           activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>(prepared),
         });
         const result = consents.length > 0 ? await bundles().withComponentConsents(pluginId, consents, install) : await install();
@@ -287,13 +288,7 @@ async function createGitMarketplaceService(
   await discardMarketplaceScratch(workRoot);
   await mkdir(workRoot, { recursive: true });
   dropKeptArtifactsIfOff(deps, home);
-  // Re-read policy at each operation so changes apply without restart.
-  const policy = await FilePolicySource.open();
-  if (!policy.load.ok) log.warn({ err: policy.load.error }, "marketplace policy unreadable; only the official source is reachable");
-  // Resolve once per download hop and connect only to the checked address.
-  const transport = createPinnedFetch({ resolveProxy: (url) => session.defaultSession.resolveProxy(url) });
-  // Unpackaged AVE_DEV=1 builds may use a local marketplace without confirmation.
-  const gate = new NetworkGate({ policy, allowLoopback: isDevModeUnlocked(), transport });
+  const { gate, policy } = await openMarketplaceNetworkGate((url) => session.defaultSession.resolveProxy(url));
   const tokens = settingsTokenStore(deps);
   // Dialog credentials authorize only that preview's prompts.
   const previewTokens = new Map<string, string>();
@@ -304,6 +299,7 @@ async function createGitMarketplaceService(
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
   });
   const packagesRoot = join(home, "packages");
+  const { MarketplaceService } = await import("../../marketplace/app/service.js");
   const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
   const mcpRecordsPath = join(packagesRoot, HOST_PACKAGE_RECORDS.mcpInstalls);
   const retainedCommits = retainedCommitsFrom([

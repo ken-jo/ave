@@ -42,45 +42,65 @@ export function createLifecycleCallbacks(
     });
   };
 
+  const preparePython = async (
+    pluginId: string,
+    manifestPath: string,
+    reportProgress: ((status: { phase: string; message: string; progressPct: number }) => void) | undefined,
+  ) => {
+    if (!pythonRuntime) throw new Error(`plugin '${pluginId}' declares host-managed Python but the Python runtime is not wired`);
+    const win = getMainWindow?.() ?? mainWindow;
+    reportProgress?.({
+      phase: "pending",
+      message: t("be_pluginRuntime.pluginRuntimePreparationStarting"),
+      progressPct: 5,
+    });
+    const confined = process.platform === "win32" && isMxcExtensionBackendSelected();
+    let runtime: RuntimeResult | null;
+    try {
+      runtime = await pythonRuntime.ensureReadyForPluginManifest(manifestPath, win, (status) => {
+        reportProgress?.({
+          phase: status.phase,
+          message: status.msg,
+          progressPct: status.pct,
+        });
+      }, confined);
+    } catch (error) {
+      if (confined) throw new ManagedPythonUnverifiedError();
+      throw error;
+    }
+    if (!runtime) {
+      if (confined) throw new ManagedPythonUnverifiedError();
+      throw new Error(`plugin '${pluginId}' declares host-managed Python but no accessible lockfile was found`,
+      );
+    }
+    reportProgress?.({
+      phase: "ready",
+      message: t("be_pluginRuntime.pluginRuntimeReady"),
+      progressPct: 100,
+    });
+    log.info("plugin dependency runtime ready: %s -> %s", pluginId, runtime.pythonPath,
+    );
+    return { configOverride: { pythonExecutable: runtime.pythonPath },
+      ...(runtime.managedPython !== undefined ? { managedPython: runtime.managedPython } : {}) };
+  };
+
   return {
     preparePluginStart: ({ pluginId, manifest, manifestPath, reportProgress,
     }) => {
-      if (!pythonRuntime || !declaresHostManagedPythonRuntime(manifest)) return undefined;
-      const win = getMainWindow?.() ?? mainWindow;
+      const declaresDependencies = (manifest.runtimeDependencies?.length ?? 0) > 0;
+      const declaresPython = pythonRuntime !== undefined && pythonRuntime !== null && declaresHostManagedPythonRuntime(manifest);
+      if (!declaresDependencies && !declaresPython) return undefined;
       return (async () => {
-        reportProgress?.({
-          phase: "pending",
-          message: t("be_pluginRuntime.pluginRuntimePreparationStarting"),
-          progressPct: 5,
-        });
-        const confined = process.platform === "win32" && isMxcExtensionBackendSelected();
-        let runtime: RuntimeResult | null;
-        try {
-          runtime = await pythonRuntime.ensureReadyForPluginManifest(manifestPath, win, (status) => {
-            reportProgress?.({
-              phase: status.phase,
-              message: status.msg,
-              progressPct: status.pct,
-            });
-          }, confined);
-        } catch (error) {
-          if (confined) throw new ManagedPythonUnverifiedError();
-          throw error;
+        if (declaresDependencies) {
+          // Host install work, not a plugin effect: install or repair the declared pinned artifacts before plugin code runs.
+          const { ensurePluginDependenciesForStart } = await import("../../../plugins/dependencies/host.js");
+          await ensurePluginDependenciesForStart(manifest, (done, total) => reportProgress?.({
+            phase: "pending",
+            message: t("be_pluginRuntime.pluginDependenciesInstalling", { done, total }),
+            progressPct: 5 + Math.round((done / Math.max(total, 1)) * 40),
+          }));
         }
-        if (!runtime) {
-          if (confined) throw new ManagedPythonUnverifiedError();
-          throw new Error(`plugin '${pluginId}' declares host-managed Python but no accessible lockfile was found`,
-          );
-        }
-        reportProgress?.({
-          phase: "ready",
-          message: t("be_pluginRuntime.pluginRuntimeReady"),
-          progressPct: 100,
-        });
-        log.info("plugin dependency runtime ready: %s -> %s", pluginId, runtime.pythonPath,
-        );
-        return { configOverride: { pythonExecutable: runtime.pythonPath },
-          ...(runtime.managedPython !== undefined ? { managedPython: runtime.managedPython } : {}) };
+        return declaresPython ? preparePython(pluginId, manifestPath, reportProgress) : undefined;
       })();
     },
     onDisable: (pluginId) => {

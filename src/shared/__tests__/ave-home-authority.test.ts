@@ -1,15 +1,46 @@
-import { mkdtempSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi } from "vitest";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { retryAveHomeRename } from "../ave-home-authority.js";
+import { replaceAveHomeAuthorityFileIf, retryAveHomeRename, writeAveHomeAuthorityFile } from "../ave-home-authority.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import { carryPluginStateDirs } from "../../plugins/plugin-storage-layout.js";
 
+vi.mock("node:fs", async original => ({ ...await original<typeof fs>() }));
+
 registerConfigurationOwner();
+
+it.runIf(process.platform === "win32")("refuses publication when the root DACL widens with unchanged observed ChangeTime", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "authority-write-"));
+  const fixture = bootWindowsHomeDriftFixture(parent);
+  const path = join(fixture.home, "config", "authority-write.json");
+  const fstat = fs.fstatSync;
+  const observed = vi.spyOn(fs, "fstatSync");
+  try {
+    writeAveHomeAuthorityFile(path, "one");
+    const root = fs.statSync(fixture.home, { bigint: true });
+    observed.mockImplementation(((...args: Parameters<typeof fstat>) => {
+      const stat = Reflect.apply(fstat, undefined, args);
+      if ("ctimeNs" in stat && stat.dev === root.dev && stat.ino === root.ino) {
+        Object.assign(stat, { ctimeNs: root.ctimeNs });
+      }
+      return stat;
+    }) as typeof fstat);
+    expect(() => replaceAveHomeAuthorityFileIf(path, "two", () => {
+      fixture.restamp();
+      return true;
+    })).toThrow(expect.objectContaining({ reason: "permissions" }));
+    expect(readFileSync(path, "utf8")).toBe("one");
+  } finally {
+    observed.mockRestore();
+    fixture.close();
+    await cleanupTmpDir(parent);
+  }
+});
 
 it.runIf(process.platform === "win32")("keeps plugin state in the source when its own root evidence is refused", async () => {
   const parent = mkdtempSync(join(tmpdir(), "carry-roots-"));

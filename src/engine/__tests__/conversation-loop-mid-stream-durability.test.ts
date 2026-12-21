@@ -21,7 +21,7 @@ import { interruptRunningTurnsForExit } from "../turn/turn-journal.js";
 import { SubAgentRunner, exactToolScope } from "../subagent-runner.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { makeConversationPermissionDeps } from "./support/conversation-loop-fixtures.js";
-import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
 import { deferTurnCompletion, runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 import { createLegacyChatStreamEventSink } from "../../api/platform-conversation-legacy-adapter.js";
@@ -260,8 +260,8 @@ describe("mid-stream durability", () => {
       await waitFor(() => existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf8")).partial !== undefined);
       const transcript = join(dir, "sessions", SESSION_ID + ".jsonl");
       const denied = Object.assign(new Error("transcript write denied"), { code: "EACCES" });
-      const write = atomicFile.writeUtf8FileAtomicSync;
-      const rewrite = vi.spyOn(atomicFile, "writeUtf8FileAtomicSync").mockImplementation((path, ...args) => {
+      const write = atomicFile.writeUtf8FileAtomic;
+      const rewrite = vi.spyOn(atomicFile, "writeUtf8FileAtomic").mockImplementation((path, ...args) => {
         if (path === transcript) throw denied;
         return write(path, ...args);
       });
@@ -369,7 +369,7 @@ describe("mid-stream durability", () => {
     );
     const frames: ChatStreamEvent[] = [];
     const sink = createLegacyChatStreamEventSink((_channel, event) => { frames.push(event as ChatStreamEvent); }, { streamId: 1 });
-    const result = await runStreamedTurn(loop, "write", sink, { ...userKeyboardTurn(), abortSignal: abort.signal });
+    const result = await runStreamedTurn(loop, "write", sink, { ...streamedKeyboardTurn(loop, "write"), abortSignal: abort.signal });
 
     const textFrames = frames.filter((frame) => frame.type === "text_delta" || frame.type === "text_replaced");
     expect(textFrames).toEqual([
@@ -405,7 +405,7 @@ describe("mid-stream durability", () => {
       );
       const events: PlatformConversationEvent[] = [];
       const result = await runStreamedTurn(loop, "Question", event => { events.push(event); }, {
-        ...userKeyboardTurn(), suggestionInput: "Question",
+        ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question",
       });
       if (enabled) {
         await vi.waitFor(() => expect(events.at(-1)).toEqual({ kind: "suggestions.updated", reply: "Show another example" }));
@@ -449,12 +449,12 @@ describe("mid-stream durability", () => {
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), Object.assign(provider, { generateStructured }));
     const events: PlatformConversationEvent[] = [];
     const emit = (event: PlatformConversationEvent) => { events.push(event); };
-    await runStreamedTurn(loop, "First", emit, { ...userKeyboardTurn(), suggestionInput: "First" });
+    await runStreamedTurn(loop, "First", emit, { ...streamedKeyboardTurn(loop, "First"), suggestionInput: "First" });
     await calls.fired;
     switch (action) {
       case "stop": loop.abortCurrentTurn(); break;
       case "switch": loop.replaceSessionIdentity("96bf7d15-f2a0-42c1-ad5f-83c189813ca0"); break;
-      case "new message": await runStreamedTurn(loop, "Second", emit, userKeyboardTurn()); break;
+      case "new message": await runStreamedTurn(loop, "Second", emit, streamedKeyboardTurn(loop, "Second")); break;
     }
     await aborted.fired;
     await Promise.resolve();
@@ -470,7 +470,7 @@ describe("mid-stream durability", () => {
     const generateStructured = vi.fn();
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), Object.assign(provider, { generateStructured }));
     await runStreamedTurn(loop, "Question", () => {}, {
-      ...userKeyboardTurn(), suggestionInput: "Question", abortSignal: abort.signal,
+      ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question", abortSignal: abort.signal,
     });
     expect(generateStructured).not.toHaveBeenCalled();
   });
@@ -491,7 +491,7 @@ describe("mid-stream durability", () => {
     const generateStructured = vi.fn(async () => ({ suggestions: ["Unused"] }));
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), registry, Object.assign(new ScriptedProvider(rounds), { generateStructured }));
     const events: PlatformConversationEvent[] = [];
-    await runStreamedTurn(loop, "Question", event => { events.push(event); }, { ...userKeyboardTurn(), suggestionInput: "Question" });
+    await runStreamedTurn(loop, "Question", event => { events.push(event); }, { ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question" });
     await Promise.resolve();
     expect(events.some(event => event.kind === "turn.completed")).toBe(true);
     expect(generateStructured).not.toHaveBeenCalled();
@@ -513,7 +513,7 @@ describe("mid-stream durability", () => {
     ]);
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), registry, Object.assign(provider, { generateStructured }));
     const events: PlatformConversationEvent[] = [];
-    await runStreamedTurn(loop, "Question", event => { events.push(event); }, { ...userKeyboardTurn(), suggestionInput: "Question" });
+    await runStreamedTurn(loop, "Question", event => { events.push(event); }, { ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question" });
     await vi.waitFor(() => expect(events.at(-1)).toEqual({ kind: "suggestions.updated", reply: "Next step" }));
     expect(generateStructured).toHaveBeenCalledOnce();
   });
@@ -535,7 +535,7 @@ describe("mid-stream durability", () => {
       Object.assign(provider, { generateStructured }), undefined, true, { settingsService });
     const events: PlatformConversationEvent[] = [];
     await runStreamedTurn(loop, "Question", event => { events.push(event); }, {
-      ...userKeyboardTurn(), suggestionInput: "Question",
+      ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question",
     });
     await started.fired;
     try {
@@ -581,7 +581,7 @@ describe("mid-stream durability", () => {
     const events: PlatformConversationEvent[] = [];
     const completion = deferTurnCompletion(event => { events.push(event); });
     await runStreamedTurn(loop, "Question", completion.sink, {
-      ...userKeyboardTurn(), suggestionInput: "Question", afterCompletion: completion.afterPublish,
+      ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question", afterCompletion: completion.afterPublish,
     });
     expect(llmFetch).not.toHaveBeenCalled();
     completion.publish();
@@ -605,7 +605,7 @@ describe("mid-stream durability", () => {
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), Object.assign(provider, { generateStructured }));
     const completion = deferTurnCompletion(() => {});
     await runStreamedTurn(loop, "Question", completion.sink, {
-      ...userKeyboardTurn(), suggestionInput: "Question", afterCompletion: completion.afterPublish,
+      ...streamedKeyboardTurn(loop, "Question"), suggestionInput: "Question", afterCompletion: completion.afterPublish,
     });
     loop.replaceSessionIdentity("96bf7d15-f2a0-42c1-ad5f-83c189813ca0");
     completion.publish();

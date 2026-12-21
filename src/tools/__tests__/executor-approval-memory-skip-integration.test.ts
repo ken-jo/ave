@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 /** Exercise real approval, permission, store, and audit boundaries with an isolated home.
  * Deny and forced-modal rules outrank remembered approval; persistent matching tuples skip ordinary asks, while identity changes re-prompt. */
 import { beforeAll, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -396,11 +397,11 @@ describe("ToolExecutor — Store B memory skip end-to-end (real PermissionManage
           });
           gate.resolveFromDesktopRenderer(request.id, {
             requestId: request.id, choice: "allow-always", nonce: request.nonce, hmac: request.hmac,
-          }, nativeWebContents as never);
+          }, testSurface(nativeWebContents));
         })());
       },
     };
-    const gate = new ApprovalGate(nativeWebContents as never);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const run = (id: string, cwd: string, nextCommand = command) => executor.executeAll(
       [{ id, name: tool.name, input: { command: nextCommand } }],

@@ -16,8 +16,8 @@ export { parseConsentFingerprint, type ConsentFingerprint };
 
 /** A staged consent difference defers to review before activation and never counts as failure. */
 export class UpdateNeedsReviewError extends Error {
-  constructor(readonly packageName: string, readonly delta: ConsentDelta) {
-    super(`${packageName}: the update differs from what was accepted (${delta.map((entry) => entry.field).join(", ")})`);
+  constructor(readonly packageName: string, readonly delta: ConsentDelta, options?: ErrorOptions) {
+    super(`${packageName}: the update differs from what was accepted (${delta.map((entry) => entry.field).join(", ")})`, options);
     this.name = "UpdateNeedsReviewError";
   }
 }

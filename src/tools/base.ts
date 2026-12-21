@@ -82,6 +82,11 @@ export interface Tool {
   readonly availableInWorkspace?: (workspace?: string) => boolean;
   /** Offered to the model only in a conversation for which this returns true, checked on every request; absent means every conversation. */
   readonly offeredInSession?: (sessionId: string) => boolean;
+  /**
+   * Builtins only. True when the conversation's window lacks the surface this tool works on: the turn starts with its
+   * schema withheld and its name in the deferred catalogue, and tool_search loads it. Read once per turn, at turn start.
+   */
+  readonly deferredInSession?: (sessionId: string) => boolean;
   readonly name: string;
   readonly description: string;
   /** Stable description for the per-turn system prompt when the live schema adds request-specific guidance. */
@@ -284,6 +289,8 @@ export interface DynamicToolSpec {
   approvalMemoryScope?: Tool["approvalMemoryScope"];
   /** See {@link Tool.offeredInSession}. */
   offeredInSession?: Tool["offeredInSession"];
+  /** See {@link Tool.deferredInSession}. */
+  deferredInSession?: Tool["deferredInSession"];
   /** Raw JSON Schema; used when no Zod schema is available (plugin/MCP). */
   jsonSchema: object;
   execute: (
@@ -330,6 +337,7 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
       ? {}
       : { approvalMemoryScope: spec.approvalMemoryScope }),
     ...(spec.offeredInSession === undefined ? {} : { offeredInSession: spec.offeredInSession }),
+    ...(spec.deferredInSession === undefined ? {} : { deferredInSession: spec.deferredInSession }),
     toJsonSchema: () => spec.jsonSchema,
     isReadOnly: spec.isReadOnly ?? ((): boolean => false),
     execute: spec.execute,

@@ -327,6 +327,57 @@ export interface DependencySpec {
   required?: boolean;
 }
 
+/** An OS and architecture key of {@link PluginRuntimeDependencyDeclaration.artifacts}. */
+export type PluginDependencyPlatform =
+  | "win32-x64"
+  | "win32-arm64"
+  | "darwin-x64"
+  | "darwin-arm64"
+  | "linux-x64"
+  | "linux-arm64";
+
+/** One pinned download of a runtime dependency, for one OS and architecture. */
+export interface PluginDependencyArtifact {
+  /** An `https` URL. Its host is the dependency's origin: a change of host waits for the user's review. */
+  url: string;
+  /** Lower-case hex SHA-256 of the downloaded bytes. A mismatch is always refused. */
+  sha256: string;
+  /** Exact byte length of the download. */
+  size: number;
+  /** `file` is a single executable, written to the one `executables` path. */
+  archive: "zip" | "tar.gz" | "tar.xz" | "file";
+  /** Leading path segments dropped from every archive entry. Not allowed with `file`. @optional */
+  stripComponents?: number;
+  /** Logical executable name to its POSIX-relative path inside the extracted root. */
+  executables: Record<string, string>;
+}
+
+/** A pinned native dependency the host installs, verifies and seals for the plugin. */
+export interface PluginRuntimeDependencyDeclaration {
+  /** `^[a-z][a-z0-9_]{0,31}$`, unique in the plugin. */
+  id: string;
+  /** SPDX expression shown with the install plan. */
+  license: string;
+  /** `https` URL of the dependency's source. */
+  sourceUrl: string;
+  /** Pinned artifacts keyed by OS and architecture. */
+  artifacts: Partial<Record<PluginDependencyPlatform, PluginDependencyArtifact>>;
+  /** True: a missing platform key makes the dependency unavailable instead of failing the install. @optional */
+  optional?: boolean;
+}
+
+/** A dependency's state for {@link PluginHostApi.runtimeDependencies}: names only, never host paths. */
+export type PluginRuntimeDependencyState =
+  | { state: "ready"; executables: string[] }
+  | {
+      state: "unavailable";
+      reason:
+        | "dependency-not-ready"
+        | "dependency-platform-unsupported"
+        | "dependency-seal-mismatch"
+        | "dependency-origin-review";
+    };
+
 export interface PluginAccessTarget {
   pluginId: string;
 
@@ -668,6 +719,20 @@ export interface PluginManifestFields {
     /** Optional interpreter override for self-managed runtimes. */
     interpreter?: string;
   };
+  /**
+   * Pinned native artifacts the host installs for this plugin: at install,
+   * at update and when a start finds a root missing. The host downloads only
+   * the artifact for the running OS and architecture, checks its `size` and
+   * `sha256` before it decompresses anything, extracts it under the archive
+   * rules, checks that its shared libraries resolve from the binary's own
+   * folder, and seals it in a host-owned root that no run-time grant can
+   * write. No plugin code runs while it does so. Workers reach a sealed
+   * executable through `spawnWorker({ command: { dependency, executable } })`.
+   * Requires Ave 0.17.0 or later: earlier hosts reject the key, so a plugin
+   * declaring it sets `requires.minAppVersion` to `"0.17.0"` or later.
+   * @optional
+   */
+  runtimeDependencies?: PluginRuntimeDependencyDeclaration[];
   /**
    * #893 — Declarative allowlist of host-owned secret keys this plugin is
    * allowed to read via `hostApi.getSecret(key)`. The runtime gate matches

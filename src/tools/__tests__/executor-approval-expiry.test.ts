@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
@@ -65,7 +66,7 @@ describe("tool approval expiration attribution", () => {
       if (channel === IPC_APPROVAL_REQUEST) resolveSent(request);
     });
     // Use real host-issued approval provenance; advance only wall time.
-    gate = new ApprovalGate(wc as never, undefined, undefined);
+    gate = new ApprovalGate(testSurface(wc), undefined, undefined);
     const executor = new ToolExecutor(
       registry, undefined, manager, undefined, gate, undefined,
     );

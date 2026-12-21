@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { readFileSync } from "node:fs";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
@@ -115,7 +116,7 @@ function makeAuditingGate(): {
   const wc = makeMockWebContents();
 
   const gate = new ApprovalGate(
-    wc as never,
+    testSurface(wc),
     undefined,
     1_000,
   );
@@ -147,7 +148,7 @@ describe("ApprovalGate", () => {
   // The other-principal floor's host reason is an English audit literal; the card is sent its code so it can word it, on any card kind.
   it.each(["bash", "write_file"])("sends the other-principal reason code to the renderer on a %s card", async (toolName) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never, undefined, 1_000);
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
     void gate.requestAndWait(makeRequest({
       id: `other-principal-${toolName}`, toolName, reasonCode: "other-principal", forceExplicit: true,
       reason: "another principal's request requires local allow-once approval",
@@ -178,7 +179,7 @@ describe("ApprovalGate", () => {
       const fields = approvalReasonFields({ reasonCode }, { fileTarget: false });
       expect(fields).toEqual({ reasonCode });
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never, undefined, 1_000);
+      const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
       void gate.requestAndWait(makeRequest({ id: `coded-${reasonCode}`, toolName: "bash", ...fields, reason: "Host reason sentence in English." })).catch(() => undefined);
       expect(sentApprovalCards<ApprovalRequest>(wc).at(-1)).toMatchObject(fields);
     });
@@ -187,7 +188,7 @@ describe("ApprovalGate", () => {
     await loadLocaleMessages(locale);
     setLocale(locale);
     const fire = vi.fn();
-    const gate = new ApprovalGate(makeMockWebContents() as never, undefined, 1_000, { fire } as never);
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()), undefined, 1_000, { fire } as never);
     const pending = gate.requestAndWait(makeRequest({
       kind: "out-of-allowed-dir", toolName: "write_file", toolCategory: "write",
       outOfAllowedDir: { candidatePath: "/outside/result.txt", suggestedParent: "/outside", currentAllowed: ["/project"], adjacencyWarnings: [] },
@@ -205,7 +206,7 @@ describe("ApprovalGate", () => {
   it("announces the settlement to the window showing the toast, though the request went to another", async () => {
     const owner = makeMockWebContents();
     const toastWindow = makeMockWebContents();
-    const gate = new ApprovalGate(owner as never, undefined, 1_000, { fire: vi.fn(() => toastWindow) } as never);
+    const gate = new ApprovalGate(testSurface(owner), undefined, 1_000, { fire: vi.fn(() => testSurface(toastWindow)) } as never);
     const pending = gate.requestAndWait(makeRequest({ id: "toast-elsewhere" }));
     await vi.waitFor(() => expect(sentApprovalCards(owner)).toHaveLength(1));
     expect(announcedSettledIds(toastWindow)).toEqual([]);
@@ -216,9 +217,9 @@ describe("ApprovalGate", () => {
   it("announces the settlement to the toast's window when the turn ends before the request is parked", async () => {
     const toastWindow = makeMockWebContents();
     const controller = new AbortController();
-    const fire = vi.fn(() => { controller.abort(new Error("turn stopped")); return toastWindow; });
+    const fire = vi.fn(() => { controller.abort(new Error("turn stopped")); return testSurface(toastWindow); });
     const owner = makeMockWebContents();
-    const gate = new ApprovalGate(owner as never, undefined, 1_000, { fire } as never);
+    const gate = new ApprovalGate(testSurface(owner), undefined, 1_000, { fire } as never);
     await expect(gate.requestAndWait(makeRequest({ id: "toast-aborted", abortSignal: controller.signal }))).resolves.toMatchObject({ choice: "deny-once" });
     expect(sentApprovalCards(owner)).toEqual([]);
     expect(announcedSettledIds(toastWindow)).toEqual(["toast-aborted"]);
@@ -227,9 +228,9 @@ describe("ApprovalGate", () => {
     const toastWindow = makeMockWebContents();
     const args: Record<string, unknown> = { title: "test" };
     // The toast is up before the request is sealed; an argument the seal cannot serialize makes that step throw.
-    const fire = vi.fn(() => { args["count"] = 1n; return toastWindow; });
+    const fire = vi.fn(() => { args["count"] = 1n; return testSurface(toastWindow); });
     const owner = makeMockWebContents();
-    const gate = new ApprovalGate(owner as never, undefined, 1_000, { fire } as never);
+    const gate = new ApprovalGate(testSurface(owner), undefined, 1_000, { fire } as never);
     await expect(gate.requestAndWait(makeRequest({ id: "toast-unsealed", args }))).rejects.toThrow();
     expect(fire).toHaveBeenCalledOnce();
     expect(sentApprovalCards(owner)).toEqual([]);
@@ -238,13 +239,13 @@ describe("ApprovalGate", () => {
   it("announces the settlement to the toast's window when the request times out", async () => {
     const owner = makeMockWebContents();
     const toastWindow = makeMockWebContents();
-    const gate = new ApprovalGate(owner as never, undefined, 50, { fire: vi.fn(() => toastWindow) } as never);
+    const gate = new ApprovalGate(testSurface(owner), undefined, 50, { fire: vi.fn(() => testSurface(toastWindow)) } as never);
     await expect(gate.requestAndWait(makeRequest({ id: "toast-timeout" }))).resolves.toMatchObject({ choice: "deny-once" });
     expect(announcedSettledIds(toastWindow)).toEqual(["toast-timeout"]);
   });
   it("announces the settlement once when the toast's window is the one the request went to", async () => {
     const owner = makeMockWebContents();
-    const gate = new ApprovalGate(owner as never, undefined, 1_000, { fire: vi.fn(() => owner) } as never);
+    const gate = new ApprovalGate(testSurface(owner), undefined, 1_000, { fire: vi.fn(() => testSurface(owner)) } as never);
     const pending = gate.requestAndWait(makeRequest({ id: "toast-here" }));
     await vi.waitFor(() => expect(sentApprovalCards(owner)).toHaveLength(1));
     gate.resolve("toast-here", { requestId: "toast-here", choice: "deny-once", ...lastSentNonceHmac(owner) });
@@ -254,7 +255,7 @@ describe("ApprovalGate", () => {
   it("skips a toast window destroyed before the request settles", async () => {
     const owner = makeMockWebContents();
     const toastWindow = makeMockWebContents();
-    const gate = new ApprovalGate(owner as never, undefined, 1_000, { fire: vi.fn(() => toastWindow) } as never);
+    const gate = new ApprovalGate(testSurface(owner), undefined, 1_000, { fire: vi.fn(() => testSurface(toastWindow)) } as never);
     const pending = gate.requestAndWait(makeRequest({ id: "toast-gone" }));
     await vi.waitFor(() => expect(sentApprovalCards(owner)).toHaveLength(1));
     toastWindow.isDestroyed.mockReturnValue(true);
@@ -268,7 +269,7 @@ describe("ApprovalGate", () => {
     let broken = false;
     const gate = new ApprovalGate(() => {
       if (broken) throw new Error("owner identity contract failed");
-      return wc as never;
+      return testSurface(wc);
     }, undefined, 1_000);
     const controller = new AbortController();
     const request = makeRequest({ sessionId: "owner-session", abortSignal: controller.signal });
@@ -276,10 +277,10 @@ describe("ApprovalGate", () => {
     try {
       const integrity = lastSentNonceHmac(wc);
       broken = true;
-      expect(() => gate.listPendingRendererRequests(wc as never)).toThrow("owner identity contract failed");
+      expect(() => gate.listPendingRendererRequests(testSurface(wc))).toThrow("owner identity contract failed");
       expect(() => gate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "allow-once", ...integrity,
-      }, wc as never)).toThrow("owner identity contract failed");
+      }, testSurface(wc))).toThrow("owner identity contract failed");
       expect(gate.pendingCount).toBe(1);
       if (termination === "timeout") await vi.advanceTimersByTimeAsync(1_000);
       else if (termination === "shutdown") gate.disposeAll();
@@ -297,7 +298,7 @@ describe("ApprovalGate", () => {
 
   it("requestAndWait resolves when resolve() is called", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest();
 
     const promise = gate.requestAndWait(req);
@@ -332,19 +333,19 @@ describe("ApprovalGate", () => {
     const windowA = makeMockWebContents();
     const windowB = makeMockWebContents();
     let owner = windowA;
-    const gate = new ApprovalGate(() => owner as never, undefined, undefined);
+    const gate = new ApprovalGate(() => testSurface(owner), undefined, undefined);
     const promise = gate.requestAndWait(makeRequest({ id: "req-two-windows", sessionId: "moving-conversation" }));
-    expect(gate.listPendingRendererRequests(windowB as never)).toEqual([]);
+    expect(gate.listPendingRendererRequests(testSurface(windowB))).toEqual([]);
     owner = windowB;
-    expect(gate.listPendingRendererRequests(windowA as never)).toEqual([]);
-    expect(gate.listPendingRendererRequests(windowB as never).map((req) => req.id)).toEqual(["req-two-windows"]);
+    expect(gate.listPendingRendererRequests(testSurface(windowA))).toEqual([]);
+    expect(gate.listPendingRendererRequests(testSurface(windowB)).map((req) => req.id)).toEqual(["req-two-windows"]);
 
     const { nonce, hmac } = lastSentNonceHmac(windowA);
     const decision = { requestId: "req-two-windows", choice: "allow-once" as const, nonce, hmac };
-    expect(gate.resolveFromDesktopRenderer("req-two-windows", decision, windowA as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer("req-two-windows", decision, testSurface(windowA))).toBeNull();
     expect(gate.pendingCount).toBe(1);
     expect(eventFor("approval_response_rejected", "req-two-windows")).toMatchObject({ reasonCode: "surface-owner-required" });
-    expect(gate.resolveFromDesktopRenderer("req-two-windows", decision, windowB as never)).toMatchObject({ choice: "allow-once" });
+    expect(gate.resolveFromDesktopRenderer("req-two-windows", decision, testSurface(windowB))).toMatchObject({ choice: "allow-once" });
     await promise;
     expect(announcedSettledIds(windowA)).toEqual(["req-two-windows"]);
     expect(announcedSettledIds(windowB)).toEqual(["req-two-windows"]);
@@ -352,16 +353,16 @@ describe("ApprovalGate", () => {
 
   it("listPendingRendererRequests hands back the parked request exactly as it was sent, and nothing once it is answered", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const promise = gate.requestAndWait(makeRequest({ id: "req-parked" }));
 
     const sent = (wc.send.mock.calls[0] as unknown as [string, ApprovalRequest])[1];
-    expect(gate.listPendingRendererRequests(wc as never)).toEqual([sent]);
+    expect(gate.listPendingRendererRequests(testSurface(wc))).toEqual([sent]);
 
     const { nonce, hmac } = lastSentNonceHmac(wc);
     gate.resolve("req-parked", { requestId: "req-parked", choice: "deny-once", nonce, hmac });
     await promise;
-    expect(gate.listPendingRendererRequests(wc as never)).toEqual([]);
+    expect(gate.listPendingRendererRequests(testSurface(wc))).toEqual([]);
   });
 
   it.each([
@@ -372,7 +373,7 @@ describe("ApprovalGate", () => {
   ] as const)("issues one exact-action receipt for authenticated $choice with forced=$forced", async ({ choice, forced }) => {
     const wc = makeMockWebContents();
     const gate = new ApprovalGate(
-      wc as never,
+      testSurface(wc),
       makeTestPolicy({ requireExplicitApproval: false }),
       undefined,
     );
@@ -510,7 +511,7 @@ describe("ApprovalGate", () => {
 
     for (const mismatch of cases) {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never, undefined, undefined);
+      const gate = new ApprovalGate(testSurface(wc), undefined, undefined);
       const result = await gate.requestAndWait(makeRequest({
         id: `req-host-shell-mismatch-${mismatch.label}`,
         toolName: mismatch.toolName,
@@ -547,7 +548,7 @@ describe("ApprovalGate", () => {
     });
     const leakedMarker = "must-not-cross-execution-plan-boundary";
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never, undefined, undefined);
+    const gate = new ApprovalGate(testSurface(wc), undefined, undefined);
 
     const result = await gate.requestAndWait(makeRequest({
       id: "req-structural-execution-plan",
@@ -605,7 +606,7 @@ describe("ApprovalGate", () => {
       },
     });
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never, undefined, undefined);
+    const gate = new ApprovalGate(testSurface(wc), undefined, undefined);
 
     const result = await gate.requestAndWait(makeRequest({
       id: "req-binding-execution-plan-mismatch",
@@ -636,7 +637,7 @@ describe("ApprovalGate", () => {
   it("shows the agent-action issuer and logs its decision", async () => {
     const wc = makeMockWebContents();
     const gate = new ApprovalGate(
-      wc as never,
+      testSurface(wc),
       undefined,
       1_000,
     );
@@ -671,7 +672,7 @@ describe("ApprovalGate", () => {
     try {
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(
-        wc as never,
+        testSurface(wc),
         undefined,
         1_000,
       );
@@ -698,7 +699,7 @@ describe("ApprovalGate", () => {
   it("denies an agent action with an inexact nonce and logs the mismatch", async () => {
     const wc = makeMockWebContents();
     const gate = new ApprovalGate(
-      wc as never,
+      testSurface(wc),
       undefined,
       1_000,
     );
@@ -729,7 +730,7 @@ describe("ApprovalGate", () => {
     vi.useFakeTimers();
     const wc = makeMockWebContents();
     // initialPolicy is now the 2nd arg — pass undefined to use default, timeoutMs is 3rd
-    const gate = new ApprovalGate(wc as never, undefined, 1000); // 1s timeout
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1000); // 1s timeout
     const req = makeRequest({ id: "req-timeout" });
 
     const promise = gate.requestAndWait(req);
@@ -748,7 +749,7 @@ describe("ApprovalGate", () => {
 
   it("concurrent requests do not cross-contaminate", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
 
     const req1 = makeRequest({ id: "req-a", toolName: "tool_a" });
     const req2 = makeRequest({ id: "req-b", toolName: "tool_b" });
@@ -782,14 +783,14 @@ describe("ApprovalGate", () => {
 
   it.each(["fresh", "unavailable", "error", "timeout", "malformed"] as const)("keeps a normal approval card after reviewer outcome %s", async (reviewerOutcome) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ reviewerOutcome, reviewerVerdict: { level: "high", reason: "Needs a human decision" } });
     const pending = gate.requestAndWait(req);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
     expect(sent.allowedChoices).toBeUndefined();
     expect(sent.exactRecordAllowed).toBe(true);
     expect(sent).not.toHaveProperty("reviewerOutcome");
-    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "allow-session", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "allow-session", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     await expect(pending).resolves.toMatchObject({ choice: "allow-session" });
   });
 
@@ -800,19 +801,19 @@ describe("ApprovalGate", () => {
     [{ allowedChoices: ["allow-once", "deny-once"] as const }, false],
   ])("tells the card whether the exact-approval store records this request (%j)", async (restriction, recordable) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ toolName: "write_file", toolCategory: "write", args: { path: "/workspace/a.txt" }, ...restriction });
     const pending = gate.requestAndWait(req);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
     expect(sent.exactRecordAllowed).toBe(recordable);
     expect(gate.getRequestSnapshot(req.id)?.durableApprovalRecordAllowed).toBe(recordable);
-    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     await pending;
   });
 
   it("webContents.send is called with the correct channel and payload shape", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ id: "req-shape" });
 
     gate.requestAndWait(req);
@@ -836,7 +837,7 @@ describe("ApprovalGate", () => {
   it("requireExplicit=false가 페이로드에 포함됨 (policy.requireExplicitApproval=false)", async () => {
     const wc = makeMockWebContents();
     const policy = makeTestPolicy({ requireExplicitApproval: false });
-    const gate = new ApprovalGate(wc as never, policy);
+    const gate = new ApprovalGate(testSurface(wc), policy);
     const req = makeRequest({ id: "req-nonstrict" });
 
     gate.requestAndWait(req);
@@ -850,7 +851,7 @@ describe("ApprovalGate", () => {
   it("a policy object without requireExplicitApproval keeps approval explicit", async () => {
     const wc = makeMockWebContents();
     const { requireExplicitApproval: _dropped, ...withoutField } = makeTestPolicy({ requireExplicitApproval: false });
-    const gate = new ApprovalGate(wc as never, withoutField as never);
+    const gate = new ApprovalGate(testSurface(wc), withoutField as never);
     const req = makeRequest({ id: "req-field-missing" });
 
     gate.requestAndWait(req);
@@ -863,7 +864,7 @@ describe("ApprovalGate", () => {
   it("forceExplicit은 완화 정책에서도 명시적 승인을 유지한다", async () => {
     const wc = makeMockWebContents();
     const policy = makeTestPolicy({ requireExplicitApproval: false });
-    const gate = new ApprovalGate(wc as never, policy);
+    const gate = new ApprovalGate(testSurface(wc), policy);
     const req = makeRequest({ id: "req-forced-explicit", forceExplicit: true });
 
     gate.requestAndWait(req);
@@ -878,7 +879,7 @@ describe("ApprovalGate", () => {
   it("setPolicy 호출 후 다음 request에 새 requireExplicit 반영", async () => {
     const wc = makeMockWebContents();
     const strictPolicy = makeTestPolicy({ requireExplicitApproval: true });
-    const gate = new ApprovalGate(wc as never, strictPolicy);
+    const gate = new ApprovalGate(testSurface(wc), strictPolicy);
 
     // 첫 번째 request — strict
     const req1 = makeRequest({ id: "req-before" });
@@ -899,7 +900,7 @@ describe("ApprovalGate", () => {
 
   it("resolve with unknown requestId is a no-op", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     // 등록되지 않은 ID에 resolve — throw 없이 무시
     expect(() =>
       gate.resolve("unknown-id", {
@@ -911,7 +912,7 @@ describe("ApprovalGate", () => {
 
   it("pendingCount tracks pending requests correctly", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
 
     expect(gate.pendingCount).toBe(0);
 
@@ -934,7 +935,7 @@ describe("ApprovalGate", () => {
   it("denies a mutation immediately when no desktop surface exists", async () => {
     const gate = new ApprovalGate(null);
     const observer = vi.fn();
-    const dispose = gate.observePendingApprovals({ onPending: observer, onSettled: observer });
+    const dispose = gate.observePending({ onPending: observer, onSettled: observer });
     observer.mockClear();
     const result = await gate.requestAndWait(makeRequest({
       category: "agent-action", kind: "agent-action", toolCategory: "meta",
@@ -951,7 +952,7 @@ describe("ApprovalGate", () => {
     const onDenied = vi.fn(() => { throw new Error("stderr unavailable"); });
     const gate = new ApprovalGate(null, undefined, undefined, undefined, { onDenied });
     const onPending = vi.fn();
-    const dispose = gate.observePendingApprovals({ onPending, onSettled: vi.fn() });
+    const dispose = gate.observePending({ onPending, onSettled: vi.fn() });
     const request = makeRequest({ category: "agent-action", kind: "agent-action", toolCategory: "meta" });
     const decision = await gate.requestAndWait(request);
     expect(decision.choice).toBe("deny-once");
@@ -968,7 +969,7 @@ describe("ApprovalGate", () => {
   it("isDestroyed() true → deny-once immediately, no pending entry", async () => {
     const wc = makeMockWebContents({ isDestroyed: true });
     const gate = new ApprovalGate(
-      wc as never,
+      testSurface(wc),
       undefined,
       1_000,
     );
@@ -994,7 +995,7 @@ describe("ApprovalGate", () => {
 
   it("webContents.send throws → deny-once + pendingCount === 0", async () => {
     const wc = makeMockWebContents({ sendThrows: true });
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ id: "req-send-throw" });
 
     const result = await gate.requestAndWait(req);
@@ -1008,13 +1009,13 @@ describe("ApprovalGate", () => {
     { target: { filePath: "/workspace/../outside/.git/config" } },
   ])("presents the pipeline-selected card without reclassifying %j", async (input) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest(input);
     const pending = gate.requestAndWait(req);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
     expect(gate.pendingCount).toBe(1);
     expect(sent.target).toEqual(input.target);
-    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     await expect(pending).resolves.toMatchObject({ choice: "deny-once" });
   });
 
@@ -1022,14 +1023,14 @@ describe("ApprovalGate", () => {
     vi.useFakeTimers();
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never, undefined, 100);
+      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
       const req = makeRequest({ ownerUnattended: true });
       const pending = gate.requestAndWait(req);
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
       expect(gate.pendingCount).toBe(1);
       const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
       expect(sent).not.toHaveProperty("ownerUnattended");
-      gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+      gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
       await expect(pending).resolves.toMatchObject({ choice: "allow-once" });
     } finally { vi.useRealTimers(); }
   });
@@ -1038,7 +1039,7 @@ describe("ApprovalGate", () => {
     vi.useFakeTimers();
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never, undefined, 100);
+      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
       gate.setOwnerAwayAutoSkipMinutes(2);
       const pending = gate.requestAndWait(makeRequest({ ownerUnattended: true }));
       await vi.advanceTimersByTimeAsync(119_999);
@@ -1057,7 +1058,7 @@ describe("ApprovalGate", () => {
 
   it("D1: API key in args is masked in UI payload, original preserved in caller's object", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const originalArgs = {
       prompt: "use sk-abcdefghijklmnopqrstuvwxyz12345",
       email: "user@example.com",
@@ -1092,7 +1093,7 @@ describe("ApprovalGate", () => {
 
   it("D1: args with no sensitive data pass through (deep-equal) unchanged", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({
       id: "req-dlp-clean",
       args: { title: "hello", items: ["a", "b"], n: 1 },
@@ -1107,7 +1108,7 @@ describe("ApprovalGate", () => {
 
   it("D1: SSN and credit card in string args are masked", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({
       id: "req-dlp-ssn",
       args: { memo: "주민번호 900101-1234567 카드 4111-1111-1111-1111" },
@@ -1127,7 +1128,7 @@ describe("ApprovalGate", () => {
 
   it("D2: happy path — valid nonce+hmac echo is honored", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ id: "d2-ok" });
     const promise = gate.requestAndWait(req);
     const { nonce, hmac } = lastSentNonceHmac(wc);
@@ -1148,7 +1149,7 @@ describe("ApprovalGate", () => {
 
   it("D2: missing nonce/hmac → forced deny-once", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ id: "d2-missing" });
     const promise = gate.requestAndWait(req);
 
@@ -1166,7 +1167,7 @@ describe("ApprovalGate", () => {
 
   it("D2: wrong nonce → forced deny-once", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ id: "d2-badnonce" });
     const promise = gate.requestAndWait(req);
     const { hmac } = lastSentNonceHmac(wc);
@@ -1184,7 +1185,7 @@ describe("ApprovalGate", () => {
 
   it("D2: wrong hmac → forced deny-once", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const req = makeRequest({ id: "d2-badhmac" });
     const promise = gate.requestAndWait(req);
     const { nonce, hmac } = lastSentNonceHmac(wc);
@@ -1203,7 +1204,7 @@ describe("ApprovalGate", () => {
 
   it("D2: replay of a prior request's nonce/hmac against a different request fails", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
 
     // Issue two distinct approval requests
     const p1 = gate.requestAndWait(
@@ -1238,7 +1239,7 @@ describe("ApprovalGate", () => {
 
   it("D2: nonce values are unique across requests (not constant)", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     gate.requestAndWait(makeRequest({ id: "d2-u1" }));
     gate.requestAndWait(makeRequest({ id: "d2-u2" }));
     const n1 = (wc.send.mock.calls[0] as [string, ApprovalRequest])[1].nonce;
@@ -1250,7 +1251,7 @@ describe("ApprovalGate", () => {
 
   it("auto-injects sandboxCapability for tool-kind requests (round-4 test-engineer MAJOR)", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     gate.requestAndWait(makeRequest({ id: "req-sandbox-inject", source: "builtin" }));
     const sent = (wc.send.mock.calls[0] as [string, ApprovalRequest])[1];
     expect(sent.sandboxCapability).toEqual(
@@ -1269,7 +1270,7 @@ describe("ApprovalGate", () => {
       confines: { filesystem: true, process: true, network: true },
     });
     try {
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       gate.requestAndWait(
         makeRequest({
           id: "req-plugin-write",
@@ -1290,7 +1291,7 @@ describe("ApprovalGate", () => {
 
   it("omits the isolation row when the request declares no source (fail closed)", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     gate.requestAndWait(makeRequest({ id: "req-no-source", source: undefined }));
     const sent = (wc.send.mock.calls[0] as unknown as [string, ApprovalRequest])[1];
     expect(sent.source).toBeUndefined();
@@ -1299,7 +1300,7 @@ describe("ApprovalGate", () => {
 
   it("preserves an explicitly-provided sandboxCapability without re-detecting (round-4 test-engineer MAJOR)", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const explicitCap = {
       kind: "none" as const,
       confidence: "verified" as const,
@@ -1319,7 +1320,7 @@ describe("ApprovalGate", () => {
   it("resolves the isolation row through the real substrate authority (round-6 test-engineer MAJOR)", () => {
     // Production-path integration test — the gate must reach the REAL resolveReviewerSandboxCapability, not a stub. A refactor that drops the wiring would silently break the dialog's "보안 격리" row in production but pass every stubbed unit test.
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     gate.requestAndWait(makeRequest({ id: "req-real-default", source: "builtin" }));
     const sent = (wc.send.mock.calls[0] as [string, ApprovalRequest])[1];
     expect(sent.sandboxCapability).toBeDefined();
@@ -1329,7 +1330,7 @@ describe("ApprovalGate", () => {
 
   it("does NOT inject sandboxCapability for toolCategory=meta requests (round-5 critic MAJOR-1)", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     // Mode-change asks pass toolCategory="meta". The sandbox row is meaningless on config-change cards — verify the injection is suppressed.
     gate.requestAndWait(
       makeRequest({
@@ -1345,7 +1346,7 @@ describe("ApprovalGate", () => {
 
   it("does NOT inject sandboxCapability for agent-action requests", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     gate.requestAndWait(
       makeRequest({
         id: "req-agent-action",
@@ -1365,7 +1366,7 @@ describe("ApprovalGate", () => {
 
   it("does NOT inject sandboxCapability for out-of-allowed-dir kind (round-4 critic CRITICAL C2)", () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     gate.requestAndWait(
       makeRequest({
         id: "req-oad",
@@ -1400,7 +1401,7 @@ describe("ApprovalGate", () => {
 
     it("signs the attribution: the echoed signature verifies for its own conversation", async () => {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const req = makeRequest({ id: "attr-roundtrip", sessionId: "conv-a" });
 
       const promise = gate.requestAndWait(req);
@@ -1429,7 +1430,7 @@ describe("ApprovalGate", () => {
 
     it("rejects a signature minted for a different conversation", async () => {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const req = makeRequest({ id: "attr-tampered", sessionId: "conv-a" });
 
       const promise = gate.requestAndWait(req);
@@ -1460,7 +1461,7 @@ describe("ApprovalGate", () => {
 
     it("does not let an unattributed request verify under an attributed signature", async () => {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const req = makeRequest({ id: "attr-absent" });
 
       const promise = gate.requestAndWait(req);
@@ -1489,7 +1490,7 @@ describe("ApprovalGate", () => {
     it("attributes requested and decided audit rows to the asking conversation", async () => {
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(
-        wc as never,
+        testSurface(wc),
         undefined,
         1_000,
       );
@@ -1527,7 +1528,7 @@ describe("ApprovalGate", () => {
     it("files an approval with no conversation under the unattributed sentinel", async () => {
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(
-        wc as never,
+        testSurface(wc),
         undefined,
         1_000,
       );
@@ -1687,7 +1688,7 @@ describe("ApprovalGate", () => {
         choice: "allow-once",
         nonce,
         hmac,
-      });
+      }, "desk");
       await expect(promise).resolves.toMatchObject({ choice: "allow-once" });
 
       expect(eventFor("approval_requested", "origin-tailnet")).toBeDefined();
@@ -1701,7 +1702,7 @@ describe("ApprovalGate", () => {
       const answer = { requestId: "sync-tailnet", choice: "allow-once" as const, nonce, hmac };
       expect(() => gate.resolve("sync-tailnet", answer)).toThrow(ApprovalFreshIdentityRequiredError);
       // The contract violation is not a revocation: the card stays pending for the fresh-identity path.
-      await expect(gate.resolveWithFreshIdentity("sync-tailnet", answer)).resolves.toMatchObject({ choice: "allow-once" });
+      await expect(gate.resolveWithFreshIdentity("sync-tailnet", answer, "desk")).resolves.toMatchObject({ choice: "allow-once" });
       await expect(promise).resolves.toMatchObject({ choice: "allow-once" });
     });
 
@@ -1849,18 +1850,18 @@ describe("ApprovalGate", () => {
 
   it("keeps bound remote requests eligible for the ordinary approval choices", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = makeRequest({ sessionId: "away-session", remoteControllerOrigin: "platform-bridge", remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), "away-session"), toolCategory: "write", allowedChoices: ["allow-once", "allow-session", "deny-once"] });
     const pending = gate.requestAndWait(request);
     const card = sentApprovalCards<ApprovalRequest>(wc)[0]!;
     expect(card.allowedChoices).toEqual(["allow-once", "allow-session", "deny-once"]);
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
     await expect(pending).resolves.toMatchObject({ choice: "deny-once" });
   });
 
   it.each(["missing", "unbound", "wrong-session"] as const)("denies a remote card with %s session authority", async kind => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const authority = makePlatformBridgeAuthority();
     const remoteControllerAuthority = kind === "missing" ? undefined : kind === "unbound" ? authority : bindRemoteControllerToSession(authority, "another-session");
     const decision = await gate.requestAndWait(makeRequest({ sessionId: "controller-card", remoteControllerOrigin: "platform-bridge", remoteControllerAuthority }));
@@ -1911,12 +1912,12 @@ describe("ApprovalGate", () => {
       const turn = new AbortController();
       const parked = gate.requestAndWait(makeAbortableRequest(turn.signal));
       const sent = (wc.send.mock.calls[0] as unknown as [string, ApprovalRequest])[1];
-      expect(gate.listPendingRendererRequests(wc as never)).toEqual([sent]);
+      expect(gate.listPendingRendererRequests(testSurface(wc))).toEqual([sent]);
 
       const { nonce, hmac } = lastSentNonceHmac(wc);
       gate.resolve("abort-1", { requestId: "abort-1", choice: "allow-once", nonce, hmac });
       expect((await parked).choice).toBe("allow-once");
-      expect(gate.listPendingRendererRequests(wc as never)).toEqual([]);
+      expect(gate.listPendingRendererRequests(testSurface(wc))).toEqual([]);
     });
 
     it("retires a parked request with the release that stopped its turn, and says so", async () => {
@@ -1924,14 +1925,14 @@ describe("ApprovalGate", () => {
       const { wc, gate } = makeAuditingGate();
       const turn = new AbortController();
       const parked = gate.requestAndWait(makeAbortableRequest(turn.signal));
-      expect(gate.listPendingRendererRequests(wc as never)).toHaveLength(1);
+      expect(gate.listPendingRendererRequests(testSurface(wc))).toHaveLength(1);
 
       turn.abort(new Error("renderer reload released the tile"));
       const decision = await parked;
 
       expect(decision.choice).toBe("deny-once");
       expect(isHostApprovalRejectedDecision(decision)).toBe(true);
-      expect(gate.listPendingRendererRequests(wc as never)).toEqual([]);
+      expect(gate.listPendingRendererRequests(testSurface(wc))).toEqual([]);
       expect(eventFor("approval_cancelled", "abort-1")).toBeDefined();
       expect(JSON.stringify(permissionEvents.events)).not.toContain("renderer reload released the tile");
     });
@@ -1964,7 +1965,7 @@ describe("ApprovalGate", () => {
 
     it("says nothing to a renderer that is already gone", async () => {
       const wc = makeMockWebContents({ isDestroyed: true });
-      const gate = new ApprovalGate(wc as never, undefined, 1_000);
+      const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
       const turn = new AbortController();
 
       const decision = await gate.requestAndWait(makeAbortableRequest(turn.signal));
@@ -2036,13 +2037,13 @@ describe("ApprovalGate", () => {
 describe("same-card policy mutation evidence", () => {
   it.each(["session", "persistent", "global"])("binds a completed %s exact save to its authenticated native answer once", async (scope) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = makeRequest({ id: `exact-save-${scope}`, sessionId: "save-session" });
     const pending = gate.requestAndWait(request);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
     const token = gate.beginExactApprovalSave(request.id, "40");
     gate.completeExactApprovalSave(token, "41", scope);
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     const decision = await pending;
     expect(gate.consumeApprovalPolicyMutation({ ...decision })).toBeUndefined();
     expect(gate.consumeApprovalPolicyMutation(decision)).toEqual({ approvals: { from: "40", to: "41", scope } });
@@ -2051,22 +2052,22 @@ describe("same-card policy mutation evidence", () => {
 
   it("rejects a concurrent exact-store change from the same-card proof", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = makeRequest({ id: "overlapping-exact-save" });
     const pending = gate.requestAndWait(request);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
     gate.completeExactApprovalSave(gate.beginExactApprovalSave(request.id, "40"), "42", "session");
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     expect(gate.consumeApprovalPolicyMutation(await pending)).toBeUndefined();
   });
 
   it("requires a native directory answer and the exact chosen folder delta", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = makeRequest({ id: "folder-save", kind: "out-of-allowed-dir", outOfAllowedDir: { candidatePath: "/srv/task/file.txt", suggestedParent: "/srv/task", currentAllowed: ["/workspace"], adjacencyWarnings: [] } });
     const pending = gate.requestAndWait(request);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-session", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-session", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     const decision = await pending;
     const mutation = { from: ["/workspace"], to: ["/workspace", "/srv/task"], directory: "/srv/task", scope: "session" as const };
     expect(() => gate.recordApprovedDirectoryMutation({ ...decision }, mutation)).toThrow("not authorized by this card");
@@ -2082,7 +2083,7 @@ describe("host-owned ordinary card cancellation", () => {
     ["out-of-allowed-dir", "session-close"],
   ] as const)("marks cancellation of the exact %s card for %s", async (kind, reason) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = makeRequest({ id: `owned-${kind}`, sessionId: "owning-session", kind });
     const pending = gate.requestAndWait(request);
     const sent = sentApprovalCards<ApprovalRequest>(wc)[0]!;
@@ -2092,14 +2093,14 @@ describe("host-owned ordinary card cancellation", () => {
     await expect(pending).resolves.toMatchObject({ choice: "deny-once", requestId: request.id });
     expect(isHostApprovalCancelledDecision(await pending)).toBe(true);
     expect(gate.pendingCount).toBe(0);
-    expect(gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc))).toBeNull();
   });
 });
 
 describe("pending session approval summary", () => {
   it("isolates sessions, masks the displayed target and clears a settled request", async () => {
     const contents = makeMockWebContents();
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const secret = `sk-${"a".repeat(48)}`;
     const pending = gate.requestAndWait(makeRequest({ sessionId: "child-session", toolName: "write_file", args: { path: `/project/${secret}.txt` } }));
     try {

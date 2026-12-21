@@ -290,10 +290,13 @@ it.each([
   const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
   const root = "C:/example/workspace";
   try {
-    await new SessionRepository({ aveDir: mainDir }).saveSession(sessionId, [{ role: "user", content: "boot evidence" }]);
+    const mainSeed = new SessionRepository({ aveDir: mainDir });
+    await mainSeed.saveSession(sessionId, [{ role: "user", content: "boot evidence" }]);
+    mainSeed.closeSearchIndex();
     const isolatedSeed = new SessionRepository({ aveDir: isolatedDir });
     await isolatedSeed.saveSession(sessionId, [{ role: "user", content: "detachment evidence" }]);
     await isolatedSeed.saveSessionMetadata(sessionId, { sessionKind: "main", projectRoot: root, title: "Session" });
+    isolatedSeed.closeSearchIndex();
     const main = new WindowsSessionRepository({ aveDir: mainDir, ...searchIndexPolicy });
     const isolated = new WindowsSessionRepository({ aveDir: isolatedDir, ...searchIndexPolicy });
     const originalMainIndex = readFileSync(mainIndex);
@@ -560,7 +563,9 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
   const beforeId = "aaaaaaaa-1111-2222-3333-444444444444";
   const duringId = "bbbbbbbb-1111-2222-3333-444444444444";
   try {
-    await new SessionRepository({ aveDir: dir }).saveSession(beforeId, [{ role: "user", content: "retained evidence" }]);
+    const seed = new SessionRepository({ aveDir: dir });
+    await seed.saveSession(beforeId, [{ role: "user", content: "retained evidence" }]);
+    seed.closeSearchIndex();
     const originalIndex = readFileSync(index);
     const main = new WindowsSessionRepository({ aveDir: dir, ...searchIndexPolicy });
     const empty = new WindowsSessionRepository({ aveDir: emptyDir, ...searchIndexPolicy });
@@ -848,7 +853,9 @@ it.each([
   const repository = new WindowsSessionRepository({ aveDir: dir, ...searchIndexPolicy });
   const warning = "host capability query could not complete";
   try {
-    await new SessionRepository({ aveDir: dir }).saveSession(sessionId, [{ role: "user", content: "retained evidence" }]);
+    const seed = new SessionRepository({ aveDir: dir });
+    await seed.saveSession(sessionId, [{ role: "user", content: "retained evidence" }]);
+    seed.closeSearchIndex();
     const originalIndex = readFileSync(indexPath);
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
     const run = vi.fn(async () => ({
