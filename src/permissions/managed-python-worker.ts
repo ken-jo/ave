@@ -557,7 +557,7 @@ function isManagedPythonRuntimePath(path: string): boolean {
     && isWindowsPathAtOrUnder(path, win32.join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY));
 }
 
-function ordinaryManagedPythonPathFacts(path: string, directory: boolean) {
+export function ordinaryManagedRuntimePathFacts(path: string, directory: boolean) {
   if (!isManagedPythonRuntimePath(path) || win32.normalize(path) !== path) return undefined;
   try {
     const [facts] = pinWindowsPaths([path]);
@@ -577,7 +577,7 @@ function isOrdinaryManagedPythonPath<T extends WindowsPathFacts>(path: string, d
 }
 
 export function assertOrdinaryManagedPythonPath(path: string, directory: boolean): void {
-  if (!ordinaryManagedPythonPathFacts(path, directory)) throw new ManagedPythonUnverifiedError();
+  if (!ordinaryManagedRuntimePathFacts(path, directory)) throw new ManagedPythonUnverifiedError();
 }
 
 export function managedPythonMarkerMatches(path: string, expected: Readonly<Record<string, string>>): boolean {

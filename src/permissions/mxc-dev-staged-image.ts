@@ -4,34 +4,12 @@ import type * as Ffi from "koffi";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 import { MXC_DEV_HOLDER_HOME_ENV } from "./mxc-holder-host.js";
-import { holdMxcSupervisorImage, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
+import { mxcRuntimeWriters, holdMxcSupervisorImage, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 declare const __AVE_WINDOWS_JOB_SHA256__: string | null;
 
 // The release payload check refuses any script carrying this (`assertNoMxcDevHolderPayload`); kept literal in each module.
 export const MXC_DEV_STAGED_IMAGE_MARKER = "ave-mxc-dev-holder:v1";
-
-const WINDOWS_SYSTEM_SID = "S-1-5-18";
-const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";
-
-/** The user this supervisor runs as, from its own process token. */
-function tokenUserSid(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle): string {
-  const current = kernel.func("void * __stdcall GetCurrentProcess()");
-  const openToken = advapi.func("bool __stdcall OpenProcessToken(void *, uint32_t, _Out_ void **)");
-  const information = advapi.func("bool __stdcall GetTokenInformation(void *, int, void *, uint32_t, _Out_ uint32_t *)");
-  const stringify = advapi.func("bool __stdcall ConvertSidToStringSidW(const void *, _Out_ void **)");
-  const free = kernel.func("void * __stdcall LocalFree(void *)");
-  const close = kernel.func("bool __stdcall CloseHandle(void *)");
-  const token = [null];
-  if (!openToken(current(), 0x8, token) || !token[0]) throw new MxcImagePathUnverifiedError();
-  const buffer = Buffer.alloc(512);
-  try {
-    if (!information(token[0], 1, buffer, buffer.length, [0])) throw new MxcImagePathUnverifiedError();
-  } finally { close(token[0]); }
-  const text = [null];
-  if (!stringify(ffi.decode(buffer, "void *"), text) || !text[0]) throw new MxcImagePathUnverifiedError();
-  try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
-}
 
 const STAGED_IMAGE = /^[a-f0-9]{32}\\electron\.exe$/u;
 
@@ -72,7 +50,7 @@ export function createMxcDevStagedImageHold(ffi: typeof Ffi, kernel: Ffi.Library
     [process.execPath.toLowerCase(), imageSha256],
     [winPath.join(resources, "windows-job", arch, "ave-job.exe").toLowerCase(), jobSha256],
   ]);
-  const trustedWriters = new Set([tokenUserSid(ffi, kernel, advapi), WINDOWS_SYSTEM_SID, WINDOWS_ADMINISTRATORS_SID]);
+  const trustedWriters = mxcRuntimeWriters(ffi, kernel, advapi);
   return (command) => {
     const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
     const digest = pinned.get((match?.[1] ?? match?.[2] ?? "").toLowerCase());
