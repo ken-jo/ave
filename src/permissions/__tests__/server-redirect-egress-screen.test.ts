@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionManager } from "../permission-manager.js";
 import { EffectBoundaryDeniedError, gateMutatingEffect, runWithEffectGateContext } from "../effect-enforcement.js";
 
@@ -24,11 +24,18 @@ const RELEASE_URL = `${ASSET}/cdcab4cc-0fa3-44c5-ba81-d09b2305204a?${RELEASE_ASS
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function hop(url: string, options: { serverRedirect?: boolean; inScope?: boolean } = {}): Promise<void> {
+function hop(url: string, options: { serverRedirect?: boolean; inScope?: boolean; toolCall?: boolean; verdicts?: string[] } = {}): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "ave-redirect-screen-"));
   dirs.push(dir);
   const permissionManager = new PermissionManager(join(dir, "permissions.json"));
-  return runWithEffectGateContext({ headless: false, standalone: true, toolName: "background" }, () => gateMutatingEffect({
+  const check = permissionManager.checkDetailed.bind(permissionManager);
+  vi.spyOn(permissionManager, "checkDetailed").mockImplementation((...args: Parameters<typeof check>) => {
+    const result = check(...args);
+    options.verdicts?.push(result.reasonCode ?? result.decision);
+    return result;
+  });
+  const frame = options.toolCall ? { headless: false, toolName: "tool" } : { headless: false, standalone: true as const, toolName: "background" };
+  return runWithEffectGateContext(frame, () => gateMutatingEffect({
     pluginId: "plugin-a", methodPath: "hostFetch", effect: "read", target: new URL(url).origin,
     input: [url, { method: "GET", body: undefined, headers: [], credentialAttached: false }],
     approvalGate: (async () => { throw new Error("no card outside a tool call"); }) as never,
@@ -48,6 +55,12 @@ describe("server-issued redirect egress screen", () => {
 
   it("still refuses a server redirect outside the approved background scope", async () => {
     await expect(hop(JWT_URL, { serverRedirect: true, inScope: false })).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+  });
+
+  it("keeps screening a server redirect inside a tool call", async () => {
+    const verdicts: string[] = [];
+    await expect(hop(JWT_URL, { serverRedirect: true, toolCall: true, verdicts })).rejects.toThrow();
+    expect(verdicts).toEqual(["exfiltration-guardrail"]);
   });
 
   it("lets an oversized tail through on a server redirect but not on a plugin URL", async () => {
