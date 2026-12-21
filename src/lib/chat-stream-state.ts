@@ -296,6 +296,7 @@ export type ChatEntry =
   // Do not flatten isolated trigger prompts into user-authored messages or erase their origin.
   | {
       kind: "imported_trigger";
+      messageId?: string;
       sessionId: string;
       source: string;
       prompt: string;
@@ -434,6 +435,7 @@ export function applyUserMessageFrame(
     const card = stagedEnvelopeCard(typeof frame.text === "string" ? frame.text : "");
     if (!card || card.kind !== staged || replaysTrailingCard(entries, card.prompt)) return entries;
     return appendImportedTriggerEntry(entries, { sessionId: crypto.randomUUID(), source: card.source, prompt: card.prompt,
+      ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString(),
       ...(delivery ? { queueDelivery: delivery } : {}),
     });
@@ -475,6 +477,7 @@ export function dropOptimisticUserEntry(entries: ChatEntry[], text: string): Cha
 export function appendImportedTriggerEntry(
   entries: ChatEntry[],
   payload: {
+    messageId?: string;
     sessionId: string;
     source: string;
     prompt: string;
@@ -497,9 +500,15 @@ export function appendImportedTriggerEntry(
   ];
 }
 
+interface ReasoningArrival {
+  createdAt: number;
+  lastDeltaAt: number;
+}
+
 export function upsertStreamingReasoning(
   entries: ChatEntry[],
   text: string,
+  arrival?: ReasoningArrival,
 ): ChatEntry[] {
   if (!text) {
     return entries;
@@ -507,13 +516,16 @@ export function upsertStreamingReasoning(
 
   const next = [...entries];
   const reasoningIdx = streamingEntryIdx(next, "reasoning");
+  const lastDeltaAt = arrival?.lastDeltaAt ?? Date.now();
 
   if (reasoningIdx >= 0) {
-    next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt: Date.now() };
+    next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt };
     return next;
   }
-  const now = Date.now();
-  const reasoning = { kind: "reasoning" as const, text, streaming: true, createdAt: now, lastDeltaAt: now };
+  const reasoning = {
+    kind: "reasoning" as const, text, streaming: true,
+    createdAt: arrival?.createdAt ?? lastDeltaAt, lastDeltaAt,
+  };
 
   insertReasoning(next, reasoning);
   return next;
@@ -1098,8 +1110,8 @@ export function dropPendingLlmStatusAssistant(entries: ChatEntry[]): ChatEntry[]
   return [...entries.slice(0, idx), ...entries.slice(idx + 1)];
 }
 
-export function applyReasoningDelta(entries: ChatEntry[], thought: string): ChatEntry[] {
-  return upsertStreamingReasoning(dropPendingLlmStatusAssistant(entries), thought);
+export function applyReasoningDelta(entries: ChatEntry[], thought: string, arrival?: ReasoningArrival): ChatEntry[] {
+  return upsertStreamingReasoning(dropPendingLlmStatusAssistant(entries), thought, arrival);
 }
 
 function isFiniteNonNegative(value: unknown): value is number {

@@ -2,15 +2,17 @@ import { bootstrap } from "../boot.js";
 import type { BootHost } from "../boot/host-runtime.js";
 import { createConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
 import { createConversationCommandPort } from "./conversation-command-port.js";
-import { maybeStartLocalApiServer } from "./local-api-server.js";
+import { registerTransportShutdown } from "./app-shutdown.js";
+import { maybeStartLocalApiServer, stopLocalApiServer } from "./local-api-server.js";
 import { createA2ALoopbackRuntime } from "./a2a-loopback-runtime.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { setServices } from "./app-state.js";
-import { maybeStartTailnetObserverServer } from "./tailnet-surface-server.js";
+import { maybeStartTailnetObserverServer, stopTailnetObserverServer } from "./tailnet-surface-server.js";
 
 // One service graph, command owner and event timeline for every attached client.
 export async function createWindowlessHost(projectRoot: string, host: BootHost) {
   const services = await bootstrap(projectRoot, null, () => null, "headless", host);
+  registerTransportShutdown({ stopLocalApiServer, stopTailnetObserverServer });
   setServices(services);
   const conversationSurfaceRuntime = createConversationSurfaceRuntime();
   conversationSurfaceRuntime.activity.bindSessionTransitionGuard(

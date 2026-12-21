@@ -1,20 +1,69 @@
 #![deny(clippy::disallowed_methods)]
 
 #[cfg(windows)]
-mod windows;
+#[path = "windows.rs"]
+mod platform;
+#[cfg(windows)]
+mod service;
 
-use std::io::{self, BufRead, Read, Write};
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/corp_ca.rs"]
+mod corp_ca;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/directory/mod.rs"]
+mod directory;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/executable_acl.rs"]
+mod executable_acl;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/facts.rs"]
+mod facts;
+#[cfg(all(windows, test))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/faults.rs"]
+mod faults;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/pin.rs"]
+mod pin;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/queries.rs"]
+mod queries;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/security.rs"]
+mod security;
+#[cfg(windows)]
+#[allow(dead_code, unused_imports)]
+#[path = "../../windows-path-kind/src/windows.rs"]
+mod system;
+
+// Share the handle walkers and their decision points. Only the transport varies.
+#[cfg(windows)]
+mod windows {
+    pub use crate::service::{diagnose, emit, publish_bytes, read_command, stop_requested};
+    pub use crate::system::*;
+}
+
+use std::io::{self, BufRead, Read};
 use std::process::ExitCode;
 
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"capabilities":{}}}"#;
-const READY: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"capabilities":{}}}"#;
+
+#[cfg(any(windows, test))]
 const SHUTDOWN: &str = r#"{"jsonrpc":"2.0","id":2,"method":"core/shutdown","params":{}}"#;
+#[cfg(windows)]
 const STOPPED: &str = r#"{"jsonrpc":"2.0","id":2,"result":{"receipt":{"drained":true}}}"#;
 
 #[cfg(windows)]
 fn frame(key: &[u8; 32], body: &str) -> io::Result<String> {
     use std::fmt::Write;
-    let tag = windows::authenticate(key, body.as_bytes())?;
+    let tag = platform::authenticate(key, body.as_bytes())?;
     let mut output = String::from(&body[..body.len() - 2]);
     if !output.ends_with('{') {
         output.push(',');
@@ -47,9 +96,14 @@ fn receive(input: impl BufRead, expected: &str) -> io::Result<()> {
 
 #[cfg(windows)]
 fn serve() -> io::Result<()> {
-    windows::require_host_token()?;
-    let _held_image = windows::hold_image()?;
-    let mut owner = windows::owner_pipe()?;
+    platform::require_host_token()?;
+    let chain = platform::hold_image()?;
+    let identity = platform::image_identity(&chain)?;
+    let ready = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"capabilities":{{}},"image":"{identity}","depth":{}}}}}"#,
+        chain.len()
+    );
+    let mut owner = platform::owner_pipe()?;
     let mut key = [0u8; 32];
     owner.read_exact(&mut key)?;
     // Owner death must interrupt even a blocked protocol read or write.
@@ -59,13 +113,9 @@ fn serve() -> io::Result<()> {
             matches!(result, Ok(0)) || result.is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe);
         std::process::exit(if eof { 0 } else { 1 });
     })?;
-    let mut input = io::stdin().lock();
-    for (request, response) in [(INITIALIZE, READY), (SHUTDOWN, STOPPED)] {
-        receive(&mut input, &frame(&key, request)?)?;
-        let mut output = io::stdout().lock();
-        output.write_all(frame(&key, response)?.as_bytes())?;
-        output.flush()?;
-    }
+    receive(io::stdin().lock(), &frame(&key, INITIALIZE)?)?;
+    service::send(&key, &ready)?;
+    service::run(key)?;
     // Only the main owner's EOF completes a graceful shutdown.
     monitor
         .join()

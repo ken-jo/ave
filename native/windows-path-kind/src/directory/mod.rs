@@ -100,22 +100,7 @@ fn refused(what: &str) -> u8 {
 fn proceed(step: &str) -> bool {
     say(step);
     let mut answer = [0];
-    read(input(), &mut answer) == Ok(1) && answer[0] == b'c'
-}
-
-fn stop_requested() -> bool {
-    let mut available = 0;
-    unsafe {
-        PeekNamedPipe(
-            input(),
-            null_mut(),
-            0,
-            null_mut(),
-            &mut available,
-            null_mut(),
-        ) == 0
-            || available != 0
-    }
+    read_command(&mut answer).is_ok() && answer[0] == b'c'
 }
 
 fn number(text: &[u16]) -> Option<u64> {
@@ -870,7 +855,7 @@ fn stale_capture() -> u8 {
 
 fn publish_capture(capture: &CapturePath, bytes: &[u8]) -> Outcome<u8> {
     publish_checked(capture, bytes, dos_device_mapping, |bytes| {
-        write_all(unsafe { GetStdHandle(STDOUT) }, bytes)
+        publish_bytes(bytes)
     })
 }
 
@@ -954,12 +939,12 @@ fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
     // Keep the selection pinned without delete sharing until the parent
     // acknowledges it or asks for a bounded read on the held regular file.
     let mut command = [0];
-    read_exact(input(), &mut command).map_err(failed)?;
+    read_command(&mut command).map_err(failed)?;
     match command[0] {
         1 => verify_capture_binding(&capture, dos_device_mapping).map(|()| 0),
         2 if kind == "file" => {
             let mut limit = [0; 4];
-            read_exact(input(), &mut limit).map_err(failed)?;
+            read_command(&mut limit).map_err(failed)?;
             let limit = u32::from_le_bytes(limit) as usize;
             if limit > MAX_CAPTURE_BYTES {
                 return Err(2);
@@ -972,11 +957,10 @@ fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
                 .raw();
             let bytes = capture_file_bytes(handle, limit)?;
             publish_checked(&capture, &bytes, dos_device_mapping, |bytes| {
-                let output = unsafe { GetStdHandle(STDOUT) };
-                write_all(output, &(bytes.len() as u32).to_le_bytes())?;
-                write_all(output, bytes)
+                publish_bytes(&(bytes.len() as u32).to_le_bytes())?;
+                publish_bytes(bytes)
             })?;
-            read_exact(input(), &mut command).map_err(failed)?;
+            read_command(&mut command).map_err(failed)?;
             if command != [1] {
                 return Err(stale_capture());
             }

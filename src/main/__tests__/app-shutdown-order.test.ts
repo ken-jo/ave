@@ -65,16 +65,6 @@ vi.mock("../../lib/logger.js", () => ({
   closeFileLogSink: (...a: unknown[]) => closeFileLogSink(...a),
 }));
 vi.mock("../shutdown-routines.js", () => ({ runShutdownRoutines: (...a: unknown[]) => runShutdownRoutines(...a) }));
-vi.mock("../local-api-server.js", () => ({ stopLocalApiServer: (...a: unknown[]) => stopLocalApiServer(...a) }));
-vi.mock("../tailnet-surface-server.js", () => ({
-  stopTailnetObserverServer: () => stopTailnetObserverServer(),
-}));
-vi.mock("../telegram-bridge-server.js", () => ({
-  stopTelegramBridgeServer: () => stopTelegramBridgeServer(),
-}));
-vi.mock("../a2a-remote-receiver-server.js", () => ({
-  stopRemoteA2AReceiverServer: () => stopRemoteA2AReceiverServer(),
-}));
 vi.mock("../subscription-runtime-service.js", () => ({
   stopSubscriptionRuntimes: () => stopSubscriptionRuntimes(),
 }));
@@ -141,6 +131,7 @@ vi.mock("../app-state.js", () => ({
   setAppShutdownCompleted: (v: boolean) => {
     shutdownCompleted = v;
   },
+  isAppShutdownStarted: () => false,
   setAppShutdownStarted: vi.fn(),
 }));
 
@@ -855,7 +846,10 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     const services = makeServices();
     getServices.mockReturnValue(services);
     vi.resetModules();
-    const { runAppShutdownCleanup } = await configuredShutdown();
+    const { runAppShutdownCleanup, registerTransportShutdown } = await configuredShutdown();
+    registerTransportShutdown({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
     const { browserTabRegistry } = await import("../browser/browser-tab-registry.js");
     let finishWrite!: () => void;
     browserTabRegistry.trackBindingWrite(new Promise<void>((resolve) => { finishWrite = resolve; }));
@@ -962,7 +956,10 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
   it("keeps subscription runtimes live through shutdown callbacks, then stops them at the service boundary", async () => {
     getServices.mockReturnValue(makeServices());
     vi.resetModules();
-    const { runAppShutdownCleanup } = await configuredShutdown();
+    const { runAppShutdownCleanup, registerTransportShutdown } = await configuredShutdown();
+    registerTransportShutdown({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
     await runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
     expect(calls.indexOf("stopDocumentEngines")).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf("stopDocumentEngines")).toBeLessThan(calls.indexOf("stopLocalApi"));

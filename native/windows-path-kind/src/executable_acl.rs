@@ -117,19 +117,21 @@ fn hresult_from_win32(code: u32) -> u32 {
 
 // Each request carries one hex-encoded UTF-16LE operand. No ACL state survives the reply.
 pub fn serve() -> u8 {
-    serve_requests(|operation, argument| {
-        if argument.contains(&0) {
-            return None;
-        }
-        match operation {
-            "descriptor" => Some(descriptor_reply(argument)),
-            "package" => Some(match package_sid(argument) {
-                Ok(value) => format!(r#"{{"value":"{value}"}}"#),
-                Err(code) => error_reply(code),
-            }),
-            _ => None,
-        }
-    })
+    serve_requests(query)
+}
+
+pub fn query(operation: &str, argument: &[u16]) -> Option<String> {
+    if argument.contains(&0) {
+        return None;
+    }
+    match operation {
+        "descriptor" => Some(descriptor_reply(argument)),
+        "package" => Some(match package_sid(argument) {
+            Ok(value) => format!(r#"{{"value":"{value}"}}"#),
+            Err(code) => error_reply(code),
+        }),
+        _ => None,
+    }
 }
 
 pub fn error_reply(code: u32) -> String {
@@ -225,7 +227,11 @@ mod tests {
 
     #[test]
     fn rejects_carriage_returns_outside_the_line_ending_and_missing_lf() {
-        for line in ["1 descriptor 41\r0000\n", "1 descriptor 4100\r\r\n", "1 descriptor 4100"] {
+        for line in [
+            "1 descriptor 41\r0000\n",
+            "1 descriptor 4100\r\r\n",
+            "1 descriptor 4100",
+        ] {
             assert_eq!(request_body(line), None);
         }
     }

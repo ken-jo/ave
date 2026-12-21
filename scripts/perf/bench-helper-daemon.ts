@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPeImageDigest } from "../lib/windows-path-kind-image-digest.mjs";
 
+declare const __AVE_HELPER_DAEMON_SHA256__: string;
+
 const WARMUP = 1;
 const ITERATIONS = 7;
 
@@ -48,7 +50,8 @@ async function measure(home: string) {
     const original = cp[name];
     cp[name] = (file: string, ...args: unknown[]) => {
       const result = original(file, ...args);
-      if (result.pid && /[\\/]ave-(?:job|path-kind|owner-claim)\.exe$/iu.test(file)) starts++;
+      // A successful execFileSync returns the output directly, without a process ID.
+      if ((name === "execFileSync" || result.pid) && /[\\/]ave-(?:job|path-kind|owner-claim)\.exe$/iu.test(file)) starts++;
       return result;
     };
   }
@@ -116,6 +119,8 @@ async function run() {
       entryPoints: { bench: fileURLToPath(import.meta.url), "windows-boot-path-facts-worker": "src/main/windows-boot-path-facts-worker-main.ts" },
       external: [...MAIN_BUNDLE_EXTERNALS, "esbuild"],
       define: {
+        __AVE_HELPER_DAEMON_SHA256__: process.env.AVE_HELPER_DAEMON === "1"
+          ? JSON.stringify(windowsPeImageDigest(readFileSync(join(repo, "resources", "ave-core", process.arch, "ave-core.exe")))) : "null",
         __AVE_WINDOWS_PATH_KIND_SHA256__: pin("ave-path-kind.exe"), __AVE_WINDOWS_OWNER_CLAIM_SHA256__: pin("ave-owner-claim.exe"),
         __AVE_WINDOWS_JOB_SHA256__: "null", __AVE_MACOS_DIR_OPS_SHA256__: "null", __AVE_MACOS_HOLDER_SWEEP_SHA256__: "null",
       },
@@ -137,6 +142,19 @@ if (process.versions.bun) await run();
 else {
   const [, , scratch, result] = process.argv;
   if (!result || !scratch) throw new Error("Missing benchmark scratch directory or output");
-  writeFileSync(result, `${JSON.stringify(await measure(scratch), null, 2)}\n`);
+  const session = process.env.AVE_HELPER_DAEMON === "1" ? await (async () => {
+    const { launchHelperDaemon } = await import("../../src/main/helper-daemon.js");
+    const { attachWindowsHelper } = await import("../../src/shared/windows-native-host.js");
+    const image = join(process.cwd(), "resources", "ave-core", process.arch, "ave-core.exe");
+    const active = await launchHelperDaemon(image, __AVE_HELPER_DAEMON_SHA256__);
+    attachWindowsHelper(active);
+    return active;
+  })() : undefined;
+  try {
+    const metrics = await measure(scratch);
+    writeFileSync(result, `${JSON.stringify({ ...metrics, requests: session?.requests.count }, null, 2)}\n`);
+  } finally {
+    await session?.shutdown();
+  }
   process.exit(0);
 }

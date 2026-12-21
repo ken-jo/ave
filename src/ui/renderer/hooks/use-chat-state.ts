@@ -107,10 +107,15 @@ export function useChatState(
   // Stream IDs climb across transcript replacements. A closed stream can only send late tool results for its old cards.
   const retiredStreamIdRef = useRef<number | null>(null);
   const failedStreamIdRef = useRef<number | null>(null);
-  const textPublishTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingDelta = useRef<{
+    type: "text_delta" | "reasoning_delta";
+    timer: ReturnType<typeof setTimeout>;
+    createdAt: number;
+    lastDeltaAt: number;
+  } | undefined>(undefined);
   const releaseActiveStream = useCallback(() => {
-    clearTimeout(textPublishTimer.current);
-    textPublishTimer.current = undefined;
+    clearTimeout(pendingDelta.current?.timer);
+    pendingDelta.current = undefined;
     failedStreamIdRef.current = null;
     if (activeStreamIdRef.current !== null) {
       retiredStreamIdRef.current = Math.max(
@@ -135,17 +140,23 @@ export function useChatState(
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      clearTimeout(textPublishTimer.current);
-      textPublishTimer.current = undefined;
+      clearTimeout(pendingDelta.current?.timer);
+      pendingDelta.current = undefined;
     };
   }, []);
 
   const flushStreamingText = useCallback(() => {
-    if (textPublishTimer.current === undefined) return;
-    clearTimeout(textPublishTimer.current);
-    textPublishTimer.current = undefined;
-    const text = streamRef.current;
-    if (text) setEntries((entries) => upsertStreamingAssistant(entries, text));
+    const batch = pendingDelta.current;
+    if (!batch) return;
+    clearTimeout(batch.timer);
+    pendingDelta.current = undefined;
+    if (batch.type === "reasoning_delta") {
+      const thought = thoughtRef.current;
+      setEntries((entries) => applyReasoningDelta(entries, thought, batch));
+    } else {
+      const text = streamRef.current;
+      if (text) setEntries((entries) => upsertStreamingAssistant(entries, text));
+    }
   }, []);
 
   // Stream subscription absorbed from App.tsx.
@@ -241,7 +252,7 @@ export function useChatState(
           }
         }
       }
-      if (ev.type !== "text_delta") flushStreamingText();
+      if (pendingDelta.current && ev.type !== pendingDelta.current.type) flushStreamingText();
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "user_message") {
         suggestions.reset();
@@ -264,13 +275,13 @@ export function useChatState(
         const text = ev.text;
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
-      } else if (ev.type === "text_delta" && ev.text) {
-        streamRef.current += ev.text;
-        textPublishTimer.current ??= setTimeout(flushStreamingText, 32);
-      } else if (ev.type === "reasoning_delta" && ev.text) {
-        thoughtRef.current += ev.text;
-        const thought = thoughtRef.current;
-        setEntries((p) => applyReasoningDelta(p, thought));
+      } else if ((ev.type === "text_delta" || ev.type === "reasoning_delta") && ev.text) {
+        if (ev.type === "text_delta") streamRef.current += ev.text;
+        else thoughtRef.current += ev.text;
+        // Bound the publish delay from the first chunk. Reasoning duration follows arrivals, not timer ticks.
+        const now = Date.now();
+        pendingDelta.current ??= { type: ev.type, timer: setTimeout(flushStreamingText, 32), createdAt: now, lastDeltaAt: now };
+        pendingDelta.current.lastDeltaAt = now;
       } else if (ev.type === "assistant_round") {
         if (debugStreamEnabled) {
           debugLog("stream", "assistant_round:enter", {

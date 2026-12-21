@@ -5,7 +5,7 @@ import type * as Ffi from "koffi";
 const FILE_FLAG_FIRST_PIPE_INSTANCE = 0x80000;
 const PIPE_REJECT_REMOTE_CLIENTS = 8;
 const PIPE_NOWAIT = 1;
-const PIPE_BYTES = 4096;
+const PIPE_BYTES = 64 * 1024;
 
 function bindHelperPipes() {
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);

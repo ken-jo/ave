@@ -5,8 +5,9 @@ import { dirname, join, win32 } from "node:path";
 import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "../shared/windows-command-line.js";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
-import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
+import { decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "../shared/windows-native-host.js";
 import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 import { getHostResources } from "./host-resources.js";
 
@@ -61,6 +62,11 @@ async function readWindowsOemCodePage(): Promise<number> {
   try {
     if (executable === undefined) await access(binary);
     else assertBuiltHelper(executable.bytes);
+    const native = await windowsHelper?.read(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, signal).exec(["--oem-code-page"], 1024);
+    if (native) {
+      if (native.status !== 0) throw new Error("Windows code page lookup failed");
+      return Number(decodeWindowsNativeReply(native.stdout).trim());
+    }
     return new Promise((resolve, reject) => {
       execFile(executable?.path ?? binary, ["--oem-code-page"], {
         encoding: "utf8", windowsHide: true, signal, maxBuffer: 1024,
@@ -209,10 +215,33 @@ function helperTimeout(what: string, ms: number): NodeJS.ErrnoException {
   return windowsPathKindHelperUnavailable(`${what} did not answer within ${ms} ms`, "ETIMEDOUT");
 }
 
+export function runQuery(helper: string, args: string[], options: {
+  windowsHide: boolean; timeout: number; maxBuffer?: number; signal?: AbortSignal; encoding: "buffer";
+}, done: (error: import("node:child_process").ExecFileException | null, stdout: Buffer, stderr: Buffer) => void) {
+  const read = windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT
+    ? windowsHelper.read(options.timeout, options.signal) : undefined;
+  const native = read?.exec(args, options.maxBuffer ?? 1024 * 1024);
+  if (!read || !native) {
+    execFile(helper, args, options, done);
+    return;
+  }
+  // The initial image lock ends at dispatch. Reacquire it before spawning on a later turn.
+  const { resourcePath } = getHostResources();
+  void native.then(reply => {
+    if (!reply) {
+      read.remaining();
+      withWindowsPathKindHelper(path => execFile(path, args, { ...options, timeout: read.remaining() }, done), resourcePath);
+      return;
+    }
+    const { status, stdout, stderr } = reply;
+    done(status ? Object.assign(new Error("Windows query failed"), { code: status, cmd: args.join(" ") }) : null, stdout, stderr);
+  }).catch(error => done(error, Buffer.alloc(0), Buffer.alloc(0)));
+}
+
 export async function queryWindowsDocumentsDirectory(signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   return withWindowsPathKindHelper(helper => new Promise((resolve, reject) => {
-    execFile(helper, ["--documents-directory"], {
+    runQuery(helper, ["--documents-directory"], {
       windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, encoding: "buffer", maxBuffer: 128 * 1024, signal,
     }, (error, stdout) => {
       try {
@@ -233,7 +262,7 @@ export async function queryDosDevice(drive: string): Promise<string | null> {
   if (process.platform !== "win32") throw new Error("the folder classifier requires Windows");
   if (!/^[A-Za-z]:$/u.test(drive)) throw new Error(`not a drive letter: ${drive}`);
   return withWindowsPathKindHelper(helper => new Promise((resolve, reject) => {
-    execFile(helper, [drive], { windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, encoding: "buffer" }, (error, stdout, stderr) => {
+    runQuery(helper, [drive], { windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, encoding: "buffer" }, (error, stdout, stderr) => {
       try {
         // A slow start is no broken install: a restart, not a reinstall, recovers it. Partial output is not read.
         if (error && isWindowsPathKindHelperTimeout(error)) {
@@ -287,7 +316,7 @@ export async function queryWindowsSystemDirectory(timeout: number = TOOL_TIMEOUT
   };
   const budget = remaining();
   const launch = (helper: string, childTimeout: number) => new Promise<string>((resolve, reject) => {
-    execFile(helper, ["--system-directory"], {
+    runQuery(helper, ["--system-directory"], {
       ...windowsSystemDirectorySpawnOptions(helper), timeout: childTimeout, encoding: "buffer",
     }, (error, stdout, stderr) => {
       if (error && isWindowsPathKindHelperTimeout(error)) {
@@ -356,7 +385,9 @@ export function queryWindowsSystemDirectorySync(): string {
     const pin = pinned() && pathKindPin?.path === helper ? pathKindPin : undefined;
     if (pin?.systemDirectory) return pin.systemDirectory;
     const options = windowsSystemDirectorySpawnOptions(helper);
-    const result = spawnSync(helper, ["--system-directory"], options);
+    const read = windowsHelper?.read(options.timeout);
+    const result = read?.sync(["--system-directory"], options.maxBuffer)
+      ?? spawnSync(helper, ["--system-directory"], { ...options, timeout: read?.remaining() ?? options.timeout });
     if (isWindowsPathKindHelperTimeout(result.error)) throw helperTimeout("The Windows system directory query", options.timeout);
     if (result.error || result.status !== 0 || result.stderr.length > 0) {
       throw new Error(`Windows system directory query failed. ${REPAIR}`, { cause: result.error });
