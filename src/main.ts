@@ -6,7 +6,7 @@ import { applyAppZoomLevel, configureAppZoom } from "./main/app-zoom.js";
 import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
-import { onLocaleChange } from "./i18n/index.js";
+import { onLocaleChange, t } from "./i18n/index.js";
 import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
@@ -37,9 +37,10 @@ import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
-import { loadMainStartupDependencies } from "./main/startup-dependencies.js";
+import { DesktopIpcLoadError, loadMainStartupDependencies } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
+import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
 import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
 import { createAppBeforeQuitHandler, registerShutdownHook } from "./main/app-shutdown.js";
@@ -438,7 +439,9 @@ async function main() {
   }
 
   // Load the desktop registrars only when needed, before the renderer can send its first request.
-  const { registerIpcHandlers } = await import("./ipc-bridge.js");
+  const { registerIpcHandlers } = await import("./ipc-bridge.js").catch((cause: unknown) => {
+    throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
+  });
   if (isAppQuitRequested()) return;
   installSecuritySettingsGestureTracking();
   const ipcRegistration = registerIpcHandlers(
@@ -729,21 +732,30 @@ if (!gotSingleInstanceLock) {
     installHtmlPreviewPartitionBlock();
     void main().catch(async (error) => {
       retireWindowsDesktopPathFacts();
-      if (isAppQuitRequested() && resourceStartupController.signal.aborted && error === resourceStartupController.signal.reason) return;
+      const ipcLoadFailed = error instanceof DesktopIpcLoadError;
+      if (isAppQuitRequested()) {
+        // IPC loads after service publication, when quit no longer aborts resource startup.
+        const { signal } = resourceStartupController;
+        if (ipcLoadFailed || (signal.aborted && error === signal.reason)) return;
+      }
       log.error({ err: bootstrapErrorForLog(error) }, "bootstrap failed");
       if (!isAppQuitRequested() && bootLaunch !== "headless" && execRequest === null) {
         try {
-          await showConfigurationBootError(error);
-          const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
-          await showProviderSettingsStartupError(error, app.getPath("userData"), app.getLocale());
+          if (ipcLoadFailed) {
+            await showNativeError(t("be_main.ipcLoadErrorTitle"), t("be_main.ipcLoadErrorDetail"));
+          } else {
+            await showConfigurationBootError(error);
+            const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
+            await showProviderSettingsStartupError(error, app.getPath("userData"), app.getLocale());
+          }
         } catch (displayError) {
           log.error({ err: bootstrapErrorForLog(displayError) }, "startup error display failed");
         }
       }
-      // Preserve any code already chosen by the run. A failed interactive
+      // Preserve any failure code already chosen by the run. A failed interactive
       // launch also needs a code that survives app.quit().
       if (execRequest === null) guiBootstrapFailed = true;
-      if (process.exitCode === undefined) {
+      if (process.exitCode === undefined || (ipcLoadFailed && process.exitCode === 0)) {
         process.exitCode = execRequest === null
           ? GUI_BOOT_FAILURE_EXIT_CODE
           : EXEC_FAILURE_EXIT_CODE;

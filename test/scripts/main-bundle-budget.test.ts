@@ -72,6 +72,19 @@ function staticallyLoadedOutputs(
   return { outputs, files, initial };
 }
 
+function expectDesktopIpcOrder(main: string): void {
+  const load = main.indexOf('await import("./ipc-bridge.js")');
+  const register = main.indexOf("registerIpcHandlers(");
+  for (const anchor of ["createWindow({", "await runExecTurn("]) {
+    const position = main.indexOf(anchor);
+    expect(position, anchor).toBeGreaterThanOrEqual(0);
+    expect(load).toBeGreaterThan(position);
+  }
+  expect(register).toBeGreaterThan(load);
+  expect(main.slice(load, register)).toContain("if (isAppQuitRequested()) return;");
+  expect(main.indexOf("await loadInitialMainInterface(")).toBeGreaterThan(register);
+}
+
 describe("main bundle budget", () => {
   it("derives the total ceiling from startup budgets and a fixed lazy allowance", () => {
     expect(MAIN_BUNDLE_BUDGETS).toEqual({
@@ -138,13 +151,12 @@ describe("main bundle budget", () => {
     expect(deferred.filter(name => eager.has(name))).toEqual([]);
     expect(deferred.filter(name => !emitted.has(name))).toEqual([]);
     const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
-    const load = main.indexOf('await import("./ipc-bridge.js")');
-    const register = main.indexOf("registerIpcHandlers(");
-    expect(load).toBeGreaterThan(main.indexOf("createWindow({"));
-    expect(load).toBeGreaterThan(main.indexOf("await runExecTurn("));
-    expect(register).toBeGreaterThan(load);
-    expect(main.slice(load, register)).toContain("if (isAppQuitRequested()) return;");
-    expect(main.indexOf("await loadInitialMainInterface(")).toBeGreaterThan(register);
+    expectDesktopIpcOrder(main);
+  });
+
+  it.each(["createWindow({", "await runExecTurn("])("rejects a missing startup anchor %s", (anchor) => {
+    const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
+    expect(() => expectDesktopIpcOrder(main.replaceAll(anchor, ""))).toThrow();
   });
 
   it("loads the round loop and its turn-only helpers on the first turn, not at startup", async () => {
