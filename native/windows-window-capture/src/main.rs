@@ -1,6 +1,7 @@
 //! Captures one top-level window's composited image with Windows.Graphics.Capture and writes it as a PNG.
 //!
 //!   ave-window-capture --preflight
+//!   ave-window-capture --observe-inactive <hwnd> <owner-pid>
 //!   ave-window-capture <hwnd> <owner-pid> <dip-width> <dip-height> <out.png>
 //!
 //! A refused capture prints `{"error":"native-capture-failed:<stage>:<hresult>"}`, naming the call that failed.
@@ -38,7 +39,8 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    GWL_EXSTYLE, GetWindowLongW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WS_EX_NOACTIVATE,
 };
 use windows::core::{HSTRING, Interface, factory};
 
@@ -205,7 +207,68 @@ fn rect_json(rect: &RECT) -> String {
     format!("{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}", rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
 }
 
+fn check_target(hwnd: HWND, owner_pid: u32) {
+    // Only a top-level window of the named process: a child handle or another process's window is refused.
+    if owner_pid == 0 || !unsafe { IsWindow(Some(hwnd)) }.as_bool() || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd || window_pid(hwnd) != owner_pid {
+        fail(4, "native-capture-window-unavailable");
+    }
+}
+
+fn observe_foreground(owner_pid: u32) -> HWINEVENTHOOK {
+    TARGET_PID.store(owner_pid, Ordering::SeqCst);
+    let hook = unsafe {
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+    };
+    if hook.is_invalid() {
+        fail(5, "foreground-observer-unavailable");
+    }
+    hook
+}
+
+fn has_no_activate(hwnd: HWND) -> bool {
+    // A failed read returns zero and must also fail the check.
+    (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0) != 0
+}
+
+fn observe_inactive(hwnd: HWND, owner_pid: u32) {
+    check_target(hwnd, owner_pid);
+    let hook = observe_foreground(owner_pid);
+    if !has_no_activate(hwnd) {
+        fail(5, "WS_EX_NOACTIVATE-missing-before-capture");
+    }
+    if foreground_pid() == i64::from(owner_pid) {
+        fail(5, "owner-activated");
+    }
+    // The parent waits for readiness before enabling activation and closes stdin only after restoration.
+    // Out-of-context events are delivered on the thread that installed the hook.
+    let finished = std::thread::spawn(|| std::io::stdin().read_line(&mut String::new()));
+    println!("ready");
+    while !finished.is_finished() {
+        pump_messages();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !matches!(finished.join(), Ok(Ok(0))) {
+        fail(5, "foreground-observer-input-failed");
+    }
+    check_target(hwnd, owner_pid);
+    if !has_no_activate(hwnd) {
+        fail(5, "WS_EX_NOACTIVATE-not-restored");
+    }
+    pump_messages();
+    let _ = unsafe { UnhookWinEvent(hook) };
+    if TARGET_ACTIVATED.load(Ordering::SeqCst) || foreground_pid() == i64::from(owner_pid) {
+        fail(5, "owner-activated");
+    }
+    println!("restored");
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 4 && args[1] == "--observe-inactive" {
+        let (Ok(hwnd), Ok(pid)) = (args[2].parse::<usize>(), args[3].parse::<u32>()) else { fail(3, "invalid-native-capture-target") };
+        return observe_inactive(HWND(hwnd as *mut c_void), pid);
+    }
     // Physical pixels everywhere: frame bounds, client origin and the captured surface agree only when this process is per-monitor aware.
     if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }.is_err() {
         fail(2, "per-monitor-dpi-awareness-unavailable");
@@ -214,7 +277,6 @@ fn main() {
         fail(2, "winrt-unavailable");
     }
     let supported = GraphicsCaptureSession::IsSupported().unwrap_or(false);
-    let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|arg| arg == "--preflight") {
         println!("{{\"graphicsCaptureSupported\":{supported}}}");
         return;
@@ -230,19 +292,9 @@ fn main() {
         fail(3, "invalid-native-capture-target");
     }
     let hwnd = HWND(window_id as usize as *mut c_void);
-    // Only a top-level window of the named process: a child handle or another process's window is refused.
-    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd || window_pid(hwnd) != owner_pid {
-        fail(4, "native-capture-window-unavailable");
-    }
-    TARGET_PID.store(owner_pid, Ordering::SeqCst);
+    check_target(hwnd, owner_pid);
     let frontmost_before = foreground_pid();
-    let hook = unsafe {
-        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
-    };
-    if hook.is_invalid() {
-        fail(5, "foreground-observer-unavailable");
-    }
+    let hook = observe_foreground(owner_pid);
     let bitmap = match capture(hwnd) {
         Ok(Some(bitmap)) => bitmap,
         Ok(None) => fail(5, "native-capture-no-frame"),

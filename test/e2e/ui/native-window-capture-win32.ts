@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { promisify } from "node:util";
 import type { TestInfo } from "@playwright/test";
@@ -7,6 +7,7 @@ import type { ElectronApplication, Page } from "playwright";
 import { buildWindowsWindowCapture } from "../../../scripts/build-windows-window-capture.mjs";
 import { browserHostIdentity } from "./browser-native-target.js";
 import { electronMainPid } from "./electron-main-pid.js";
+import { captureWithInactiveOwner } from "./native-window-capture-activation.js";
 import { assertWin32CaptureMatchesBounds, type Win32CaptureGeometry, win32CapturePixel } from "./native-window-capture-win32-geometry.js";
 import { REPO_ROOT } from "./seeded-electron.js";
 
@@ -83,12 +84,8 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
       if (focused || owner.isFocused()) throw new Error("Native capture must not activate its owner");
       if (owner.isFocusable() !== focusable) throw new Error("Native capture could not set window focusability");
     }, { windowId: identity.windowId, focusable });
-    try {
-      await setFocusable(true);
-      return await captureFrame(path);
-    } finally {
-      await setFocusable(false);
-    }
+    const observer = spawn(helper, ["--observe-inactive", windowId, String(before.ownerPid)], { windowsHide: true });
+    return captureWithInactiveOwner(observer, setFocusable, () => captureFrame(path));
   };
   const assertBackground = (captured: { frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }) => {
     assert.notEqual(captured.frontmostBefore, before.ownerPid);
