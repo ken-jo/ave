@@ -2,7 +2,7 @@
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
 import { sandboxQuarantineRoot } from "../sandbox-quarantine.js";
@@ -15,8 +15,6 @@ const fake = vi.hoisted(() => ({
   dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
   runtimeRoot: vi.fn<() => string>(),
   built: vi.fn<(proxySocket: unknown) => void>(),
-  argv: vi.fn<(args: readonly string[]) => void>(),
-  image: vi.fn<(image: unknown) => void>(),
   writeRoots: [] as string[],
 }));
 
@@ -34,22 +32,16 @@ vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
 }));
 vi.mock("../mxc-linux.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux.js")>(),
-  buildBubblewrapHolderRequest: (input: { proxySocket: unknown; argv: readonly string[] }) => {
-    fake.built(input.proxySocket);
-    fake.argv(input.argv);
-    return { process: { cwd: "/" } };
-  },
+  buildBubblewrapHolderRequest: (input: { proxySocket: unknown }) => { fake.built(input.proxySocket); return { process: { cwd: "/" } }; },
 }));
 vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-holder-launch.js")>(),
   translateLinuxHolderRequest: async () => ({ options: [], command: ["sh", "-c", "true"], seccomp: Buffer.alloc(0) }),
   linuxHolderLaunchDigest: () => "digest",
   startLinuxHolder: async (_call: unknown, options: {
-    sealedImage?: unknown;
     beforeRelease(): Promise<void>;
     afterVerifiedStop(): Promise<void>;
   }) => {
-    fake.image(options.sealedImage);
     await options.beforeRelease();
     return {
       process: { pid: 1 }, confinement: "linux-container", dispose: async (reason?: string) => {
@@ -122,29 +114,14 @@ describe("a Linux holder start that fails after its ready byte", () => {
     fake.releaseForeignClaims.mockImplementation(async () => {});
   });
 
-  const start = (sealedImageIdentity?: string, executable = "/bin/sh") => startLinuxContainerHolder({
-    ...(sealedImageIdentity ? { sealedImageIdentity } : {}),
+  const start = () => startLinuxContainerHolder({
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
     rows: { model: {} as never, lookups: { canonical: (path: string) => path } as never,
       gitControlSnapshot: fake.writeRoots.length === 0 ? undefined : snapshotSandboxGitControls(fake.writeRoots), writeRoots: fake.writeRoots },
     staging: { folder },
-    argv: [executable], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
+    argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
-  });
-
-  it("keeps the descriptor mount at the executable so $ORIGIN/../lib resolves inside the package", async () => {
-    const executable = "/sealed/encoder/bin/worker";
-    const holder = await start("verified", executable);
-    try {
-      const command = fake.argv.mock.calls[0]?.[0][0];
-      if (!command) throw new Error("Missing worker command");
-      expect(command).toBe(executable);
-      expect(fake.image).toHaveBeenCalledWith({ path: executable, identity: "verified" });
-      expect(posix.resolve(posix.dirname(command), "../lib")).toBe("/sealed/encoder/lib");
-    } finally {
-      await holder.dispose();
-    }
   });
 
   it.skipIf(process.platform === "win32").each(["directory", "symlink"] as const)(

@@ -8,7 +8,7 @@ import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 import { withWorkerCommand } from "../worker-spawn.js";
 
-it("reviews the exact sealed executable and refuses a missing, foreign or changed seal", async () => {
+it.runIf(process.platform === "win32")("reviews the exact sealed executable and refuses a missing, foreign or changed seal", async () => {
   protectAveHomeFixture(aveHome());
   await initializeAveHomeFixture(aveHome());
   const platform = currentDependencyPlatform();

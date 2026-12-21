@@ -13,7 +13,6 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { PassThrough, Writable } from "node:stream";
 import { registerWorkerOutputFlow, type WorkerOutputFlow } from "../../../permissions/worker-flow.js";
 import { frameMessage } from "../../../mcp/stdio-framing.js";
-import { DependencyLaunchUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
 import { EffectBoundaryDeniedError } from "../../../permissions/effect-enforcement.js";
 import type {
   PluginHostApi,
@@ -1181,18 +1180,36 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     expect(publishWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
   });
 
-  it("reports unsupported sealed launches to the isolated caller without exposing holder diagnostics", async () => {
+  it.each(["linux", "darwin"] as const)("reports a sealed worker refusal to the isolated caller on %s", async platform => {
+    const original = process.platform;
+    const artifact = {
+      archive: "zip" as const, url: "https://example.org/encoder.zip", size: 4,
+      sha256: "a".repeat(64), executables: { encode: "bin/encoder" },
+    };
+    const manifest = {
+      ...MANIFEST, requires: { minAppVersion: "0.17.0" },
+      runtimeDependencies: [{
+        id: "encoder", license: "MIT", sourceUrl: artifact.url, artifacts: { [`${platform}-${process.arch}`]: artifact },
+      }],
+    };
+    const start = vi.fn(async () => makeFakeWorker());
     const harness = await createServiceHarness({
-      spawnWorker: async () => { throw new DependencyLaunchUnsupportedError(); },
-    });
+      spawnWorker: worker => withWorkerCommand(PLUGIN_ID, manifest, worker, start),
+    }, manifest);
     const launch = harness.child.hostApi.spawnWorker;
     if (!launch) throw new Error("Missing worker launcher");
-    await expect(launch({
-      command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
-    })).rejects.toMatchObject({
-      code: "dependency-launch-unsupported",
-      message: "This host cannot launch sealed dependency workers on this platform.",
-    });
+    try {
+      setProcessPlatform(platform);
+      await expect(launch({
+        command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
+      })).rejects.toMatchObject({
+        code: "dependency-launch-unsupported",
+        message: "This host cannot launch sealed dependency workers on this platform.",
+      });
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      setProcessPlatform(original);
+    }
   });
 
   it("dispatches a sealed worker and the managed launcher from the same plugin", async () => {
@@ -1206,7 +1223,7 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
       const holder = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
       const dependency = await import("../../../permissions/sealed-dependency-worker.js");
       const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue({
-        root: "D:\\sealed", image, binding: { pin: { image } },
+        pin: { image },
       } as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>);
       const start = vi.fn(async (_spec: PluginWorkerSpec) => makeFakeWorker());
       const harness = await createServiceHarness({

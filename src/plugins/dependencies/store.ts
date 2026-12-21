@@ -9,14 +9,12 @@
  * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed on the first spawn of each boot.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { KeyedMutex } from "../../marketplace/app/keyed-mutex.js";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
-import { availableFileSystemBytes, bindAveHomeFiles, openReadOnlyDirectory, openReadOnlyFile, streamReadOnlyFile, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
-import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
+import { availableFileSystemBytes, bindAveHomeFiles, openReadOnlyDirectory, streamReadOnlyFile, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
 import type { PluginDependencyPlatform } from "../public-contract.js";
@@ -124,24 +122,6 @@ async function fileDigest(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-/** Bind the identity to the descriptor whose bytes contribute to the seal. */
-async function digestExecutable(path: string) {
-  const file = await openReadOnlyFile(path);
-  try {
-    const before = await file.stat({ bigint: true });
-    const hash = createHash("sha256");
-    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
-    const identity = verifiedFileIdentity(before);
-    if (!before.isFile() || before.nlink !== 1n || (before.mode & 0o222n) !== 0n
-      || identity !== verifiedFileIdentity(await file.stat({ bigint: true }))) {
-      throw new PluginDependencyError("dependency-seal-mismatch", "sealed executable changed during verification");
-    }
-    return { identity, sha256: hash.digest("hex") };
-  } finally {
-    await file.close();
-  }
-}
-
 /** Digest lines for the tree as sealed: files, executables (by declaration, not file mode) and links. */
 function digestOfTree(tree: DependencyTree, executables: Readonly<Record<string, string>>): string {
   const declared = new Set(Object.values(executables));
@@ -156,7 +136,7 @@ function digestOfTree(tree: DependencyTree, executables: Readonly<Record<string,
 export class PluginDependencyStore {
   private readonly deferred = new Map<string, string>();
   private readonly mutex = new KeyedMutex();
-  private readonly verifiedThisBoot = new Map<string, { digest: string; identities: ReadonlyMap<string, string> }>();
+  private readonly verifiedThisBoot = new Set<string>();
   private readonly mismatched = new Set<string>();
   private readonly allowSymlinks: boolean;
 
@@ -471,6 +451,7 @@ export class PluginDependencyStore {
         await this.protectTree(staging, tree, artifact.executables, record);
         await this.ensureDir(dirname(root));
         await bindAveHomeFiles(root).rename(staging, root);
+        if (process.platform !== "win32") this.verifiedThisBoot.add(root);
         return record;
       } catch (error) {
         await this.makeWritable(staging);
@@ -539,9 +520,8 @@ export class PluginDependencyStore {
   }
 
   /** Recomputes a sealed root's tree digest from disk; any entry other than a folder, file or link is a mismatch. */
-  private async digestOnDisk(root: string, executables: Readonly<Record<string, string>>, identities: Map<string, string>): Promise<string> {
+  private async digestOnDisk(root: string, executables: Readonly<Record<string, string>>): Promise<string> {
     const declared = new Set(Object.values(executables));
-    const canonicalRoot = process.platform === "win32" ? undefined : realpathSync.native(root);
     const lines: Array<{ path: string; sha256: string; executable: boolean; symlink?: boolean }> = [];
     const walk = async (dir: string, prefix: string): Promise<void> => {
       for (const name of await readdir(dir)) {
@@ -552,15 +532,8 @@ export class PluginDependencyStore {
         if (relPath === SEAL_MIRROR_FILE && info.isFile() && info.nlink === 1) continue;
         if (info.isDirectory()) await walk(abs, relPath);
         else if (info.isSymbolicLink()) lines.push({ path: relPath, sha256: sha256Hex(Buffer.from(await readlink(abs), "utf8")), executable: false, symlink: true });
-        else if (info.isFile() && info.nlink === 1) {
-          const executable = declared.has(relPath);
-          if (executable && canonicalRoot) {
-            const { identity, sha256 } = await digestExecutable(abs);
-            identities.set(abs, identity);
-            identities.set(join(canonicalRoot, relPath), identity);
-            lines.push({ path: relPath, sha256, executable });
-          } else lines.push({ path: relPath, sha256: await fileDigest(abs), executable });
-        } else throw new PluginDependencyError("dependency-seal-mismatch", `${relPath} in a sealed root is not a plain file, folder or link`);
+        else if (info.isFile() && info.nlink === 1) lines.push({ path: relPath, sha256: await fileDigest(abs), executable: declared.has(relPath) });
+        else throw new PluginDependencyError("dependency-seal-mismatch", `${relPath} in a sealed root is not a plain file, folder or link`);
       }
     };
     await walk(root, "");
@@ -571,39 +544,28 @@ export class PluginDependencyStore {
    * The sealed executable for a worker of this plugin, from this plugin's own receipt. The first resolution of each root per boot
    * recomputes its tree digest; a mismatch marks it and refuses, and nothing repairs it in place.
    */
-  async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string) {
+  async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
     const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
     if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}" for its current declaration`);
     const relPath = Object.hasOwn(record.executables, executable) ? record.executables[executable] : undefined;
     if (relPath === undefined) throw new PluginDependencyError("dependency-executable-unknown", `dependency "${dependencyId}" declares no executable "${executable}"`);
     const root = this.rootOf(pluginId, dependencyId, record.sealKey);
-    const identities = await this.verifyRoot(pluginId, record, root);
+    await this.verifyRoot(pluginId, record, root);
     const path = resolve(root, ...relPath.split(posix.sep));
     if (!path.startsWith(root + sep)) throw new PluginDependencyError("dependency-seal-mismatch", `executable "${executable}" escapes its sealed root`);
-    const assertExecutable = (file: string) => {
-      const expected = identities.get(file);
-      if (!expected || identities.get(realpathSync.native(file)) !== expected
-        || verifiedFileIdentity(lstatSync(file, { bigint: true })) !== expected) {
-        throw new PluginDependencyError("dependency-seal-mismatch", "sealed executable changed after verification");
-      }
-      return expected;
-    };
-    if (process.platform !== "win32") assertExecutable(path);
-    return { root, path, record, assertExecutable };
+    return { root, path, record };
   }
 
-  private async verifyRoot(pluginId: string, record: DependencySealRecord, root: string) {
-    return this.mutex.run([this.rootKey(pluginId, record.dependencyId, record.sealKey)], async () => {
+  private async verifyRoot(pluginId: string, record: DependencySealRecord, root: string): Promise<void> {
+    await this.mutex.run([this.rootKey(pluginId, record.dependencyId, record.sealKey)], async () => {
       if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
       // A writable directory allows replacement even when the file's read-only attribute was set.
-      const cached = this.verifiedThisBoot.get(root);
-      if (cached?.digest === record.treeDigest) return cached.identities;
-      const identities = new Map<string, string>();
+      if (this.verifiedThisBoot.has(root)) return;
       const mirror = await this.readSealMirror(root);
       if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
       let digest: string | null = null;
       try {
-        digest = mirror === null ? null : await this.digestOnDisk(root, record.executables, identities);
+        digest = mirror === null ? null : await this.digestOnDisk(root, record.executables);
       } catch (error) {
         if (!(error instanceof PluginDependencyError)) throw error;
       }
@@ -611,8 +573,7 @@ export class PluginDependencyStore {
         this.mismatched.add(root);
         throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" no longer matches the digest recorded at sealing`);
       }
-      if (process.platform !== "win32") this.verifiedThisBoot.set(root, { digest, identities });
-      return identities;
+      if (process.platform !== "win32") this.verifiedThisBoot.add(root);
     });
   }
 

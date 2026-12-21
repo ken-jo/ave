@@ -20,7 +20,7 @@ import { createLogger } from "../lib/logger.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
 import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate } from "../permissions/admitted-obligation.js";
-import { DependencyLaunchUnsupportedError, MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { atOrUnder } from "../permissions/mxc-posix.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
@@ -342,29 +342,19 @@ const SHEBANG_BYTES = 512;
  * rule. An interpreter that is itself a script, or an `env` line with options or assignments, is refused.
  * @internal exported for its tests.
  */
-export function resolvePosixHolderLaunch(command: string, env: NodeJS.ProcessEnv, assertSealed?: (file: string) => void): PosixHolderLaunch {
-  const resolveProgram = (path: string) => {
-    if (!assertSealed) return resolvePosixHolderExecutable(path, env);
-    // The store admits only absolute executable entries hashed under this seal.
-    assertSealed(path);
-    const canonical = realpathSync.native(path);
-    assertSealed(canonical);
-    return canonical;
-  };
-  const file = resolveProgram(command);
+export function resolvePosixHolderLaunch(command: string, env: NodeJS.ProcessEnv): PosixHolderLaunch {
+  const file = resolvePosixHolderExecutable(command, env);
   const line = shebangOf(file);
   if (line === undefined) return Object.freeze({ command: file, prefix: Object.freeze([]), files: Object.freeze([file]) });
   const refuse = (): never => {
     throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.interpreterNotAdmissible", { path: file, line: `#!${line}` }));
   };
-  // A seal names the native image itself. Even a declared interpreter can delegate to PATH.
-  if (assertSealed) return refuse();
   const [interpreter, ...interpreterArgs] = line.trim().split(/[ \t]+/u);
   if (interpreter === undefined || !posixPath.isAbsolute(interpreter)) return refuse();
   let program: string;
   let programArgs: readonly string[];
   // Decide on the program the line names, not its spelling: `//usr/bin/env` and `/usr/bin/../bin/env` are env too.
-  const resolvedInterpreter = resolveProgram(interpreter);
+  const resolvedInterpreter = resolvePosixHolderExecutable(interpreter, env);
   if (resolvedInterpreter === systemEnv()) {
     const [name, ...rest] = interpreterArgs;
     if (name === undefined || rest.length > 0 || name.startsWith("-") || name.includes("=") || name.includes("/")) return refuse();
@@ -653,7 +643,6 @@ export interface MxcBundledHolderInput {
   readonly approvedDirectoryReads?: MxcConfinedChildSpec["approvedDirectoryReads"];
   readonly assertDirectoryReadAuthorityCurrent?: MxcConfinedChildSpec["assertDirectoryReadAuthorityCurrent"];
   readonly dependency?: import("../permissions/sealed-dependency-worker.js").WindowsDependencyWorker;
-  readonly assertSealedExecutable?: (file: string) => string;
   readonly managedPython?: import("../permissions/managed-python-worker.js").ManagedPythonBinding;
   readonly label: string;
   /** As configured; resolved to a canonical `.exe` through the caller's PATH. */
@@ -737,15 +726,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
   if (windowsHost()) assertMxcHolderNotBashForm(input.command);
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
-  const { assertSealedExecutable } = input;
-  if (assertSealedExecutable && process.platform !== "linux") {
-    throw new DependencyLaunchUnsupportedError();
-  }
-  const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv, assertSealedExecutable);
-  const assertStillValid = assertSealedExecutable && posixLaunch ? (phase?: "create") => {
-    input.assertStillValid?.(phase);
-    for (const file of posixLaunch.files) assertSealedExecutable(file);
-  } : input.assertStillValid;
+  const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   input.managedPython?.assertCurrent();
   // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
   input.dependency?.assertBound(input.egressOwner.pluginId, input.command);
@@ -803,7 +784,6 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       }),
       ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
       ...(input.dependency === undefined ? {} : { dependency: input.dependency }),
-      ...(assertSealedExecutable ? { sealedImageIdentity: assertSealedExecutable(executable) } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {
@@ -811,7 +791,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       }),
       ...(lifetimeOwnsStaging ? { releaseStaging: () => removeHolderStaging(staging.root, scoped) } : {}),
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
-      ...(assertStillValid ? { assertStillValid } : {}),
+      ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
       ...(input.assertDefinitionCurrent ? { assertDefinitionCurrent: input.assertDefinitionCurrent } : {}),

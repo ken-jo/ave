@@ -30,8 +30,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
   it("selects the sealed command and carries its host binding", async () => {
     resolveExecutable.mockResolvedValueOnce({ root, path: image, record });
     const selected = await resolveDependencyCommand("sample", manifest, command);
-    expect(selected.image).toBe(image);
-    expect(selected.binding).toBeInstanceOf(WindowsDependencyWorker);
+    expect(selected.pin.image).toBe(image);
+    expect(selected).toBeInstanceOf(WindowsDependencyWorker);
   });
 
   it.each(["../tool", "/bin/tool", "C:\\tool.exe", "bin/tool.exe", "unknown"])("rejects executable %s", async executable => {

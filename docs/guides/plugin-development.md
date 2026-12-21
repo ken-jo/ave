@@ -272,13 +272,12 @@ const status = await worker.request("index_status", { scope: "all" });
 ```
 
 For a string `command`, use an absolute path or a program name on `PATH`.
-A confined worker can also set `command` to `{ dependency: "encoder", executable: "split" }`.
+On Windows a confined worker can also set `command` to `{ dependency: "encoder", executable: "split" }`.
 Declare `encoder` in `runtimeDependencies` and map the key `split` to its relative executable
 path in the platform artifact. The host verifies the plugin's own seal and grants read access
 to that root. An unavailable seal or unknown key fails the call without a program lookup.
-On Linux the host mounts the verified executable at its package path so relative library
-lookups still work. On macOS sealed dependency commands reject before launch with
-`dependency-launch-unsupported`. The host never retries by pathname.
+On Linux and macOS the host rejects declared dependency commands before launch with
+`dependency-launch-unsupported`. It never retries by pathname.
 
 To collect a finished output, request `stateDirectory: true` and have the worker write a single
 regular file directly there. After the worker closes it, call

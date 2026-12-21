@@ -121,9 +121,9 @@ describe("contained plugin worker", () => {
     const dependency = await import("../sealed-dependency-worker.js");
     const image = "D:\\sealed\\bin\\tool.exe";
     const binding = { assertBound: vi.fn(), pin: { image, root: dirname(image) } };
-    const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue({
-      ...binding.pin, binding,
-    } as unknown as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>);
+    const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue(
+      binding as unknown as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>,
+    );
     const command = { dependency: "tool", executable: "tool" };
     const request = { command, control: "output-only-v1" as const, workerId: "indexer" };
     const launch = () => withWorkerCommand("example-plugin", {}, request, async resolved => {

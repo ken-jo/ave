@@ -137,7 +137,6 @@ export async function startLinuxContainerHolder(input: {
   /** An online holder passes the staging `createLinuxHolderStaging` returned, itself; an offline one needs a folder alone. */
   readonly staging: LinuxHolderStaging | { readonly folder: string };
   readonly argv: readonly string[];
-  readonly sealedImageIdentity?: string;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   /** `staging`: the proxy socket this holder's staging owns. `offline`: a holder with no proxy. */
@@ -190,7 +189,6 @@ export async function startLinuxContainerHolder(input: {
   })();
   try {
     input.assertGrants(hold.grants);
-    const executable = input.argv[0] as string;
     const request = buildBubblewrapHolderRequest({
       grants: hold.grants, lookups: rows.lookups, argv: input.argv, cwd: input.cwd, env: input.env,
       proxySocket: input.proxySocket === "offline" ? "offline" : stagingProxySockets(staging), helper: route.programs.helper,
@@ -206,6 +204,7 @@ export async function startLinuxContainerHolder(input: {
     const requestBytes = await readFile(requestPath);
     // The bytes the launcher read are the ones Ave wrote (review #758 P3-4); the digest below only fixes them from here on.
     if (!requestBytes.equals(written)) throw new MxcHolderStartRefusedError("request-rejected", "the staged request changed before the launcher's call was checked");
+    const executable = input.argv[0] as string;
     // What the gate compares: the request as staged, the checked call and the executable, read again at that moment.
     const digest = (): string => linuxHolderLaunchDigest({ request: requestBytes, call, executable });
     const admitted = digest();
@@ -220,9 +219,6 @@ export async function startLinuxContainerHolder(input: {
     const holder = await startLinuxHolder(call, {
       label: input.label, bwrap: route.bwrap, cwd: request.process.cwd, admittedDigest: admitted, currentDigest: digest,
       online: input.proxySocket !== "offline",
-      ...(input.sealedImageIdentity === undefined ? {} : {
-        sealedImage: { path: executable, identity: input.sealedImageIdentity },
-      }),
       assertStillValid: () => {
         const check = (): void => {
           input.recheck();

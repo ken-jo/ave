@@ -252,16 +252,13 @@ export function delegateWindowsWorker<T>(holder: MxcConfinedChildSpawn | undefin
   return runWithWindowsMxcWorkerParent(holder, () => start(effective), managedPython, directoryReadGrants);
 }
 
-const posixDependency = new AsyncLocalStorage<{ pluginId: string; image: string; root: string; assertExecutable(file: string): string }>();
-
 export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<PluginManifestFields, "runtimeDependencies" | "requires">, spec: PluginWorkerSpec,
   start: (resolved: PluginWorkerSpec & { command: string }) => Promise<T>): Promise<T> {
   const command = spec.command;
   if (typeof command === "string") return start({ ...spec, command });
   const { resolveDependencyCommand } = await import("./sealed-dependency-worker.js");
-  const { image, root, binding, assertExecutable } = await resolveDependencyCommand(safeSegment(pluginId, "pluginId"), manifest, command);
-  const launch = () => start({ ...spec, command: image });
-  if (!binding) return posixDependency.run({ pluginId, image, root, assertExecutable }, launch);
+  const binding = await resolveDependencyCommand(safeSegment(pluginId, "pluginId"), manifest, command);
+  const launch = () => start({ ...spec, command: binding.pin.image });
   const parent = windowsWorkerParent.getStore();
   return runWithWindowsMxcWorkerParent(parent?.holder, launch, undefined, parent?.directoryReadGrants, binding);
 }
@@ -292,10 +289,6 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   if (dependency) {
     if (!contained || !boundParent?.holder || managedPython) throw new MxcProcessContractError("Expected a confined dependency worker");
     dependency.assertBound(spec.pluginId, spec.command);
-  }
-  const sealed = posixDependency.getStore();
-  if (sealed && (!contained || sealed.pluginId !== spec.pluginId || sealed.image !== spec.command)) {
-    throw new Error("Expected a confined dependency worker");
   }
   const directoryReadGrants = boundParent?.directoryReadGrants;
   const approvedReads = directoryReadGrants === undefined ? [] :
@@ -412,8 +405,6 @@ async function spawnContainedWorker(
 ): Promise<SpawnedWorker> {
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
-  const sealed = posixDependency.getStore();
-  const reads = [...(spec.allowReadPaths ?? []), ...(sealed ? [sealed.root] : [])];
   let holder: MxcBundledHolder;
   let released: Promise<void> | undefined;
   const { managedPython, dependency } = (process.platform === "win32" ? windowsWorkerParent.getStore() : undefined) ?? {};
@@ -421,15 +412,14 @@ async function spawnContainedWorker(
     holder = await spawnMxcBundledHolder({
       ...(managedPython !== undefined ? { managedPython } : {}),
       ...(dependency === undefined ? {} : { dependency }),
-      ...(sealed ? { assertSealedExecutable: sealed.assertExecutable } : {}),
       label,
       command: spec.command,
       args,
       baseEnv: buildSafeChildEnv(holderEnv),
       holderEnv,
-      allowRead: [...stateGrant, ...reads],
+      allowRead: [...stateGrant, ...(spec.allowReadPaths ?? [])],
       allowWrite: [...stateGrant, ...(spec.allowWritePaths ?? [])],
-      ownedReadRoots: reads.filter(path => !approvedDirectoryReads.some(grant => grant.canonicalPath === path)),
+      ownedReadRoots: (spec.allowReadPaths ?? []).filter(path => !approvedDirectoryReads.some(grant => grant.canonicalPath === path)),
       ...(directoryReadGrants === undefined ? {} : {
         approvedDirectoryReads,
         assertDirectoryReadAuthorityCurrent: directoryReadGrants.assertCurrent,

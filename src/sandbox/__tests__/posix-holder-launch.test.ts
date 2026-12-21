@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch, spawnMxcBundledHolder } from "../wrap-bundled-command.js";
+import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch } from "../wrap-bundled-command.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 
@@ -24,56 +24,6 @@ function program(dir: string, name: string, body: string): string {
   chmodSync(path, 0o755);
   return path;
 }
-
-it.each(["/usr/bin/env runtime", "/bin/sh", "runtime"])("refuses the external interpreter %s without consulting PATH", line => {
-  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-")));
-  try {
-    const script = program(dir, "worker", `#!${line}\n`);
-    const assertSealed = (path: string) => {
-      if (path !== script) throw new Error("Unsealed interpreter");
-    };
-    const lookup = vi.fn(() => dir);
-    expect(() => resolvePosixHolderLaunch(script, { get PATH() { return lookup(); } }, assertSealed))
-      .toThrow(expect.objectContaining({ code: "executable-not-admissible" }));
-    expect(lookup).not.toHaveBeenCalled();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-it("refuses a sealed interpreter under another name before it can select a runtime from PATH", () => {
-  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-")));
-  try {
-    const interpreter = program(dir, "dispatch", "\x7fELF");
-    const script = program(dir, "worker", `#!${interpreter} runtime\n`);
-    const assertSealed = vi.fn((file: string) => {
-      if (file !== script && file !== interpreter) throw new Error("Unsealed file");
-    });
-    const lookup = vi.fn(() => dir);
-    expect(() => resolvePosixHolderLaunch(script, { get PATH() { return lookup(); } }, assertSealed))
-      .toThrow(expect.objectContaining({ code: "executable-not-admissible" }));
-    expect(assertSealed).not.toHaveBeenCalledWith(interpreter);
-    expect(lookup).not.toHaveBeenCalled();
-    expect(resolvePosixHolderLaunch(interpreter, {}, assertSealed).command).toBe(interpreter);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-it("refuses a sealed worker before starting a pathname-only holder", async () => {
-  const platform = process.platform;
-  try {
-    setProcessPlatform("darwin");
-    await expect(spawnMxcBundledHolder({
-      label: "sealed", command: "/sealed/worker", args: [], baseEnv: {}, holderEnv: {},
-      allowRead: ["/sealed"], allowWrite: [], ownedReadRoots: ["/sealed"],
-      egressOwner: { kind: "worker", role: "worker", pluginId: "sample" },
-      assertSealedExecutable: () => "verified",
-    })).rejects.toMatchObject({ code: "dependency-launch-unsupported" });
-  } finally {
-    setProcessPlatform(platform);
-  }
-});
 
 describe.runIf(process.platform === "darwin" || process.platform === "linux")("POSIX holder executable admission", () => {
   beforeAll(() => {

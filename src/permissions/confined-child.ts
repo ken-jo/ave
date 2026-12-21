@@ -125,7 +125,6 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
   readonly assertDirectoryReadAuthorityCurrent?: () => void;
   readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
-  readonly sealedImageIdentity?: string;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
@@ -357,7 +356,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const linux = process.platform === "linux";
-  if (spec.sealedImageIdentity !== undefined && !linux) throw new MxcImagePathUnverifiedError();
   const windows = process.platform === "win32";
   const hostOffline = windows && spec.egressOwner.pluginId === undefined && spec.egressOwner.network === "offline";
   const windowsHostOwned = windows && (userHookOwner || hostOffline);
@@ -874,7 +872,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         starting = linuxAdmission.startLinuxContainerHolder({
           label: spec.label, route: linuxRoute, rows: linuxRows, staging,
           argv: [spec.command, ...spec.args], cwd: spec.cwd,
-          ...(spec.sealedImageIdentity === undefined ? {} : { sealedImageIdentity: spec.sealedImageIdentity }),
           env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
           proxySocket: "staging", commandId: egress.token,
           assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
