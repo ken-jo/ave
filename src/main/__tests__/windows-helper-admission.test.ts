@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
 import { attachWindowsHelper } from "../../shared/windows-native-host.js";
@@ -44,12 +44,15 @@ async function observeFact(operation: "descriptor" | "package") {
 
 describe.runIf(process.platform === "win32")("path helper admission", () => {
   let image: string;
+  let directory: string | undefined;
   beforeAll(() => {
     // The transport suite may hold the resource image open in another worker.
-    const directory = mkdtempSync(resolve(tmpdir(), "daemon-admission-"));
+    directory = mkdtempSync(resolve(tmpdir(), "daemon-admission-"));
     execFileSync(process.execPath, ["scripts/build-helper-daemon.mjs", directory], { windowsHide: true });
     image = resolve(directory, "ave-core.exe");
-    return () => rmSync(directory, { recursive: true, force: true });
+  });
+  afterAll(() => {
+    if (directory) rmSync(directory, { recursive: true, force: true });
   });
 
   afterEach(() => vi.unstubAllGlobals());
