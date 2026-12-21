@@ -11,6 +11,12 @@ type ToolEntry = Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
 const PAGE_TOOLS: ReadonlySet<string> = new Set([BROWSER_TOOL.tabNew, BROWSER_TOOL.navigate]);
 const BROWSER_TOOLS: ReadonlySet<string> = new Set(Object.values(BROWSER_TOOL));
 
+/** Avoid a subscribed page row for every unrelated tool group in restored history. */
+export function canOpenBrowserPage(entry: ChatEntry): boolean {
+  return entry.kind === "tool_group" && entry.tools.some(tool =>
+    tool.status === "done" && (PAGE_TOOLS.has(tool.name) || tool.name === BROWSER_TOOL.execute));
+}
+
 /**
  * The page a finished browser tool call reported: the tool's own tab handle, the address it is at and the name to show.
  * A browser_execute script reports the page it last touched, and `opened` when the script opened or navigated it.

@@ -7,7 +7,8 @@ import { act, fireEvent, render, within } from "@testing-library/react";
 import type React from "react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { TranscriptRenderer, type TurnSummary } from "../components/TranscriptRenderer.js";
-import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { appendUserEntry, applyReasoningDelta, applyUserMessageFrame, commitAssistantRound, type ChatEntry } from "../../../lib/chat-stream-state.js";
+import * as browserControl from "../preview/agent-browser-bridge.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -52,6 +53,20 @@ const completedTurnSummary = (): Map<number, TurnSummary> => new Map([[
 describe("transcript file locations", () => {
   const reference = { path: "src/example.ts", startLine: 3, endLine: 5, turnId: "source-turn", hunkId: "change" };
   const text = `Please inspect ${formatFileMentionReference(1, reference)} next.`;
+
+  it("keeps the focused file location when the host acknowledges the prompt", () => {
+    const pending = appendUserEntry([], text);
+    const show = (entries: ChatEntry[]) => <TooltipProvider>
+      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
+    </TooltipProvider>;
+    const view = render(show(pending));
+    const button = view.getByRole("button", { name: "src/example.ts:3-5" });
+    button.focus();
+    expect(button).toHaveFocus();
+    view.rerender(show(applyUserMessageFrame(pending, { text, messageId: "saved" })));
+    expect(button).toHaveFocus();
+    expect(view.getByRole("button", { name: "src/example.ts:3-5" })).toBe(button);
+  });
 
   it("opens a persisted location through the preview callback after reload", () => {
     const onPreviewTarget = vi.fn();
@@ -1067,6 +1082,50 @@ describe("transcript row identity", () => {
       </TooltipProvider>
     );
   }
+
+  it("keeps distinct staged messages from one source session keyed through history replay", () => {
+    const replay = (ids: string[]) => historyToEntries(ids.map((messageId, index) => serializeHistoryMessage({
+      role: "user", content: messageId, meta: { messageId, importedTrigger: {
+        sessionId: "shared", source: "overlay:notes", prompt: messageId, summary: messageId,
+        toolCallCount: 0, importedAt: "2026-05-20T00:00:00.000Z",
+      } },
+    }, index)));
+    const errors = vi.spyOn(console, "error");
+    try {
+      const view = render(show({ rows: replay(["first", "second"]) }));
+      const second = view.getByText("second", { selector: "p" });
+      view.rerender(show({ rows: replay(["second", "third"]) }));
+      expect(errors.mock.calls.filter(([message]) => /same key|unique .*key/i.test(String(message)))).toEqual([]);
+      expect(view.getByText("second", { selector: "p" })).toBe(second);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("keeps the active work header when leading reasoning commits a tool round", () => {
+    const live = applyReasoningDelta([next], "Looking");
+    const view = render(show({ rows: live, streaming: true }));
+    const header = within(view.getByTestId("work-group")).getByRole("button");
+    const updated = applyReasoningDelta(live, "Looking up files");
+    view.rerender(show({ rows: updated, streaming: true }));
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
+    const committed = commitAssistantRound(updated, {
+      type: "assistant_round", text: "Reading", hasToolCalls: true, messageId: "read",
+    }, "");
+    view.rerender(show({ rows: committed, streaming: true }));
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
+  });
+
+  it("skips browser control subscriptions for work that cannot open pages", () => {
+    const control = vi.spyOn(browserControl, "useBrowserControlState");
+    try {
+      const view = render(show({ streaming: true }));
+      view.rerender(show({ rows: applyReasoningDelta(entries, "Thinking"), streaming: true }));
+      expect(control).not.toHaveBeenCalled();
+    } finally {
+      control.mockRestore();
+    }
+  });
 
   // The first turn has a manually expanded group. The second has a filterable group before its final link.
   function checkTransitions(initial: Timeline, updates: Timeline[]) {

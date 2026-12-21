@@ -205,6 +205,8 @@ export type ChatEntry =
       createdAt?: number;
       /** Use durable row ids for rewind, edit, and fork; compaction invalidates positions. Only non-history entries lack ids. */
       messageId?: string;
+      /** Renderer identity of an optimistic prompt, retained when the host assigns its message id. */
+      clientId?: string;
       /** Only explicitly pending optimistic echoes may claim announced row ids; guidance and restored rows must never absorb them. This renderer-local marker is never persisted. */
       awaitingHostId?: true;
       /** Restored unanswered questions belong to interrupted prior runs; this marker is display-only. */
@@ -217,6 +219,8 @@ export type ChatEntry =
   | {
       kind: "reasoning";
       text: string;
+      /** A live round keeps this identity across deltas and finalization. */
+      clientId?: string;
       streaming?: boolean;
       createdAt?: number;
       lastDeltaAt?: number;
@@ -296,6 +300,7 @@ export type ChatEntry =
   // Do not flatten isolated trigger prompts into user-authored messages or erase their origin.
   | {
       kind: "imported_trigger";
+      messageId?: string;
       sessionId: string;
       source: string;
       prompt: string;
@@ -413,6 +418,7 @@ export function appendUserEntry(
       kind: "user",
       text,
       createdAt: Date.now(),
+      clientId: crypto.randomUUID(),
       awaitingHostId: true,
       ...(injectHint ? { injectHint } : {}),
       ...(resumesInterruptedTurn ? { resumesInterruptedTurn } : {}),
@@ -434,6 +440,7 @@ export function applyUserMessageFrame(
     const card = stagedEnvelopeCard(typeof frame.text === "string" ? frame.text : "");
     if (!card || card.kind !== staged || replaysTrailingCard(entries, card.prompt)) return entries;
     return appendImportedTriggerEntry(entries, { sessionId: crypto.randomUUID(), source: card.source, prompt: card.prompt,
+      ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString(),
       ...(delivery ? { queueDelivery: delivery } : {}),
     });
@@ -475,6 +482,7 @@ export function dropOptimisticUserEntry(entries: ChatEntry[], text: string): Cha
 export function appendImportedTriggerEntry(
   entries: ChatEntry[],
   payload: {
+    messageId?: string;
     sessionId: string;
     source: string;
     prompt: string;
@@ -519,7 +527,10 @@ export function upsertStreamingReasoning(
     next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt };
     return next;
   }
-  const reasoning = { kind: "reasoning" as const, text, streaming: true, createdAt: arrival?.createdAt ?? lastDeltaAt, lastDeltaAt };
+  const reasoning = {
+    kind: "reasoning" as const, clientId: crypto.randomUUID(), text, streaming: true,
+    createdAt: arrival?.createdAt ?? lastDeltaAt, lastDeltaAt,
+  };
 
   insertReasoning(next, reasoning);
   return next;

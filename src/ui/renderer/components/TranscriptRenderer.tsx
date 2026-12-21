@@ -23,7 +23,7 @@ import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
 import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
-import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
+import { BrowserToolPageLines, browserPageTrail, canOpenBrowserPage } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
@@ -338,9 +338,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // and a filtered group can disappear without reparenting any surviving row.
   const rendered: React.ReactElement[] = [];
   const turnKey = latestPrompt?.kind === "user"
-    ? JSON.stringify([currentSessionId, "user", latestPrompt.messageId ?? localEntryId(latestPrompt)])
+    ? JSON.stringify([currentSessionId, "user", latestPrompt.clientId ?? latestPrompt.messageId ?? localEntryId(latestPrompt)])
     : latestPrompt?.kind === "imported_trigger"
-      ? JSON.stringify([currentSessionId, "trigger", latestPrompt.sessionId])
+      ? JSON.stringify([currentSessionId, "trigger", latestPrompt.messageId ?? localEntryId(latestPrompt)])
       : JSON.stringify([currentSessionId, "preamble"]);
   const entryKey = (entry: ChatEntry): string => {
     switch (entry.kind) {
@@ -350,6 +350,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       case "tool_group": return `${turnKey}:tools:${entry.groupId}`;
       case "permission_review": return `${turnKey}:review:${entry.toolUseId}`;
       case "ask_user_answer": return `${turnKey}:answer:${entry.sourceToolUseId}`;
+      case "reasoning":
+        if (entry.clientId !== undefined) return `${turnKey}:reasoning:${entry.clientId}`;
+        break;
       case "assistant":
         if (entry.messageId !== undefined) return JSON.stringify([currentSessionId, "assistant", entry.messageId]);
         break;
@@ -367,7 +370,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   };
   // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
-    if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
+    if (groups.some(canOpenBrowserPage)) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
   };
   // Reasoning, permission-review and tool-group rows draw the same whether the entry is the live tail of a turn or an
   // unclassified straggler.
