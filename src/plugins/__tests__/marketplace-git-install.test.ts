@@ -157,6 +157,18 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     }],
   };
 
+  it("retires a first install interrupted after preparing seals but before registry publication", async () => {
+    const deps = pluginDependencyStore();
+    const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive: async () => tool });
+    await deps.prepareGeneration("alpha", "a".repeat(64), records);
+    expect(await deps.hasRoot("alpha", "tool", records[0].sealKey)).toBe(true);
+    const restarted = new PluginDependencyStore({ runtimeRoot: join(testDir, "runtime"), limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS });
+    setPluginDependencyStoreForTest(restarted);
+    expect((await preparePluginRegistryForBoot(paths)).unresolved).toEqual([]);
+    expect(await restarted.readReceipt("alpha")).toEqual({ schemaVersion: 1, pluginId: "alpha", committed: [], pending: [] });
+    expect(await restarted.hasRoot("alpha", "tool", records[0].sealKey)).toBe(false);
+  });
+
   it("retires the last dependency and requires review to reintroduce its download host", async () => {
     await install(plan());
     const deps = pluginDependencyStore();

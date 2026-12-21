@@ -27,14 +27,18 @@ export async function preparePluginRegistryForBoot(
   const pending = await recoverPendingPluginUpdates(paths);
   // Resolve the artifact journal first. A held row cannot vouch for either set of roots.
   const registry = await readPluginRegistry(paths.registryPath);
+  const { pluginDependencyStore } = await import("./dependencies/host.js");
+  const dependencies = pluginDependencyStore();
   for (const entry of registry.plugins) {
     if (!entry.manifestSha256 || entry.pendingUpdate || pending.unresolved.includes(entry.id)) continue;
-    const { pluginDependencyStore } = await import("./dependencies/host.js");
     try {
-      await pluginDependencyStore().reconcileGeneration(entry.id, entry.manifestSha256);
+      await dependencies.reconcileGeneration(entry.id, entry.manifestSha256);
     } catch {
       pending.unresolved.push(entry.id);
     }
+  }
+  if (!registry.pendingReview && !pending.unresolved.length && !registry.plugins.some((entry) => entry.pendingUpdate)) {
+    pending.unresolved.push(...await dependencies.abandonOrphanedPending(new Set(registry.plugins.map((entry) => entry.id))));
   }
   return { ...pending, removals, pendingRecoverySkipped: false };
 }

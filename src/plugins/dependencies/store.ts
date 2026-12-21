@@ -176,6 +176,26 @@ export class PluginDependencyStore {
     await sweepDependencyStaging(this.options.runtimeRoot);
   }
 
+  /** At boot a first install can have published roots before creating its registry row. */
+  async abandonOrphanedPending(installed: ReadonlySet<string>): Promise<string[]> {
+    const unresolved: string[] = [];
+    const directories = await readdir(this.dependencyRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const directory of directories) {
+      const id = directory.name;
+      if (!directory.isDirectory() || !PLUGIN_ID.test(id) || installed.has(id)) continue;
+      try {
+        const receipt = await this.readReceipt(id);
+        if (receipt.pending.length || receipt.pendingManifestSha256) await this.abandon(id);
+      } catch {
+        unresolved.push(id);
+      }
+    }
+    return unresolved;
+  }
+
   async readReceipt(pluginId: string): Promise<DependencyReceipt> {
     let text: string;
     try {
