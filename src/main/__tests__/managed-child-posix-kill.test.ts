@@ -10,6 +10,8 @@ import {
 } from "../managed-child-processes.js";
 
 const probes = vi.hoisted(() => ({
+  stat: vi.fn((_path: string) => ""),
+  identity: vi.fn((_pid: string) => ""),
   lookup: vi.fn((): string | null => "/usr/bin/pgrep"),
   sync: vi.fn((_file: string, _args: string[]) => ({ status: 1, stdout: "" })),
   run: vi.fn((_command: string, _args: string[], _options: unknown, done: (error: Error | null, stdout: string) => void) => {
@@ -19,9 +21,31 @@ const probes = vi.hoisted(() => ({
 vi.mock("../../shared/host-program-path.js", async original => ({
   ...await original<typeof import("../../shared/host-program-path.js")>(), findHostProgram: probes.lookup,
 }));
-vi.mock("node:child_process", async original => ({
-  ...await original<typeof import("node:child_process")>(), spawnSync: probes.sync, execFile: probes.run,
+vi.mock("node:fs", async original => ({
+  ...await original<typeof import("node:fs")>(), readFileSync: probes.stat,
 }));
+vi.mock("node:fs/promises", async original => ({
+  ...await original<typeof import("node:fs/promises")>(), readFile: async (path: string) => probes.stat(path),
+}));
+vi.mock("node:child_process", async original => ({
+  ...await original<typeof import("node:child_process")>(),
+  spawnSync: (file: string, args: string[]) => file === "/bin/ps"
+    ? { status: 0, stdout: probes.identity(args.at(-1) ?? "") }
+    : probes.sync(file, args),
+  execFile: (...args: Parameters<typeof probes.run>) => {
+    if (args[0] !== "/bin/ps") return probes.run(...args);
+    const output = probes.identity(args[1].at(-1) ?? "");
+    queueMicrotask(() => args[3](null, output));
+  },
+}));
+
+function processRow(pid: string, parent: number, second = "00"): string {
+  return `  ${pid}  ${parent} Mon Dec 21 12:00:${second} 2026\n`;
+}
+
+function ownedChildren(parents: Record<string, number>): void {
+  probes.identity.mockImplementation(pid => parents[pid] ? processRow(pid, parents[pid]) : "");
+}
 
 function track(pid: number, group = false) {
   const child = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, kill: vi.fn(() => true) });
@@ -40,6 +64,8 @@ afterEach(() => {
   setProcessPlatform(host);
   vi.useRealTimers();
   vi.restoreAllMocks();
+  probes.stat.mockReset();
+  probes.identity.mockReset();
   probes.run.mockReset();
   probes.sync.mockReset();
   probes.lookup.mockReset();
@@ -49,6 +75,7 @@ afterEach(() => {
 describe("POSIX process termination", () => {
   it("joins concurrent cancels, probes each pid once and kills descendants in reverse discovery order before the root", async () => {
     const signal = vi.mocked(process.kill);
+    ownedChildren({ 4101: 4100, 4102: 4100, 4103: 4102 });
     const child = track(4100);
     const order: number[] = [];
     signal.mockImplementation(pid => { order.push(pid); return true; });
@@ -88,6 +115,7 @@ describe("POSIX process termination", () => {
   });
 
   it("synchronously kills known descendants after the root exits mid-walk, ignoring late results", async () => {
+    ownedChildren({ 4251: 4250, 4252: 4250 });
     const child = track(4250);
     const pendingProbe = deferred<(error: Error | null, stdout: string) => void>();
     probes.run.mockImplementation((_file, args, _options, done) => {
@@ -109,7 +137,62 @@ describe("POSIX process termination", () => {
     expect(getManagedChildProcessCount()).toBe(0);
   });
 
+  it.each(["exited root", "live root", "ordinary cancel"])("only signals surviving owned descendants after PID reuse with %s", async mode => {
+    const child = track(4270);
+    ownedChildren({ 4271: 4270, 4272: 4270, 4273: 4270, 4274: 9999, 4275: 4273 });
+    const pendingProbe = deferred<(error: Error | null, stdout: string) => void>();
+    probes.run.mockImplementation((_file, args, _options, done) => {
+      if (args[1] === "4270") done(null, "4271 4272 4273 4274");
+      else if (args[1] === "4273") pendingProbe.resolve(done);
+      else done(null, "");
+    });
+    const pending = forceKillManagedChildProcess(child, "cancel");
+    const finish = await pendingProbe.promise;
+    if (mode === "exited root") {
+      Object.assign(child, { exitCode: 0 });
+      child.emit("exit", 0);
+    }
+    // One survivor (possibly reparented), one unreadable start, and a replacement with its own child.
+    probes.identity.mockImplementation(pid => {
+      if (pid === "4271") return processRow(pid, mode === "exited root" ? 1 : 4270);
+      if (pid === "4272") return "4272 4270";
+      if (pid === "4273") return processRow(pid, 4270, "01");
+      return processRow(pid, 4273);
+    });
+    probes.sync.mockImplementation((_file, args) => ({ status: 0, stdout: args[1] === "4273" ? "4275" : "" }));
+    if (mode !== "ordinary cancel") forceKillManagedChildProcesses("emergency");
+    finish(null, "4275");
+    await pending;
+    expect(process.kill).toHaveBeenCalledExactlyOnceWith(4271, "SIGKILL");
+    expect(child.kill).toHaveBeenCalledTimes(mode === "exited root" ? 0 : 1);
+    expect(getManagedChildProcessCount()).toBe(0);
+  });
+
+  it("retains a verified sibling when shutdown interrupts discovery and checks start ticks before signalling", async () => {
+    setProcessPlatform("linux");
+    const child = track(4280);
+    const reading = deferred<void>();
+    let reused = false;
+    probes.stat.mockImplementation(path => {
+      const pid = path.split("/")[2];
+      if (pid === "4283") reading.resolve();
+      const ticks = pid === "4282" && reused ? 101 : 100;
+      return `${pid} (worker) S 4280 ${"0 ".repeat(17)}${ticks} 0`;
+    });
+    probes.run.mockImplementationOnce((_file, _args, _options, done) => done(null, "4281 4282 4283"));
+    const pending = forceKillManagedChildProcess(child, "cancel");
+    await reading.promise;
+    reused = true;
+    Object.assign(child, { exitCode: 0 });
+    child.emit("exit", 0);
+    forceKillManagedChildProcesses("emergency");
+    await pending;
+    expect(process.kill).toHaveBeenCalledExactlyOnceWith(4281, "SIGKILL");
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
   it.each(["cancel", "emergency"])("retries a missing helper on the same path for %s", async mode => {
+    ownedChildren({ 4262: 4261 });
     probes.lookup.mockReturnValueOnce(null);
     const first = track(4260);
     await forceKillManagedChildProcess(first, "stop");
@@ -129,6 +212,7 @@ describe("POSIX process termination", () => {
   });
 
   it("signals only valid descendants in reverse order before the live root during emergency shutdown", async () => {
+    ownedChildren({ 4311: 4300, 4312: 4300, 4313: 4312 });
     const child = track(4300);
     probes.run.mockImplementation((_file, _args, _options, done) => { queueMicrotask(() => done(null, "4301")); });
     const children: Record<string, string> = {

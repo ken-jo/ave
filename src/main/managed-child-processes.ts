@@ -1,10 +1,12 @@
 import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import { type Readable, Writable } from "node:stream";
-import { rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import { parse, resolve, sep } from "node:path";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { findHostProgram } from "../shared/host-program-path.js";
+import { parseProcStat } from "../lib/proc-stat.js";
 import { runBoundedProbe } from "../lib/bounded-probe.js";
 import { createLogger } from "../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -353,7 +355,7 @@ export function forceKillManagedChildProcesses(reason: string): number {
     const walk = entry.walk;
     entry.walk = undefined;
     if (!isKillable(entry)) {
-      walk?.kill();
+      walk?.runSync();
       entry.dispose();
       continue;
     }
@@ -1050,15 +1052,7 @@ function forceKillProcessTreeSync(
     }, "managed-child: synchronous taskkill /T /F failed");
   } else {
     const walk = pending ?? new DescendantWalk(pid);
-    if (walk.program) {
-      while (walk.stack.length) {
-        const result = spawnSync(walk.program, walk.args(), {
-          encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: PROCESS_TREE_KILL_TIMEOUT_MS,
-        });
-        walk.record(result.status === 0 && !result.error ? result.stdout : null);
-      }
-      walk.kill();
-    }
+    walk.runSync(child);
   }
 
   if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
@@ -1080,50 +1074,101 @@ async function killPosixTree(child: ChildProcess, pid: number, entry?: ManagedCh
     return;
   }
   const walk = new DescendantWalk(pid);
-  if (walk.program) {
-    if (entry) entry.walk = walk;
-    while (walk.stack.length) {
-      const output = await runBoundedProbe(walk.program, walk.args(), {
-        timeout: PROCESS_TREE_KILL_TIMEOUT_MS, maxBytes: 1024 * 1024,
+  if (entry) entry.walk = walk;
+  const steps = walk.run(child);
+  let step = steps.next();
+  while (!step.done) {
+    const probe = step.value;
+    const output = "stat" in probe
+      ? await readFile(probe.stat, "utf8").catch(() => null)
+      : await runBoundedProbe(probe.program, probe.args, {
+        timeout: PROCESS_TREE_KILL_TIMEOUT_MS, maxBytes: 1024 * 1024, env: probe.env,
       });
-      if (entry && entry.walk !== walk) return;
-      walk.record(output);
-    }
-    if (entry) entry.walk = undefined;
-    walk.kill();
+    if (entry && entry.walk !== walk) return;
+    step = steps.next(output);
   }
+  if (entry) entry.walk = undefined;
   if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
 }
 
-// Keep the current parent on the stack until its probe completes, even across a synchronous takeover.
-class DescendantWalk {
-  readonly program = resolvePgrep();
-  readonly stack: number[];
-  readonly #seen: Set<number>;
+type TreeProbe = { stat: string } | { program: string; args: string[]; env?: NodeJS.ProcessEnv };
+type TreeSteps<T> = Generator<TreeProbe, T, string | null>;
+type ProcessIdentity = { ppid: number; start: string };
 
-  constructor(root: number) {
-    this.stack = [root];
-    this.#seen = new Set(this.stack);
-  }
-
-  args(): string[] {
-    return ["-P", String(this.stack.at(-1))];
-  }
-
-  record(output: string | null): void {
-    this.stack.pop();
-    if (!output) return;
-    for (const value of output.split(/\s+/)) {
-      const pid = Number(value);
-      if (!/^\d+$/.test(value) || pid <= 1 || pid > 0x7fffffff || pid === process.pid || this.#seen.has(pid)) continue;
-      this.#seen.add(pid);
-      this.stack.push(pid);
+function* processIdentity(pid: number): TreeSteps<ProcessIdentity | undefined> {
+  if (process.platform === "linux") {
+    const stat = yield { stat: `/proc/${pid}/stat` };
+    if (!stat?.startsWith(`${pid} (`)) return;
+    try {
+      const { ppid, starttime } = parseProcStat(pid, stat);
+      return { ppid, start: String(starttime) };
+    } catch {
+      return;
     }
   }
+  if (process.platform !== "darwin") return;
+  const row = yield {
+    program: "/bin/ps", args: ["-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-p", String(pid)], env: { LC_ALL: "C", TZ: "UTC" },
+  };
+  const match = row?.trim().match(/^(\d+)\s+(\d+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})$/u);
+  if (match && Number(match[1]) === pid) return { ppid: Number(match[2]), start: match[3] };
+}
 
-  kill(): void {
-    // The first entry is the root, signalled only through its child handle.
-    for (const pid of [...this.#seen].slice(1).reverse()) {
+function probeTreeSync(probe: TreeProbe): string | null {
+  try {
+    if ("stat" in probe) return readFileSync(probe.stat, "utf8");
+    const result = spawnSync(probe.program, probe.args, {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: PROCESS_TREE_KILL_TIMEOUT_MS, env: probe.env,
+    });
+    return result.status === 0 && !result.error ? result.stdout : null;
+  } catch {
+    return null;
+  }
+}
+
+// Both drivers resume from the last verified edge. A takeover discards any in-flight probe.
+class DescendantWalk {
+  readonly #program = resolvePgrep();
+  readonly #stack: number[];
+  readonly #targets = new Map<number, string>();
+
+  constructor(readonly root: number) {
+    this.#stack = [root];
+  }
+
+  runSync(child?: ChildProcess): void {
+    const steps = this.run(child);
+    let step = steps.next();
+    while (!step.done) step = steps.next(probeTreeSync(step.value));
+  }
+
+  *run(child?: ChildProcess): TreeSteps<void> {
+    if (!this.#program) return;
+    // Without a live root only previously identified descendants are eligible.
+    while (child && this.#stack.length) {
+      const index = this.#stack.length - 1;
+      const parent = this.#stack[index];
+      const output = yield { program: this.#program, args: ["-P", String(parent)] };
+      for (const value of output?.split(/\s+/) ?? []) {
+        const pid = Number(value);
+        if (!/^\d+$/.test(value) || pid <= 1 || pid > 0x7fffffff || pid === process.pid || pid === this.root
+          || this.#targets.has(pid)) continue;
+        const identity = yield* processIdentity(pid);
+        if (identity?.ppid !== parent) continue;
+        // Check the parent after the child. A reused PID cannot confer ownership of its new subtree.
+        if (parent === this.root) {
+          if (child.exitCode != null || child.signalCode != null) break;
+        } else if ((yield* processIdentity(parent))?.start !== this.#targets.get(parent)) break;
+        this.#targets.set(pid, identity.start);
+        this.#stack.push(pid);
+      }
+      // Keep the current parent available to a takeover until all its candidates have been checked.
+      this.#stack.splice(index, 1);
+    }
+    for (const [pid, start] of [...this.#targets].reverse()) {
+      const current = yield* processIdentity(pid);
+      this.#targets.delete(pid);
+      if (current?.start !== start) continue;
       try {
         process.kill(pid, "SIGKILL");
       } catch {
