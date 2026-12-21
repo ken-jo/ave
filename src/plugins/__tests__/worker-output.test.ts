@@ -80,12 +80,12 @@ describe("moving worker output to plugin data", () => {
       rename(from, to);
     });
     try {
-      await move();
-      expect(readFileSync(target, "utf8")).toBe("output");
+      await expect(move()).rejects.toThrow(/refused/);
+      expect(readFileSync(target, "utf8")).toBe("previous");
       expect(readFileSync(source, "utf8")).toBe("new output");
       expect(readdirSync(dirname(state))).toEqual(["encoder"]);
       expect(readdirSync(data)).toEqual(["segments"]);
-      expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "published" }), "warn");
+      expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "refused" }), "warn");
     } finally {
       replace.mockRestore();
     }
@@ -122,11 +122,11 @@ describe("moving worker output to plugin data", () => {
     }
   });
 
-  it.each(["publication", "cleanup"])("rechecks the controller before %s", async boundary => {
-    const staging: boolean[] = [];
+  it.each(["claim", "publication"])("rechecks the controller before %s", async boundary => {
+    const sourcePresent: boolean[] = [];
     const refreshCurrent = vi.fn(async () => {
-      staging.push(readdirSync(data).some(name => name.endsWith(".tmp")));
-      return boundary === "cleanup" && staging.length === 1;
+      sourcePresent.push(existsSync(source));
+      return boundary === "publication" && sourcePresent.length === 1;
     });
     const sessionId = "transfer";
     const remoteControllerAuthority = bindRemoteControllerToSession({
@@ -137,22 +137,26 @@ describe("moving worker output to plugin data", () => {
     const transfer = runWithEffectGateContext({
       headless: false, toolName: "moveWorkerOutput", sessionId, permissionContext: { remoteControllerAuthority },
     }, () => move());
-    if (boundary === "publication") await expect(transfer).rejects.toThrow(/refused/);
-    else await transfer;
-    expect(staging).toEqual(boundary === "publication" ? [true] : [true, false]);
-    expect(readFileSync(target, "utf8")).toBe(boundary === "publication" ? "previous" : "output");
-    expect(readFileSync(source, "utf8")).toBe("output");
-    expect(readdirSync(data)).toEqual(["segments"]);
-    expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer",
-      expect.objectContaining({ outcome: boundary === "publication" ? "refused" : "published" }), "warn");
-  });
-
-  it("leaves both files intact on revocation after staging", async () => {
-    const revoke = vi.fn(() => { throw new Error("Inactive"); });
-    await expect(move(destination, "one", "encoder", revoke)).rejects.toThrow(/refused/);
-    expect(revoke).toHaveBeenCalledOnce();
+    await expect(transfer).rejects.toThrow(/refused/);
+    expect(sourcePresent).toEqual(boundary === "claim" ? [true] : [true, false]);
     expect(readFileSync(target, "utf8")).toBe("previous");
     expect(readFileSync(source, "utf8")).toBe("output");
+    expect(readdirSync(dirname(state))).toEqual(["encoder"]);
+    expect(readdirSync(data)).toEqual(["segments"]);
+    expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "refused" }), "warn");
+  });
+
+  it.each(["claim", "publication"])("refuses an expired plugin incarnation before %s", async boundary => {
+    const observations: boolean[] = [];
+    const active = () => {
+      observations.push(existsSync(source));
+      if (boundary === "claim" || observations.length === 2) throw new Error("Inactive");
+    };
+    await expect(move(destination, "one", "encoder", active)).rejects.toThrow(/refused/);
+    expect(observations).toEqual(boundary === "claim" ? [true] : [true, false]);
+    expect(readFileSync(target, "utf8")).toBe("previous");
+    expect(readFileSync(source, "utf8")).toBe("output");
+    expect(readdirSync(dirname(state))).toEqual(["encoder"]);
     expect(readdirSync(data)).toEqual(["segments"]);
   });
 

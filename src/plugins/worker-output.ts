@@ -35,26 +35,17 @@ function checkFile(path: string, expected: BigIntStats): void {
   if (verifiedFileIdentity(ordinaryEntry(path)) !== verifiedFileIdentity(expected)) throw new Error("Output file changed");
 }
 
-// Claim the entry outside worker-writable state. Rename changes ctime, so compare the
-// claimed name with the still-open input before unlinking only the private name.
-function retireOutput(source: string, workers: string, input: FileHandle, opened: BigIntStats): void {
-  checkFile(source, opened);
-  const claimed = join(workers, `.worker-${randomUUID()}.retired`);
-  const writer = bindAveHomeFilesSync(claimed);
-  writer.rename(source, claimed);
+// Renaming into the workers parent takes the entry out of the worker's grant.
+// Rename changes ctime, so capture the post-claim identity through the original handle.
+function checkClaim(claimed: string, input: FileHandle, opened: BigIntStats): BigIntStats {
   const entry = ordinaryEntry(claimed);
   if (entry.dev !== opened.dev || entry.ino !== opened.ino || entry.size !== opened.size
     || entry.mtimeNs !== opened.mtimeNs || entry.nlink !== 1n) {
-    // Restore a raced output without overwriting a subsequent delivery. If occupied,
-    // retain the claimed file for recovery and leave the transfer marked published.
-    if (entry.isFile()) {
-      publishAveHomeAuthority(bindAveHomeAuthority(source), () => linkSync(claimed, source));
-      writer.unlink(claimed);
-    }
     throw new Error("Worker output replaced during cleanup");
   }
-  checkFile(claimed, fstatSync(input.fd, { bigint: true }));
-  writer.unlink(claimed);
+  const current = fstatSync(input.fd, { bigint: true });
+  checkFile(claimed, current);
+  return current;
 }
 
 async function holdDestination(path: string) {
@@ -136,8 +127,12 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
     const state = join(workers, workerId);
     const source = join(state, fileName);
     const target = resolvePluginStoragePath(pluginId, data, [relPath]);
+    const checkSourceRoots = () => {
+      for (const path of [dirname(root), root, workers, state]) checkDirectory(path);
+    };
     const checkRoots = () => {
-      for (const path of [dirname(root), root, workers, state, data]) checkDirectory(path);
+      checkSourceRoots();
+      checkDirectory(data);
       let parent = data;
       for (const part of relPath.split("/").slice(0, -1)) {
         parent = join(parent, part);
@@ -164,21 +159,38 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
           const output = await bindAveHomeFiles(temp).createExclusive(temp, 0o600);
           staged = true;
           const written = await copyOutput(input, opened, output);
+          const claimed = join(workers, `.worker-${randomUUID()}.retired`);
+          const claim = bindAveHomeFilesSync(claimed);
           await commit(() => {
             verifyStorageEffectTargets();
             checkRoots();
             checkFile(source, opened);
-            checkFile(temp, written);
-            checkTarget(target);
-            destination.publish(temp);
-            staged = false;
-            outcome = "published";
+            claim.rename(source, claimed);
           });
-          await commit(() => {
-            checkRoots();
-            retireOutput(source, workers, input, opened);
-            outcome = "moved";
-          });
+          try {
+            const current = checkClaim(claimed, input, opened);
+            await commit(() => {
+              verifyStorageEffectTargets();
+              checkRoots();
+              checkFile(claimed, current);
+              checkFile(temp, written);
+              checkTarget(target);
+              // Publication and retirement share one synchronous authority decision.
+              destination.publish(temp);
+              staged = false;
+              outcome = "published";
+              checkFile(claimed, current);
+              claim.unlink(claimed);
+              outcome = "moved";
+            });
+          } finally {
+            if (staged && ordinaryEntry(claimed).isFile()) {
+              // Never overwrite a subsequent delivery. Keep the private copy if the name is occupied.
+              checkSourceRoots();
+              publishAveHomeAuthority(bindAveHomeAuthority(source), () => linkSync(claimed, source));
+              claim.unlink(claimed);
+            }
+          }
         } finally {
           try {
             if (staged) writer.unlink(temp);
