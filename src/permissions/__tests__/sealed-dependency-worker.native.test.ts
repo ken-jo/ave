@@ -1,0 +1,145 @@
+import AdmZip from "adm-zip";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
+import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
+import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
+import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
+import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
+import { pluginDependencyStore } from "../../plugins/dependencies/host.js";
+import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
+import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
+import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
+import { windowsSystemRoot } from "../../shared/windows-system-path.js";
+import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
+import { assertMxcHolderRuntime } from "../mxc-extension-process.js";
+import { liveMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
+import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
+import { assertHostWxcExecPin, getHostWxcExecIdentity } from "../mxc-windows.js";
+import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
+import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
+import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
+import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
+
+const PLUGIN_ID = "sealed-worker";
+const PROBE = [
+  'const path = require("node:path");',
+  'const dll = path.join(path.dirname(process.execPath), "probe.dll");',
+  'const addon = { exports: {} };',
+  'process.dlopen(addon, dll);',
+  'if (typeof addon.exports.config !== "function") throw Error("Library initialization failed");',
+  'console.log("loaded");',
+  'process.stdin.resume();',
+].join("\n");
+
+async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
+  const native = createRequire(import.meta.url);
+  native("koffi");
+  const library = Object.keys(native.cache).find(file => file.endsWith("\\koffi.node"));
+  const platform = currentDependencyPlatform();
+  if (!library || !platform) throw new Error("Missing native library fixture");
+  const archive = new AdmZip();
+  archive.addFile("bin/node.exe", readFileSync(executable));
+  archive.addFile("bin/probe.dll", readFileSync(library));
+  // Never mapped. Its rename probe distinguishes a supervisor hold from a loader lock.
+  archive.addFile("bin/late.dll", readFileSync(library));
+  const bytes = archive.toBuffer();
+  const artifact = { url: "https://example.org/probe.zip", sha256: createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length, archive: "zip" as const, executables: { probe: "bin/node.exe" } };
+  const declaration = { id: "probe", license: "MIT", sourceUrl: artifact.url, artifacts: { [platform]: artifact } };
+  const selection = selectDependencyArtifact(declaration, platform);
+  if (selection.kind !== "artifact") throw new Error("Missing native artifact fixture");
+  const store = pluginDependencyStore();
+  const record = await store.seal(PLUGIN_ID, selection.selected, async () => bytes);
+  await store.commit(PLUGIN_ID, [record]);
+  return WindowsDependencyWorker.resolve(PLUGIN_ID, declaration, "probe");
+}
+
+it.runIf(process.platform === "win32")("loads a sealed sibling library inside a container and holds libraries until exit", async context => {
+  const source = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
+  configureHostResources(source);
+  const mxc = await requireMxcCapability(context.skip);
+  const executable = process.execPath;
+  const fixture = await openMxcMachineFixture("Ave-Sealed-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-worker-")));
+  let child: Awaited<ReturnType<typeof spawnMxcPluginChild>> | undefined;
+  let worker: OutputOnlyWorker | undefined;
+  let relay = false;
+  try {
+    protectAveHomeFixture(aveHome());
+    await initializeAveHomeFixture(aveHome());
+    const dependency = await sealProbe(fixture.executable);
+    establishMxcRuntimeRoot();
+    process.execPath = fixture.executable;
+    configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
+    vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", mxcFixtureBootstrapSha256(fixture.resources));
+    const identity = getHostWxcExecIdentity();
+    assertHostWxcExecPin(identity);
+    publishWindowsExtensionBootLauncher(identity);
+    await assertMxcHolderRuntime();
+    const { substrate } = planWindowsSandbox({
+      shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
+    });
+    expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "mxc", readiness: "ready" });
+    setWindowsSandboxSubstrate(substrate);
+    startEgressRelayService({ ask: async () => false });
+    relay = true;
+    const cwd = join(root, "generation");
+    mkdirSync(cwd);
+    const system = windowsSystemRoot();
+    const intent = {
+      pluginId: PLUGIN_ID, command: fixture.executable, args: ["-e", "process.stdin.resume()"], cwd,
+      baseEnv: { SYSTEMROOT: system, PATH: join(system, "System32") }, floorPierces: [], envelope: { read: [cwd], write: [] },
+    };
+    child = await spawnMxcPluginChild(await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "data") }), intent);
+    const parent = liveMxcPluginChildHolder(PLUGIN_ID);
+    if (parent?.confinement !== "windows-mxc") throw new Error("Missing confined parent");
+    worker = await runWithWindowsMxcWorkerParent(parent, () => spawnWorker({
+      pluginId: PLUGIN_ID, workerId: "probe", control: "output-only-v1", command: dependency.pin.image, args: ["-e", PROBE],
+    }), undefined, undefined, dependency);
+    const running = worker;
+    await new Promise<void>((resolve, reject) => {
+      let output = "";
+      running.onStdout(chunk => {
+        output += chunk;
+        if (output.trim() === "loaded") resolve();
+      });
+      running.onExit(() => reject(new Error("Worker exited before loading the sibling library")));
+    });
+    const late = join(dependency.pin.root, "bin", "late.dll");
+    const moved = `${late}.moved`;
+    for (const dll of [join(dependency.pin.root, "bin", "probe.dll"), late]) {
+      expect(() => appendFileSync(dll, "unexpected")).toThrow();
+      expect(() => unlinkSync(dll)).toThrow();
+    }
+    expect(() => renameSync(late, moved)).toThrow();
+    worker.stop();
+    await waitForPluginWorkersStopped(PLUGIN_ID);
+    worker = undefined;
+    renameSync(late, moved);
+    renameSync(moved, late);
+  } finally {
+    try {
+      worker?.stop();
+      await waitForPluginWorkersStopped(PLUGIN_ID);
+      child?.link.terminate("sealed worker teardown");
+      await child?.waitForExit();
+    } finally {
+      publishWindowsExtensionBootLauncher(undefined);
+      process.execPath = executable;
+      configureHostResources(source);
+      __resetWindowsSandboxSubstrateForTest();
+      vi.unstubAllGlobals();
+      if (relay) await stopEgressRelayService();
+      _resetAveHomePrivacyForTest();
+      rmSync(root, { recursive: true, force: true });
+      fixture.dispose();
+    }
+  }
+});
