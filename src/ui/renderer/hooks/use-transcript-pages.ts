@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
-import type { DisplayPage, PageRequests, TranscriptPages } from "../../../shared/transcript-pages.js";
+import type { DisplayPage, PageBinding, PageRequests, TranscriptPages } from "../../../shared/transcript-pages.js";
 import { TranscriptStore } from "../state/transcript-store.js";
 
 type Selection = Omit<PageRequests["open"], "requestId">;
-type View = { state: "building"; bytes: number } | { state: "ready"; store: TranscriptStore; page: DisplayPage; watermark: number }
+type View = { state: "building"; bytes: number } | { state: "ready"; store: TranscriptStore; page: DisplayPage; watermark: number; pendingEvents: NonNullable<PageBinding["pendingEvents"]> }
   | { state: "unavailable" };
 
 /** Consumers opt in with a stable selection before entry. Invalidations discard the entire joined revision. */
@@ -28,7 +28,7 @@ export function useTranscriptPages(api: TranscriptPages, selection?: Selection) 
       if ("error" in page) {
         store.close();
         failed();
-      } else publish({ state: "ready", store, page, watermark: opened.watermark });
+      } else publish({ state: "ready", store, page, watermark: opened.watermark, pendingEvents: opened.pendingEvents ?? [] });
     });
     return () => { live = false; store.close(); };
   }, [api, selection]);

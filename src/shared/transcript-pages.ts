@@ -34,7 +34,15 @@ export const pageRequests = {
   close: z.strictObject(binding),
 };
 export type PageRequests = { [K in keyof typeof pageRequests]: z.infer<typeof pageRequests[K]> };
-export const pageBinding = z.strictObject({ ...binding, watermark: count, state: z.literal("ready") });
+export const MAX_PENDING_EVENTS = 4096;
+// These identify group events for reconciliation only. Live text and owner-only
+// details continue on the group's stream, including while a snapshot is building.
+const pendingEvent = z.strictObject({
+  cursor: count, emittedAt: z.number(), kind: z.string().max(48).regex(/^[a-z]+(?:[.-][a-z]+)*$/),
+});
+export const pageBinding = z.strictObject({
+  ...binding, watermark: count, pendingEvents: z.array(pendingEvent).max(MAX_PENDING_EVENTS).optional(), state: z.literal("ready"),
+}).refine(p => !p.pendingEvents || p.pendingEvents.every(({ cursor }, i, all) => cursor > (i ? all[i - 1].cursor : p.watermark)));
 export const pageAddress = z.union([
   z.strictObject({ kind: z.literal("gone") }),
   z.strictObject({ kind: z.literal("address"), cursor: token, ordinal: count, turn: count }),

@@ -6,7 +6,7 @@ import { accessTranscript, ensureIndex, release, verifySnapshot, type Snapshot }
 import { check, digest, get, randomId, TranscriptIndexError } from "../memory/transcript-index-format.js";
 import { pageEnvelope, projectPage, type PageBody, type PageRange } from "../memory/transcript-page-reader.js";
 import { isPiiRedactionEnabled } from "../shared/dlp.js";
-import { PAGE_BYTES, pageRequests, type PageChange, type PageFailure, type PageRequests } from "../shared/transcript-pages.js";
+import { MAX_PENDING_EVENTS, PAGE_BYTES, pageRequests, type PageBinding, type PageChange, type PageFailure, type PageRequests } from "../shared/transcript-pages.js";
 
 const MIB = 1024 * 1024;
 const MAX_HANDLES = 128;
@@ -133,15 +133,25 @@ export class TranscriptPageService {
     const close = () => this.retire(lease, false);
     try {
       owner.document.addEventListener("abort", close, { once: true });
+      // The group already receives live payloads. Retain their ordered identities across
+      // acquisition without duplicating private details or replaying live controls.
+      const pendingEvents: NonNullable<PageBinding["pendingEvents"]> = [];
       const sub = admitted.timeline?.subscribe(event => {
-        // The live stream stays group-owned. A later event invalidates the entire revision, including joins.
-        if (event.cursor > lease.watermark) this.retire(lease);
+        if (event.cursor <= lease.watermark) return;
+        if (lease.snapshot) return this.retire(lease);
+        if (pendingEvents.length === MAX_PENDING_EVENTS) {
+          lease.stop.abort(new TranscriptIndexError("resource"));
+          return;
+        }
+        pendingEvents.push({ cursor: event.cursor, emittedAt: event.emittedAt, kind: event.event.kind });
       }, { conversationId: sessionId, replay: "none" });
       lease.dispose = () => {
         owner.document.removeEventListener("abort", close);
         sub?.unsubscribe();
       };
       lease.watermark = admitted.timeline?.read(sessionId).latestCursor ?? 0;
+      const covered = pendingEvents.findLastIndex(({ cursor }) => cursor <= lease.watermark);
+      pendingEvents.splice(0, covered + 1);
       this.verify(lease);
       const snapshot = await ensureIndex({ repository: admitted.repository, sessionId, family },
         lease.stop.signal, bytes => {
@@ -150,7 +160,7 @@ export class TranscriptPageService {
         });
       if (lease.stop.signal.aborted) {
         release(snapshot);
-        throw new TranscriptIndexError("stale");
+        lease.stop.signal.throwIfAborted();
       }
       lease.snapshot = snapshot;
       lease.version = digest(Buffer.from(JSON.stringify([session, family, snapshot.generation, snapshot.commit,
@@ -162,7 +172,8 @@ export class TranscriptPageService {
           try { this.verify(item); } catch { /* verify retired the lease */ }
         }
       }, 1000).unref();
-      return { handle: lease.handle, version: lease.version, watermark: lease.watermark, state: "ready" as const };
+      return { handle: lease.handle, version: lease.version, watermark: lease.watermark,
+        ...(pendingEvents.length ? { pendingEvents: pendingEvents.splice(0) } : {}), state: "ready" as const };
     } catch (error) {
       close();
       throw error;

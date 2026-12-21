@@ -11,11 +11,12 @@ const binding = { handle: "1".repeat(32), version: "2".repeat(32) };
 
 it("subscribes before open, validates and acknowledges receipt, and drops a retired view", async () => {
   const order: string[] = [];
+  const pendingEvents = [{ cursor: 8, emittedAt: 100, kind: "assistant.text.delta" }];
   let send: (change: PageChange) => void = () => {};
   const close = vi.fn(async () => ({ ok: true as const }));
   const api: TranscriptPages = {
     onChanged(listener) { order.push("subscribe"); send = listener; return () => order.push("unsubscribe"); },
-    async open() { order.push("open"); return { ...binding, watermark: 7, state: "ready" }; },
+    async open() { order.push("open"); return { ...binding, watermark: 7, pendingEvents, state: "ready" }; },
     async read({ requestId }) {
       order.push("read");
       const page = { ...binding, requestId, start: 0, end: 0, entries: [], active: false, schedules: [],
@@ -30,6 +31,7 @@ it("subscribes before open, validates and acknowledges receipt, and drops a reti
   const hook = renderHook(() => useTranscriptPages(api, selection));
   await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
   expect(order).toEqual(["subscribe", "open", "read", "ack"]);
+  expect(hook.result.current).toMatchObject({ watermark: 7, pendingEvents });
   act(() => send({ ...binding, kind: "invalidated", chatGroupId: "main" }));
   expect(hook.result.current).toEqual({ state: "unavailable", message: "app.sessionLoadFailed" });
   expect(order.at(-1)).toBe("unsubscribe");

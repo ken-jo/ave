@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
+import { createPlatformConversationTimeline } from "../../engine/conversation-platform-protocol.js";
 import { projectPage, pageEnvelope } from "../../memory/transcript-page-reader.js";
 import { randomId } from "../../memory/transcript-index-format.js";
 import { initPiiRedactionPolicy } from "../../shared/dlp.js";
@@ -68,6 +69,44 @@ it("isolates document, group, cursor direction and request identity, including c
   expect(readRange).toHaveBeenCalledTimes(2);
   view.document.abort();
   expect(await client().invoke("read", req)).toMatchObject({ error: "stale" });
+});
+
+it("retains only later live events through cold acquisition and retires a published revision", async () => {
+  const { write, sessions } = fixture();
+  write([question("q")]);
+  const timeline = createPlatformConversationTimeline();
+  const publish = () => timeline.publish({ conversationId: SESSION_ID, event: { kind: "assistant.text.delta", text: "live" } });
+  const view = client();
+  view.owner.admit = () => ({ repository: sessions, active: true, timeline });
+  const watermark = publish().cursor;
+  const pending = view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(), surface: { kind: "live" } });
+  const pendingEvents = [publish(), timeline.publish({ conversationId: SESSION_ID,
+    event: { kind: "assistant.reasoning.delta", ownerDetail: { text: "private" } } })]
+    .map(({ cursor, emittedAt, event }) => ({ cursor, emittedAt, kind: event.kind }));
+  const opened = pageBinding.parse(await pending);
+  expect(opened.watermark).toBe(watermark);
+  expect(opened).toHaveProperty("pendingEvents", pendingEvents);
+  const { handle, version } = opened;
+  const ticket = { handle, version, requestId: randomId() };
+  expect(decode(await view.invoke("read", { ...ticket, range: latest })).active).toBe(true);
+  expect(await view.invoke("ack", ticket)).toEqual({ ok: true });
+  publish();
+  expect(view.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "invalidated", handle, version }));
+  expect(timeline.subscriberCount()).toBe(0);
+});
+
+it("rejects a live acquisition that exceeds the bounded event window and releases its subscription", async () => {
+  const { write, sessions } = fixture();
+  write([question("q")]);
+  const timeline = createPlatformConversationTimeline();
+  const view = client();
+  view.owner.admit = () => ({ repository: sessions, active: true, timeline });
+  const pending = view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(), surface: { kind: "live" } });
+  for (let i = 0; i <= 4096; i++) {
+    timeline.publish({ conversationId: SESSION_ID, event: { kind: "assistant.text.delta", text: "live" } });
+  }
+  expect(await pending).toMatchObject({ error: "resource" });
+  expect(timeline.subscriberCount()).toBe(0);
 });
 
 it("keeps the shared read alive for three waiters after cancellation and bounds speculative credit", async () => {
