@@ -1,15 +1,14 @@
-import { createRequire } from "node:module";
 import { join, relative } from "node:path";
 import { lockWindowsExecutable } from "../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
 import type { BootHost } from "../boot/host-runtime.js";
 import { createLogger } from "../lib/logger.js";
-import { assertMxcInstallAcl, findMachineInstallRoot } from "../permissions/mxc-install-acl.js";
+import { assertMxcInstallAcl, findCurrentMachineInstallRoot } from "../permissions/mxc-install-acl.js";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY } from "../shared/ave-home.js";
 import { attachWindowsHelper } from "../shared/windows-native-host.js";
 import { showNativeError } from "./desktop-approval-presentation.js";
 import { launchHelperDaemon, superviseHelperDaemon } from "./helper-daemon.js";
-import { openFeatureNamespace, replaceNamespaceFile } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, replaceAuthorityNamespaceFile } from "./storage/feature-namespace.js";
 
 declare const __AVE_HELPER_DAEMON_SHA256__: string | null;
 
@@ -19,7 +18,7 @@ async function stageHelper(source: string, digest: string) {
   const held = lockWindowsExecutable(source);
   try {
     if (windowsPeImageDigest(held.bytes) !== digest) throw new Error("Helper daemon staging digest mismatch");
-    await replaceNamespaceFile(runtime, "ave-core.exe", held.bytes);
+    await replaceAuthorityNamespaceFile(runtime, "ave-core.exe", held.bytes);
     return join(runtime.dir, "ave-core.exe");
   } finally {
     held.close();
@@ -32,7 +31,7 @@ export async function startDesktopHelper(host: BootHost): Promise<void> {
   const source = join(host.resourcePath, "ave-core", process.arch, "ave-core.exe");
   const verifyLocation = () => {
     if (!host.isPackaged) return assertAveHomeRuntimeBoundary();
-    const root = findMachineInstallRoot(createRequire(import.meta.url)("koffi"), process.execPath);
+    const root = findCurrentMachineInstallRoot();
     if (!root || relative(join(root, "resources"), host.resourcePath)) throw new Error("Helper daemon install root unavailable");
     assertMxcInstallAcl(process.execPath, host.resourcePath);
     assertMxcInstallAcl(source, join(host.resourcePath, "ave-core", process.arch));
