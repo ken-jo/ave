@@ -1,0 +1,413 @@
+/**
+ * Sealed runtime-dependency roots under `AVE_HOME/runtime/plugin-deps/<pluginId>/<dependencyId>/<sealKey>`.
+ *
+ * - Staging happens in `AVE_HOME/runtime/.staging/<random>`, never inside a plugin root; boot empties it before any install runs.
+ * - One lock per `(pluginId, dependencyId, sealKey)`: sealing, repair and retirement of the same root never interleave.
+ * - Each plugin's dependency receipt (`receipt.json` beside its roots) names the committed seals and the seal keys an install or
+ *   update has announced but not yet activated. A root is live while either names it; retirement deletes only a root that, under
+ *   its own lock, no receipt row names, so an older generation's cleanup can never delete a root a newer one still uses.
+ * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed on the first spawn of each boot.
+ */
+import { randomBytes } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, posix, resolve, sep } from "node:path";
+import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
+import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
+import { KeyedMutex } from "../../marketplace/app/keyed-mutex.js";
+import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
+import { writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { isRecord } from "../../shared/is-record.js";
+import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
+import type { PluginDependencyPlatform } from "../public-contract.js";
+import { extractVerifiedArtifact, type DependencyTree } from "./archive.js";
+import type { SelectedDependencyArtifact } from "./declaration.js";
+import { PluginDependencyError } from "./errors.js";
+import { assertRelocatable } from "./relocatability.js";
+
+export const PLUGIN_DEPENDENCY_ROOT_DIR = "plugin-deps";
+export const DEPENDENCY_STAGING_DIR = ".staging";
+const RECEIPT_FILE = "receipt.json";
+const SEAL_MIRROR_FILE = ".ave-seal.json";
+const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
+
+/** One sealed root as the receipt records it. */
+export interface DependencySealRecord {
+  dependencyId: string;
+  platform: PluginDependencyPlatform;
+  sealKey: string;
+  archiveSha256: string;
+  treeDigest: string;
+  executables: Record<string, string>;
+  origin: string;
+}
+
+/** A seal key an install or update announced before sealing; it keeps its root live until commit or abandon. */
+export interface PendingDependencySeal {
+  dependencyId: string;
+  sealKey: string;
+}
+
+export interface DependencyReceipt {
+  schemaVersion: 1;
+  pluginId: string;
+  committed: DependencySealRecord[];
+  pending: PendingDependencySeal[];
+}
+
+export interface PluginDependencyStoreOptions {
+  /** `AVE_HOME/runtime`; boot has created and protected it. */
+  runtimeRoot: string;
+  limits: Readonly<MarketplaceArtifactLimits>;
+  /** Defaults to the running OS: Windows refuses archive symbolic links, because reparse points fail admission. */
+  allowSymlinks?: boolean;
+  /** Called before any directory under the runtime root is created; production checks the runtime boundary. */
+  assertRuntimeBoundary?: () => void;
+}
+
+/** Fetches the declared artifact; the store checks size and digest itself. */
+export type DependencyArchiveFetch = (selected: SelectedDependencyArtifact) => Promise<Buffer>;
+
+function assertPluginId(pluginId: string): void {
+  if (!PLUGIN_ID.test(pluginId)) throw new PluginDependencyError("dependency-declaration-invalid", `plugin id "${pluginId}" cannot name a dependency root`);
+}
+
+function parseRecord(value: unknown): DependencySealRecord | null {
+  if (!isRecord(value)) return null;
+  const { dependencyId, platform, sealKey, archiveSha256, treeDigest: digest, executables, origin } = value;
+  if (typeof dependencyId !== "string" || typeof platform !== "string" || typeof origin !== "string") return null;
+  if (typeof sealKey !== "string" || !SHA256_HEX.test(sealKey)) return null;
+  if (typeof archiveSha256 !== "string" || !SHA256_HEX.test(archiveSha256)) return null;
+  if (typeof digest !== "string" || !SHA256_HEX.test(digest)) return null;
+  if (!isRecord(executables) || !Object.values(executables).every((item) => typeof item === "string")) return null;
+  return { dependencyId, platform: platform as PluginDependencyPlatform, sealKey, archiveSha256, treeDigest: digest, executables: executables as Record<string, string>, origin };
+}
+
+function parseReceipt(pluginId: string, text: string): DependencyReceipt {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" is not JSON`, { cause: error });
+  }
+  if (!isRecord(value) || value.schemaVersion !== 1 || value.pluginId !== pluginId || !Array.isArray(value.committed) || !Array.isArray(value.pending)) {
+    throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" has an unknown shape`);
+  }
+  const committed = value.committed.map(parseRecord);
+  const pending = value.pending.map((item) => (isRecord(item) && typeof item.dependencyId === "string" && typeof item.sealKey === "string"
+    && SHA256_HEX.test(item.sealKey) ? { dependencyId: item.dependencyId, sealKey: item.sealKey } : null));
+  if (committed.includes(null) || pending.includes(null)) {
+    throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" has a malformed row`);
+  }
+  return { schemaVersion: 1, pluginId, committed: committed as DependencySealRecord[], pending: pending as PendingDependencySeal[] };
+}
+
+/** Digest lines for the tree as sealed: files, executables (by declaration, not file mode) and links. */
+function digestOfTree(tree: DependencyTree, executables: Readonly<Record<string, string>>): string {
+  const declared = new Set(Object.values(executables));
+  const lines: Array<{ path: string; data: Buffer; executable: boolean; symlink?: boolean }> = [];
+  for (const entry of tree.entries.values()) {
+    if (entry.kind === "file") lines.push({ path: entry.path, data: entry.data, executable: declared.has(entry.path) });
+    else if (entry.kind === "symlink") lines.push({ path: entry.path, data: Buffer.from(entry.target, "utf8"), executable: false, symlink: true });
+  }
+  return treeDigest(lines);
+}
+
+export class PluginDependencyStore {
+  private readonly mutex = new KeyedMutex();
+  private readonly verifiedThisBoot = new Set<string>();
+  private readonly mismatched = new Set<string>();
+  private readonly allowSymlinks: boolean;
+
+  constructor(private readonly options: PluginDependencyStoreOptions) {
+    this.allowSymlinks = options.allowSymlinks ?? process.platform !== "win32";
+  }
+
+  get dependencyRoot(): string {
+    return join(this.options.runtimeRoot, PLUGIN_DEPENDENCY_ROOT_DIR);
+  }
+
+  get stagingRoot(): string {
+    return join(this.options.runtimeRoot, DEPENDENCY_STAGING_DIR);
+  }
+
+  /** The sealed root of one artifact entry. */
+  rootOf(pluginId: string, dependencyId: string, sealKey: string): string {
+    assertPluginId(pluginId);
+    return join(this.dependencyRoot, pluginId, dependencyId, sealKey);
+  }
+
+  private receiptPath(pluginId: string): string {
+    assertPluginId(pluginId);
+    return join(this.dependencyRoot, pluginId, RECEIPT_FILE);
+  }
+
+  private rootKey(pluginId: string, dependencyId: string, sealKey: string): string {
+    return `root:${pluginId}/${dependencyId}/${sealKey}`;
+  }
+
+  private receiptKey(pluginId: string): string {
+    return `receipt:${pluginId}`;
+  }
+
+  private async ensureDir(path: string): Promise<void> {
+    this.options.assertRuntimeBoundary?.();
+    await mkdir(path, { recursive: true, mode: 0o700 });
+  }
+
+  /** Boot step, under the host-instance lock and before any install: interrupted staging never survives a restart. */
+  async sweepStaging(): Promise<void> {
+    await rm(this.stagingRoot, { recursive: true, force: true });
+  }
+
+  async readReceipt(pluginId: string): Promise<DependencyReceipt> {
+    let text: string;
+    try {
+      text = await readFile(this.receiptPath(pluginId), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { schemaVersion: 1, pluginId, committed: [], pending: [] };
+      throw error;
+    }
+    return parseReceipt(pluginId, text);
+  }
+
+  private async writeReceipt(receipt: DependencyReceipt): Promise<void> {
+    const path = this.receiptPath(receipt.pluginId);
+    if (receipt.committed.length === 0 && receipt.pending.length === 0) {
+      await rm(path, { force: true });
+      return;
+    }
+    await this.ensureDir(dirname(path));
+    writeAveHomeAuthorityFile(path, `${JSON.stringify(receipt, null, 2)}\n`, 0o600);
+  }
+
+  private async updateReceipt(pluginId: string, change: (receipt: DependencyReceipt) => DependencyReceipt): Promise<DependencyReceipt> {
+    return this.mutex.run([this.receiptKey(pluginId)], async () => {
+      const next = change(await this.readReceipt(pluginId));
+      await this.writeReceipt(next);
+      return next;
+    });
+  }
+
+  /** Announce the seal keys an install or update is about to seal, before it seals them. */
+  async announce(pluginId: string, pending: readonly PendingDependencySeal[]): Promise<void> {
+    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, pending: [...pending] }));
+  }
+
+  /** Activation: the new seals become the committed set, the announcement ends, and unreferenced roots retire. */
+  async commit(pluginId: string, records: readonly DependencySealRecord[]): Promise<void> {
+    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, committed: [...records], pending: [] }));
+    await this.retire(pluginId);
+  }
+
+  /** A failed or rolled-back install or update: the announcement ends; committed roots stay. */
+  async abandon(pluginId: string): Promise<void> {
+    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, pending: [] }));
+    await this.retire(pluginId);
+  }
+
+  /** Uninstall: drops every reference, then removes the roots that no receipt names. The plugin's data/ is elsewhere and untouched. */
+  async removePlugin(pluginId: string): Promise<void> {
+    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, committed: [], pending: [] }));
+    await this.retire(pluginId);
+    const left = await readdir(join(this.dependencyRoot, pluginId)).catch(() => null);
+    if (left !== null && left.length === 0) await rm(join(this.dependencyRoot, pluginId), { recursive: true, force: true });
+  }
+
+  /** Deletes each root whose seal key no receipt row names, checked again under that root's own lock. */
+  async retire(pluginId: string): Promise<string[]> {
+    const pluginDir = join(this.dependencyRoot, pluginId);
+    assertPluginId(pluginId);
+    const removed: string[] = [];
+    const dependencyDirs = await readdir(pluginDir, { withFileTypes: true }).catch(() => []);
+    for (const dependencyDir of dependencyDirs) {
+      if (!dependencyDir.isDirectory()) continue;
+      const roots = await readdir(join(pluginDir, dependencyDir.name), { withFileTypes: true }).catch(() => []);
+      for (const root of roots) {
+        const dependencyId = dependencyDir.name;
+        const sealKey = root.name;
+        await this.mutex.run([this.rootKey(pluginId, dependencyId, sealKey)], async () => {
+          const receipt = await this.readReceipt(pluginId);
+          const live = receipt.committed.some((row) => row.dependencyId === dependencyId && row.sealKey === sealKey)
+            || receipt.pending.some((row) => row.dependencyId === dependencyId && row.sealKey === sealKey);
+          if (live) return;
+          const path = join(pluginDir, dependencyId, sealKey);
+          await this.makeWritable(path);
+          await rm(path, { recursive: true, force: true });
+          this.verifiedThisBoot.delete(path);
+          this.mismatched.delete(path);
+          removed.push(path);
+        });
+      }
+      const left = await readdir(join(pluginDir, dependencyDir.name)).catch(() => null);
+      if (left !== null && left.length === 0) await rm(join(pluginDir, dependencyDir.name), { recursive: true, force: true });
+    }
+    return removed;
+  }
+
+  /**
+   * Seal one artifact, or reuse its root when a matching seal is already there. Fetch, size and digest check, capped decode,
+   * extraction, relocatability and the tree digest all run in staging; only a complete root is published by rename.
+   */
+  async seal(pluginId: string, selected: SelectedDependencyArtifact, fetchArchive: DependencyArchiveFetch): Promise<DependencySealRecord> {
+    const { declaration, artifact, platform, sealKey, origin } = selected;
+    const root = this.rootOf(pluginId, declaration.id, sealKey);
+    return this.mutex.run([this.rootKey(pluginId, declaration.id, sealKey)], async () => {
+      const existing = await this.readSealMirror(root);
+      if (existing !== undefined) {
+        if (existing === null || existing.sealKey !== sealKey || existing.archiveSha256 !== artifact.sha256) {
+          throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${declaration.id}" does not match its seal`);
+        }
+        return existing;
+      }
+      if (artifact.size > this.options.limits.maxCompressedBytes) {
+        throw new PluginDependencyError("dependency-archive-limit", `dependency "${declaration.id}" pins ${artifact.size} bytes, over the ${this.options.limits.maxCompressedBytes}-byte artifact limit`);
+      }
+      const bytes = await fetchArchive(selected);
+      if (bytes.byteLength !== artifact.size) {
+        throw new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${bytes.byteLength} bytes, the manifest pins ${artifact.size}`);
+      }
+      const digest = sha256Hex(bytes);
+      if (digest !== artifact.sha256) {
+        throw new PluginDependencyError("dependency-digest-mismatch", `dependency "${declaration.id}" has SHA-256 ${digest}, the manifest pins ${artifact.sha256}`);
+      }
+      const tree = await extractVerifiedArtifact({
+        dependencyId: declaration.id, artifact, verifiedBytes: bytes, limits: this.options.limits, allowSymlinks: this.allowSymlinks,
+      });
+      assertRelocatable(declaration.id, tree, platform, artifact.executables);
+      const record: DependencySealRecord = {
+        dependencyId: declaration.id, platform, sealKey, archiveSha256: digest,
+        treeDigest: digestOfTree(tree, artifact.executables), executables: { ...artifact.executables }, origin,
+      };
+      await this.ensureDir(this.stagingRoot);
+      const staging = join(this.stagingRoot, randomBytes(12).toString("hex"));
+      try {
+        await this.materialize(staging, tree, artifact.executables, record);
+        await this.ensureDir(dirname(root));
+        await renameDirectoryOnce(staging, root);
+      } catch (error) {
+        await this.makeWritable(staging);
+        await rm(staging, { recursive: true, force: true });
+        throw error;
+      }
+      this.verifiedThisBoot.add(root);
+      return record;
+    });
+  }
+
+  private async materialize(staging: string, tree: DependencyTree, executables: Readonly<Record<string, string>>, record: DependencySealRecord): Promise<void> {
+    await mkdir(staging, { mode: 0o700 });
+    const declared = new Set(Object.values(executables));
+    const ordered = [...tree.entries.values()].sort((a, b) => a.path.localeCompare(b.path));
+    const target = (relPath: string) => join(staging, ...relPath.split(posix.sep));
+    for (const entry of ordered) {
+      if (entry.kind === "directory") await mkdir(target(entry.path), { recursive: true, mode: 0o755 });
+    }
+    for (const entry of ordered) {
+      if (entry.kind === "directory") continue;
+      await mkdir(dirname(target(entry.path)), { recursive: true, mode: 0o755 });
+      if (entry.kind === "file") await writeFile(target(entry.path), entry.data, { flag: "wx", mode: declared.has(entry.path) ? 0o755 : 0o644 });
+      else await symlink(entry.target, target(entry.path));
+    }
+    await writeFile(join(staging, SEAL_MIRROR_FILE), `${JSON.stringify(record, null, 2)}\n`, { flag: "wx", mode: 0o444 });
+    if (process.platform === "win32") return;
+    // Read-only after sealing: 0555 executables, 0444 other files, 0755 folders under the owner-only runtime root.
+    for (const entry of ordered) {
+      if (entry.kind === "file") await chmod(target(entry.path), declared.has(entry.path) ? 0o555 : 0o444);
+    }
+    for (const entry of ordered) if (entry.kind === "directory") await chmod(target(entry.path), 0o755);
+    await chmod(staging, 0o755);
+  }
+
+  /** Read-only files cannot be removed on Windows; restore write access before deleting a root. */
+  private async makeWritable(path: string): Promise<void> {
+    if (process.platform !== "win32") return;
+    const walk = async (current: string): Promise<void> => {
+      const info = await lstat(current).catch(() => null);
+      if (info === null) return;
+      if (info.isDirectory()) {
+        for (const name of await readdir(current)) await walk(join(current, name));
+      }
+      if (!info.isSymbolicLink()) await chmod(current, info.isDirectory() ? 0o755 : 0o644).catch(() => undefined);
+    };
+    await walk(path);
+  }
+
+  /** Undefined: no root. Null: a root whose seal mirror is missing or malformed. */
+  private async readSealMirror(root: string): Promise<DependencySealRecord | null | undefined> {
+    const info = await lstat(root).catch(() => null);
+    if (info === null) return undefined;
+    if (!info.isDirectory()) return null;
+    try {
+      return parseRecord(JSON.parse(await readFile(join(root, SEAL_MIRROR_FILE), "utf8")));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Recomputes a sealed root's tree digest from disk; any entry other than a folder, file or link is a mismatch. */
+  private async digestOnDisk(root: string, executables: Readonly<Record<string, string>>): Promise<string> {
+    const declared = new Set(Object.values(executables));
+    const lines: Array<{ path: string; data: Buffer; executable: boolean; symlink?: boolean }> = [];
+    const walk = async (dir: string, prefix: string): Promise<void> => {
+      for (const name of await readdir(dir)) {
+        const relPath = prefix ? `${prefix}/${name}` : name;
+        if (relPath === SEAL_MIRROR_FILE) continue;
+        const abs = join(dir, name);
+        const info = await lstat(abs);
+        if (info.isDirectory()) await walk(abs, relPath);
+        else if (info.isSymbolicLink()) lines.push({ path: relPath, data: Buffer.from(await readlink(abs), "utf8"), executable: false, symlink: true });
+        else if (info.isFile() && info.nlink === 1) lines.push({ path: relPath, data: await readFile(abs), executable: declared.has(relPath) });
+        else throw new PluginDependencyError("dependency-seal-mismatch", `${relPath} in a sealed root is not a plain file, folder or link`);
+      }
+    };
+    await walk(root, "");
+    return treeDigest(lines);
+  }
+
+  /**
+   * The sealed executable for a worker of this plugin, from this plugin's own receipt. The first resolution of each root per boot
+   * recomputes its tree digest; a mismatch marks it and refuses, and nothing repairs it in place.
+   */
+  async resolveExecutable(pluginId: string, dependencyId: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
+    const receipt = await this.readReceipt(pluginId);
+    const record = receipt.committed.find((row) => row.dependencyId === dependencyId);
+    if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}"`);
+    const relPath = Object.hasOwn(record.executables, executable) ? record.executables[executable]! : undefined;
+    if (relPath === undefined) throw new PluginDependencyError("dependency-executable-unknown", `dependency "${dependencyId}" declares no executable "${executable}"`);
+    const root = this.rootOf(pluginId, dependencyId, record.sealKey);
+    await this.verifyRoot(pluginId, record, root);
+    const path = resolve(root, ...relPath.split(posix.sep));
+    if (!path.startsWith(root + sep)) throw new PluginDependencyError("dependency-seal-mismatch", `executable "${executable}" escapes its sealed root`);
+    return { root, path, record };
+  }
+
+  private async verifyRoot(pluginId: string, record: DependencySealRecord, root: string): Promise<void> {
+    await this.mutex.run([this.rootKey(pluginId, record.dependencyId, record.sealKey)], async () => {
+      if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
+      if (this.verifiedThisBoot.has(root)) return;
+      const mirror = await this.readSealMirror(root);
+      if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
+      let digest: string | null = null;
+      try {
+        digest = mirror === null ? null : await this.digestOnDisk(root, record.executables);
+      } catch (error) {
+        if (!(error instanceof PluginDependencyError)) throw error;
+      }
+      if (digest !== record.treeDigest || mirror?.sealKey !== record.sealKey) {
+        this.mismatched.add(root);
+        throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" no longer matches the digest recorded at sealing`);
+      }
+      this.verifiedThisBoot.add(root);
+    });
+  }
+
+  /** True when this session found the root's tree changed since sealing. */
+  isMismatched(pluginId: string, dependencyId: string, sealKey: string): boolean {
+    return this.mismatched.has(this.rootOf(pluginId, dependencyId, sealKey));
+  }
+
+  /** Whether a committed root is on disk (no digest check). */
+  async hasRoot(pluginId: string, dependencyId: string, sealKey: string): Promise<boolean> {
+    return (await this.readSealMirror(this.rootOf(pluginId, dependencyId, sealKey))) !== undefined;
+  }
+}
