@@ -4,6 +4,7 @@ import { lstat, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { renameDirectoryOnce } from '../../lib/transient-fs-lock-retry.js';
 import { openFeatureNamespace, type FeatureNamespaceHandle } from '../storage/feature-namespace.js';
+import { modelFolderIdentity } from './model-folder-identity.js';
 import { MODEL_FILES, LOCAL_MODEL_REVISION, modelFileUrl, type ModelFile } from './model-manifest.js';
 import type { MemoryModelStatus, MemoryModelError as ModelErrorCode } from '../../shared/memory-model.js';
 
@@ -68,6 +69,8 @@ interface ModelManagerOptions {
 export class LocalModelManager {
   private readonly namespace: FeatureNamespaceHandle;
   private readonly files: readonly ModelFile[];
+  /** The last fully hashed folder, for `validatedPath`. */
+  private verified: { path: string; folder: string; identity: string } | undefined;
   private controller?: AbortController;
   private task: Promise<MemoryModelStatus> = Promise.resolve(this.empty());
   private generation = 0;
@@ -97,12 +100,32 @@ export class LocalModelManager {
     const root = await this.checkedDirectory(this.namespace.dir);
     return root !== undefined && isWithinDirectory(root, folder);
   }
-  async validatedPath(): Promise<string> {
+  /**
+   * The configured model folder after its files pass the manifest hashes. The full hash runs on first use and whenever the
+   * folder's file identity (inode, size, modify and change times) differs from the one recorded at the last full hash; an
+   * unchanged identity reuses that verdict. `signal` stops a hash in progress.
+   */
+  async validatedPath(signal?: AbortSignal): Promise<string> {
     const path = this.options.readPath();
     if (!path) throw new MemoryModelError('model-folder-invalid');
-    const folder = await verifyModelFolder(path, this.files);
+    const cached = this.verified;
+    let folder: string;
+    if (cached?.path === path && cached.identity === await modelFolderIdentity(cached.folder, this.files)) {
+      folder = cached.folder;
+    } else {
+      this.verified = undefined;
+      const before = await modelFolderIdentity(join(path, 'onnx'), this.files) ?? await modelFolderIdentity(path, this.files);
+      folder = await verifyModelFolder(path, this.files, signal);
+      const after = await modelFolderIdentity(folder, this.files);
+      // Recorded only when nothing changed while the hash ran.
+      if (after !== undefined && after === before) this.verified = { path, folder, identity: after };
+    }
+    signal?.throwIfAborted();
     // A save during validation may have retired this slot.
-    if (!(await this.isManagedPath(folder)) || this.options.readPath() !== path) throw new MemoryModelError('model-integrity-failed');
+    if (!(await this.isManagedPath(folder)) || this.options.readPath() !== path) {
+      this.verified = undefined;
+      throw new MemoryModelError('model-integrity-failed');
+    }
     return folder;
   }
   async status(): Promise<MemoryModelStatus> {

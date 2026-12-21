@@ -1,5 +1,6 @@
 import { errorMessage } from "../../shared/error-message.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
+import { browserCodeArgumentError } from "../../shared/browser-code-signatures.js";
 import {
   BROWSER_CODE_LIMITS,
   type BrowserCodeCallPayload,
@@ -1400,7 +1401,7 @@ class Interpreter {
         } else {
           const cloned = toSafeJsonValue(rawArgs, 0, this.limits.maxCollectionSize);
           if (!isPlainObjectRecord(cloned)) {
-            throw new BrowserCodeSandboxError("sandbox-invalid-args", `browser.${methodName} expects a plain argument object`);
+            throw new BrowserCodeSandboxError("sandbox-invalid-args", browserCodeArgumentError(methodName, rawArgs));
           }
           safeArgs = Object.fromEntries(Object.entries(cloned));
         }

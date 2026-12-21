@@ -59,6 +59,8 @@ export interface ChatTabProps {
   setIdlePreferenceRefresh?: (v: boolean) => void;
   idleMemoryConsolidation?: boolean;
   setIdleMemoryConsolidation?: (v: boolean) => void;
+  memoryRetrievalEmbeddings?: boolean;
+  setMemoryRetrievalEmbeddings?: (v: boolean) => void;
   suggestedRepliesEnabled?: boolean;
   setSuggestedRepliesEnabled?: (enabled: boolean) => void;
   automaticSkillMemory?: boolean;
@@ -87,6 +89,8 @@ export function ChatTab({
   setIdlePreferenceRefresh,
   idleMemoryConsolidation,
   setIdleMemoryConsolidation,
+  memoryRetrievalEmbeddings,
+  setMemoryRetrievalEmbeddings,
   suggestedRepliesEnabled,
   setSuggestedRepliesEnabled,
   automaticSkillMemory,
@@ -281,6 +285,25 @@ export function ChatTab({
             <p className="text-body-sm font-medium">{t("chatTab.idleMemoryConsolidationLabel")}</p>
             <p className="text-dense text-muted-foreground">
               {t("chatTab.idleMemoryConsolidationHint")}
+            </p>
+          </div>
+        </div>
+        <div className="mt-3 flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.memoryRetrievalEmbeddings">
+          <Switch
+            checked={memoryRetrievalEmbeddings ?? false}
+            disabled={!settingsLoaded}
+            aria-label={t("chatTab.memoryRetrievalEmbeddingsLabel")}
+            data-testid="memory-retrieval-embeddings-toggle"
+            data-setting-id="features.memoryRetrievalEmbeddings"
+            className="shrink-0"
+            onCheckedChange={(checked) => {
+              setMemoryRetrievalEmbeddings?.(checked === true);
+            }}
+          />
+          <div className="space-y-0.5">
+            <p className="text-body-sm font-medium">{t("chatTab.memoryRetrievalEmbeddingsLabel")}</p>
+            <p className="text-dense text-muted-foreground">
+              {t("chatTab.memoryRetrievalEmbeddingsHint")}
             </p>
           </div>
         </div>

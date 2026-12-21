@@ -8,7 +8,7 @@ import { parsePolicyDocument } from "../shared/configuration-document.js";
 import { checkAdminPolicyPath } from "../shared/ave-home-test-guard.js";
 import type { AdminPolicyDiagnostic, PolicySource } from "../shared/policy-editability.js";
 import { DEFAULT_REQUIRE_EXPLICIT_APPROVAL } from "../shared/policy-editability.js";
-import { auditAdminPolicyFailure, isAdminPolicyFileAbsent, readAdminPolicyFile } from "../lib/admin-policy-file.js";
+import { adminPolicyAbsenceTimedOut, auditAdminPolicyFailure, isAdminPolicyFileAbsent, readAdminPolicyFile } from "../lib/admin-policy-file.js";
 import { WindowsPolicyReadError } from "../shared/windows-admin-policy.js";
 import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 const log = createLogger("policy-store");
@@ -135,7 +135,8 @@ async function readPolicyFile(filePath: string, administrative = false): Promise
     if (err instanceof AveHomeConfigurationUntrustedError) throw err;
     const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
     if (await isAdminPolicyFileAbsent(filePath, err)) return { status: "absent" };
-    return invalid(err instanceof WindowsPolicyReadError ? err.message : `read failed (${typeof code === "string" ? code : "unknown error"})`, false);
+    const cause = err instanceof WindowsPolicyReadError ? err.message : `read failed (${typeof code === "string" ? code : "unknown error"})`;
+    return invalid(adminPolicyAbsenceTimedOut(err) ? `${cause}; absence check timed out` : cause, false);
   }
 
   let parsed: Record<string, unknown>;
@@ -166,10 +167,15 @@ function restrictionOverlay(userPath: string): StatedPolicy {
 export async function loadPolicy(
   userPath = userPolicyPath(),
   adminPath = getAdminPolicyPath(),
+  onStep?: PolicyLoadStep,
 ): Promise<LoadedPolicy> {
+  const resolveStarted = performance.now();
   userPath = resolveConfigurationFile(userPath);
-  const loaded = await loadPolicySources(userPath, adminPath);
+  onStep?.("policy-resolve", performance.now() - resolveStarted);
+  const loaded = await loadPolicySources(userPath, adminPath, onStep);
+  const overlayStarted = performance.now();
   const overlay = restrictionOverlay(userPath);
+  onStep?.("policy-overlay", performance.now() - overlayStarted);
   return {
     ...loaded,
     requireExplicitApproval: loaded.requireExplicitApproval || overlay.requireExplicitApproval === true,
@@ -177,11 +183,20 @@ export async function loadPolicy(
   };
 }
 
-async function loadPolicySources(userPath: string, adminPath: string): Promise<LoadedPolicy> {
-  const [userRead, adminRead] = await Promise.all([
-    readPolicyFile(userPath),
-    readPolicyFile(adminPath, true),
-  ]);
+/** Boot timing only: each read is reported once it returns. */
+export type PolicyLoadStep = (step: "policy-resolve" | "policy-user-sync" | "policy-admin-sync" | "policy-admin-read" | "policy-overlay", durationMs: number) => void;
+
+async function loadPolicySources(userPath: string, adminPath: string, onStep?: PolicyLoadStep): Promise<LoadedPolicy> {
+  // Each read's synchronous part is timed on its own; whatever either read still awaits lands in policy-admin-read.
+  const userStarted = performance.now();
+  const userPending = readPolicyFile(userPath);
+  onStep?.("policy-user-sync", performance.now() - userStarted);
+  // The admin read is asynchronous on every platform; admin-sync times only its synchronous start.
+  const adminStarted = performance.now();
+  const adminPending = readPolicyFile(adminPath, true);
+  onStep?.("policy-admin-sync", performance.now() - adminStarted);
+  const [userRead, adminRead] = await Promise.all([userPending, adminPending]);
+  onStep?.("policy-admin-read", performance.now() - adminStarted);
   const userFile = userRead.status === "valid" ? userRead.fields : null;
   const diagnostic = adminRead.status === "invalid" ? { adminStatus: "invalid" as const, adminReason: adminRead.reason } : {};
   const adminFile: StatedPolicy | null = adminRead.status === "valid"

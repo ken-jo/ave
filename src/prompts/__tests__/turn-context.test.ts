@@ -62,9 +62,9 @@ describe("SystemPromptBuilder turn-context items", () => {
     const builder = makeSystemPromptBuilder();
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 10, 9, 5));
-    const morning = builder.turnContextItems("", null).find((item) => item.key === "date");
+    const morning = builder.turnContextItems(undefined, null).find((item) => item.key === "date");
     vi.setSystemTime(new Date(2026, 11, 10, 21, 40));
-    const evening = builder.turnContextItems("", null).find((item) => item.key === "date");
+    const evening = builder.turnContextItems(undefined, null).find((item) => item.key === "date");
     expect(morning?.text).toMatch(/^Date: 2026-12-10 \(UTC[+-]\d\d:\d\d, /);
     expect(morning?.text).not.toMatch(/T\d\d:\d\d/);
     expect(evening).toEqual(morning);

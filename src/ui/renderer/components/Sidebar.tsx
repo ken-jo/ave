@@ -41,7 +41,8 @@ import { PlateList, plateRow } from "./sidebar/SelectionPlate.js";
 import { ProjectMark, ProjectMenu, type ProjectMenuModel } from "./sidebar/ProjectMenu.js";
 import { ProjectPicker } from "./sidebar/ProjectPicker.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
-import { ProjectTree, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
+import { belongsToProject, ProjectTree, projectSessions, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
+import { rememberSessionBranch, selectedTreeSessionId, sessionHasRowsBelow, type SessionBranches } from "./sidebar/project-tree-model.js";
 import type { InlineViewKey } from "../../../shared/view-key.js";
 import type { PluginCardSummary, PluginUiExtension } from "../types.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
@@ -794,6 +795,22 @@ export function Sidebar({
   // Folding the list snaps the layout's width and slides the card's content out (docs/DESIGN.md, Motion row 19); the card
   // stays mounted, inert, only for that exit.
   const cardMotion = useEnterExit(!collapsed, { still: restoring });
+  // The tree unmounts with the card on the rail; the branches the person opened or closed outlive it.
+  const sessionBranches = useState<SessionBranches>({});
+  const [, setSessionBranches] = sessionBranches;
+  // A selected conversation's branch stays open once a view takes the selection, until the person closes it. It is recorded here,
+  // not in the tree, so a selection made on the rail counts too; only a conversation with rows below it is recorded.
+  const conversationSurfaceVisible = activeView === "home";
+  const selectedSessionId = selectedTreeSessionId(activeSubAgentSessionId, conversationSurfaceVisible, currentSessionId);
+  // Judged over the rows the tree nests it with: its project's list.
+  const selectedRoot = sessions.find((session) => session.id === selectedSessionId)?.projectRoot;
+  const treeProject = selectedProject ?? allProjectList.find((project) => belongsToProject(selectedRoot, project, allProjectList));
+  const treeSessions = treeProject ? projectSessions(sessions, treeProject, allProjectList) : sessions;
+  const selectedHasChildren = selectedSessionId !== undefined && sessionHasRowsBelow(selectedSessionId, treeSessions, surfaces);
+  useEffect(() => {
+    if (selectedSessionId === undefined || !selectedHasChildren) return;
+    setSessionBranches((current) => selectedSessionId in current ? current : rememberSessionBranch(current, selectedSessionId, true));
+  }, [selectedSessionId, selectedHasChildren]);
   const attachCard = useCallback((node: HTMLDivElement | null) => {
     cardRef.current = node;
     cardMotion.ref(node);
@@ -1318,6 +1335,7 @@ export function Sidebar({
                   projectName={projectName}
                   isProjectExpanded={isProjectExpanded}
                   onSetProjectExpanded={onSetProjectExpanded}
+                  sessionBranches={sessionBranches}
                   addFlow={addFlow}
                   sessions={sessions}
                   sessionsLoaded={sessionsLoaded}
@@ -1329,7 +1347,7 @@ export function Sidebar({
                   surfaces={surfaces}
                   bindingsLoaded={bindingsLoaded}
                   currentSessionId={currentSessionId}
-                  conversationSurfaceVisible={activeView === "home"}
+                  conversationSurfaceVisible={conversationSurfaceVisible}
                   onLoadSession={onLoadSession}
                   onOpenWorkBoardItem={onOpenWorkBoardItem}
                   onOpenSideChat={onOpenSideChat}

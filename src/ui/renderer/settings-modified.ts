@@ -24,6 +24,7 @@ export interface SettingControlDefinition { path: string; label: string }
 export const SECTION_SETTING_CONTROLS: Readonly<Record<string, readonly SettingControlDefinition[]>> = {
   "llm-providers": [{ path: "llm.provider", label: "llmTab.providerConfig" }],
   "llm-compaction": [{ path: "llm.compactionModelSelection", label: "compactionSettings.model" }],
+  "llm-memory-manager": [{ path: "llm.memoryManagerModelSelection", label: "memoryManagerSettings.model" }],
   "llm-fallback": [{ path: "llm.fallbackChain", label: "llmTab.fallbackTitle" }],
   "llm-pricing-overrides": [{ path: "llm.pricingOverrides", label: "llmTab.pricingOverridesTitle" }],
   "llm-model-catalog": [{ path: "llm.modelCatalogRefresh", label: "llmTab.modelCatalogTitle" }],
@@ -40,7 +41,7 @@ export const SECTION_SETTING_CONTROLS: Readonly<Record<string, readonly SettingC
   "chat-stream-smoothing": [{ path: "llm.streamSmoothing", label: "chatTab.streamSmoothingTitle" }],
   "chat-busy-enter": [{ path: "chat.busyEnterMode", label: "chatTab.busyEnterTitle" }],
   "chat-processing-display": [{ path: "chat.processingDisplayLevel", label: "chatTab.processingDisplayTitle" }],
-  "chat-experimental": [{ path: "features.idlePreferenceRefresh", label: "chatTab.idleRefreshLabel" }, { path: "features.idleMemoryConsolidation", label: "chatTab.idleMemoryConsolidationLabel" }, { path: "features.automaticSkillMemory", label: "chatTab.automaticSkillMemoryLabel" }, { path: "features.subAgentAutonomousWake", label: "chatTab.subAgentWakeLabel" }, { path: "chat.subAgentMaxRounds", label: "chatTab.subAgentMaxRoundsLabel" }],
+  "chat-experimental": [{ path: "features.idlePreferenceRefresh", label: "chatTab.idleRefreshLabel" }, { path: "features.idleMemoryConsolidation", label: "chatTab.idleMemoryConsolidationLabel" }, { path: "features.memoryRetrievalEmbeddings", label: "chatTab.memoryRetrievalEmbeddingsLabel" }, { path: "features.automaticSkillMemory", label: "chatTab.automaticSkillMemoryLabel" }, { path: "features.subAgentAutonomousWake", label: "chatTab.subAgentWakeLabel" }, { path: "chat.subAgentMaxRounds", label: "chatTab.subAgentMaxRoundsLabel" }],
   "chat-privacy": [{ path: "privacy.piiRedactEnabled", label: "privacyTab.piiRedactToggleLabel" }],
   "chat-signals": [{ path: "system.signalTurnFinished", label: "accessibilitySignals.turnFinished" }, { path: "system.signalApprovalNeeded", label: "accessibilitySignals.approvalNeeded" }, { path: "system.signalTurnFailed", label: "accessibilitySignals.turnFailed" }],
   "notifications-delivery": [{ path: "alerts.osNotificationsEnabled", label: "alerts.osMaster" }],

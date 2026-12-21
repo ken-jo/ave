@@ -1,7 +1,8 @@
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAdminPolicyFileAbsent } from "../admin-policy-file.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 const probes = vi.hoisted(() => ({ lstat: vi.fn(), stat: vi.fn() }));
 vi.mock("node:fs/promises", () => probes);
@@ -77,5 +78,34 @@ describe("administrative policy absence", () => {
   it("keeps missing ancestors through the root inconclusive", async () => {
     probes.lstat.mockRejectedValue(readFailure("ENOENT"));
     expect(await isAdminPolicyFileAbsent(policyPath, readFailure("ENOENT"))).toBe(false);
+  });
+
+  describe("a probe that does not answer", () => {
+    const PENDING = Symbol("pending");
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("settles as unreadable when the probe never resolves", async () => {
+      const inspectEntry = vi.fn(() => new Promise<never>(() => {}));
+      const answer = isAdminPolicyFileAbsent(policyPath, readFailure("ENOENT"), inspectEntry);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.adminPolicyAbsenceProbeMs);
+      expect(await Promise.race([answer, Promise.resolve(PENDING)])).toBe(false);
+    });
+
+    it("keeps the unreadable answer when the probe later confirms absence", async () => {
+      let confirmAbsence!: () => void;
+      const inspectEntry = vi.fn((path: string) => path === policyPath
+        ? new Promise<never>((_, reject) => { confirmAbsence = () => reject(readFailure("ENOENT")); })
+        : Promise.resolve(entry(true)));
+      const failure = readFailure("ENOENT");
+      const answer = isAdminPolicyFileAbsent(policyPath, failure, inspectEntry);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.adminPolicyAbsenceProbeMs);
+      confirmAbsence();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await answer).toBe(false);
+      // The caller that asks again about the same read failure gets the settled answer, not a fresh probe.
+      expect(await isAdminPolicyFileAbsent(policyPath, failure, inspectEntry)).toBe(false);
+      expect(inspectEntry).toHaveBeenCalledTimes(1);
+    });
   });
 });

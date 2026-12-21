@@ -132,6 +132,24 @@ describe("MemoryReviewerService", () => {
   });
 
 
+  it("runs a write decision at once, beside a consolidation call that is still running", async () => {
+    let finishConsolidation: (value: string) => void = () => undefined;
+    const oneShot = vi.fn<ActiveChatOneShot>(async (prompt) => prompt === "consolidate"
+      ? new Promise<string>((resolve) => { finishConsolidation = resolve; })
+      : "decided");
+    const service = new MemoryReviewerService({ resolveActiveChatOneShot: () => oneShot });
+    const consolidation = service.review("consolidation", "consolidate");
+    const queuedCapture = service.review("capture", "capture");
+    await flushMicrotasks();
+    await expect(service.review("write-decision", "decide")).resolves.toBe("decided");
+    expect(oneShot.mock.calls.map(([prompt]) => prompt)).toEqual(["consolidate", "decide"]);
+    expect(service.pendingCount).toBe(2);
+    finishConsolidation("overview");
+    await expect(consolidation).resolves.toBe("overview");
+    await expect(queuedCapture).resolves.toBe("decided");
+    expect(service.pendingCount).toBe(0);
+  });
+
   it("runs a queued recap ahead of idle background maintenance", async () => {
     let resolveFirst: ((value: string) => void) | undefined;
     const started: string[] = [];

@@ -229,9 +229,11 @@ export async function readMemorySummaries(manager: MemoryManager, options: Proje
       }];
     });
     const heldOut = manager.listHeldOutMemoryNotes();
+    const retired = manager.listRetiredMemories(options);
     return {
       ok: true, notes, entries, scopeCounts, ...(usage.incomplete ? { incomplete: true } : {}), ...(usage.limited ? { limited: true } : {}),
       ...(heldOut.length > 0 ? { heldOut } : {}),
+      ...(retired.length > 0 ? { retired } : {}),
     };
   } catch (error) {
     if (!isFilesystemError(error)) throw error;

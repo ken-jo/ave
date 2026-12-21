@@ -27,10 +27,11 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../shared/windows-path-facts.js")>();
   const inject = (dacl: import("../../shared/windows-path-facts.js").WindowsDacl | null | undefined, security: InjectedSecurity) =>
     dacl && security ? { ...dacl, owner: security.owner, aces: [{ type: 0, flags: 0, mask: 0x1f01ff, sid: security.writer }] } : dacl;
-  return { ...actual, readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => {
-    const rows = actual.readWindowsDacls(...args);
-    return rows.map((row) => ({ ...row, dacl: inject(row.dacl, injected.file) ?? null, parent: inject(row.parent, injected.parent) }));
-  } };
+  const injectRow = <T extends import("../../shared/windows-path-facts.js").WindowsDaclFacts>(row: T): T =>
+    ({ ...row, dacl: inject(row.dacl, injected.file) ?? null, parent: inject(row.parent, injected.parent) });
+  return { ...actual,
+    readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => actual.readWindowsDacls(...args).map(injectRow),
+    readWindowsDaclSnapshot: async (...args: Parameters<typeof actual.readWindowsDaclSnapshot>) => injectRow(await actual.readWindowsDaclSnapshot(...args)) };
 });
 const ADMINISTRATORS = "S-1-5-32-544";
 const ORDINARY_USER = "S-1-5-21-1000000000-1000000000-1000000000-1001";

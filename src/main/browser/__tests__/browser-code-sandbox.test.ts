@@ -8,6 +8,7 @@ import {
 } from "../browser-code-sandbox.js";
 import { BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
+import { browserCodeArgumentError } from "../../../shared/browser-code-signatures.js";
 
 function fakeDispatch(
   handler?: (method: string, args: Record<string, unknown>) => Promise<
@@ -25,6 +26,37 @@ function fakeDispatch(
 }
 
 describe("browser-code-sandbox AST interpreter", () => {
+  it("names null as null in the argument error, not as an object", () => {
+    // The interpreter reads a null argument as no options; the shared message must still name it if it is ever passed.
+    expect(browserCodeArgumentError("readText", null)).toContain("browser.readText takes one options object, got null.");
+  });
+
+  it("names the exact signature and a correct call when a browser method gets no options object", async () => {
+    const dispatched: string[] = [];
+    const dispatch = fakeDispatch(async (method) => {
+      dispatched.push(method);
+      return { ok: true, result: { ok: true, isError: false, header: null, body: "", raw: "", hasImage: false } };
+    });
+    for (const [code, received] of [
+      ['await browser.tabNew("https://secret.example/path?token=abc");', "string"],
+      ["await browser.tabNew([1]);", "array"],
+      ["await browser.readText(7);", "number"],
+    ] as const) {
+      const failure = await runBrowserCodeInSandbox(code, dispatch).then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(BrowserCodeSandboxError);
+      expect((failure as BrowserCodeSandboxError).code).toBe("sandbox-invalid-args");
+      const message = (failure as Error).message;
+      const method = code.includes("tabNew") ? "tabNew" : "readText";
+      expect(message).toContain(`browser.${method} takes one options object, got ${received}.`);
+      // The signature and a call that works, so the next script is right without a lookup.
+      expect(message).toContain(method === "tabNew" ? "Signature: browser.tabNew({ url: string })" : "Signature: browser.readText({ tabId?: string })");
+      expect(message).toContain(method === "tabNew" ? "Example: const opened = await browser.tabNew({ url: 'https://example.com' });" : "Example: const page = await browser.readText({ tabId });");
+      // The received value can be page or user data: the message never repeats it.
+      expect(message).not.toContain("secret.example");
+    }
+    expect(dispatched).toEqual([]);
+  });
+
   it("supports top-level await, async arrow entrypoints, destructuring, loops, regexes, and browser SDK dispatch", async () => {
     const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
     const dispatch = fakeDispatch(async (method, args) => {
