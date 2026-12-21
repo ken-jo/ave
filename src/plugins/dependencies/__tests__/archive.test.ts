@@ -117,6 +117,41 @@ describe("decodeXz", () => {
 });
 
 describe("extractVerifiedArtifact", () => {
+  it("checks extended tar link targets in UTF-8 bytes before resolving links", async () => {
+    const tar = tarOf(tarMember("long", "K", Buffer.from("é".repeat(2049))), tarMember("link", "2", undefined, "short"));
+    await expect(extract(gzipSync(tar, { level: 0 }))).rejects.toMatchObject({
+      code: "dependency-archive-limit", message: expect.stringContaining("link target"),
+    });
+  });
+
+  it("charges all retained link targets even when the member names are short", async () => {
+    const target = tarMember("long", "K", Buffer.from("x".repeat(4096)));
+    const members = Array.from({ length: 1025 }, (_, i) => [target, tarMember(`link${i}`, "2", undefined, "short")]);
+    await expect(extract(gzipSync(tarOf(...members.flat()), { level: 0 }))).rejects.toMatchObject({
+      code: "dependency-archive-limit", message: expect.stringContaining("link targets"),
+    });
+  });
+
+  it("charges implicit directories to the combined path budget", async () => {
+    const members = Array.from({ length: 12 }, (_, i) => [
+      tarMember("long", "L", Buffer.from(`${i}${"x".repeat(3800)}${"/a".repeat(120)}`)),
+      tarMember("dir", "5"),
+    ]);
+    await expect(extract(gzipSync(tarOf(...members.flat()), { level: 0 }))).rejects.toMatchObject({
+      code: "dependency-archive-limit", message: expect.stringContaining("entry paths"),
+    });
+  });
+
+  it("checks zip link sizes before buffering the target", async () => {
+    const zip = new AdmZip();
+    zip.addFile("link", Buffer.alloc(4097, 97));
+    zipEntry(zip, "link").attr = (0o120777 << 16) >>> 0;
+    zipEntry(zip, "link").header.method = 0;
+    await expect(extract(zip.toBuffer(), { archive: "zip" })).rejects.toMatchObject({
+      code: "dependency-archive-limit", message: expect.stringContaining("link target"),
+    });
+  });
+
   it("keeps an in-root soname symlink from a tar.xz and strips the leading folder", async () => {
     const tree = await extract(Buffer.from(TAR_XZ_SONAME, "base64"), { archive: "tar.xz", stripComponents: 1, executables: { ffmpeg: "bin/ffmpeg" } });
     expect(tree.entries.get("lib/libavcodec.so.61")).toEqual({ kind: "symlink", path: "lib/libavcodec.so.61", target: "libavcodec.so.61.19.100" });

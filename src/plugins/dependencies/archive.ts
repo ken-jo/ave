@@ -25,6 +25,8 @@ export interface DependencyTree {
 }
 
 const MAX_PATH_BYTES = 4096;
+const MAX_TREE_PATH_BYTES = 8 * 1024 * 1024;
+const MAX_LINK_TARGET_BYTES = 4 * 1024 * 1024;
 const MAX_PATH_DEPTH = 128;
 const MAX_LINK_HOPS = 40;
 // Tar adds a 512-byte header per entry plus block padding; allow that overhead above the content cap.
@@ -49,6 +51,8 @@ class TreeBuilder {
   private readonly entries = new Map<string, DependencyTreeEntry>();
   private readonly identities = new Set<string>();
   private readonly implicit = new Set<string>();
+  private pathBytes = 0;
+  private targetBytes = 0;
   private totalBytes = 0;
 
   constructor(
@@ -87,6 +91,8 @@ class TreeBuilder {
     const identity = canonicalZipEntryPathIdentity(path);
     if (this.identities.has(identity)) throw invalid(this.dependencyId, `entry ${path} collides with another entry`);
     if (this.identities.size >= this.limits.maxEntryCount) throw limit(this.dependencyId, `more than ${this.limits.maxEntryCount} entries`);
+    this.pathBytes += Buffer.byteLength(path) + Buffer.byteLength(identity);
+    if (this.pathBytes > MAX_TREE_PATH_BYTES) throw limit(this.dependencyId, "combined entry paths are too large");
     this.identities.add(identity);
   }
 
@@ -104,7 +110,8 @@ class TreeBuilder {
       if (raw.kind === "directory") return;
       throw invalid(this.dependencyId, `entry ${raw.name} sits above stripComponents ${this.strip}`);
     }
-    path = segments.slice(this.strip).join("/");
+    // Detach retained strings from potentially much larger extended headers.
+    path = Buffer.from(segments.slice(this.strip).join("/")).toString();
     if (segments.length - this.strip > MAX_PATH_DEPTH) throw limit(this.dependencyId, "entry path is too deep");
     // Reserve every ancestor before writing a file. A later directory header can claim its implicit entry once.
     for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
@@ -124,7 +131,11 @@ class TreeBuilder {
     if (raw.kind === "symlink") {
       if (!this.allowSymlinks) throw invalid(this.dependencyId, `entry ${raw.name} is a symbolic link, which Windows refuses`);
       if (raw.target === undefined) throw new Error(`archive reader contract: symbolic link ${raw.name} has no target`);
-      this.entries.set(path, { kind: "symlink", path, target: raw.target });
+      const bytes = Buffer.byteLength(raw.target);
+      if (bytes > MAX_PATH_BYTES) throw limit(this.dependencyId, "link target is too long");
+      this.targetBytes += bytes;
+      if (this.targetBytes > MAX_LINK_TARGET_BYTES) throw limit(this.dependencyId, "combined link targets are too large");
+      this.entries.set(path, { kind: "symlink", path, target: Buffer.from(raw.target).toString() });
       return;
     }
     if (raw.kind === "directory") {
@@ -225,10 +236,11 @@ async function readZip(dependencyId: string, path: string, builder: TreeBuilder,
           if (size !== declared || crc !== entry.crc) throw invalid(dependencyId, "zip size or checksum mismatch");
         }
         if (unixType === 0o120000) {
-          if (declared > 65536) throw invalid(dependencyId, "invalid zip link target");
-          const parts: Buffer[] = [];
-          for await (const chunk of checked()) parts.push(chunk);
-          builder.add({ name: entryName, kind: "symlink", target: Buffer.concat(parts).toString("utf8") });
+          if (declared > MAX_PATH_BYTES) throw limit(dependencyId, "link target is too long");
+          const target = Buffer.alloc(declared);
+          let offset = 0;
+          for await (const chunk of checked()) offset += chunk.copy(target, offset);
+          builder.add({ name: entryName, kind: "symlink", target: target.toString("utf8") });
         } else if (unixType === 0 || unixType === 0o100000) await builder.file(entryName, declared, checked());
         else throw invalid(dependencyId, `zip entry ${entryName} is a device, FIFO or other unsupported kind`);
       }
