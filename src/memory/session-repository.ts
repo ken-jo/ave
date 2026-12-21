@@ -1507,11 +1507,14 @@ export class SessionRepository {
 
   /** Hydrate only validated child result stubs through the display reader's bounded file access. */
   childDisplayMessage(sessionId: string, message: unknown, read: (path: string) => string | null) {
-    if (!isToolResultRecord(message) || !isToolResultStubContent(message.content)) return message;
+    if (!isToolResultRecord(message) || !isToolResultStubContent(message.content)) return { message, hydrated: false };
     const meta = isRecord(message.meta) ? message.meta : {};
     const artifact = meta.outputArtifact !== undefined || normalizeArtifactUnavailable(meta.artifactUnavailable)
       ? null : this.loadToolResultArtifact(sessionId, message.toolUseId, read);
-    return { ...message, content: artifact?.content ?? "", toolName: artifact?.toolName ?? message.toolName };
+    return {
+      message: { ...message, content: artifact?.content ?? "", toolName: artifact?.toolName ?? message.toolName },
+      hydrated: !!artifact,
+    };
   }
 
   loadToolResultArtifact(sessionId: string, toolUseId: string, read = readUtf8FileIfPresent): ToolResultArtifact | null {

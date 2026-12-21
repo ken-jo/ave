@@ -9,7 +9,7 @@ import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import type { SessionRepository } from "./session-repository.js";
 import { type RangeReader, ROW_FLAGS, toolIds } from "./transcript-cursor.js";
 import { accessTranscript, type Snapshot } from "./transcript-index.js";
-import { BLOCK, check, fingerprint, get, readAt, sourceVersion } from "./transcript-index-format.js";
+import { BLOCK, check, fingerprint, get, readAt, same, type SourceVersion, sourceVersion } from "./transcript-index-format.js";
 
 const TARGET = 256 * 1024;
 const HEADER = 2048;
@@ -21,6 +21,7 @@ export interface PageBody {
   header: Header;
   payload: Uint8Array;
   cacheable: boolean;
+  artifacts?: ReadonlyMap<string, SourceVersion>;
   scheduleEnd: number;
   scheduleLimit: number;
 }
@@ -276,18 +277,23 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
     }
     if (right > left && right - left <= MAX_ROW) reader.span(left, right);
     let cacheable = true;
+    const artifacts = new Map<string, SourceVersion>();
+    const candidate = new Map<string, SourceVersion>();
     function hydrate(path: string) {
       cacheable = false;
       if (!lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory()) return null;
       const version = sourceVersion(path);
       if (!version || version.size > artifactBudget) return null;
       artifactBudget -= version.size;
-      return readAt(path, 0, version.size, version).toString("utf8");
+      const content = readAt(path, 0, version.size, version).toString("utf8");
+      candidate.set(path, version);
+      return content;
     }
     function encode(row: Buffer) {
       const ordinal = get(row, 0), group = get(row, 48);
       const position = { ordinal, turn: get(row, 32), order: get(row, 56), ...(group ? { group: group - 1 } : {}) };
       const large = (reason: Extract<Entry, { kind: "large-block" }>["reason"], links?: Dependency[]) => {
+        candidate.clear();
         const descriptor = { ...position, kind: "large-block", reason };
         if (links?.length && fits(links, MAX_ROW - 256)) {
           const parsed = pageEntry.safeParse({ ...descriptor, dependencies: links });
@@ -301,7 +307,9 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
         return large("content", link ? [link] : undefined);
       }
       const stored = reader.message(row);
-      const raw = child ? child.childDisplayMessage(reader.source.sessionId, stored, hydrate) : stored;
+      const display = child?.childDisplayMessage(reader.source.sessionId, stored, hydrate);
+      if (display && !display.hydrated) candidate.clear();
+      const raw = display ? display.message : stored;
       const message = displayMessage(raw, ordinal);
       if (!message) return large("metadata");
       const links = [];
@@ -322,6 +330,12 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
       const target = schedule ? schedules : entries;
       const bytes = Buffer.byteLength(text) + Number(target.length > 0);
       if (size + bytes > MAX_ROW) break;
+      for (const [path, version] of candidate) {
+        const previous = artifacts.get(path);
+        check(!previous || same(previous, version), "stale");
+        artifacts.set(path, version);
+      }
+      candidate.clear();
       target.push(text);
       size += bytes;
     }
@@ -341,7 +355,7 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
     const header = { start, end, ...prefix(reader, start, turn, scheduleStart),
       continuesAfter: end > start && end < range.limit && get(reader.dir.at("rows", end), 32) === get(reader.dir.at("rows", end - 1), 32) };
     const payload = Buffer.from(`,"entries":[${entries.join(",")}],"schedules":[${schedules.join(",")}]}`);
-    return { header, payload, cacheable, scheduleEnd: scheduleStart + schedules.length, scheduleLimit };
+    return { header, payload, cacheable, artifacts: artifacts.size ? artifacts : undefined, scheduleEnd: scheduleStart + schedules.length, scheduleLimit };
   });
 }
 

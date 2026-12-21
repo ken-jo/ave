@@ -1,9 +1,11 @@
+import { lstatSync } from "node:fs";
+import { dirname } from "node:path";
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import type { PlatformConversationTimeline } from "../engine/conversation-platform-protocol.js";
 import type { SessionRepository } from "../memory/session-repository.js";
 import { Cursors } from "../memory/transcript-cursor.js";
 import { accessTranscript, ensureIndex, release, verifySnapshot, type Snapshot } from "../memory/transcript-index.js";
-import { check, digest, get, randomId, TranscriptIndexError } from "../memory/transcript-index-format.js";
+import { check, digest, get, randomId, same, type SourceVersion, sourceVersion, TranscriptIndexError } from "../memory/transcript-index-format.js";
 import { pageEnvelope, projectPage, type PageBody, type PageRange } from "../memory/transcript-page-reader.js";
 import { isPiiRedactionEnabled } from "../shared/dlp.js";
 import { MAX_PENDING_EVENTS, PAGE_BYTES, pageRequests, type PageBinding, type PageChange, type PageFailure, type PageRequests } from "../shared/transcript-pages.js";
@@ -38,6 +40,7 @@ interface Lease {
   session: string;
   cursors: Map<string, PageRange>;
   used: Set<string>;
+  artifacts: Map<string, SourceVersion>;
 }
 interface Waiter {
   lease: Lease;
@@ -102,7 +105,7 @@ export class TranscriptPageService {
     }
   }
 
-  private verify(lease: Lease) {
+  private verify(lease: Lease, artifacts?: PageBody["artifacts"]) {
     try {
       check(pagesEnabled() && !lease.stop.signal.aborted && lease.owner.current(), "stale");
       const current = lease.owner.admit(lease.open);
@@ -110,6 +113,18 @@ export class TranscriptPageService {
         current.timeline === lease.admitted.timeline && current.active === lease.admitted.active &&
         lease.pii === isPiiRedactionEnabled(), "stale");
       if (lease.snapshot) verifySnapshot(lease.snapshot);
+      // Acknowledgement releases transport credit only. Mounted content remains
+      // dependent on both the verified bytes and their validation metadata.
+      if (artifacts) for (const [path, version] of artifacts) {
+        const previous = lease.artifacts.get(path);
+        check(!previous || same(previous, version), "stale");
+        lease.artifacts.set(path, version);
+      }
+      check(lease.artifacts.size <= 1024, "resource");
+      for (const [path, version] of lease.artifacts) {
+        check(lstatSync(dirname(path), { throwIfNoEntry: false })?.isDirectory()
+          && same(version, sourceVersion(path)), "stale");
+      }
     } catch (error) {
       this.retire(lease);
       throw error;
@@ -127,7 +142,7 @@ export class TranscriptPageService {
     const family = JSON.stringify(surface);
     const lease: Lease = {
       owner, open, admitted, handle: randomId(), version: randomId(), session, pii: isPiiRedactionEnabled(),
-      stop: new AbortController(), watermark: 0, cursors: new Map(), used: new Set(), dispose() {},
+      stop: new AbortController(), watermark: 0, cursors: new Map(), used: new Set(), artifacts: new Map(), dispose() {},
     };
     this.leases.set(lease.handle, lease);
     const close = () => this.retire(lease, false);
@@ -266,7 +281,7 @@ export class TranscriptPageService {
     try {
       const body = await this.shared(waiter, range);
       waiter.stop.signal.throwIfAborted();
-      this.verify(lease);
+      this.verify(lease, body.artifacts);
       const { start, end } = body.header;
       waiter.delivered = true;
       return pageEnvelope(body, request, lease.admitted.active,

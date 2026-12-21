@@ -272,7 +272,8 @@ it("continues through an indivisible schedule and tied schedule-only pages witho
   expect((await read("after", large.after)).entries).toEqual(target.entries);
 });
 
-it("verifies child artifacts before masking and hides unavailable stubs after removal", async () => {
+it.each(["removal", "replacement", "metadata replacement", "removal before acknowledgement"])(
+  "retires the first hydrated child delivery on %s", async change => {
   const { write, dir } = fixture();
   const toolUseId = "child-call";
   write([question("q"), { role: "tool_result", toolUseId, content: "[tool_result stripped: sample]",
@@ -286,14 +287,33 @@ it("verifies child artifacts before masking and hides unavailable stubs after re
   writeFileSync(`${key}.json`, JSON.stringify({ toolUseId, sha256: hash(content),
     truncated: { originalLines: 1, originalTokens: 10, originalBytes: content.length } }));
   const view = client();
-  const { handle, version } = pageBinding.parse(await view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(),
-    surface: { kind: "child", originSessionId: "aaaaaaaa-1111-4222-8333-555555555555", scope: "sidebar" } }));
-  const read = async () => decode(await view.invoke("read", { handle, version, requestId: randomId(), range: latest }));
-  const page = await read();
-  expect(page.entries[1]).toMatchObject({ message: { content: expect.stringContaining("sample") } });
-  expect(JSON.stringify(page)).not.toContain("abcdef0123456789");
-  unlinkSync(`${key}.txt`);
-  expect((await read()).entries[1]).toMatchObject({ message: { content: "" } });
+  const open = async () => {
+    const { handle, version } = pageBinding.parse(await view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(),
+      surface: { kind: "child", originSessionId: "aaaaaaaa-1111-4222-8333-555555555555", scope: "sidebar" } }));
+    return { handle, version };
+  };
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const binding = await open();
+    const ticket = { ...binding, requestId: randomId() };
+    const page = decode(await view.invoke("read", { ...ticket, range: latest }));
+    expect(page.entries[1]).toMatchObject({ message: { content: expect.stringContaining("sample") } });
+    expect(JSON.stringify(page)).not.toContain("abcdef0123456789");
+    const pending = change === "removal before acknowledgement";
+    if (!pending) expect(await view.invoke("ack", ticket)).toEqual({ ok: true });
+    if (change === "metadata replacement") writeFileSync(`${key}.json`, "{}");
+    else if (change === "replacement") writeFileSync(`${key}.txt`, "other");
+    else unlinkSync(`${key}.txt`);
+    if (pending) expect(await view.invoke("ack", ticket)).toMatchObject({ error: "stale" });
+    else vi.advanceTimersByTime(1000);
+    expect(view.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "invalidated", ...binding }));
+    expect(await view.invoke("read", { ...binding, range: latest, requestId: randomId() })).toMatchObject({ error: "stale" });
+    const fresh = decode(await view.invoke("read", { ...await open(), range: latest, requestId: randomId() }));
+    expect(fresh.entries[1]).toMatchObject({ message: { content: "" } });
+  } finally {
+    service.invalidate();
+    vi.useRealTimers();
+  }
 });
 
 it("rejects a cached delivery credit after policy changes and closes idempotently", async () => {
