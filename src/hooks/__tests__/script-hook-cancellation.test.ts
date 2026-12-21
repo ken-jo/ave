@@ -157,13 +157,19 @@ describe("script hook caller cancellation", () => {
       caller.abort(new Error("Stop the process group"));
       if (scenario === "leader close") close();
       await vi.advanceTimersByTimeAsync(0);
-      expect(kill).toHaveBeenCalledWith(-child.pid, "SIGKILL");
       expect(result).toBeUndefined();
       if (scenario !== "missing close") {
         groupAlive = false;
         if (scenario === "delayed group kill") close();
       }
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processTreeKillMs);
+      if (scenario === "leader close") {
+        // A closed leader leaves only a group number. Poll for exit without signalling a possible replacement.
+        expect(kill).toHaveBeenCalledWith(-child.pid, 0);
+        expect(kill).not.toHaveBeenCalledWith(-child.pid, "SIGKILL");
+      } else {
+        expect(kill).toHaveBeenCalledWith(-child.pid, "SIGKILL");
+      }
       expect(result).toMatchObject({ decision: "deny", reason: scenario === "missing close"
         ? expect.stringContaining("hook-termination-unverified") : "Hook execution cancelled" });
     } finally {
