@@ -1,13 +1,9 @@
 import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import { type Readable, Writable } from "node:stream";
-import { readFileSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { parse, resolve, sep } from "node:path";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
-import { findHostProgram } from "../shared/host-program-path.js";
-import { parseProcStat } from "../lib/proc-stat.js";
-import { runBoundedProbe } from "../lib/bounded-probe.js";
 import { createLogger } from "../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -27,7 +23,6 @@ interface ManagedChildProcess {
   requireProcessGroupReaper?: boolean;
   cooperativeStop?: () => void;
   processGroupId?: number;
-  walk?: DescendantWalk;
   disposeTimer?: NodeJS.Timeout;
   groupForceTimer?: NodeJS.Timeout;
   disposalStartedAt?: number;
@@ -158,7 +153,7 @@ async function spawnGatedProcess(
   }
 }
 
-// Spawn and track together to preserve quit cleanup; detached POSIX children default to group-kill unless an external supervisor owns them.
+// Own a private POSIX group from launch unless the caller requests a shared group or manages termination itself.
 export function spawnManaged(
   command: string,
   args: ReadonlyArray<string>,
@@ -171,13 +166,13 @@ export function spawnManaged(
   if (trackOptions.requireProcessGroupReaper) assertProcessGroupReaperAvailable();
   // ESLint-style guardrail: callers MUST go through this helper. Direct `spawn()` imports outside of `managed-child-processes.ts` should be flagged by a
   // future lint rule (`no-restricted-imports` allowlisting this module only).
-  const child = spawn(command, args, { windowsHide: true, ...spawnOptions });
+  const ownGroup = process.platform !== "win32" && spawnOptions.detached !== false
+    && trackOptions.killProcessGroup !== false && !trackOptions.cooperativeStop;
+  const child = spawn(command, args, { windowsHide: true, ...spawnOptions, ...(ownGroup ? { detached: true } : {}) });
   onSpawn?.(child);
-  const inferredGroupKill =
-    spawnOptions.detached === true && process.platform !== "win32";
   trackChild(child, {
     ...trackOptions,
-    killProcessGroup: trackOptions.killProcessGroup ?? inferredGroupKill,
+    killProcessGroup: ownGroup,
   }, undefined, onSpawn !== undefined);
   return child;
 }
@@ -351,11 +346,7 @@ export function forceKillManagedChildProcesses(reason: string): number {
 
   for (const entry of [...managedChildren]) {
     const { child, label, killProcessGroup } = entry;
-    // Take over the exact pending probe. Never rediscover children through an exited root's PID.
-    const walk = entry.walk;
-    entry.walk = undefined;
     if (!isKillable(entry)) {
-      walk?.runSync();
       entry.dispose();
       continue;
     }
@@ -371,7 +362,7 @@ export function forceKillManagedChildProcesses(reason: string): number {
         directChildCount += 1;
         child.kill("SIGKILL");
       } else {
-        forceKillProcessTreeSync(entry, remainingMs, walk);
+        forceKillProcessTreeSync(entry, remainingMs);
       }
       killed += 1;
       log.warn({ pid: pid ?? null, label, killProcessGroup, reason }, "shutdown: force killed managed child process");
@@ -423,7 +414,8 @@ export async function forceKillAndDrainManagedChildProcesses(
   for (const entry of targets) {
     if (!managedChildren.has(entry)) continue;
     const { child, label, killProcessGroup } = entry;
-    if (!isKillable(entry) && !pendingTreeKills.has(child)) {
+    // Observed group absence also retires a queued cancellation before the ID can be reused.
+    if (!isKillable(entry) && (entry.processGroupId !== undefined || !pendingTreeKills.has(child))) {
       entry.dispose();
       continue;
     }
@@ -466,7 +458,7 @@ export async function forceKillAndDrainManagedChildProcesses(
       if (!completion) finish();
       else if (process.platform === "win32") completions.push(completion.then(finish, handleError));
       else {
-        // Preserve POSIX target order. An exit during enumeration deferred its disposal.
+        // Preserve POSIX target order. An exit during cancellation deferred its disposal.
         await completion.then(finish, handleError);
         if (entry.exitObserved && managedChildren.has(entry)) entry.onSettled();
       }
@@ -854,11 +846,10 @@ export function __resetManagedChildProcessesForTest(): void {
   processGroupReaper?.shutdown();
   processGroupReaper = undefined;
   managedChildProcessAdmissionSealed = false;
-  cachedPgrep = undefined;
 }
 
 function isKillable(entry: ManagedChildProcess): boolean {
-  if (entry.processGroupId !== undefined && processExists(-entry.processGroupId)) return true;
+  if (entry.processGroupId !== undefined) return processExists(-entry.processGroupId);
   return entry.child.exitCode === null && entry.child.signalCode == null;
 }
 
@@ -920,19 +911,10 @@ function processExists(pid: number): boolean {
   }
 }
 
-export async function stopOrphanedManagedProcesses(pids: readonly number[], resources: ManagedResources): Promise<ConfirmedExit | undefined> {
-  const recordExit = acquireManagedExit<ConfirmedExit>(resources, "confirmed");
-  for (const pid of pids) {
-    try { process.kill(pid, "SIGKILL"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-  }
-  const deadline = Date.now() + TOOL_TIMEOUT_POLICY.orphanProcessCleanupMs;
-  while (pids.some(processExists)) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return undefined;
-    await sleep(Math.min(TOOL_TIMEOUT_POLICY.processGroupExitPollMs, remaining));
-  }
-  return recordExit();
+// A profile scan supplies no process handle. Its PIDs can only block release, never authorize a signal.
+export function confirmOrphanedManagedProcessesExited(pids: readonly number[], resources: ManagedResources): ConfirmedExit | undefined {
+  if (pids.some(processExists)) return undefined;
+  return acquireManagedExit<ConfirmedExit>(resources, "confirmed")();
 }
 
 const TASKKILL_PROCESS_NOT_FOUND = 128;
@@ -991,7 +973,7 @@ function forceKillProcessTree(child: ChildProcess, entry?: ManagedChildProcess):
     child.kill("SIGKILL");
     return;
   }
-  const completion = process.platform !== "win32" ? killPosixTree(child, pid, entry) : (async () => {
+  const completion = process.platform !== "win32" ? killPosixTree(child, entry) : (async () => {
     const holdEventLoop = entry !== undefined;
     // No runtime Windows descendant snapshot is available. Retry the full tree before terminating the root, which would lose its ancestry information.
     for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -1023,7 +1005,6 @@ function rememberTreeKill(child: ChildProcess, completion: Promise<void>): Promi
 function forceKillProcessTreeSync(
   { child, processGroupId }: ManagedChildProcess,
   windowsTimeoutMs: number = TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs,
-  pending?: DescendantWalk,
 ): void {
   const pid = child.pid;
 
@@ -1050,130 +1031,19 @@ function forceKillProcessTreeSync(
       elapsedMs: Date.now() - startedAt,
       budgetExceeded: (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT",
     }, "managed-child: synchronous taskkill /T /F failed");
-  } else {
-    const walk = pending ?? new DescendantWalk(pid);
-    walk.runSync(child);
   }
 
   if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
 }
 
-let cachedPgrep: { path: string | undefined; program: string | null } | undefined;
-
-function resolvePgrep(): string | null {
-  const path = process.env.PATH;
-  if (!cachedPgrep?.program || cachedPgrep.path !== path) cachedPgrep = { path, program: findHostProgram("pgrep") };
-  return cachedPgrep.program;
-}
-
-async function killPosixTree(child: ChildProcess, pid: number, entry?: ManagedChildProcess): Promise<void> {
+async function killPosixTree(child: ChildProcess, entry?: ManagedChildProcess): Promise<void> {
+  // A release or emergency sweep before dispatch retires this exact target.
+  await Promise.resolve();
+  if (entry && !managedChildren.has(entry)) return;
   if (entry?.processGroupId !== undefined) {
-    // A release or emergency sweep before dispatch retires this exact group handle.
-    await Promise.resolve();
-    if (managedChildren.has(entry)) process.kill(-entry.processGroupId, "SIGKILL");
+    process.kill(-entry.processGroupId, "SIGKILL");
     return;
   }
-  const walk = new DescendantWalk(pid);
-  if (entry) entry.walk = walk;
-  const steps = walk.run(child);
-  let step = steps.next();
-  while (!step.done) {
-    const probe = step.value;
-    const output = "stat" in probe
-      ? await readFile(probe.stat, "utf8").catch(() => null)
-      : await runBoundedProbe(probe.program, probe.args, {
-        timeout: PROCESS_TREE_KILL_TIMEOUT_MS, maxBytes: 1024 * 1024, env: probe.env,
-      });
-    if (entry && entry.walk !== walk) return;
-    step = steps.next(output);
-  }
-  if (entry) entry.walk = undefined;
+  // Without an owned group only the direct child has a handle. A discovered PID can be reused before delivery.
   if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
-}
-
-type TreeProbe = { stat: string } | { program: string; args: string[]; env?: NodeJS.ProcessEnv };
-type TreeSteps<T> = Generator<TreeProbe, T, string | null>;
-type ProcessIdentity = { ppid: number; start: string };
-
-function* processIdentity(pid: number): TreeSteps<ProcessIdentity | undefined> {
-  if (process.platform === "linux") {
-    const stat = yield { stat: `/proc/${pid}/stat` };
-    if (!stat?.startsWith(`${pid} (`)) return;
-    try {
-      const { ppid, starttime } = parseProcStat(pid, stat);
-      return { ppid, start: String(starttime) };
-    } catch {
-      return;
-    }
-  }
-  if (process.platform !== "darwin") return;
-  const row = yield {
-    program: "/bin/ps", args: ["-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-p", String(pid)], env: { LC_ALL: "C", TZ: "UTC" },
-  };
-  const match = row?.trim().match(/^(\d+)\s+(\d+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})$/u);
-  if (match && Number(match[1]) === pid) return { ppid: Number(match[2]), start: match[3] };
-}
-
-function probeTreeSync(probe: TreeProbe): string | null {
-  try {
-    if ("stat" in probe) return readFileSync(probe.stat, "utf8");
-    const result = spawnSync(probe.program, probe.args, {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: PROCESS_TREE_KILL_TIMEOUT_MS, env: probe.env,
-    });
-    return result.status === 0 && !result.error ? result.stdout : null;
-  } catch {
-    return null;
-  }
-}
-
-// Both drivers resume from the last verified edge. A takeover discards any in-flight probe.
-class DescendantWalk {
-  readonly #program = resolvePgrep();
-  readonly #stack: number[];
-  readonly #targets = new Map<number, string>();
-
-  constructor(readonly root: number) {
-    this.#stack = [root];
-  }
-
-  runSync(child?: ChildProcess): void {
-    const steps = this.run(child);
-    let step = steps.next();
-    while (!step.done) step = steps.next(probeTreeSync(step.value));
-  }
-
-  *run(child?: ChildProcess): TreeSteps<void> {
-    if (!this.#program) return;
-    // Without a live root only previously identified descendants are eligible.
-    while (child && this.#stack.length) {
-      const index = this.#stack.length - 1;
-      const parent = this.#stack[index];
-      const output = yield { program: this.#program, args: ["-P", String(parent)] };
-      for (const value of output?.split(/\s+/) ?? []) {
-        const pid = Number(value);
-        if (!/^\d+$/.test(value) || pid <= 1 || pid > 0x7fffffff || pid === process.pid || pid === this.root
-          || this.#targets.has(pid)) continue;
-        const identity = yield* processIdentity(pid);
-        if (identity?.ppid !== parent) continue;
-        // Check the parent after the child. A reused PID cannot confer ownership of its new subtree.
-        if (parent === this.root) {
-          if (child.exitCode != null || child.signalCode != null) break;
-        } else if ((yield* processIdentity(parent))?.start !== this.#targets.get(parent)) break;
-        this.#targets.set(pid, identity.start);
-        this.#stack.push(pid);
-      }
-      // Keep the current parent available to a takeover until all its candidates have been checked.
-      this.#stack.splice(index, 1);
-    }
-    for (const [pid, start] of [...this.#targets].reverse()) {
-      const current = yield* processIdentity(pid);
-      this.#targets.delete(pid);
-      if (current?.start !== start) continue;
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Already exited or inaccessible.
-      }
-    }
-  }
 }

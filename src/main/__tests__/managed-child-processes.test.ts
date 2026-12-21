@@ -8,12 +8,11 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-// Stub taskkill and pgrep so fake fixture PIDs can never signal real processes; force deterministic child.kill fallback.
+// Stub taskkill so fake fixture PIDs can never signal real processes; force deterministic child.kill fallback.
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
-    execFile: vi.fn((_file, _args, _options, done) => { queueMicrotask(() => done(null, "")); }),
     spawn: vi.fn(() => {
       const runner = new EventEmitter();
       queueMicrotask(() => runner.emit("exit", 1, null));

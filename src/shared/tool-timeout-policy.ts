@@ -190,9 +190,8 @@ export const TOOL_TIMEOUT_POLICY = {
   // On shutdown-cleanup expiry, kill tracked children and exit; AVE_SHUTDOWN_CLEANUP_TIMEOUT_MS may override.
   // Shutdown must outlast background broker cleanup; an exhausted reserve leaves cleanup unproven and external workload release authoritative.
   shutdownCleanupMs: 60_000,
-  // Bounded POSIX child-list lookup during process tree termination.
+  // Bounded wait for POSIX process group exit.
   processTreeKillMs: 1_000,
-  orphanProcessCleanupMs: 10_000,
   processGroupExitPollMs: 25,
   // Allow loaded Windows hosts enough time to enumerate and terminate process trees.
   windowsProcessTreeKillMs: 10_000,

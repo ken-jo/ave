@@ -108,7 +108,6 @@ const RESOLVED_SITES = [
   "lib/shell-resolver.ts",
   "mcp/mcp-client.ts",
   "permissions/worker-spawn.ts",
-  "main/managed-child-processes.ts",
   "main/corp-ca-extract.ts",
   "hooks/script-hook-runner.ts",
   "permissions/confined-child.ts",

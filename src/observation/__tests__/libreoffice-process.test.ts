@@ -746,8 +746,14 @@ describe("stale private runtime directories", () => {
       const orphanExit = exitOf(orphan);
       try {
         await vi.waitFor(() => expect(orphan.pid).toBeTypeOf("number"));
+        expect(await sweepStaleDocumentEngineRuntimes(root)).toEqual([]);
+        expect(orphan.exitCode).toBeNull();
+        expect(orphan.signalCode).toBeNull();
+        expect((await stat(dead)).isDirectory()).toBe(true);
+        expect((await stat(pipeOf(dead))).isFile()).toBe(true);
+        orphan.kill("SIGTERM");
+        expect(await orphanExit).toBe("SIGTERM");
         expect(await sweepStaleDocumentEngineRuntimes(root)).toEqual([dead]);
-        expect(await orphanExit).toBe("SIGKILL");
         expect(bystander.exitCode).toBeNull();
         expect(bystander.signalCode).toBeNull();
       } finally { orphan.kill("SIGKILL"); bystander.kill("SIGKILL"); }

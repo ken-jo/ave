@@ -49,7 +49,7 @@ const { posixPolicyLookups } = await import("../../src/permissions/mxc-posix.js"
 const { buildPolicyModel, policyGrantRow } = await import("../../src/permissions/policy-model.js");
 const { dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } =
   await import("../../src/permissions/mxc-shell-supervisor-client.js");
-const { forceKillManagedChildProcess, trackManagedChildProcess } = await import("../../src/main/managed-child-processes.js");
+const { forceKillManagedChildProcess, spawnManaged } = await import("../../src/main/managed-child-processes.js");
 const location = mxcShellSupervisorLocation({ isPackaged: false, resourcePath: resolve("resources") });
 const model = buildPolicyModel({
   floors: [], userGrants: [], extensionManifests: [], launchGrants: [policyGrantRow(work, "rw", "launch-grant", true)],
@@ -86,8 +86,8 @@ async function shell(root: string) {
 }
 
 async function cancel() {
-  const child = childProcess.spawn("/bin/sh", ["-c", "/bin/sleep 10 & echo ready; wait"], { stdio: ["ignore", "pipe", "ignore"] });
-  trackManagedChildProcess(child);
+  const child = spawnManaged("/bin/sh", ["-c", "/bin/sleep 10 & echo ready; wait"], { stdio: ["ignore", "pipe", "ignore"] });
+  if (!child.stdout) throw new Error("Missing cancellation readiness pipe");
   const closed = new Promise<number>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", () => resolve(performance.now()));
@@ -97,7 +97,7 @@ async function cancel() {
   const start = performance.now();
   await forceKillManagedChildProcess(child, "bench");
   const cancelToCloseMs = (await closed) - start;
-  if (pgrep !== 2) throw new Error(`Expected two process probes, saw ${pgrep}`);
+  if (pgrep !== 0) throw new Error(`Unexpected process probes during group cancellation: ${pgrep}`);
   return { cancelToCloseMs, treeProbes: pgrep, syncTreeProbes: sync };
 }
 
