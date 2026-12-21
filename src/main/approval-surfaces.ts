@@ -7,7 +7,9 @@ let generation = 0;
 
 /** Lookup never registers a sender. Only the host that owns a window can attach it. */
 export function surfaceForContents(contents: WebContents | null | undefined): SurfaceRef | null {
-  return contents && !contents.isDestroyed() ? references.get(contents) ?? null : null;
+  if (!contents) return null;
+  const surface = references.get(contents);
+  return surface && !contents.isDestroyed() ? surface : null;
 }
 
 export function contentsForSurface(surface: SurfaceRef): WebContents | undefined {
