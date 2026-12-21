@@ -2621,9 +2621,20 @@ those of the single action; no registry name resolves an action, so a model call
 naming one is an unknown tool. A sub-agent tool scope that names action names
 limits browser_execute's calls to those actions and refuses any other; a scope
 that names browser_execute alone reaches every action. A refused call or a page
-dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
+dialog stops the whole script. Every call that has not started its first page action is
+stopped, including one still waiting on a card or on a site card inside its handler, and that card is withdrawn; a
+call whose page action has started finishes it. A refusal stops the other calls when the host fixes it, before the
+refused call's own bookkeeping, post hooks and audit run, so a call approved in between does not act. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result, transcript and log disclose it.
+Each child runs one script. On macOS and Linux, a conversation's next script may start
+in a child launched while the previous script ran, with the same launch, flags and
+confinement. Before that child gets the script, the confinement decision is checked when
+the run takes it and again once its launch has finished; if either differs from the
+decision it was launched under, it is released and the run launches its own child. It is
+also released on any sandbox status change, when the session ends, at app quit or after
+30 idle seconds. A run that is stopping, or whose session has ended, starts no such child.
+Windows launches a child per script.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and
