@@ -99,7 +99,9 @@ class Runs {
   add(b: Buffer) {
     if (!this.bytes.length) this.bytes = Buffer.allocUnsafe(2 * 1024 * 1024);
     if (this.used === this.bytes.length) {
-      const run = new Directory(this.path);
+      // The merge streams each run once. Retain just its current block instead of
+      // multiplying the random-access cache and decoded rows by the run count.
+      const run = new Directory(this.path, undefined, 1);
       const out = new TreeWriter(this.table, this.scratch);
       for (const item of this.sorted()) out.push(item);
       out.finish(run);

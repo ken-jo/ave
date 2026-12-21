@@ -43,7 +43,7 @@ function target(cwd: string, sha: string, scripts: string) {
     function worker(job: Job | "fixture") {
       return runChild(signal, cwd, "node", [
         "--expose-gc", "--import", "tsx", join(scripts, "worker.ts"), job, dir, String(sizeMiB),
-      ], { ...process.env, AVE_HOME: home, HOME: home, TMPDIR: home, NODE_ENV: "production" });
+      ], { ...process.env, AVE_HOME: home, HOME: home, NODE_ENV: "production" });
     }
     async function run(job: Job): Promise<Stage> {
       console.error(`${sha.slice(0, 10)} ${sizeMiB} MiB ${job}`);
@@ -71,13 +71,18 @@ function target(cwd: string, sha: string, scripts: string) {
         if (existsSync(join(cwd, "src/memory/transcript-index.ts"))) {
           const indexHome = mkdtempSync(join(home, "progress-"));
           try {
-            await runChild(signal, cwd, "node", ["--expose-gc", "--import", "tsx",
-              join(scripts, "../transcript-index-scenarios.ts"), indexHome, String(sizeMiB), String(options.trials)],
-            { ...process.env, AVE_HOME: indexHome, HOME: indexHome, NODE_ENV: "production" });
-            row.index = JSON.parse(readFileSync(join(indexHome, "index.json"), "utf8"));
+            // Keep the writer's retained ID array and process high-water mark out of recovery.
+            row.index = {};
+            for (const phase of ["index", "recover"]) {
+              console.error(`${sha.slice(0, 10)} ${sizeMiB} MiB ${phase}`);
+              await runChild(signal, cwd, "node", ["--expose-gc", "--import", "tsx",
+                join(scripts, "../transcript-index-scenarios.ts"), indexHome, String(sizeMiB), String(options.trials), phase],
+              { ...process.env, AVE_HOME: indexHome, HOME: indexHome, NODE_ENV: "production" });
+              Object.assign(row.index, JSON.parse(readFileSync(join(indexHome, `${phase}.json`), "utf8")));
+            }
           } catch (error) {
             signal.throwIfAborted();
-            row.index = { "index-cold": failure(error, "index") };
+            row.index = { ...row.index, [row.index?.["index-cold"] ? "index-recover" : "index-cold"]: failure(error, "index") };
           }
         }
         const failed = scan.status === "failed" || Object.values(row.index ?? {}).some(stage => stage.status === "failed");

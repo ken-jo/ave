@@ -283,7 +283,7 @@ export class Directory {
   private decoded = new WeakMap<Buffer, Buffer[]>();
   bytes = 0;
   visits = 0;
-  constructor(private readonly dir: string, root?: IndexRoot) {
+  constructor(private readonly dir: string, root?: IndexRoot, private readonly cacheBlocks = 64) {
     if (!root) return;
     const b = this.load(root.manifest);
     const count = counts(b, MANIFEST, 0, CHILD);
@@ -303,7 +303,7 @@ export class Directory {
       b = readAt(join(this.dir, `s-${p.segment}`), p.offset, p.length);
       this.bytes += b.length;
       check(digest(b) === p.digest);
-      if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value ?? "");
+      if (this.cache.size >= this.cacheBlocks) this.cache.delete(this.cache.keys().next().value ?? "");
       this.cache.set(key, b);
     }
     check(p.length === b.length);
