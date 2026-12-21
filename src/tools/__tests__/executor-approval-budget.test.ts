@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -11,7 +12,7 @@ describe("human approval inside executing tools", () => {
 
   it("rejects an unissued waiter before it can manufacture an approval", async () => {
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const forgedWaiter = vi.fn(async () => ({ requestId: "forged", choice: "allow-once" }));
     const decision = await gate.requestAndWait({
       id: "forged", category: "tool", toolName: "write_file", args: {}, reason: "Approve effect",
@@ -25,7 +26,7 @@ describe("human approval inside executing tools", () => {
 
   it("keeps an owner-away effect card pending beyond the execution ceiling and executes once after approval", async () => {
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const effect = vi.fn();
     const handler = vi.fn(async (signal: AbortSignal) => {
       const decision = await gate.requestAndWait({
@@ -43,7 +44,7 @@ describe("human approval inside executing tools", () => {
     expect(gate.pendingCount).toBe(1);
     expect(effect).not.toHaveBeenCalled();
     const card = sentApprovalCards<ApprovalRequest>(surface)[0]!;
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, surface as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(surface));
     expect(await running).toEqual({ ok: true, value: "allow-once" });
     expect(handler).toHaveBeenCalledTimes(1);
     expect(effect).toHaveBeenCalledTimes(1);
@@ -52,7 +53,7 @@ describe("human approval inside executing tools", () => {
 
   it("uses a host-captured waiter for an external transport card without serializing it", async () => {
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const handlerFinished = deferred<string>();
     let waiter: ToolApprovalWait | undefined;
     const running = runWithCeiling(async () => {
@@ -68,7 +69,7 @@ describe("human approval inside executing tools", () => {
     expect(gate.pendingCount).toBe(1);
     const card = sentApprovalCards<ApprovalRequest>(surface)[0]!;
     expect(card).not.toHaveProperty("toolApprovalWait");
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, surface as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(surface));
     await approval;
     handlerFinished.resolve("connection authorized");
     expect(await running).toEqual({ ok: true, value: "connection authorized" });
@@ -76,7 +77,7 @@ describe("human approval inside executing tools", () => {
 
   it("immediately aborts and removes an owner-away card when the parent stops", async () => {
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const parent = new AbortController();
     const running = runWithCeiling((signal) => gate.requestAndWait({
       id: "cancelled-effect", category: "tool", toolName: "write_file", args: {}, reason: "Approve effect",

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   AskUserQuestionGate,
@@ -8,7 +9,7 @@ import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 
 function questionGate() {
   const wc = makeMockWebContents();
-  return { wc, gate: new AskUserQuestionGate(wc as never, 60_000) };
+  return { wc, gate: new AskUserQuestionGate(testSurface(wc), 60_000) };
 }
 
 function requestCall(wc: ReturnType<typeof makeMockWebContents>) {
@@ -29,7 +30,7 @@ describe("AskUserQuestionGate — timeout path", () => {
 
   it("resolves with dismissed=true after 5 minutes and emits timeout event", async () => {
     const wc = makeMockWebContents();
-    const gate = new AskUserQuestionGate(wc as never, 5 * 60 * 1000);
+    const gate = new AskUserQuestionGate(testSurface(wc), 5 * 60 * 1000);
     const promise = gate.ask(single("still there?"));
     expect(wc.send).toHaveBeenCalledWith(
       "ave:ask-user-question:request",
@@ -128,7 +129,7 @@ describe("AskUserQuestionGate — timeout path", () => {
     const fresh = makeMockWebContents();
     let current = stale;
 
-    const gate = new AskUserQuestionGate(() => (current.isDestroyed() ? null : (current as never)), 60_000);
+    const gate = new AskUserQuestionGate(() => (current.isDestroyed() ? null : (testSurface(current))), 60_000);
 
     // Stale window: gate must short-circuit to dismissed.
     const dismissed = await gate.ask(single("before reload"));
@@ -402,10 +403,10 @@ describe("AskUserQuestionGate — copies in several windows", () => {
   it("an answer in window A dismisses the copy window B re-fetched", async () => {
     const windowA = makeMockWebContents();
     const windowB = makeMockWebContents();
-    const gate = new AskUserQuestionGate(() => windowA as never, 60_000);
+    const gate = new AskUserQuestionGate(() => testSurface(windowA), 60_000);
     const slot = gate.ask(single("which?"));
     // Window B loaded later and read the question back.
-    const [parked] = gate.listPending(windowB as never);
+    const [parked] = gate.listPending(testSurface(windowB));
     expect(parked).toBeDefined();
     expect(windowB.send).not.toHaveBeenCalled();
 
@@ -419,11 +420,11 @@ describe("AskUserQuestionGate — copies in several windows", () => {
   it("a cancelled question is taken down in every window it reached, once each", async () => {
     const windowA = makeMockWebContents();
     const windowB = makeMockWebContents();
-    const gate = new AskUserQuestionGate(() => windowA as never, 60_000);
+    const gate = new AskUserQuestionGate(() => testSurface(windowA), 60_000);
     const ac = new AbortController();
     const slot = gate.ask({ ...single("still?"), abortSignal: ac.signal });
-    gate.listPending(windowB as never);
-    gate.listPending(windowB as never);
+    gate.listPending(testSurface(windowB));
+    gate.listPending(testSurface(windowB));
     ac.abort();
     await slot;
     const staleNotices = (wc: ReturnType<typeof makeMockWebContents>) =>

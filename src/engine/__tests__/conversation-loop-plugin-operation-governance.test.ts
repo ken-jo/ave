@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
@@ -164,7 +165,7 @@ describe("ConversationLoop plugin operation governance", () => {
     permissionManager.setMode("strict");
     const cards: ApprovalRequest[] = [];
     const surface = { isDestroyed: () => false, send: vi.fn() };
-    const approvalGate = new ApprovalGate(() => surface as never);
+    const approvalGate = new ApprovalGate(() => testSurface(surface));
     surface.send.mockImplementation((channel: string, request: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;
       cards.push(request);

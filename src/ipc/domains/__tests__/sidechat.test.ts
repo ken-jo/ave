@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { EventEmitter } from "node:events";
@@ -65,11 +66,13 @@ import { __resetTerminalBlocksForTest } from "../../../main/terminal/terminal-bl
 import { USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
 
 function rendererContents(senderId = 1) {
-  return Object.assign(new EventEmitter(), {
+  const contents = Object.assign(new EventEmitter(), {
     id: senderId,
     mainFrame: { url: "file:///index.html" },
     isDestroyed: () => false,
   });
+  if (senderId === 1 || senderId === 2) testSurface(contents);
+  return contents;
 }
 
 function ev(url?: string, senderId = 1, sender = rendererContents(senderId)): IpcMainInvokeEvent {
@@ -210,7 +213,7 @@ describe("side-chat IPC domain", () => {
     const gate = new ApprovalGate(approvalSurfaceRegistry.resolve);
     const afterConsent = vi.fn();
     loop.runTurn.mockImplementationOnce(async () => {
-      expect(approvalSurfaceRegistry.resolve(loop.getSessionId())).toBe(owner);
+      expect(approvalSurfaceRegistry.resolve(loop.getSessionId())).toBe(testSurface(owner));
       const decision = await gate.requestAndWait({
         id: `first-${surfaceKind}`, sessionId: loop.getSessionId(), category: "tool", toolCategory: "write",
         toolName: "write_file", args: { path: "/workspace/project/action.txt" },
@@ -228,10 +231,10 @@ describe("side-chat IPC domain", () => {
       await vi.waitFor(() => expect(owner.send).toHaveBeenCalledWith("ave:approval:request", expect.any(Object)));
       const card = owner.send.mock.calls.find(([channel]) => channel === "ave:approval:request")![1] as ApprovalRequest;
       const response = { requestId: card.id, choice: "allow-once" as const, nonce: card.nonce, hmac: card.hmac };
-      expect(gate.listPendingRendererRequests(foreign as never)).toEqual([]);
-      expect(gate.resolveFromDesktopRenderer(card.id, response, foreign as never)).toBeNull();
+      expect(gate.listPendingRendererRequests(testSurface(foreign))).toEqual([]);
+      expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(foreign))).toBeNull();
       expect(afterConsent).not.toHaveBeenCalled();
-      expect(gate.resolveFromDesktopRenderer(card.id, response, owner as never)).toMatchObject({ choice: "allow-once" });
+      expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(owner))).toMatchObject({ choice: "allow-once" });
       await expect(turn).resolves.toMatchObject({ ok: true });
       expect(afterConsent).toHaveBeenCalledOnce();
     } finally {
@@ -251,7 +254,7 @@ describe("side-chat IPC domain", () => {
       : ev("file:///index.html", 9);
     await expect(handlers.get(CHANNELS.sidechat.send)!(event, { input: "take ownership" }))
       .resolves.toEqual({ ok: false, error: "unauthorized-frame" });
-    expect(approvalSurfaceRegistry.resolve(side.getSessionId())).toBe(owner);
+    expect(approvalSurfaceRegistry.resolve(side.getSessionId())).toBe(testSurface(owner));
     expect(side.runTurn).toHaveBeenCalledOnce();
   });
 
@@ -261,11 +264,11 @@ describe("side-chat IPC domain", () => {
     const next = rendererContents(2);
     register(side, makeMainLoop());
     await handlers.get(CHANNELS.sidechat.send)!(ev("file:///index.html", 1, first), { input: "first" });
-    expect(approvalSurfaceRegistry.resolve(side.getSessionId())).toBe(first);
+    expect(approvalSurfaceRegistry.resolve(side.getSessionId())).toBe(testSurface(first));
     const channel = operation === "new" ? CHANNELS.sidechat.new : CHANNELS.sidechat.load;
     await expect(handlers.get(channel)!(ev("file:///index.html", 2, next), side.getSessionId()))
       .resolves.toMatchObject({ ok: true });
-    expect(approvalSurfaceRegistry.resolve(side.getSessionId())).toBe(next);
+    expect(approvalSurfaceRegistry.resolve(side.getSessionId())).toBe(testSurface(next));
   });
 
   it("announces its current session before the first pending turn can publish tool events", async () => {
@@ -1793,11 +1796,11 @@ describe("host input queue through the side-chat adapter", () => {
       expect(loop.runTurn).toHaveBeenCalledTimes(1);
       const reattached = command({ kind: "snapshot" });
       expect(reattached).toMatchObject({ ok: true, held: true, snapshot: { generation } });
-      const [card] = gate.listPendingRendererRequests(owner as never);
+      const [card] = gate.listPendingRendererRequests(testSurface(owner));
       expect(card?.id).toBe(requestId);
       expect(gate.resolveFromDesktopRenderer(card.id, {
         requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
-      }, owner as never)).toMatchObject({ choice: "allow-once" });
+      }, testSurface(owner))).toMatchObject({ choice: "allow-once" });
       await wait;
       await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["establish holder", "after the card"]));
       expect(command({ kind: "snapshot" })).toMatchObject({ ok: true, held: false, snapshot: { generation, rows: [] } });

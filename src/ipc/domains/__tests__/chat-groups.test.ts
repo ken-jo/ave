@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { BrokerOwnedSessionCleanupError } from "../../../engine/conversation-loop.js";
 import { createChatGroupLifecycle } from "../../../boot/chat-group-lifecycle.js";
@@ -1345,9 +1346,9 @@ describe("ave:chat:* across several main windows", () => {
     ]);
     expect(main.hasProvider).not.toHaveBeenCalled();
     expect(groups.get("group-2")).not.toBe(groups.get("window-20:group-2"));
-    expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(primary.window.webContents);
-    expect(approvalSurfaceRegistry.resolve(groups.get("group-2")!.getSessionId())).toBe(primary.window.webContents);
-    expect(approvalSurfaceRegistry.resolve(groups.get("window-20:group-2")!.getSessionId())).toBe(secondary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(testSurface(primary.window.webContents));
+    expect(approvalSurfaceRegistry.resolve(groups.get("group-2")!.getSessionId())).toBe(testSurface(primary.window.webContents));
+    expect(approvalSurfaceRegistry.resolve(groups.get("window-20:group-2")!.getSessionId())).toBe(testSurface(secondary.window.webContents));
     const releasedSession = groups.get("window-20:main")!.getSessionId();
 
     await expect(fromSecondary(CHANNELS.chat.groupRelease, MAIN_CHAT_GROUP_ID))
@@ -1441,16 +1442,16 @@ describe("ave:chat:* across several main windows", () => {
       for (const channel of [CHANNELS.chat.hasProvider, CHANNELS.chat.getHistory, CHANNELS.chat.new, CHANNELS.chat.sessionResume, CHANNELS.chat.groupRelease]) {
         expect(capture.events).toContainEqual({ event: "ipc_sender_refused", channel });
       }
-      expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(owner);
+      expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(testSurface(owner));
       // A native surface adopting a cached conversation refreshes delivery.
       expect(await handlers.get(CHANNELS.chat.hasProvider)!(native, MAIN_CHAT_GROUP_ID)).toBe(false);
       expect(await handlers.get(CHANNELS.chat.getHistory)!(native, MAIN_CHAT_GROUP_ID)).toMatchObject({ sessionId: main.getSessionId() });
       expect(registration).toHaveBeenCalledTimes(2);
       expect(registration).toHaveBeenNthCalledWith(1, {
-        kind: "attach", sessionId: main.getSessionId(), surface: owner,
+        kind: "attach", sessionId: main.getSessionId(), surface: testSurface(owner),
       });
       expect(registration).toHaveBeenNthCalledWith(2, {
-        kind: "attach", sessionId: main.getSessionId(), surface: owner,
+        kind: "attach", sessionId: main.getSessionId(), surface: testSurface(owner),
       });
     } finally {
       registration.mockRestore();
@@ -1467,15 +1468,15 @@ describe("ave:chat:* across several main windows", () => {
     const from = (sender: { mainFrame: unknown }, channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args);
     from(primary.window.webContents, CHANNELS.chat.hasProvider, "group-2");
     const sessionId = groups.get("group-2")!.getSessionId();
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(primary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(primary.window.webContents));
     await expect(from(secondary.window.webContents, CHANNELS.chat.sessionResume, sessionId, "group-2"))
       .resolves.toMatchObject({ ok: false, error: "session-open-in-other-group" });
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(primary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(primary.window.webContents));
     await from(primary.window.webContents, CHANNELS.chat.groupRelease, "group-2");
     expect(approvalSurfaceRegistry.resolve(sessionId)).toBeNull();
     await expect(from(secondary.window.webContents, CHANNELS.chat.sessionResume, sessionId, "group-2"))
       .resolves.toMatchObject({ ok: true });
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(secondary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(secondary.window.webContents));
   });
 
   it("retains a phone-bearing feedback ID only for the sender's bound session", async () => {

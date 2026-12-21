@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import type { WebContents } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { approvalSurfaceRegistry, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
@@ -50,24 +51,24 @@ describe("conversation approval-owner lifecycle", () => {
   it("registers a new run without borrowing another run's surface", () => {
     const interactive = createLoop();
     const surface = owner(1);
-    updateApprovalSurface({ kind: "attach", sessionId: interactive.sessionId, surface });
+    updateApprovalSurface({ kind: "attach", sessionId: interactive.sessionId, surface: testSurface(surface) });
     const background = createLoop();
-    expect(approvalSurfaceRegistry.resolve(interactive.sessionId)).toBe(surface);
+    expect(approvalSurfaceRegistry.resolve(interactive.sessionId)).toBe(testSurface(surface));
     expect(approvalSurfaceRegistry.resolve(background.sessionId)).toBeNull();
   });
 
   it("transfers the run's explicit owner through initialization and new sessions", async () => {
     const loop = createLoop();
     const surface = owner(2);
-    updateApprovalSurface({ kind: "attach", sessionId: loop.sessionId, surface });
+    updateApprovalSurface({ kind: "attach", sessionId: loop.sessionId, surface: testSurface(surface) });
     const constructed = loop.sessionId;
     loop.initializeConversation();
     expect(approvalSurfaceRegistry.resolve(constructed)).toBeNull();
-    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(surface);
+    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(surface));
     const initialized = loop.sessionId;
     await loop.newConversation();
     expect(approvalSurfaceRegistry.resolve(initialized)).toBeNull();
-    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(surface);
+    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(surface));
   });
 
   it("moves the owner to a loaded session and revokes children of the outgoing session", async () => {
@@ -80,10 +81,10 @@ describe("conversation approval-owner lifecycle", () => {
     const outgoing = loop.sessionId;
     const child = "sub-outgoing-approval-owner";
     inheritedSessions.push(child);
-    updateApprovalSurface({ kind: "attach", sessionId: outgoing, surface });
+    updateApprovalSurface({ kind: "attach", sessionId: outgoing, surface: testSurface(surface) });
     updateApprovalSurface({ kind: "inherit", sessionId: child, parentSessionId: outgoing });
     expect(await loop.loadSession(stored)).toBe(true);
-    expect(approvalSurfaceRegistry.resolve(stored)).toBe(surface);
+    expect(approvalSurfaceRegistry.resolve(stored)).toBe(testSurface(surface));
     expect(approvalSurfaceRegistry.resolve(outgoing)).toBeNull();
     expect(approvalSurfaceRegistry.resolve(child)).toBeNull();
   });
@@ -93,14 +94,14 @@ describe("conversation approval-owner lifecycle", () => {
     const child = createLoop();
     const first = owner(4);
     const second = owner(5);
-    updateApprovalSurface({ kind: "attach", sessionId: parent.sessionId, surface: first });
+    updateApprovalSurface({ kind: "attach", sessionId: parent.sessionId, surface: testSurface(first) });
     updateApprovalSurface({ kind: "inherit", sessionId: child.sessionId, parentSessionId: parent.sessionId });
     const temporary = child.sessionId;
     child.replaceSessionIdentity("sub-addressable-approval-owner");
     expect(approvalSurfaceRegistry.resolve(temporary)).toBeNull();
-    expect(approvalSurfaceRegistry.resolve(child.sessionId)).toBe(first);
-    updateApprovalSurface({ kind: "attach", sessionId: parent.sessionId, surface: second });
-    expect(approvalSurfaceRegistry.resolve(child.sessionId)).toBe(second);
+    expect(approvalSurfaceRegistry.resolve(child.sessionId)).toBe(testSurface(first));
+    updateApprovalSurface({ kind: "attach", sessionId: parent.sessionId, surface: testSurface(second) });
+    expect(approvalSurfaceRegistry.resolve(child.sessionId)).toBe(testSurface(second));
   });
 
   it("keeps a routine explicitly without a surface through its session replacement", async () => {
@@ -115,10 +116,10 @@ describe("conversation approval-owner lifecycle", () => {
     const parent = createLoop();
     const child = createLoop();
     const surface = owner(6);
-    updateApprovalSurface({ kind: "attach", sessionId: parent.sessionId, surface });
+    updateApprovalSurface({ kind: "attach", sessionId: parent.sessionId, surface: testSurface(surface) });
     updateApprovalSurface({ kind: "inherit", sessionId: child.sessionId, parentSessionId: parent.sessionId });
     await child.cleanupSession();
     expect(approvalSurfaceRegistry.resolve(child.sessionId)).toBeNull();
-    expect(approvalSurfaceRegistry.resolve(parent.sessionId)).toBe(surface);
+    expect(approvalSurfaceRegistry.resolve(parent.sessionId)).toBe(testSurface(surface));
   });
 });

@@ -1,3 +1,4 @@
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
@@ -792,7 +793,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const contents = groupTargetContents(group.sender ?? null);
     // Only the host's registered app window may own this group's approvals.
     const window = contents && mainWindowForContents(contents);
-    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: window?.webContents ?? null });
+    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
   };
   setSessionContentsLookup((sessionId) => {
     const holder = activeGroupHolding(sessionId);
@@ -1095,7 +1096,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       isCurrent: () => isCurrent() && isGroupActive(group) && groupTargetContents(group.sender ?? null) === contents,
       isHeld: () => {
         const sessionId = loop.getSessionId();
-        return deps.approvalGate?.hasConversationInputHold(contents, candidate => candidate === sessionId
+        return deps.approvalGate?.hasConversationInputHold(surfaceForContents(contents), candidate => candidate === sessionId
           || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
       },
       isReady: readiness.isReady,
@@ -2516,7 +2517,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   // Reload pending questions only into the window holding their session.
   ipcMain.handle(ASK_USER_QUESTION_PENDING_CHANNEL, (e) => {
     if (!admitHostRendererSender(e, ASK_USER_QUESTION_PENDING_CHANNEL)) return UNAUTHORIZED_FRAME;
-    return askUserQuestionGate ? askUserQuestionGate.listPending(e.sender) : [];
+    const surface = surfaceForContents(e.sender);
+    return askUserQuestionGate && surface ? askUserQuestionGate.listPending(surface) : [];
   });
 
   ipcMain.handle(ASK_USER_QUESTION_RESPOND_CHANNEL, (e, response: unknown) => {
@@ -2543,6 +2545,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
           };
         })
       : undefined;
+    if (!surfaceForContents(e.sender)) return UNAUTHORIZED_FRAME;
     const accepted = askUserQuestionGate.resolve({
       requestId,
       answers,

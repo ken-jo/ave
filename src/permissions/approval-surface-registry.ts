@@ -1,25 +1,37 @@
-import type { WebContents } from "electron";
+import type { CoreSurfaceRef } from "../core-protocol/messages.js";
 
-const unresponsiveRenderers = new WeakSet<WebContents>();
+export type SurfaceRef = CoreSurfaceRef;
 
-export function isApprovalRendererUnresponsive(surface: WebContents): boolean {
-  return unresponsiveRenderers.has(surface);
+export function sameSurface(a: SurfaceRef | null | undefined, b: SurfaceRef | null | undefined): boolean {
+  return !!a?.surfaceId && a.surfaceId === b?.surfaceId && a.generation > 0 && a.generation === b.generation;
 }
 
-export function clearApprovalRendererUnresponsive(surface: WebContents): void {
-  unresponsiveRenderers.delete(surface);
+interface Attachment {
+  readonly surface: SurfaceRef;
+  readonly available: (checkProcess: boolean) => boolean;
+  unresponsive: boolean;
 }
 
-export function trackApprovalRendererResponsiveness(surface: WebContents): () => void {
-  const markUnresponsive = (): void => { unresponsiveRenderers.add(surface); };
-  const clearUnresponsive = (): void => clearApprovalRendererUnresponsive(surface);
-  surface.on?.("unresponsive", markUnresponsive);
-  surface.on?.("responsive", clearUnresponsive);
-  return () => {
-    surface.off?.("unresponsive", markUnresponsive);
-    surface.off?.("responsive", clearUnresponsive);
-    clearUnresponsive();
-  };
+const attachments = new Map<string, Attachment>();
+
+function attachment(surface: SurfaceRef | null | undefined): Attachment | undefined {
+  if (!surface) return undefined;
+  const current = attachments.get(surface.surfaceId);
+  return current?.surface.generation === surface.generation ? current : undefined;
+}
+
+export function isSurfaceAttached(surface: SurfaceRef | null | undefined): surface is SurfaceRef {
+  return registeredSurface(surface) !== null;
+}
+
+/** Intern copies by both fields so a renderer receives a single retirement per card. */
+export function registeredSurface(surface: SurfaceRef | null | undefined, checkProcess = false): SurfaceRef | null {
+  const current = attachment(surface);
+  return current?.available(checkProcess) ? current.surface : null;
+}
+
+export function isApprovalRendererUnresponsive(surface: SurfaceRef): boolean {
+  return attachment(surface)?.unresponsive === true;
 }
 
 export interface WorkBoardApprovalProject {
@@ -28,7 +40,7 @@ export interface WorkBoardApprovalProject {
 }
 
 type ApprovalOwner =
-  | { readonly surface: WebContents | null }
+  | { readonly surface: SurfaceRef | null }
   | { readonly project: WorkBoardApprovalProject }
   | { readonly parentSessionId: string };
 
@@ -38,8 +50,8 @@ function requireIdentity(identity: string): void {
   }
 }
 
-function requireSurface(owner: WebContents | null): void {
-  if (owner !== null && (typeof owner !== "object" || typeof owner.isDestroyed !== "function")) {
+function requireSurface(owner: SurfaceRef | null): void {
+  if (owner !== null && (typeof owner !== "object" || typeof owner.surfaceId !== "string" || !owner.surfaceId || !Number.isSafeInteger(owner.generation) || owner.generation < 1)) {
     throw new Error("approval-surface: invalid owner registration");
   }
 }
@@ -62,20 +74,20 @@ function resolveSessionOwner(
 
 /** Store explicit delivery attachments without borrowing another run's surface. */
 export class ApprovalSurfaceRegistry {
-  private unattributed: WebContents | null = null;
-  private readonly ownerReleaseListeners = new Set<(owner: WebContents) => void>();
+  private unattributed: SurfaceRef | null = null;
+  private readonly ownerReleaseListeners = new Set<(owner: SurfaceRef) => void>();
 
   constructor(private readonly sessions = new Map<string, ApprovalOwner>()) {}
 
-  observeOwnerReleased(listener: (owner: WebContents) => void): void {
+  observeOwnerReleased(listener: (owner: SurfaceRef) => void): void {
     this.ownerReleaseListeners.add(listener);
   }
 
-  unobserveOwnerReleased(listener: (owner: WebContents) => void): void {
+  unobserveOwnerReleased(listener: (owner: SurfaceRef) => void): void {
     this.ownerReleaseListeners.delete(listener);
   }
 
-  register(sessionId: string, owner: WebContents | null): void {
+  register(sessionId: string, owner: SurfaceRef | null): void {
     requireIdentity(sessionId);
     requireSurface(owner);
     this.sessions.set(sessionId, { surface: owner });
@@ -125,44 +137,54 @@ export class ApprovalSurfaceRegistry {
     this.sessions.delete(sessionId);
   }
 
-  registerUnattributed(owner: WebContents | null): void {
+  registerUnattributed(owner: SurfaceRef | null): void {
     requireSurface(owner);
     this.unattributed = owner;
   }
 
   /** Revoke registered scopes, then notify pending unattributed cards to hand off or deny. */
-  releaseOwner(owner: WebContents): void {
+  releaseOwner(owner: SurfaceRef): void {
     requireSurface(owner);
     if (owner === null) throw new Error("approval-surface: invalid owner release");
     for (const [sessionId, registered] of this.sessions) {
-      if ("surface" in registered && registered.surface === owner) this.register(sessionId, null);
+      if ("surface" in registered && sameSurface(registered.surface, owner)) this.register(sessionId, null);
     }
-    if (this.unattributed === owner) this.unattributed = null;
+    if (sameSurface(this.unattributed, owner)) this.unattributed = null;
     for (const listener of [...this.ownerReleaseListeners]) listener(owner);
   }
 
-  resolve(sessionId: string | undefined): WebContents | null {
-    let surface: WebContents | null;
+  resolve(sessionId: string | undefined): SurfaceRef | null {
+    let surface: SurfaceRef | null;
     if (sessionId === undefined) {
       surface = this.unattributed;
     } else {
       const owner = resolveSessionOwner(this.sessions, sessionId);
       surface = owner && "surface" in owner ? owner.surface : null;
     }
-    return surface && !surface.isDestroyed() ? surface : null;
+    return registeredSurface(surface);
   }
 }
 
 export type ApprovalSurfaceUpdate =
-  | { kind: "attach"; sessionId: string; surface: WebContents | null }
+  | { kind: "surface/attached"; surface: SurfaceRef; available: Attachment["available"] }
+  | { kind: "surface/detached" | "surface/unresponsive" | "surface/responsive"; surface: SurfaceRef }
+  | { kind: "surface/focused"; surface: SurfaceRef | null }
+  | { kind: "attach"; sessionId: string; surface: SurfaceRef | null }
   | { kind: "attach-project"; sessionId: string; project: WorkBoardApprovalProject }
   | { kind: "inherit"; sessionId: string; parentSessionId: string | undefined }
   | { kind: "move"; previousSessionId: string; sessionId: string }
   | { kind: "release"; sessionId: string }
-  | { kind: "attach-unattributed"; surface: WebContents | null }
-  | { kind: "release-owner"; surface: WebContents }
-  | { kind: "observe-owner-release" | "unobserve-owner-release"; listener: (owner: WebContents) => void;
+  | { kind: "release-owner"; surface: SurfaceRef }
+  | { kind: "observe-owner-release" | "unobserve-owner-release"; listener: (owner: SurfaceRef) => void;
       registry?: Readonly<Pick<ApprovalSurfaceRegistry, "observeOwnerReleased" | "unobserveOwnerReleased">> };
+
+export function observeApprovalOwnerRelease(
+  listener: (owner: SurfaceRef) => void,
+  registry?: Readonly<Pick<ApprovalSurfaceRegistry, "observeOwnerReleased" | "unobserveOwnerReleased">>,
+): () => void {
+  updateApprovalSurface({ kind: "observe-owner-release", listener, registry });
+  return () => updateApprovalSurface({ kind: "unobserve-owner-release", listener, registry });
+}
 
 const registeredSessions = new Map<string, ApprovalOwner>();
 const registeredApprovalSurfaces = new ApprovalSurfaceRegistry(registeredSessions);
@@ -191,6 +213,23 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
     throw new Error("approval-surface: invalid update operation");
   }
   switch (update.kind) {
+    case "surface/attached": {
+      requireSurface(update.surface);
+      if (attachments.has(update.surface.surfaceId)) throw new Error("approval-surface: duplicate attachment");
+      attachments.set(update.surface.surfaceId, { surface: update.surface, available: update.available, unresponsive: false });
+      return;
+    }
+    case "surface/detached":
+      if (!attachment(update.surface)) return;
+      attachments.delete(update.surface.surfaceId);
+      registeredApprovalSurfaces.releaseOwner(update.surface);
+      return;
+    case "surface/unresponsive":
+    case "surface/responsive": {
+      const current = attachment(update.surface);
+      if (current) current.unresponsive = update.kind === "surface/unresponsive";
+      return;
+    }
     case "attach":
       return registeredApprovalSurfaces.register(update.sessionId, update.surface);
     case "attach-project":
@@ -202,7 +241,8 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
       return registeredApprovalSurfaces.move(update.previousSessionId, update.sessionId);
     case "release":
       return registeredApprovalSurfaces.release(update.sessionId);
-    case "attach-unattributed":
+    case "surface/focused":
+      if (update.surface && !attachment(update.surface)) return;
       return registeredApprovalSurfaces.registerUnattributed(update.surface);
     case "release-owner":
       return registeredApprovalSurfaces.releaseOwner(update.surface);

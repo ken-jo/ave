@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 /** Opted-in approval memory follows target scope; new arguments still need a fresh review no riskier than the stored verdict.
  * Unscoped tools keep exact-argument memory, and recorded identity comes only from the host pending snapshot. */
@@ -135,11 +136,11 @@ describe("remembered decisions keyed on the tool's opted-in memory scope", () =>
             choice: choice === "deny-exact" || choice === "deny-once" ? "deny-once" : choice === "allow-always" ? choice : "allow-once",
             nonce: request.nonce,
             hmac: request.hmac,
-          }, nativeWebContents as never);
+          }, testSurface(nativeWebContents));
         })());
       },
     };
-    const gate = new ApprovalGate(nativeWebContents as never);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const approvalInputs = vi.spyOn(gate, "requestAndWait");
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     let seq = 0;

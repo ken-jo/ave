@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { buildBrowserCaptureStitchChild } from "../../../__tests__/support/browser-capture-stitch-bundle.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
@@ -1714,7 +1715,7 @@ it("requires each conversation to observe the resumed page before dispatching fr
   for (const tool of surface.modelTools) toolRegistry.register(tool);
   const permissions = new PermissionManager(join(dir, "permissions.json"));
   for (const sessionId of [first, second]) permissions.setUserOwnedSurfaceChoice(sessionId, "browser", "allow");
-  const gate = new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never);
+  const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: vi.fn() }));
   const executor = new ToolExecutor(toolRegistry, undefined, permissions, undefined, gate);
   let sequence = 0;
   const run = async (sessionId: string, name: string, input: Record<string, unknown>) => {

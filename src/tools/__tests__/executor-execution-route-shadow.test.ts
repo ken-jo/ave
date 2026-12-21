@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import * as decisionProjection from "../pipeline/audit-entries.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -124,7 +125,7 @@ function makeExecutor(
       undefined,
       permissions,
       bashAstValidator,
-      approvalGate ?? new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never),
+      approvalGate ?? new ApprovalGate(testSurface({ isDestroyed: () => false, send: vi.fn() })),
       scriptHookManager as never,
     ),
     executionEntries: () => projected.mock.results.map(result => result.value),
@@ -275,7 +276,7 @@ describe("execution route shadow metadata", () => {
       const owner = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
         if (channel === "ave:approval:request") cards.push(card);
       } };
-      const gate = new ApprovalGate(owner as never);
+      const gate = new ApprovalGate(testSurface(owner));
       const registry = new ToolRegistry();
       registry.register(new BashTool());
       const permissions = new PermissionManager(join(dir, "permissions.json"));
@@ -302,7 +303,7 @@ describe("execution route shadow metadata", () => {
       const recheck = vi.spyOn(permissions, "checkDetailed");
       if (change === "mode") permissions.setMode("strict");
       if (change === "session rule") permissions.addSessionRule("sess-analysis-limit", "Bash(printf ready)");
-      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, owner as never);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(owner));
       const [result] = await pending;
       if (change === "mode") {
         expect(result?.is_error).toBe(true);
@@ -331,7 +332,7 @@ describe("execution route shadow metadata", () => {
       const owner = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
         if (channel === "ave:approval:request") cards.push(card);
       } };
-      const gate = new ApprovalGate(owner as never);
+      const gate = new ApprovalGate(testSurface(owner));
       const registry = new ToolRegistry();
       registry.register(new BashTool());
       const manager = new PermissionManager(join(dir, "permissions.json"));
@@ -363,7 +364,7 @@ describe("execution route shadow metadata", () => {
       const decision = check.mock.results[0]?.value;
       expect(decision).toMatchObject({ decision: "ask", reasonCode: "other-principal", forceModal: true });
       expect(card).toMatchObject({ reason: decision?.reason, shellAnalysisLimited: true, args: { command }, allowedChoices: ["allow-once", "deny-once"] });
-      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, owner as never);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(owner));
       await pending;
     } finally {
       abort.abort();
@@ -376,7 +377,7 @@ describe("execution route shadow metadata", () => {
     if (route === "contained") activateDisposableCapability();
     const dir = mkdtempSync(join(tmpdir(), "ave-structural-refusal-"));
     try {
-      const gate = new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never);
+      const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: vi.fn() }));
       const request = vi.spyOn(gate, "requestAndWait");
       const { executor, executionEntries, events } = makeExecutor(dir, "allow", new BashAstValidator({ mode: "deny" }), undefined, gate);
       const [result] = await executor.executeAll(

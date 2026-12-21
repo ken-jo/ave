@@ -3,7 +3,7 @@ import { admitToolInvocationWhileOpen } from "../tools/invocation-ledger.js";
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/index.js";
 import { isExternalOrigin, type ExternalOrigin, type TrustOrigin } from "../contract/trust-origin.js";
-import { admitApprovalAnswer, approvalFailureKind, type ApprovalGate, type ApprovalRequestInput } from "./approval-gate.js";
+import { admitApprovalAnswer, approvalFailureKind, type ApprovalPort, type ApprovalRequestInput } from "./approval-gate.js";
 import { approvalFailureOutcome } from "../tools/pipeline/approval-outcome.js";
 import type { PermissionManager } from "./permission-manager.js";
 import type { PermissionModeCommand } from "./permission-slash.js";
@@ -95,7 +95,7 @@ const EXTERNAL_CHANNEL_FORBIDDEN_MODES: readonly ExecutionMode[] = ["allow"];
 
 interface PermissionModeApplyDeps {
     permissionManager: PermissionManager;
-    approvalGate?: ApprovalGate;
+    approvalGate?: Pick<ApprovalPort, "requestAndWait">;
     approvalBypass?: PermissionModeApprovalBypass;
     rewireReviewerAgent?: () => Promise<void>;
     reviewerSettingsPath?: string;

@@ -1,3 +1,4 @@
+import { testSurface } from "../../../../__tests__/support/approval-surface.js";
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import "../../../../__tests__/vitest-approval-presentation.js";
@@ -113,7 +114,7 @@ afterEach(() => {
 describe("ToolApprovalContent approval help", () => {
   it.each([true, false])("words a once-only destination ask only with the host binding (%s)", async (bound) => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = {
       id: "destination", category: "tool", toolName: "browser_navigate", toolCategory: "network", source: "builtin",
       args: { url: "https://example.com" }, reason: "Review access", reasonCode: "destination-rule-ask", createdAt: 1,
@@ -274,7 +275,7 @@ describe("ToolApprovalContent approval help", () => {
       const result = decidePermission(pipelineRequest);
       expect(result.outcome).toBe("ask-forced");
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(wc as never);
+      const gate = new ApprovalGate(testSurface(wc));
       const controller = new AbortController();
       const cwd = process.cwd();
       const command = "npm test";
@@ -335,7 +336,7 @@ describe("ToolApprovalContent approval help", () => {
     const result = decidePermission(pipelineRequest);
     expect(result.reasonCode).toBe(floor ? "other-principal" : rerun ? "manual-rerun" : "rule-ask");
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const opened = { decision: "ask" as const, forceModal: result.outcome === "ask-forced" || result.reasonCode === "manual-rerun",
       reason: result.reason, reasonCode: result.reasonCode, pipelineRequest, provenance: HOST_PROVENANCE };
     const binding = openPendingAnswerCard(
@@ -372,7 +373,7 @@ describe("ToolApprovalContent approval help", () => {
 
   it("explains the host's one-time app-control question without labeling generic agent actions", async () => {
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const approve = buildSingleFlightAgentActionApprover(gate);
     const appControl = buildAppCommandCardApprover(approve);
     if (!approve || !appControl) throw new Error("Missing app-control approver");
@@ -392,7 +393,7 @@ describe("ToolApprovalContent approval help", () => {
       const view = renderCard(card);
       openHelp();
       expect(screen.getByTestId("approval-help-person-only")).toHaveTextContent(t("approvalHelp.personOnly"));
-      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
       await expect(action).resolves.toMatchObject({ approved: true });
       view.unmount();
 
@@ -416,7 +417,7 @@ describe("ToolApprovalContent approval help", () => {
     const permissionManager = new PermissionManager(join(dir, "policy.json"));
     permissionManager.setMode("allow");
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const write = vi.fn(async (_path: string) => undefined);
     const api = enforceMutatingEffects({ storage: { write } }, {
       pluginId: "fixture", approvalGate: gate, permissionManager, resolveStoragePath: (path) => join(dir, path), assertActive: () => {},
@@ -438,7 +439,7 @@ describe("ToolApprovalContent approval help", () => {
       expect(screen.getByTestId("approval-help-person-only")).toHaveTextContent(t("approvalHelp.personOnly"));
       expect(screen.queryByTestId("approval-help-why")).toBeNull();
       expect(write).not.toHaveBeenCalled();
-      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
       await action;
       expect(write).toHaveBeenCalledOnce();
     } finally {
@@ -510,7 +511,7 @@ describe("ToolApprovalContent approval help", () => {
       execute: write,
     }));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const allowDirectory = vi.fn(async (folder: string) => [folder]);
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("strict");

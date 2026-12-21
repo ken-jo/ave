@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { PluginMarketplaceService } from "../../plugins/marketplace.js";
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
@@ -96,7 +97,7 @@ async function withRunner(body: (fixture: {
 }) => Promise<void>) {
   const h = await stageRunHarness();
   const owner = makeMockWebContents();
-  const gate = new ApprovalGate(owner as never);
+  const gate = new ApprovalGate(testSurface(owner));
   const approval = deferred<ApprovalRequest>();
   owner.send.mockImplementation((channel: string, request: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) approval.resolve(request);
@@ -236,6 +237,7 @@ async function withOutputExecutor(
   const owner = makeMockWebContents();
   const nativeEvents = new EventEmitter();
   const surface = Object.assign(nativeEvents, owner) as unknown as WebContents;
+  testSurface(surface);
   let nextCard = deferred<ApprovalRequest>();
   const settled = deferred<string>();
   const events: string[] = [];
@@ -316,7 +318,7 @@ type OutputExecutorFixture = Parameters<Parameters<typeof withOutputExecutor>[1]
 
 function answerOutput({ gate, events, surface }: OutputExecutorFixture, card: ApprovalRequest, choice: "allow-once" | "deny-once" = "allow-once") {
   events.push("card answered");
-  gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice, nonce: card.nonce, hmac: card.hmac }, surface);
+  gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice, nonce: card.nonce, hmac: card.hmac }, testSurface(surface));
 }
 
 function outputPhonePage(id: string, authority: RequestedOutputPage["authority"] = { refreshCurrent: async () => true, isCurrent: () => true }): RequestedOutputPage {
@@ -340,7 +342,7 @@ it.each(["desktop", "phone"] as const)("lets the %s win a shared output card onc
   const exactArgs = { ...plainArgs, body: `<img src="external">\n${"내용".repeat(500)}` };
   const { card, decision } = await openOutputGate(fixture, 1, [], exactArgs);
   expect(card.sessionId).toBeDefined();
-  expect(gate.hasConversationInputHold(surface, id => id === card.sessionId)).toBe(true);
+  expect(gate.hasConversationInputHold(testSurface(surface), id => id === card.sessionId)).toBe(true);
   const [first] = gate.listRequestedOutputCards(phone);
   const [second] = gate.listRequestedOutputCards(other);
   if (!first || !second || !("handle" in first) || !("handle" in second)) throw new Error("Both paired pages must receive the request");
@@ -350,8 +352,8 @@ it.each(["desktop", "phone"] as const)("lets the %s win a shared output card onc
   expect(first.handle).not.toBe(second.handle);
   expect(gate.hasRecentRequestedOutputResolution(card.id)).toBe(false);
   expect(gate.listRequestedOutputCards(phone)).toEqual([first]);
-  await expect(gate.answerRequestedOutputCard(first.handle, "allow-once", other)).resolves.toBe("requested-output-card-unavailable");
-  const answer = gate.answerRequestedOutputCard(first.handle, "allow-once", phone);
+  await expect(gate.resolveWithFreshIdentity(first.handle, "allow-once", other)).resolves.toBe("requested-output-card-unavailable");
+  const answer = gate.resolveWithFreshIdentity(first.handle, "allow-once", phone);
   if (winningSurface === "desktop") {
     answerOutput(fixture, card, "deny-once");
     releaseIdentity.resolve(true);
@@ -366,7 +368,7 @@ it.each(["desktop", "phone"] as const)("lets the %s win a shared output card onc
   if (winningSurface === "phone") expect(handler).toHaveBeenCalledWith(PLUGIN_OUTPUT.toolName, exactArgs);
   expect(gate.hasRecentRequestedOutputResolution(card.id)).toBe(true);
   expect(gate.listRequestedOutputCards(other)).toEqual([{ requestId: card.id, resolvedBy: winningSurface === "phone" ? "tailnet-surface" : "desk" }]);
-  await expect(gate.answerRequestedOutputCard(second.handle, "allow-once", other)).resolves.toBe("approval-already-resolved");
+  await expect(gate.resolveWithFreshIdentity(second.handle, "allow-once", other)).resolves.toBe("approval-already-resolved");
   const entries = permissionEvents.filter(row => row.event === "approval_decided" && row.requestId === card.id);
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({ answeredBy: winningSurface === "phone" ? "tailnet-surface" : "desk" });
@@ -403,9 +405,9 @@ it("requires a fresh one-shot phone card when retrying a refused output", () => 
   if (!retry || !("handle" in retry)) throw new Error("No new output card");
   expect(retry.requestId).not.toBe(original.requestId);
   expect(retry.content).toEqual(original.content);
-  await expect(gate.answerRequestedOutputCard(original.handle, "allow-once", page)).resolves.toBe("approval-already-resolved");
+  await expect(gate.resolveWithFreshIdentity(original.handle, "allow-once", page)).resolves.toBe("approval-already-resolved");
   expect(handler).not.toHaveBeenCalled();
-  await expect(gate.answerRequestedOutputCard(retry.handle, "allow-once", page)).resolves.toBe("accepted");
+  await expect(gate.resolveWithFreshIdentity(retry.handle, "allow-once", page)).resolves.toBe("accepted");
   await h.drainRunWork();
   expect(handler).toHaveBeenCalledOnce();
   expect((await h.stageRun(itemId, binding.stageId)).outputExecutions).toMatchObject([{ status: "done" }]);
@@ -423,7 +425,7 @@ it.each(["desktop", "phone"] as const)("refuses %s retry after the previous hand
   const authority = { isCurrent: () => true, refreshCurrent: async () => true };
   const input = { ...binding, outputId: outcome.id };
   const shown = fixture.nextApproval();
-  const retry = caller === "desktop" ? h.engine.retryOutput(itemId, input, { surface, proof: outputRetryGesture(surface, itemId, input) })
+  const retry = caller === "desktop" ? h.engine.retryOutput(itemId, input, { surface: testSurface(surface), proof: outputRetryGesture(surface, itemId, input) })
     : h.engine.retryOutput(itemId, input, {
       kind: "tailnet", controller: outputPhoneController(), authority, canDeliver: () => true,
     });
@@ -455,7 +457,7 @@ it("refuses handler entry when the winning phone loses authority after Allow onc
   const { decision } = await openOutputGate(fixture);
   const [offered] = gate.listRequestedOutputCards(page);
   if (!offered || !("handle" in offered)) throw new Error("Missing phone offer");
-  await expect(gate.answerRequestedOutputCard(offered.handle, "allow-once", page)).resolves.toBe("accepted");
+  await expect(gate.resolveWithFreshIdentity(offered.handle, "allow-once", page)).resolves.toBe("accepted");
   await expect(decision).resolves.toMatchObject({ ok: true });
   expect(refreshCurrent).toHaveBeenCalledTimes(2);
   expect(handler).not.toHaveBeenCalled();
@@ -473,7 +475,7 @@ it("refuses unrenderable hook output on both approval surfaces before it reaches
     run, raw: { toolName, owner, ownerId, args: plainArgs, summary: "Deliver" } });
   if (!request.ok) throw new Error(request.code);
   const signal = new AbortController().signal;
-  await expect(hooks.execute({ run, stageId: "review", output: request.output, approvalSurface: surface,
+  await expect(hooks.execute({ run, stageId: "review", output: request.output, approvalSurface: testSurface(surface),
     binding: { itemId: run.itemId, runId: run.runId, stageId: "review", attempt: 1, resultHash: "result", outputHash: "outputs" },
     workspace: { root: h.dir }, canExecute: () => true, signal, authority: signal }))
     .resolves.toMatchObject({ status: "failed", detail: "output-args-not-displayable" });
@@ -526,14 +528,14 @@ it.each(cases)("shows and executes identical args for %s after the ordinary appr
   const mkdtemp = vi.spyOn(fsPromises, "mkdtemp").mockImplementation(observeMkdtemp);
   const readFile = vi.spyOn(fs, "readFileSync").mockImplementation(observeReadFile);
   try {
-    const pending = hooks.execute({ run, stageId: "review", output: request.output, approvalSurface: fixture.surface,
+    const pending = hooks.execute({ run, stageId: "review", output: request.output, approvalSurface: testSurface(fixture.surface),
       binding: { itemId: run.itemId, runId: run.runId, stageId: "review", attempt: 1, resultHash: "result", outputHash: "outputs" },
       workspace: { root: h.dir }, canExecute: () => true, signal: new AbortController().signal, authority: new AbortController().signal });
     const card = await Promise.race([shown, pending.then(() => undefined)]);
     expect(card).toBeDefined();
     if (!card) throw new Error("The tool did not ask for approval");
     expect(card.sessionId).toEqual(expect.stringMatching(`^workflow-output:${run.itemId}:${run.runId}:`));
-    expect(approvalSurfaceRegistry.resolve(card.sessionId)).toBe(fixture.surface);
+    expect(approvalSurfaceRegistry.resolve(card.sessionId)).toBe(testSurface(fixture.surface));
     expect(canonicalWorkflowJson(card.args)).toBe(request.output.args);
     expect(events).toEqual(["card shown"]);
     expect(handler).not.toHaveBeenCalled();
@@ -575,7 +577,7 @@ async function openOutputGate(fixture: OutputExecutorFixture, count = 1, later: 
   (surface as unknown as EventEmitter).emit("before-mouse-event", {}, { type: "mouseUp" });
   const proof = securitySettingsGestures.consume(surface, { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, itemId, binding) });
   if (!proof) throw new Error("Missing approval gesture");
-  const decision = h.engine.decideStageGate(itemId, binding, { kind: "local-desktop", receipt: { surface, proof } });
+  const decision = h.engine.decideStageGate(itemId, binding, { kind: "local-desktop", receipt: { surface: testSurface(surface), proof } });
   const card = await Promise.race([fixture.shown, decision.then(() => undefined)]);
   if (!card) throw new Error("The output did not reach its approval card");
   expect(fixture.handler).not.toHaveBeenCalled();
@@ -687,7 +689,7 @@ async function openRetryCard(fixture: OutputExecutorFixture, itemId: number, bin
   const input = { runId, stageId, attempt, outputHash, outputId };
   const proof = outputRetryGesture(surface, itemId, input);
   const shown = fixture.nextApproval();
-  const retry = h.engine.retryOutput(itemId, input, { surface, proof });
+  const retry = h.engine.retryOutput(itemId, input, { surface: testSurface(surface), proof });
   const retryCard = await Promise.race([shown, retry.then(() => undefined)]);
   if (!retryCard) throw new Error("The retry did not reach its approval card");
   return { retry, retryCard };

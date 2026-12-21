@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { execFileSync } from "node:child_process";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -193,7 +194,7 @@ it("keeps the plan host-only through the card and saved-rule validation", async 
   setProcessPlatform("win32");
   const command = "Invoke-Expression 'Get-Date'";
   const wc = { isDestroyed: () => false, send: vi.fn<(channel: string, payload: unknown) => void>() };
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const controller = new AbortController();
   const pending = requestBoundShellCard(gate, {
     id: "pinned-rule", category: "tool", toolName: "powershell", toolCategory: "shell", source: "builtin",

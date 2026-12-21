@@ -1,3 +1,5 @@
+import { sameSurface } from "../../permissions/approval-surface-registry.js";
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 import { exactRecord, parseDecidePlanInput, parseDecideStageInput, isStageAttempt, parseJoinBinding, parseTemplateRunTuple, PLAN_HASH_PATTERN, RUN_ID_PATTERN } from "../../work-board/work-decision-input.js";
 import { maskWorkflowText, withoutWorkflowProjection } from "../../work-board/workflow/run-read-projection.js";
@@ -25,7 +27,7 @@ import type {
 } from "../../shared/work-board-types.js";
 import { MAX_PLAN_NOTE_LENGTH, workBoardOriginSessionId } from "../../shared/work-board-types.js";
 import { workBoardDecisionChannel, workBoardDecisionKey, type WorkBoardDecisionChannel } from "../../shared/work-board-decision-intent.js";
-import { securitySettingsGestures, type SecuritySettingsDecision, type SecuritySettingsGestureProof } from "../security-settings-gesture.js";
+import { securitySettingsGestures, type SecuritySettingsDecision } from "../security-settings-gesture.js";
 import { deliverWorkBoardFailure, setWorkBoardProjectScope, workBoardProjectAllows } from "../work-board-project-scope.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { sanitizeOutgoingInput } from "../handlers/chat.js";
@@ -219,7 +221,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     return windows.some((window) => window && !window.isDestroyed() && window.webContents === sender);
   };
 
-  const decisionTokens = new WeakMap<WebContents, { frame: WebFrameMain; token: string; proof: SecuritySettingsGestureProof }>();
+  const decisionTokens = new WeakMap<WebContents, SecuritySettingsDecision & { frame: WebFrameMain; token: string }>();
   handle(WORK_BOARD.captureDecisionIntent, (e, token: unknown, key: unknown) => {
     if (!validateHostRendererSender(e) || !isBoardOwnerFrame(e)) {
       auditUnauthorized(WORK_BOARD.captureDecisionIntent);
@@ -228,8 +230,9 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     const channel = workBoardDecisionChannel(key);
     if (!channel || typeof token !== "string" || !/^[0-9a-f-]{36}$/u.test(token)) return false;
     const proof = securitySettingsGestures.consume(e.sender, { channel, payload: key });
-    if (!proof) return false;
-    decisionTokens.set(e.sender, { frame: e.sender.mainFrame, token, proof });
+    const surface = surfaceForContents(e.sender);
+    if (!proof || !surface) return false;
+    decisionTokens.set(e.sender, { frame: e.sender.mainFrame, token, proof, surface });
     return true;
   });
 
@@ -237,9 +240,10 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     const captured = decisionTokens.get(e.sender);
     if (!captured || captured.token !== token) return null;
     decisionTokens.delete(e.sender);
-    return captured.frame === e.senderFrame
+    const surface = surfaceForContents(e.sender);
+    return surface && sameSurface(surface, captured.surface) && captured.frame === e.senderFrame
       && securitySettingsGestures.matches(e.sender, captured.proof, { channel, payload: workBoardDecisionKey(channel, id, input) })
-      ? { surface: e.sender, proof: captured.proof } : null;
+      ? { surface, proof: captured.proof } : null;
   }
 
   const spendDecisionIntent = (...args: Parameters<typeof takeDecisionIntent>): boolean => takeDecisionIntent(...args) !== null;
@@ -347,7 +351,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     try {
       const result: WorkItemRunResult = await engine.runItem(
         id,
-        { ...(agentName ? { agentName } : {}), ...(templateSource ? { templateSource } : {}), approvalSurface: sender },
+        { ...(agentName ? { agentName } : {}), ...(templateSource ? { templateSource } : {}), approvalSurface: surfaceForContents(sender) },
       );
       broadcastToAppWindows(deps, WORK_BOARD.runFinished, {
         itemId: id,
@@ -635,7 +639,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       const outcome = await workBoardEngine.decidePlan(
         id,
         { runId: parsed.runId, planHash: parsed.planHash, decision: parsed.decision, ...(note !== undefined ? { note } : {}) },
-        { approvalSurface: e.sender },
+        { approvalSurface: surfaceForContents(e.sender) },
       );
       if (!outcome.result.ok) return outcome.result;
       logPermissionEvent("work_board_decision", {
@@ -870,7 +874,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         const result = await workBoardEngine.runBriefing(briefingKind, {
           projectRoot: resolved.project.projectRoot,
           includeUnscoped: resolved.project.isDefault === true,
-          approvalSurface: e.sender,
+          approvalSurface: surfaceForContents(e.sender),
         });
         return workBoardProjectAllows(e.sender, resolved.project.projectRoot) ? result : { status: "error", kind: briefingKind, reason: PROJECT_NOT_ALLOWED_REASON };
       } catch (err) {

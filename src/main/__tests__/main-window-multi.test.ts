@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
 import { EventEmitter } from "node:events";
@@ -682,17 +683,18 @@ describe("main windows", () => {
     const secondId = second.id;
     const firstSurface = first.webContents;
     const secondSurface = second.webContents;
+    const closingSurface = testSurface(secondSurface);
     const update = vi.spyOn(approvalSurfaces, "updateApprovalSurface");
     try {
-      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "closing-owner", surface: secondSurface as never });
-      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "remaining-owner", surface: firstSurface as never });
+      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "closing-owner", surface: testSurface(secondSurface) });
+      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "remaining-owner", surface: testSurface(firstSurface) });
       first.emit("focus");
       second.emit("focus");
       second.destroyed = true;
       expect(() => second.webContents).toThrow(TypeError);
       expect(() => second.id).toThrow(TypeError);
       expect(() => second.emit("closed")).not.toThrow();
-      expect(update).toHaveBeenCalledWith({ kind: "release-owner", surface: secondSurface });
+      expect(update).toHaveBeenCalledWith({ kind: "surface/detached", surface: closingSurface });
       expect(killTerminalsOwnedBy).toHaveBeenCalledWith(secondId);
       expect(getAppWindows()).toEqual([first, third]);
       expect(appState.getMainWindow()).toBe(first);
@@ -700,7 +702,7 @@ describe("main windows", () => {
       // Prove revocation independently of the surface's destroyed check.
       second.destroyed = false;
       expect(approvalSurfaces.approvalSurfaceRegistry.resolve("closing-owner")).toBeNull();
-      expect(approvalSurfaces.approvalSurfaceRegistry.resolve("remaining-owner")).toBe(firstSurface);
+      expect(approvalSurfaces.approvalSurfaceRegistry.resolve("remaining-owner")).toBe(testSurface(firstSurface));
       second.destroyed = true;
       second.emit("focus");
       expect(appState.getMainWindow()).toBe(first);

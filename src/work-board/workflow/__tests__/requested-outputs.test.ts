@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -111,7 +112,7 @@ function gesture(channel: typeof WORK_BOARD.decideStage | typeof WORK_BOARD.retr
   events.emit("before-mouse-event", {}, { type: "mouseUp" });
   const proof = securitySettingsGestures.consume(surface, { channel, payload: workBoardDecisionKey(channel, id, input) });
   if (!proof) throw new Error("Missing native gesture receipt");
-  return { surface, proof };
+  return { surface: testSurface(surface), proof };
 }
 
 async function parked(body: (fixture: Awaited<ReturnType<typeof stageRunHarness>>, id: number, binding: {

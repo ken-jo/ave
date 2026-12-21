@@ -1,3 +1,4 @@
+import { isSurfaceAttached } from "../../permissions/approval-surface-registry.js";
 import type { OutputExecution } from "./shipped-shapes.js";
 import { isRemoteControllerAuthorityCurrent } from "../../shared/chat-origin.js";
 import type { StageOutputRetryInput, StageOutputRetryResult } from "../../shared/work-board-types.js";
@@ -55,7 +56,7 @@ export function createRecordedOutputEffects(deps: {
       result = await outputs.execute({ run, stageId: stage.stageId, output, approvalSurface: surface.desktop, controller: surface.controller, signal, authority,
         binding: { itemId: run.itemId, runId: run.runId, stageId: stage.stageId, attempt: stage.attempt, resultHash: current.resultHash, outputHash: hash },
         canExecute: () => canExecute() && deps.canAdmitRunEffect(run, authority) && isRemoteControllerAuthorityCurrent(surface.controller)
-          && (!isWorkflowPush(output.decl) || surface.controller !== undefined || surface.desktop?.isDestroyed() === false),
+          && (!isWorkflowPush(output.decl) || surface.controller !== undefined || isSurfaceAttached(surface.desktop)),
         workspace: { root: workspaceRoot, repository: record.runWorkspace?.kind === "git" ? run.projectRoot : undefined },
       }).catch(() => ({ id: output.id, status: "failed", detail: signal.aborted ? "output-execution-interrupted" : "output-execution-failed" }));
     }
@@ -85,7 +86,7 @@ export function createRecordedOutputEffects(deps: {
     const project = source.kind === "schedule-attachment" ? await deps.scheduledProject(source) : source.projectRoot;
     if (project === null) return { ok: false, reason: "not_found" };
     const projectRoot = project === undefined ? undefined : resolveProjectRoot(project);
-    const canExecute = () => (surface.desktop?.isDestroyed() === false || surface.controller !== undefined && isRemoteControllerAuthorityCurrent(surface.controller))
+    const canExecute = () => (isSurfaceAttached(surface.desktop) || surface.controller !== undefined && isRemoteControllerAuthorityCurrent(surface.controller))
       && (project === undefined || resolveProjectRoot(project) === projectRoot && projectRoot !== null);
     if (!canExecute()) return { ok: false, reason: "not_found" };
 

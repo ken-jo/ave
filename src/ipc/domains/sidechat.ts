@@ -1,3 +1,4 @@
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Side chat owns independent loops and streams; never mutate the main conversation.
@@ -160,7 +161,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       ? owner : null;
   };
   const registerApprovalOwner = (loop: ConversationLoop, contents: WebContents): void => {
-    updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: contents });
+    updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: surfaceForContents(contents) });
   };
 
   // Keep turn bookkeeping per loop so pane and rail turns cannot block or cancel one another.
@@ -258,7 +259,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       getSessionId: () => loop.getSessionId(),
       isCurrent: () => !window.isDestroyed() && !contents.isDestroyed() && mainWindowForContents(contents)?.id === window.id
         && turns.queueTarget === target && (!target.surface || panes.get(window.id, target.surface.tabId) === loop),
-      isHeld: () => deps.approvalGate?.hasConversationInputHold(contents, sessionId => sessionId === loop.getSessionId()) ?? false,
+      isHeld: () => deps.approvalGate?.hasConversationInputHold(surfaceForContents(contents), sessionId => sessionId === loop.getSessionId()) ?? false,
       isReady: readiness.isReady,
       isBusy: () => turns.active !== null || turns.reserved || turns.settling.size > 0 || loop.isSessionTransitioning(),
       isTurnRunning: () => turns.active !== null

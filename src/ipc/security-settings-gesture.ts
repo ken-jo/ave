@@ -1,3 +1,5 @@
+import { contentsForSurface } from "../main/approval-surfaces.js";
+import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { WebContents } from "electron";
 import { createHash } from "node:crypto";
 import { USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
@@ -9,7 +11,7 @@ interface SecuritySettingsOperation {
 }
 
 /** Main's receipt that one native input authorized one operation. */
-export interface SecuritySettingsGestureProof {
+interface SecuritySettingsGestureProof {
   readonly sequence: number;
   readonly receivedAt: number;
   readonly channel: string;
@@ -18,7 +20,7 @@ export interface SecuritySettingsGestureProof {
 }
 
 export interface SecuritySettingsDecision {
-  readonly surface: WebContents;
+  readonly surface: SurfaceRef;
   readonly proof: SecuritySettingsGestureProof;
 }
 
@@ -80,7 +82,12 @@ function createSecuritySettingsGestureTracker() {
       return latest.get(contents)?.proof === proof && age >= 0 && age <= USER_GESTURE_LIFETIME_MS
         && proof.channel === operation.channel && proof.payloadDigest === payloadDigest(operation.payload);
     },
-    redeem(decision: SecuritySettingsDecision | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
+    redeemSurface(decision: SecuritySettingsDecision, operation: SecuritySettingsOperation) {
+      const contents = contentsForSurface(decision.surface);
+      if (!contents || !this.redeem({ surface: contents, proof: decision.proof }, operation)) return null;
+      return decision.surface;
+    },
+    redeem(decision: { surface: WebContents; proof: SecuritySettingsGestureProof } | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
       if (!decision) return null;
       const { surface, proof } = decision;
       const receipt = latest.get(surface);

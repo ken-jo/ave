@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
@@ -329,11 +330,11 @@ describe("browser tools", () => {
             ...(!options.denySurface && request.userOwnedSurface && !request.userOwnedSurfaceReviewFallback ? { userOwnedSurfaceChoice: options.surfaceChoice ?? "ask" } : {}),
             nonce: request.nonce,
             hmac: request.hmac,
-          }, nativeWebContents as never);
+          }, testSurface(nativeWebContents));
         })());
       },
     };
-    const gate = new ApprovalGate(nativeWebContents as never, undefined, options.approvalWaitMs);
+    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, options.approvalWaitMs);
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const history = new ConversationHistory();
     let seq = 0;
@@ -3831,7 +3832,7 @@ describe("browser tools", () => {
         onCard: (card) => {
           h.gate.resolveFromDesktopRenderer(card.id, {
             requestId: card.id, choice: "allow-once", userOwnedSurfaceChoice: "ask", nonce: card.nonce, hmac: card.hmac,
-          }, h.rendererWebContents as never);
+          }, testSurface(h.rendererWebContents));
           if (openerGuest !== undefined) dismissedPageDialogs.note(openerGuest, "confirm", "Submit transfer?");
           releaseClick();
         },

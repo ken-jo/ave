@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "./approval-gate.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
 import { isDirectRuleAsk, isNoApproverDenial } from "./decision-pipeline.js";
@@ -582,7 +583,8 @@ export async function gateMutatingEffect(params: {
   });
   const card = openPendingAnswerCard(manager, permission, recheckEffect, "stale-refused",
     { gate: params.approvalGate, requestId, action, uses: ["effect", "rule-save"] });
-  const decision = await params.approvalGate.requestAndWait(bindPendingAnswerRequest({
+  const approvalPort: Pick<ApprovalPort, "requestAndWait"> = params.approvalGate;
+  const decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
     id: requestId,
     category: "agent-action",
     kind: "agent-action",

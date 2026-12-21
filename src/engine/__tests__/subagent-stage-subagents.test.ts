@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
@@ -41,7 +42,7 @@ const CWD = process.cwd();
 
 function fixture(saveSessionMetadata: (sessionId: string) => Promise<void> = async () => undefined) {
   const contents = makeMockWebContents();
-  updateApprovalSurface({ kind: "attach", sessionId: "work-board:1", surface: contents as never });
+  updateApprovalSurface({ kind: "attach", sessionId: "work-board:1", surface: testSurface(contents) });
   const gate = new ApprovalGate(sessionId => approvalSurfaceRegistry.resolve(sessionId));
   const registry = new ToolRegistry();
   const request = vi.spyOn(gate, "requestAndWait");
@@ -321,11 +322,11 @@ it("the grandchild resolves the stage's approval surface", async () => {
   const { contents, tool, turn, start } = fixture();
   turn.mockImplementation(async function (this: ConversationLoop, prompt, _callbacks, signal) {
     if (prompt === "stage") {
-      expect(approvalSurfaceRegistry.resolve(this.sessionId)).toBe(contents);
+      expect(approvalSurfaceRegistry.resolve(this.sessionId)).toBe(testSurface(contents));
       const result = await tool.execute({ title: "Extract", instructions: "grandchild" }, toolContext(this.sessionId, signal));
       expect(result.isError).toBe(false);
     } else {
-      expect(approvalSurfaceRegistry.resolve(this.sessionId)).toBe(contents);
+      expect(approvalSurfaceRegistry.resolve(this.sessionId)).toBe(testSurface(contents));
     }
     return done;
   });

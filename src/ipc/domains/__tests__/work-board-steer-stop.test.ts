@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { captureWorkBoardTestGesture, invokeWithWorkBoardTestKey, workBoardTestSender } from "../../../__tests__/support/work-board-ipc.js";
 // Steer and stop are local-user controls (permission-decision-tree.md S→T): sender-validated, board-owner frame, and a consumed keyboard
@@ -195,7 +196,7 @@ describe("work-board decide-plan IPC", () => {
   it("forwards the decision with the deciding window as the surface and audits it without the note", async () => {
     const { event, decidePlan, log, owner } = setupDecide();
     await expect(decidePlanAsUser(event, 7, { ...INPUT, note: "PRIVATE-NOTE" })).resolves.toEqual({ ok: true, status: "approved" });
-    expect(decidePlan).toHaveBeenCalledWith(7, { runId: "run-1", planHash: HASH, decision: "approve", note: "PRIVATE-NOTE" }, { approvalSurface: owner });
+    expect(decidePlan).toHaveBeenCalledWith(7, { runId: "run-1", planHash: HASH, decision: "approve", note: "PRIVATE-NOTE" }, { approvalSurface: testSurface(owner) });
     await expect(decidePlanAsUser(event, 7, { ...INPUT, decision: "reject" })).resolves.toEqual({ ok: true, status: "rejected" });
     expect(log.mock.calls).toEqual([
       [{ event: "work_board_decision", itemId: 7, operation: "decide-plan", decision: "approve", outcome: "approved" }],
