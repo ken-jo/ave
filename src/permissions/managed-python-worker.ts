@@ -456,8 +456,13 @@ export interface ManagedPythonBinding {
   assertCurrent(): void;
 }
 
+type ProgramWorkerSpec = PluginWorkerSpec & { readonly command: string };
+export function selectManagedPythonWorker(spec: ProgramWorkerSpec, binding?: ManagedPythonBinding): ProgramWorkerSpec;
+export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding: ManagedPythonBinding): ProgramWorkerSpec;
+export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding?: ManagedPythonBinding): PluginWorkerSpec;
 export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding?: ManagedPythonBinding): PluginWorkerSpec {
   if (!binding) {
+    if (typeof spec.command !== "string") return spec;
     const command = windowsPathKey(spec.command);
     if (isManagedPythonRuntimePath(command) && /\\python(?:w)?\.exe$/iu.test(command)) {
       throw new ManagedPythonUnverifiedError();

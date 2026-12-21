@@ -1362,8 +1362,10 @@ export interface PluginWorkerSpec {
    * invalid ids fail closed so case-insensitive filesystems cannot alias workers.
    */
   readonly workerId: string;
-  /** The worker executable to spawn (absolute path or PATH-resolved name). */
-  readonly command: string;
+  /** A host program (absolute path or lookup name), or a declared runtime dependency
+   * and the logical key of an executable in its platform artifact. The host
+   * verifies the sealed executable before review and never searches for that key. */
+  readonly command: string | { readonly dependency: string; readonly executable: string };
   /** Argv for the worker. */
   readonly args?: readonly string[];
   /** Extra env merged onto the host's secret-stripped base env. */

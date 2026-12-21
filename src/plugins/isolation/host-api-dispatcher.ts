@@ -703,8 +703,18 @@ function decodeWorkerSpec(
   const workerId = spec.workerId;
   const command = spec.command;
   if (typeof workerId !== "string") rejectArgument(call.path, "spec.workerId must be a string");
-  if (typeof command !== "string") rejectArgument(call.path, "spec.command must be a string");
-  if (isRelativeHostProgram(command)) rejectArgument(call.path, `spec.command is relative. ${HOST_PROGRAM_PATH_GUIDANCE}`);
+  let validatedCommand: PluginWorkerSpec["command"];
+  if (typeof command === "string") {
+    validatedCommand = command;
+    if (isRelativeHostProgram(command)) rejectArgument(call.path, `spec.command is relative. ${HOST_PROGRAM_PATH_GUIDANCE}`);
+  } else if (!command || typeof command !== "object" || Array.isArray(command)
+    || !("dependency" in command) || typeof command.dependency !== "string"
+    || !("executable" in command) || typeof command.executable !== "string"
+    || Object.keys(command).length !== 2) {
+    rejectArgument(call.path, "spec.command must be a string or { dependency, executable }");
+  } else {
+    validatedCommand = { dependency: command.dependency, executable: command.executable };
+  }
   const args = optionalStringList(call, spec, "args");
   const allowReadPaths = optionalStringList(call, spec, "allowReadPaths");
   const allowWritePaths = optionalStringList(call, spec, "allowWritePaths");
@@ -745,7 +755,7 @@ function decodeWorkerSpec(
       : allowWritePaths;
     return {
       workerId,
-      command,
+      command: validatedCommand,
       ...(args !== undefined ? { args } : {}),
       ...(env !== undefined ? { env: env as Record<string, string | undefined> } : {}),
       ...(readGrants !== undefined ? { allowReadPaths: readGrants } : {}),

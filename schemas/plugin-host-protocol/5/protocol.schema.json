@@ -3814,7 +3814,26 @@
                   "type": "array"
                 },
                 "command": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "properties": {
+                        "dependency": {
+                          "type": "string"
+                        },
+                        "executable": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "dependency",
+                        "executable"
+                      ],
+                      "type": "object"
+                    }
+                  ]
                 },
                 "control": {
                   "$ref": "#/$defs/types/PluginWorkerControl"

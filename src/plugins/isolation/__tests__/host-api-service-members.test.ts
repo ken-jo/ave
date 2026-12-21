@@ -1170,6 +1170,22 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     expect(harness.child.openSubscriptionCount).toBe(0);
   });
 
+  it("delegates a logical executable without accepting extra command fields", async () => {
+    const spawnWorker = vi.fn(async () => makeFakeWorker());
+    const harness = await createServiceHarness({ spawnWorker });
+    const command = { dependency: "index", executable: "scan" };
+    const spec = { workerId: "scan", control: "output-only-v1" as const, command };
+    const requestWorker = harness.child.hostApi.spawnWorker;
+    if (!requestWorker) throw new Error("Missing worker launcher");
+    await requestWorker(spec);
+    expect(spawnWorker).toHaveBeenCalledWith(spec);
+    const forged = { ...command, root: "/foreign" };
+    await expect(requestWorker({ ...spec, command: forged })).rejects.toMatchObject({
+      code: "argument-marshalling-rejected",
+    });
+    expect(spawnWorker).toHaveBeenCalledTimes(1);
+  });
+
   it("returns actionable validation for a relative worker command to the plugin", async () => {
     const spawnWorker = vi.fn(async () => makeFakeWorker());
     const harness = await createServiceHarness({ spawnWorker });

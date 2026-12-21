@@ -87,7 +87,7 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: () => () => {},
 }));
 
-import { __resetActiveWrappedWorkersForTest, spawnWorker, waitForPluginWorkersStopped, WorkerAlreadyRunningError } from "../worker-spawn.js";
+import { runWithWindowsMxcWorkerParent, withWorkerCommand, __resetActiveWrappedWorkersForTest, spawnWorker, waitForPluginWorkersStopped, WorkerAlreadyRunningError } from "../worker-spawn.js";
 
 const platform = process.platform;
 beforeAll(() => { Object.defineProperty(process, "platform", { value: "win32" }); });
@@ -117,6 +117,30 @@ const spec = (write: string) => ({
 });
 
 describe("contained plugin worker", () => {
+  it("keeps the host binding across review and launches only in the caller's holder", async () => {
+    const dependency = await import("../sealed-dependency-worker.js");
+    const image = "D:\\sealed\\bin\\tool.exe";
+    const binding = { assertBound: vi.fn(), pin: { image, root: dirname(image) } };
+    const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue({
+      ...binding.pin, binding,
+    } as unknown as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>);
+    const command = { dependency: "tool", executable: "tool" };
+    const request = { command, control: "output-only-v1" as const, workerId: "indexer" };
+    const launch = () => withWorkerCommand("example-plugin", {}, request, async resolved => {
+      await Promise.resolve();
+      expect(resolved.command).toBe(image);
+      return spawnWorker({ ...resolved, pluginId: "example-plugin" });
+    });
+    try {
+      await expect(launch()).rejects.toThrow(/confined dependency worker/);
+      await runWithWindowsMxcWorkerParent(parent, launch);
+      expect(binding.assertBound).toHaveBeenCalledWith("example-plugin", image);
+      expect(holder(0).input).toMatchObject({ command: image, dependency: binding, allowWrite: [] });
+    } finally {
+      select.mockRestore();
+    }
+  });
+
   it("starts in its own holder with the spec's grants and never reaches the account route", async () => {
     const worker = await spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" });
 
