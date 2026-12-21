@@ -1,11 +1,11 @@
 /** bun scripts/perf/bench-transcript-scale.ts --sizes 10M,100M,1G,3G [--compare <ref>] [--json] */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { createBenchmarkRoot, runChild, withBenchmarkCleanup } from "./transcript-scale/cleanup.js";
 import { MIB, STRIDE } from "./transcript-scale/fixture.js";
-import { compareTable, ITERATIONS, parseOptions, type SizeRow, type Stage } from "./transcript-scale/results.js";
+import { repositoryTable, compareTable, ITERATIONS, parseOptions, type SizeRow, type Stage } from "./transcript-scale/results.js";
 import type { Job } from "./transcript-scale/worker.js";
 
 const repo = resolve(import.meta.dirname, "../..");
@@ -28,6 +28,8 @@ function target(cwd: string, sha: string, scripts: string) {
   const dir = mkdtempSync(join(root, "build-"));
   const rows: (SizeRow & { status: Stage["status"] })[] = [];
   const report = {
+    indexTrials: options.trials,
+    workingTree: cwd === repo && !!git("status", "--porcelain"),
     sha,
     host: {
       platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model, memoryMiB: totalmem() / MIB,
@@ -41,7 +43,7 @@ function target(cwd: string, sha: string, scripts: string) {
     function worker(job: Job | "fixture") {
       return runChild(signal, cwd, "node", [
         "--expose-gc", "--import", "tsx", join(scripts, "worker.ts"), job, dir, String(sizeMiB),
-      ], { ...process.env, AVE_HOME: home, HOME: home, TMPDIR: home, NODE_ENV: "production" });
+      ], { ...process.env, AVE_HOME: home, HOME: home, NODE_ENV: "production" });
     }
     async function run(job: Job): Promise<Stage> {
       console.error(`${sha.slice(0, 10)} ${sizeMiB} MiB ${job}`);
@@ -64,6 +66,29 @@ function target(cwd: string, sha: string, scripts: string) {
         return;
       }
       const scan = await run("scan");
+      if (options.repositoryOnly) {
+        const row: SizeRow = { sizeMiB, scan };
+        if (existsSync(join(cwd, "src/memory/transcript-index.ts"))) {
+          const indexHome = mkdtempSync(join(home, "progress-"));
+          try {
+            // Keep the writer's retained ID array and process high-water mark out of recovery.
+            row.index = {};
+            for (const phase of ["index", "recover"]) {
+              console.error(`${sha.slice(0, 10)} ${sizeMiB} MiB ${phase}`);
+              await runChild(signal, cwd, "node", ["--expose-gc", "--import", "tsx",
+                join(scripts, "../transcript-index-scenarios.ts"), indexHome, String(sizeMiB), String(options.trials), phase],
+              { ...process.env, AVE_HOME: indexHome, HOME: indexHome, NODE_ENV: "production" });
+              Object.assign(row.index, JSON.parse(readFileSync(join(indexHome, `${phase}.json`), "utf8")));
+            }
+          } catch (error) {
+            signal.throwIfAborted();
+            row.index = { ...row.index, [row.index?.["index-cold"] ? "index-recover" : "index-cold"]: failure(error, "index") };
+          }
+        }
+        const failed = scan.status === "failed" || Object.values(row.index ?? {}).some(stage => stage.status === "failed");
+        rows.push({ ...row, status: failed ? "failed" : "ok" });
+        return;
+      }
       const open = await run("open");
       const row: SizeRow = { sizeMiB, open, scan };
       if (open.status === "ok") {
@@ -79,9 +104,16 @@ function target(cwd: string, sha: string, scripts: string) {
   return { report, measure };
 }
 
+// A frozen install may register repository hooks. Keep the comparison checkout and its git
+// configuration in the disposable directory when running repository diagnostics.
+const local = join(root, "source.git");
+const worktree = (...args: string[]) => options.repositoryOnly
+  ? execFileSync("git", ["-C", local, "worktree", ...args])
+  : git("worktree", ...args);
 let attached = false;
 async function installBase(sha: string, signal: AbortSignal) {
-  git("worktree", "add", "--detach", checkout, sha);
+  if (options.repositoryOnly) git("clone", "--local", "--bare", "--shared", repo, local);
+  worktree("add", "--detach", checkout, sha);
   attached = true;
   await runChild(signal, checkout, "bun", ["install", "--frozen-lockfile"]);
   // Use the caller's probes even when the historical checkout predates the benchmark.
@@ -89,11 +121,14 @@ async function installBase(sha: string, signal: AbortSignal) {
   mkdirSync(perf, { recursive: true });
   const scripts = mkdtempSync(join(perf, "transcript-scale-"));
   cpSync(harness, scripts, { recursive: true });
+  if (options.repositoryOnly && existsSync(join(checkout, "src/memory/transcript-index.ts"))) {
+    cpSync(join(harness, "../transcript-index-scenarios.ts"), join(perf, "transcript-index-scenarios.ts"));
+  }
   return target(checkout, sha, scripts);
 }
 
 await withBenchmarkCleanup(root, () => {
-  if (attached) git("worktree", "remove", "--force", checkout);
+  if (attached) worktree("remove", "--force", checkout);
 }, async signal => {
   const base = baseSha ? await installBase(baseSha, signal) : undefined;
   const head = target(repo, headSha, harness);
@@ -101,8 +136,10 @@ await withBenchmarkCleanup(root, () => {
     await base?.measure(size, signal);
     await head.measure(size, signal);
   }
+  if (options.repositoryOnly && (head.report.rows.some(row => row.status === "failed" || !row.index)
+    || base?.report.rows.some(row => row.status === "failed"))) process.exitCode = 1;
   if (base) {
-    const markdown = compareTable(base.report, head.report);
+    const markdown = options.repositoryOnly ? repositoryTable(base.report, head.report) : compareTable(base.report, head.report);
     if (options.json) {
       console.error(markdown);
       console.log(JSON.stringify({ base: base.report, head: head.report, markdown }, null, 2));

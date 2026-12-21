@@ -16,6 +16,7 @@ export const MAIN_ENTRY_POINTS = Object.freeze({
   "mxc-shell-supervisor": "src/permissions/mxc-shell-supervisor.ts",
   // A confined plugin child process runs this file directly, so it is its own entry and no module inside main.js.
   "plugin-child-main": "src/plugins/isolation/plugin-child-main.ts",
+  "transcript-index-worker": "src/main/transcript-index-worker.ts",
   "memory-map-worker": "src/main/memory-map/worker-main.ts",
   "windows-boot-path-facts-worker": "src/main/windows-boot-path-facts-worker-main.ts",
   // Verified shell commands inspect repository evidence in this resident worker thread.
