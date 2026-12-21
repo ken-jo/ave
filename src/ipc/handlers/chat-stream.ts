@@ -4,7 +4,8 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { type KeyboardIntentRecord, receiveUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
@@ -94,7 +95,7 @@ export async function runStreamedTurn(
     thinkingOverride?: RunTurnOptions["thinkingOverride"];
     inputOrigin: ChatInputOrigin;
     /** Main's verified keyboard intent for this exact send; required for a user-keyboard turn and never defaulted. */
-    userKeyboardIntent?: VerifiedUserKeyboardIntent;
+    userKeyboardIntent?: KeyboardIntentRecord;
     /** DLP-before-send keyboard text used only to mint a host RequestAnchor. */
     requestAnchorRawIntent?: string;
     rolePrompt?: ActiveRolePrompt;
@@ -142,6 +143,12 @@ export async function runStreamedTurn(
     throw new Error("too-many-resource-attachments");
   }
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
+  const userKeyboardIntent = inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined
+    ? receiveUserKeyboardIntent(options.userKeyboardIntent, conversationLoop.getSessionId(), input)
+    : undefined;
+  if (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined && !userKeyboardIntent) {
+    throw new Error("ConversationLoop.runTurn received a keyboard intent this host did not mint for this turn");
+  }
   const originSource = envelope?.source ?? null;
   let suggestionRoute: SuggestionModelRoute | undefined;
   let suggestionInput = options.suggestionInput;
@@ -371,7 +378,7 @@ export async function runStreamedTurn(
         : {}),
       inputOrigin,
       // A staged envelope's origin replaces a claimed keyboard one; its intent is then not forwarded.
-      ...(inputOrigin === "user-keyboard" && options.userKeyboardIntent ? { userKeyboardIntent: options.userKeyboardIntent } : {}),
+      ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
       ...(options.requestAnchorRawIntent !== undefined
         ? { requestAnchorRawIntent: options.requestAnchorRawIntent }
         : {}),
@@ -399,7 +406,7 @@ export async function runStreamedTurn(
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
-  const userInitiated = (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined)
+  const userInitiated = userKeyboardIntent !== undefined
     || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
   const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"
     && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked && !authorizationRequired

@@ -17,7 +17,7 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
-import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { wrapChildReportForParentJudgment } from "../a2a-subagent-message-codec.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import { t } from "../../i18n/runtime.js";
@@ -107,7 +107,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       expect(loop.queueGuidanceWithDisposition("Revise the answer", {})).toBe("queued");
     };
     const sink = vi.fn();
-    await expect(runStreamedTurn(loop, "Question", sink, userKeyboardTurn()))
+    await expect(runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop, "Question")))
       .resolves.toMatchObject({ stopReason: "stream-error" });
     expect(sink).toHaveBeenCalledWith(expect.objectContaining({
       kind: "assistant.round.completed",

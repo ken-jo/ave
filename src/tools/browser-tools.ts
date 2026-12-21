@@ -427,6 +427,12 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     description: t("be_browserTools.modifiersDescription"),
   };
   const common = { source: "builtin" as const, arbitraryEgress: true } as const;
+  // The model tools wait in the deferred catalogue until the conversation's window shows a browser tab or pane.
+  const deferredInSession = (sessionId: string): boolean => {
+    const scope = resolveSessionWindow(sessionId, deps);
+    return !scope || (deps.tabs.listTabs(scope.windowId).length === 0
+      && deps.tabs.conversationSurface(scope.windowId, scope.hostSessionId)?.kind !== "browser");
+  };
   const pageAction = {
     category: "write" as const,
     approvalMemoryScope: pageScope,
@@ -639,6 +645,7 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.search,
+      deferredInSession,
       description: t("be_browserTools.searchDescription"),
       category: "read",
       isReadOnly: () => true,
@@ -651,6 +658,7 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.execute,
+      deferredInSession,
       description: `${t("be_browserTools.executeDescription", browserCodeLimits())}\n${browserCodeMethodReference()}`,
       category: "read",
       isReadOnly: () => true,

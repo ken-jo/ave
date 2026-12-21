@@ -25,8 +25,9 @@ import { isRewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
-  BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
+  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type UserKeyboardIntent,
 } from "../../shared/chat-origin.js";
+import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
@@ -44,7 +45,6 @@ import {
 import { formatAppMessageEnvelope, isAppMessageOrigin } from "../../shared/mcp-app-message-source.js";
 import { parseStagedEnvelope, isMissingStagedEnvelopeErrorMessage } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
-import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
@@ -537,12 +537,12 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     readonly issuedAt: number;
     /** The loop's session epoch at the fork; the target's load is the one session change allowed after it. */
     readonly sourceEpoch: number;
-    readonly intent: VerifiedUserKeyboardIntent;
+    readonly intent: UserKeyboardIntent;
   }
   const branchContinuations = new WeakMap<object, BranchContinuation>();
   const redeemBranchContinuation = (
     group: object, loop: ConversationLoop, id: unknown, sessionId: string,
-  ): VerifiedUserKeyboardIntent | undefined => {
+  ): UserKeyboardIntent | undefined => {
     const pending = branchContinuations.get(group);
     branchContinuations.delete(group);
     if (!pending || typeof id !== "string" || id !== pending.id) return undefined;
@@ -590,7 +590,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       displayText: string | undefined,
       resumesInterruptedTurn: true | undefined,
       // The replay's click, verified by main; a replay is the user's own turn only with it, and a staged envelope keeps its own origin.
-      userKeyboardIntent: VerifiedUserKeyboardIntent,
+      userKeyboardIntent: UserKeyboardIntent,
       thinkingOverride?: RunTurnOptions["thinkingOverride"],
     ) => {
       // Replay and edit/resend need the same input DLP boundary as ordinary sends.
@@ -604,7 +604,9 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         sink,
         {
           ...(abortSignal ? { abortSignal } : {}),
-          ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : { inputOrigin: "user-keyboard" as const, userKeyboardIntent }),
+          ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : {
+            inputOrigin: "user-keyboard" as const, userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, loop.getSessionId(), sanitized.input),
+          }),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
             : {}),
@@ -630,7 +632,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     };
 
     const continueFromLastUserTurnWithinLease = async (
-      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: VerifiedUserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       transport: StreamTurnTransport,
     ) => {
       const messages = [...(loop.getHistory().getMessages() as GenericMessage[])];
@@ -723,7 +725,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       }
     };
     const continueFromLastUserTurn = async (
-      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: VerifiedUserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       expectedSessionId?: string,
     ) => {
       const turn = tryStreamTurn(async (transport) => {
@@ -1221,6 +1223,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   ipcMain.handle(CHANNELS.chat.listCustomCommands, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.listCustomCommands)) return UNAUTHORIZED_FRAME;
     const { projectRoot } = groupOf(e, chatGroupId, CHANNELS.chat.listCustomCommands).loop.getSessionProjectContext();
+    const { listCustomCommands } = await import("../../core/custom-commands.js");
     return { commands: await listCustomCommands(projectRoot) };
   });
   ipcMain.handle(CHANNELS.llm.getModelCatalog, async (e): Promise<ModelCatalogIpcResult | typeof UNAUTHORIZED_FRAME> => {
@@ -1638,7 +1641,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   ipcMain.handle(CHANNELS.chat.editResend, async (e, messageId: string, newText: string, chatGroupId?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.editResend)) return UNAUTHORIZED_FRAME;
     // Resending edited text is the user's own turn only with the click's consumed gesture intent; without one it is refused.
-    const userKeyboardIntent = mintUserKeyboardIntent(intent);
+    const userKeyboardIntent = captureKeyboardGesture(intent);
     if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.editResend);
     const conversationLoop = group.loop;
@@ -1852,7 +1855,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     // the user's turn only with its own click's consumed gesture intent.
     const userKeyboardIntent = p.branchContinuation !== undefined
       ? redeemBranchContinuation(group, group.loop, p.branchContinuation, p.sessionId)
-      : mintUserKeyboardIntent(p.intent);
+      : captureKeyboardGesture(p.intent);
     if (p.sessionId !== group.loop.getSessionId()) return { ok: false, error: "session-mismatch" };
     if (userKeyboardIntent === undefined) {
       return p.branchContinuation !== undefined ? BRANCH_CONTINUATION_REFUSED : USER_KEYBOARD_REQUIRED;
@@ -1868,7 +1871,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   ) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.retryEffort)) return UNAUTHORIZED_FRAME;
     // Retrying replays the user's request: their turn only with the click's consumed gesture intent.
-    const userKeyboardIntent = mintUserKeyboardIntent(intent);
+    const userKeyboardIntent = captureKeyboardGesture(intent);
     if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
     if (opts?.enableThinking !== undefined && typeof opts.enableThinking !== "boolean") return { ok: false, error: "invalid-args" };
     const group = groupOf(e, chatGroupId, CHANNELS.chat.retryEffort);
@@ -2156,8 +2159,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (!admitHostRendererSender(e, CHANNELS.chat.branchFromCheckpoint)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.branchFromCheckpoint);
     const p = payload as { sessionId?: unknown; compactNum?: unknown; intent?: unknown };
-    // Minted now, from the click preload just reported; held below only for a fork that will auto-continue.
-    const clickIntent = mintUserKeyboardIntent(p?.intent);
+    // Captured now, from the click preload just reported; held below only for a fork that will auto-continue.
+    const clickIntent = captureKeyboardGesture(p?.intent);
     // A newer branch supersedes an earlier one's pending continuation.
     branchContinuations.delete(group);
     if (typeof p?.sessionId !== "string" || !Number.isSafeInteger(p?.compactNum) || (p.compactNum as number) < 0) {
