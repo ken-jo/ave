@@ -138,13 +138,16 @@ it.each(MODES)("refuses a deep linked marker after yielding and before staging (
 });
 
 describe.runIf(host === "darwin" || host === "linux")("POSIX container launch requests and refusals", () => {
-  it.each([...MODES, "linked worktree with external metadata", "linked worktree with external common directory",
-    "gitfile-backed submodule with external metadata"] as const)("stages the baseline request with %s", async mode => {
-    const session = mode === "attended" || mode === "headless" || mode === "unattended" ? launchSession(mode) : undefined;
-    const enabled = session === undefined;
-    configureEnclosingRepository(() => enabled);
+  it.each([...MODES, "attended with enclosing repository", "linked worktree with external metadata", "linked worktree with external common directory",
+    "gitfile-backed submodule with external metadata"] as const)("stages the expected request with %s", async mode => {
+    const control = mode === "attended with enclosing repository";
+    const local = control || mode === "unattended";
+    const session = control ? launchSession("attended")
+      : mode === "attended" || mode === "headless" || mode === "unattended" ? launchSession(mode) : undefined;
+    const external = session === undefined;
+    configureEnclosingRepository(() => local || external);
     const marker = join(root, ".git");
-    if (!enabled) {
+    if (!external) {
       mkdirSync(marker);
       for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
     }
@@ -173,7 +176,7 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
       };
     });
     const externalCommon = join(root, "..", "primary", ".git");
-    const common = mode === "gitfile-backed submodule with external metadata"
+    const common = local ? marker : mode === "gitfile-backed submodule with external metadata"
       ? join(externalCommon, "modules", "workspace") : externalCommon;
     const gitdir = mode === "linked worktree with external common directory" ? join(root, "metadata")
       : mode === "linked worktree with external metadata" ? join(common, "worktrees", "workspace") : common;
@@ -181,8 +184,10 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     // Discovery requires linked entries under the common directory. Supply rows for the local entry
     // to exercise the adapter's independent common-directory check with a synthetic candidate.
     const rowsCommon = mode === "linked worktree with external common directory" ? gitdir : common;
-    const enclosingRepository = enabled ? { root, marker, markerFile: true, common, gitdir,
-      rows: enclosingGitMetadataRows(gitdir, rowsCommon, []), movementPins: [marker, gitdir, common], verify } : undefined;
+    const enclosingRepository = local || external ? {
+      root, marker, markerFile: external, common, gitdir, rows: enclosingGitMetadataRows(gitdir, rowsCommon, []),
+      movementPins: local ? [marker] : [marker, gitdir, common], verify,
+    } : undefined;
     const input = { cwd, project: cwd, egressToken: invocation.token, commandLine: "printf control",
       env: { PATH: "/usr/bin:/bin" }, allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0 };
     // The protected write floor pins the host runtime's ancestors.
@@ -195,6 +200,20 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     const [staging] = readdirSync(runtimeRoot);
     if (staging === undefined) throw new Error("Launch did not stage a request");
     const staged = readFileSync(join(runtimeRoot, staging, "request.json"), "utf8");
+    expect(launch.narrowedWriteRoots).toEqual([]);
+    const request = JSON.parse(staged);
+    if (control) {
+      expect(onRefused).not.toHaveBeenCalled();
+      expect(verify).toHaveBeenCalledOnce();
+      expect(launch.holdsHostGit).toBe(true);
+      expect(request.filesystem.readwritePaths).toContain(marker);
+      expect(request.process.env).toContain("GIT_CONFIG_GLOBAL=/dev/null");
+      return;
+    }
+    if (mode === "unattended") {
+      expect(onRefused).toHaveBeenCalledWith("Unattended shell");
+      expect(request.filesystem.readwritePaths).toEqual([cwd]);
+    }
     const ancestorPins: string[] = [];
     for (let parent = dirname(root); parent !== "/"; parent = dirname(parent)) {
       ancestorPins.push(` (literal "${parent}")`);
@@ -202,13 +221,15 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     const serializedPins = JSON.stringify(ancestorPins.join("")).slice(1, -1);
     // Captured from the macOS launch path at e9fe029116.
     const fixture = new URL("../../permissions/__tests__/fixtures/seatbelt-shell-request-baseline.txt", import.meta.url);
+    // Unattended launches suppress system configuration even without the repository overlay.
+    const expectedEnv = mode === "unattended"
+      ? ["PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null"] : ["PATH=/usr/bin:/bin"];
     const expected = readFileSync(fixture, "utf8")
+      .replace('["PATH=/usr/bin:/bin"]', JSON.stringify(expectedEnv))
       .replace("<TMP_ANCESTOR_PINS>", serializedPins)
       .replaceAll("<TMP_ROOT>", root)
       .replaceAll("<PROXY_PORT>", String(launch.proxyPort));
     expect(`${staged}\n`).toBe(expected);
-    expect(launch.narrowedWriteRoots).toEqual([]);
-    if (mode === "unattended") expect(onRefused).toHaveBeenCalledWith("Unattended shell");
     expect(launch.holdsHostGit).toBe(false);
     expect(verify).not.toHaveBeenCalled();
   });
