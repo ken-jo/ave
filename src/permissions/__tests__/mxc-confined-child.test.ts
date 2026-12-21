@@ -24,6 +24,8 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
+import * as proxyListener from "../egress-invocation-listener.js";
+import * as egressRelay from "../egress-relay/relay.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
@@ -36,7 +38,7 @@ import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow 
 import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import * as pathFacts from "../../shared/windows-boot-path-facts.js";
-import type { GrantObservation } from "../../__tests__/support/windows-path-facts-job.js";
+import { type GrantObservation, startWindowsBootPathFactsProcess } from "../../__tests__/support/windows-path-facts-job.js";
 import * as pathFactsJob from "../../shared/windows-boot-path-facts-job.js";
 import * as runtimePaths from "../../main/runtime-paths.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
@@ -1272,6 +1274,8 @@ describe("native confined holder admission", () => {
     const lookup = vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "fixture");
     const start = vi.spyOn(pathFactsJob, "startWindowsBootPathFactsProcess");
+    const relay = vi.spyOn(egressRelay, "openEgressRelay");
+    const proxy = vi.spyOn(proxyListener, "openInvocationProxyListener");
     try {
       // Run the production worker and session with fixture jobs on both sides of the channel.
       const entry = pathFacts.getWindowsPathFactsWorkerEntry();
@@ -1296,28 +1300,33 @@ describe("native confined holder admission", () => {
       const warm = pathFacts.withWindowsRuntimePathFacts(read);
       if (!warm) throw new Error("Expected a warm runtime observation");
       expect(warm).toMatchObject({ path, exists: false });
+      const { openMxcEgressLease } = await vi.importActual<typeof import("../egress-host-listener.js")>("../egress-host-listener.js");
+      state.lease.mockImplementationOnce(openMxcEgressLease);
+      const leaseJob = { ...startWindowsBootPathFactsProcess(), close: vi.fn(() => writeFileSync(path, "granted")) };
       const observations: ReturnType<typeof read>[] = [];
-      state.lease.mockImplementationOnce(async (_token, check, options) => {
+      const registered = vi.fn();
+      relay.mockResolvedValueOnce({
+        port: 43209, proxyAuthorization: "fixture", recordRefusal: vi.fn(), close: state.close,
+        registerPort(port) {
+          registered(port, observations.at(-1));
+          state.validate.mockReset();
+        },
+      });
+      proxy.mockImplementationOnce(async () => {
+        // Observe admission from bind through registration. Only releasing the lease job changes the grant.
+        start.mockReturnValueOnce(leaseJob);
         state.validate.mockImplementation(() => { observations.push(read()); });
-        check();
-        const leaseJob = start.mock.results.at(-1)?.value;
-        if (!leaseJob) throw new Error("Missing lease helper");
-        const close = vi.spyOn(leaseJob, "close");
-        await options.beforePublish();
-        expect(close).toHaveBeenCalledOnce();
-        writeFileSync(path, "granted");
-        check();
-        state.validate.mockReset();
         return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
       });
       const holder = await spawnMxcConfinedChild(spec());
       await holder.release();
-      expect(observations).toEqual([
-        { threadId: expect.any(Number), id: expect.any(Number), path, exists: false },
-        { threadId: warm.threadId, id: warm.id + 1, path, exists: true },
-      ]);
+      expect(leaseJob.close).toHaveBeenCalledOnce();
+      expect(observations[0]).toEqual({ threadId: expect.any(Number), id: expect.any(Number), path, exists: false });
       expect(observations[0]?.threadId).not.toBe(warm.threadId);
+      expect(registered).toHaveBeenCalledExactlyOnceWith(43210, { threadId: warm.threadId, id: warm.id + 1, path, exists: true });
     } finally {
+      proxy.mockRestore();
+      relay.mockRestore();
       start.mockRestore();
       lookup.mockRestore();
       await pathFacts._retireWindowsRuntimePathFactsForTest(new AbortController().signal);
