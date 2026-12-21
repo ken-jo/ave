@@ -7,6 +7,8 @@ import {
   searchBrowserCodeCatalog,
 } from "../browser-code-catalog.js";
 import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
+import { HostExitAbortError } from "../../shared/host-exit-abort.js";
+import * as invocationRunner from "../invocation-runner.js";
 import { nextToolTrustOrigin, RunTrustCell } from "../../engine/turn/trust-origin.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
@@ -75,7 +77,7 @@ import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
 import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -3482,30 +3484,92 @@ describe("browser tools", () => {
     );
   });
 
-  it("keeps a read completed during external stop on the cancelled executor result", async () => {
-    const h = harness({ mode: "allow" });
-    await h.agentTab("https://app.example/");
-    const stop = new AbortController();
-    const entered = deferred<void>();
+  const latePayload = "late-inner-read-payload";
+
+  function holdInnerRead() {
+    const entered = deferred<AbortSignal>();
     const release = deferred<void>();
     const replay = RunTrustCell.prototype.replay;
     // Only the inner reader is synthetic. The child, cancellation and outer executor are real.
     const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options) {
       return replay.call(this, { ...use, name: "read_file" }, options, async call => {
-        entered.resolve();
+        if (!options.abortSignal) throw new Error("Missing inner abort signal");
+        entered.resolve(options.abortSignal);
         await release.promise;
-        return { tool_use_id: call.id, content: "bytes", durationMs: 1 };
+        return { tool_use_id: call.id, content: latePayload, durationMs: 1 };
       });
     });
     onTestFinished(() => first.mockRestore());
+    return { entered, release };
+  }
+
+  function expectInterruptedRun(run: Awaited<ReturnType<ReturnType<typeof harness>["run"]>>) {
+    expect(run.isError).toBe(true);
+    expect(run.output).not.toContain(latePayload);
+    expect(JSON.stringify(run.toolResult)).not.toContain(latePayload);
+    expect(run.wire).toEqual(expect.any(String));
+    expect(run.wire).not.toContain(latePayload);
+  }
+
+  it.each(["user stop", "genuine", "copied"] as const)("checks late evidence for %s and withholds late bytes", async kind => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    const stop = new AbortController();
+    const { entered, release } = holdInnerRead();
+    // Copy after hook decoration, immediately before the executor formats cancellation.
+    const invoke = invocationRunner.runToolInvocation;
+    const boundary = vi.spyOn(invocationRunner, "runToolInvocation").mockImplementationOnce(async (...args) => {
+      const result = await invoke(...args);
+      return kind === "copied" ? Object.freeze({ ...result }) : result;
+    });
+    onTestFinished(() => boundary.mockRestore());
     const pending = h.run(BROWSER_TOOL.execute, { code: "return await browser.tabs({});" }, HOST_SESSION, stop.signal);
     await entered.promise;
-    stop.abort();
+    // A user stop retains the allow row. Shutdown records a cancellation and formats the result again.
+    stop.abort(kind === "user stop" ? undefined : new HostExitAbortError());
     await afterQueuedCallbacks();
     release.resolve();
     const run = await pending;
-    expect(run.isError).toBe(true);
+    expectInterruptedRun(run);
+    const marked = await boundary.mock.results[0]?.value;
+    expect(marked).toHaveProperty("trustOriginAfter", "file-content");
+    if (kind !== "user stop") expect(run.toolResult).not.toBe(marked);
+    if (kind === "copied") {
+      expect(run.toolResult).not.toHaveProperty("trustOriginAfter");
+    }
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
+  });
+
+  it.each(["stop", "ceiling", "script error"] as const)("bounds a stalled inner dispatch after %s and assumes untrusted content", async reason => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    const stop = new AbortController();
+    const { entered, release } = holdInnerRead();
+    const ceiling = h.modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.resolveHostCeilingMs?.();
+    if (ceiling === undefined) throw new Error("Missing browser execution ceiling");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const code = reason === "script error" ? 'browser.tabs({}); throw new Error("script stopped");' : "return await browser.tabs({});";
+    const pending = h.run(BROWSER_TOOL.execute, { code }, HOST_SESSION, stop.signal);
+    const completed = vi.fn();
+    void pending.then(completed);
+    const signal = await entered.promise;
+    if (reason === "stop") stop.abort();
+    if (reason === "ceiling") await vi.advanceTimersByTimeAsync(ceiling);
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    await vi.advanceTimersByTimeAsync(containerHolderStopMs() - 1);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    const run = await pending;
     expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe("file-content");
+    // Leave the stopped call pending forever and release the others after publication.
+    if (reason !== "stop") {
+      release.resolve();
+      await afterQueuedCallbacks();
+    }
+    expectInterruptedRun(run);
   });
 
   it.each(["genuine", "failed", "copied"] as const)("decorates a %s host result with hook context and preserves only genuine evidence", async kind => {

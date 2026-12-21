@@ -1,4 +1,6 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
+import { raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import { stagedOriginForInput } from "../../shared/staged-origins.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
@@ -118,6 +120,7 @@ type ReplayOptions = ExecuteOptions & { permissionContext: ToolPermissionContext
 /** One per script. Each call sees only the results already delivered when it starts. */
 export class RunTrustCell {
   #current: ToolTrustOrigin;
+  readonly #pending = new Set<Promise<ToolResult>>();
 
   constructor(origin: ToolTrustOrigin) {
     this.#current = origin;
@@ -134,7 +137,7 @@ export class RunTrustCell {
   ): Promise<ToolResult> {
     const base = options.permissionContext;
     const trustOrigin = this.#current;
-    const result = await executeReplay(use, {
+    const pending = executeReplay(use, {
       ...options,
       permissionContext: {
         ...base,
@@ -147,9 +150,31 @@ export class RunTrustCell {
         }),
       },
     });
-    // A sibling may have advanced while this call was in flight. Merge before the child can see the result.
-    this.#current = nextToolTrustOrigin(this.#current, [use], [result]);
-    return result;
+    this.#pending.add(pending);
+    try {
+      const result = await pending;
+      // A sibling may have advanced while this call was in flight. Merge before the child can see the result.
+      this.#current = nextToolTrustOrigin(this.#current, [use], [result]);
+      return result;
+    } finally {
+      this.#pending.delete(pending);
+    }
+  }
+
+  /** Wait only for evidence when interruption wins. A returned handler already spent its stop budget. */
+  async finish({ handlerPending }: { handlerPending: boolean }): Promise<void> {
+    if (this.#pending.size === 0) return;
+    if (handlerPending) {
+      const deadline = new Error("Run evidence drain expired");
+      try {
+        await raceWithTimeout(Promise.allSettled(this.#pending), containerHolderStopMs(), () => deadline);
+        return;
+      } catch (error) {
+        if (error !== deadline) throw error;
+      }
+    }
+    // An unfinished call may already have read untrusted content.
+    if (this.#current !== "agent-message") this.#current = "file-content";
   }
 
   markResult(result: ToolResult, use: ToolUseBlock): ToolResult {

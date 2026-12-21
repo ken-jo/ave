@@ -634,13 +634,20 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
       if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = undefined; }
     };
-    // Stop the child immediately. Dispatch owns the trust update, so even an external
-    // cancellation must wait for every started call before publishing the run error.
-    const finishStop = (): void => {
-      if (!stopError || inFlightCalls > 0) return;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const rejectStop = (): void => {
+      if (settled || !stopError) return;
       settled = true;
+      clearTimeout(drainTimer);
       detachAbort();
       reject(stopError);
+    };
+    const finishStop = (): void => {
+      if (settled || !stopError) return;
+      // A refusal lets acting calls finish. Once cancelled, a stalled dispatch
+      // cannot keep the run open past the holder's stop budget.
+      if (inFlightCalls === 0) rejectStop();
+      else if (callSignal.aborted) drainTimer ??= setTimeout(rejectStop, containerHolderStopMs());
     };
     const stop = (err: Error, abortCalls: boolean): void => {
       if (settled || stopError) return;
@@ -736,8 +743,10 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
       const error = new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution was cancelled");
       // After done, cleanup already owns the holder. Cancel only the pending result.
       if (settled) reject(error);
-      else if (stopError) stopError = error;
-      else if (ready) fail(error);
+      else if (stopError) {
+        stopError = error;
+        finishStop();
+      } else if (ready) fail(error);
       else failStartup("cancelled", error);
     };
 

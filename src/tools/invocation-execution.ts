@@ -1616,9 +1616,7 @@ export async function executeAuthorizedToolInvocation(
   };
   const outcome = await executeAdmittedHandler().finally(() => liveOutputRelay?.end());
   if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
-  // Interruption can win the ceiling race while the child is draining its last calls.
-  // Wait for their trust updates without publishing any late output.
-  if (runTrust && outcome.settlement) await outcome.settlement;
+  if (runTrust) await runTrust.finish({ handlerPending: outcome.settlement !== undefined });
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&

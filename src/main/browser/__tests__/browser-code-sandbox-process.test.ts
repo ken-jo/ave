@@ -13,7 +13,7 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { repositoryRoot } from "../../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { MxcBootstrapRefusedError, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
 import { posixExecutableReadRoot } from "../../../shared/posix-executable-read-root.js";
-import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
+import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { CODE_SANDBOX_CHILD_FILE } from "../browser-code-sandbox-protocol.js";
 
 const { runtime, holders, warn, emittedWarnings } = vi.hoisted(() => ({
@@ -269,6 +269,28 @@ describe("browser-code-sandbox child process confinement", () => {
     expect.soft(rejected).not.toHaveBeenCalled();
     release.resolve();
     await expect(run).rejects.toMatchObject({ code: "sandbox-aborted" });
+  });
+
+  it("ends an external stop at the holder deadline even if dispatch never settles", async () => {
+    runtime.offlineConfinement = false;
+    const stop = new AbortController();
+    const started = deferred<void>();
+    const run = runBrowserCodeInChild({
+      code: "return await browser.tabs({});",
+      signal: stop.signal,
+      dispatch: () => {
+        started.resolve();
+        return new Promise<never>(() => {});
+      },
+    });
+    const rejected = vi.fn();
+    void run.catch(rejected);
+    await started.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(containerHolderStopMs());
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: "sandbox-aborted" }));
   });
 
   it("keeps an inner host refusal fatal to an unconfined run", async () => {

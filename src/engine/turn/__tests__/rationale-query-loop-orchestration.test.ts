@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDynamicTool } from "../../../tools/base.js";
-import type { ToolExecutor, ToolResult, ToolUseBlock,
-} from "../../../tools/executor.js";
+import { permissionManagerReturning } from "../../../tools/__tests__/executor-reviewer-fixtures.js";
+import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
+import type { ToolResult, ToolUseBlock } from "../../../tools/executor.js";
+import * as rationaleControl from "../../../tools/pipeline/rationale-control.js";
 import type { RationaleExecutorControlOutcome } from "../../../tools/pipeline/rationale-pr1-contract.js";
 import type { SealedRationaleResumeRequest } from "../../../tools/pipeline/rationale-resume-contract.js";
 import { ToolRegistry } from "../../../tools/registry.js";
@@ -19,6 +21,7 @@ import {
 import { RunTrustCell } from "../trust-origin.js";
 import { runRationaleOnlyRound } from "../rationale-round.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { answeringRequestAndWait } from "../../../__tests__/support/answering-approval-gate.js";
 
 vi.mock("../rationale-round.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../rationale-round.js")>()),
@@ -40,6 +43,7 @@ function makeLoop(
   turns: StreamEvent[][],
   factory?: RationaleCoordinatorFactory,
   enabled = false,
+  permissionManager?: ReturnType<typeof permissionManagerReturning>,
 ) {
   const registry = new ToolRegistry();
   for (const [name, category, readOnly] of [
@@ -65,6 +69,8 @@ function makeLoop(
     settingsService: { get: () => fakeLlmSettings(), getSecret: () => "key" },
     systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
     toolRegistry: registry,
+    permissionManager,
+    ...(permissionManager ? { approvalGate: { requestAndWait: answeringRequestAndWait(() => ({ choice: "deny-once" })) } } : {}),
     memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
     disableSessionPersistence: true,
     ...(factory ? { rationaleCoordinatorFactory: factory } : {}),
@@ -352,45 +358,50 @@ describe("ConversationLoop rationale orchestration", () => {
     expect(JSON.stringify(result)).not.toContain("rationale-required");
   });
 
-  it.each(["read_file", "browser_execute"] as const)("rebuilds the coordinator with the batch provenance after %s", async source => {
+  it.each(["read_file", "browser_execute"] as const)("admits a clean rationale request and rejects the same write after %s", async source => {
     vi.stubEnv("NODE_ENV", "test");
-    const factory = vi.fn((input: RationaleCoordinatorFactoryInput) => runtime(input),
-    );
-    const fixture = makeLoop([
-      toolRound([{ id: "read", name: source }]),
-      toolRound([{ id: "shell", name: "bash" }]),
-      endRound(),
-    ], factory, true,
-    );
-    const executeConversationBatch = vi.fn(async (toolUses: ToolUseBlock[], options: Parameters<ToolExecutor["executeConversationBatch"]>[1]) => {
-      const results: ToolResult[] = [];
-      for (const use of toolUses) {
-        if (use.name === "browser_execute") {
-          const { permissionContext } = options;
-          if (!permissionContext) throw new Error("Missing batch permission context");
-          const cell = new RunTrustCell(permissionContext.trustOrigin);
-          await cell.replay({ id: "inner", name: "read_file", input: {} }, { permissionContext }, async call => tr(call.id, "bytes"));
-          results.push(cell.markResult({ ...tr(use.id, "script stopped"), is_error: true }, use));
-        } else {
-          results.push(tr(use.id, use.name === "read_file" ? "untrusted file content" : "shell-ok"));
-        }
-      }
-      return { outcome: "completed" as const, results };
+    const materialize = vi.fn(() => null);
+    const factory = (input: RationaleCoordinatorFactoryInput) => ({
+      ...runtime(input), materializeRationaleControl: materialize,
     });
-    (
-      fixture.loop.toolExecutor as unknown as {
-        executeConversationBatch: typeof executeConversationBatch;
-      }
-    ).executeConversationBatch = executeConversationBatch;
+    const gate = vi.spyOn(rationaleControl, "isRationaleEligible");
+    onTestFinished(() => gate.mockRestore());
+    // Hold the reviewer verdict fixed so only the turn's trust evidence changes.
+    const manager = permissionManagerReturning({
+      decision: "ask", provenance: RULE_PROVENANCE, reasonCode: "reviewer-human-required",
+      reason: "Automatic review requires human approval.",
+      reviewer: { route: "foreground-auto", outcome: "fresh", verdict: { level: "high", reason: "workspace write" } },
+    });
+    const fixture = makeLoop([
+      toolRound([{ id: "clean", name: "write_file" }]),
+      toolRound([{ id: "read", name: source }]),
+      toolRound([{ id: "follow-up", name: "write_file" }]),
+      endRound(),
+    ], factory, true, manager);
+    const executor = fixture.loop.toolExecutor;
+    const execute = executor.executeConversationBatch.bind(executor);
+    // Stub only the read. Both writes go through the real eligibility gate.
+    vi.spyOn(executor, "executeConversationBatch").mockImplementation(async (uses, options) => {
+      const [use] = uses;
+      if (use?.name !== source) return execute(uses, options);
+      if (source === "read_file") return { outcome: "completed", results: [tr(use.id, "untrusted file content")] };
+      const { permissionContext } = options;
+      if (!permissionContext) throw new Error("Missing batch permission context");
+      const cell = new RunTrustCell(permissionContext.trustOrigin);
+      await cell.replay({ id: "inner", name: "read_file", input: {} }, { permissionContext }, async call => tr(call.id, "bytes"));
+      const failed = cell.markResult({ ...tr(use.id, "script stopped"), is_error: true }, use);
+      return { outcome: "completed", results: [failed] };
+    });
 
     await fixture.loop.runTurn("inspect then act", undefined, undefined, {
       ...userKeyboardTurn(),
       requestAnchorRawIntent: "inspect then act",
     });
 
-    expect(factory).toHaveBeenCalledTimes(2);
-    expect(executeConversationBatch.mock.calls.map(([, options]) => options.rationaleRuntime?.rationaleProvenance),
-    ).toEqual([
+    expect(gate.mock.results.map(result => result.value)).toEqual([true, false]);
+    expect(materialize).toHaveBeenCalledOnce();
+    expect(materialize).toHaveBeenCalledWith(expect.objectContaining({ toolUseId: "clean" }));
+    expect(gate.mock.calls.map(([input]) => input.rationaleProvenance)).toEqual([
       { startedFromUserKeyboard: true, taint: "none" },
       { startedFromUserKeyboard: true, taint: "file-content" },
     ]);
