@@ -106,8 +106,29 @@ function tree(files: Record<string, Buffer>, links: Record<string, string> = {})
 
 describe("ELF", () => {
   it("parses DT_NEEDED and DT_RUNPATH", () => {
-    expect(parseElfDynamic(elf64({ needed: ["libavcodec.so.61", "libc.so.6"], runpath: "$ORIGIN/../lib" })))
-      .toEqual({ needed: ["libavcodec.so.61", "libc.so.6"], runPaths: ["$ORIGIN/../lib"] });
+    const dynamic = parseElfDynamic(elf64({ needed: ["libavcodec.so.61", "libc.so.6"], runpath: "$ORIGIN/../lib" }));
+    if (!dynamic) throw new Error("missing dynamic table");
+    expect(Array.from(dynamic.needed)).toEqual(["libavcodec.so.61", "libc.so.6"]);
+    expect(dynamic.runPaths).toEqual(["$ORIGIN/../lib"]);
+  });
+
+  it("checks imports through the end of a long table and bounds the reported failures", () => {
+    const binary = elf64({ needed: ["libc.so.6", "missing.so"] });
+    const start = Number(binary.readBigUInt64LE(128));
+    const count = 10000;
+    const expanded = Buffer.concat([binary.subarray(0, start), Buffer.alloc(count * 16), binary.subarray(start + 16)]);
+    expanded.fill(binary.subarray(start, start + 16), start, start + count * 16);
+    expanded.writeBigUInt64LE(BigInt(expanded.length - start), 152);
+    const t = tree({ tool: expanded });
+    const inspect = () => relocatabilityProblems(t, "linux-x64", { tool: "tool" });
+    expect(inspect()).toEqual([expect.objectContaining({ entry: "DT_NEEDED missing.so" })]);
+    expanded.fill(binary.subarray(start + 16, start + 32), start, start + count * 16);
+    expect(inspect().length).toBeLessThanOrEqual(5);
+  });
+
+  it("bounds the run path components retained for import lookup", () => {
+    const runpath = Array.from({ length: 1025 }, (_, i) => `$ORIGIN/lib${i}`).join(":");
+    expect(() => parseElfDynamic(elf64({ runpath }))).toThrow(/too many ELF run paths/);
   });
 
   it("accepts an executable whose $ORIGIN run path reaches its shipped library", () => {

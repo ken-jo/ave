@@ -62,7 +62,12 @@ class Bytes {
 
 // ── ELF ─────────────────────────────────────────────────────────────
 
-interface ElfDynamic { needed: string[]; runPaths: string[] }
+interface ElfDynamic { needed: Iterable<string>; runPaths: string[] }
+
+// Only search paths survive the scan. Bound both their count and their combined text.
+const MAX_ELF_RUN_PATHS = 1024;
+const MAX_ELF_RUN_PATH_CHARS = 1024 * 1024;
+const MAX_LISTED_PROBLEMS = 5;
 
 const DT_NULL = 0;
 const DT_NEEDED = 1;
@@ -76,7 +81,7 @@ function isElf(data: Binary): boolean {
   return data.length >= 52 && range(data, 0, 4).readUInt32BE() === 0x7f454c46;
 }
 
-/** Null for a static ELF (no dynamic section). */
+/** Null for a static ELF. Consume the imports while the backing file is open. */
 export function parseElfDynamic(data: Binary): ElfDynamic | null {
   const ident = range(data, 0, 6);
   const is64 = ident[4] === 2;
@@ -87,41 +92,74 @@ export function parseElfDynamic(data: Binary): ElfDynamic | null {
   const phoff = is64 ? b.u64(32) : b.u32(28);
   const phentsize = b.u16(is64 ? 54 : 42);
   const phnum = b.u16(is64 ? 56 : 44);
-  const loads: Array<{ vaddr: number; offset: number; filesz: number }> = [];
   let dynamic: { offset: number; size: number } | null = null;
   for (let i = 0; i < phnum; i += 1) {
     const at = phoff + i * phentsize;
     const type = b.u32(at);
-    const offset = is64 ? b.u64(at + 8) : b.u32(at + 4);
-    const vaddr = is64 ? b.u64(at + 16) : b.u32(at + 8);
-    const filesz = is64 ? b.u64(at + 32) : b.u32(at + 16);
-    if (type === PT_LOAD) loads.push({ vaddr, offset, filesz });
+    const offset = word(at + (is64 ? 8 : 4));
+    word(at + (is64 ? 16 : 8)); // Validate the virtual address even for segments that do not contain strings.
+    const filesz = word(at + (is64 ? 32 : 16));
     if (type === PT_DYNAMIC) dynamic = { offset, size: filesz };
   }
   if (dynamic === null) return null;
   const entrySize = is64 ? 16 : 8;
-  const raw: Array<{ tag: number; value: number }> = [];
+  const start = dynamic.offset;
+  let end = start + dynamic.size;
   let strtab: number | null = null;
-  for (let at = dynamic.offset; at + entrySize <= dynamic.offset + dynamic.size; at += entrySize) {
+  let hasPaths = false;
+  let hasImports = false;
+  // Tags can appear in any order. Locate the strings before resolving paths and streaming imports.
+  for (let at = start; at + entrySize <= end; at += entrySize) {
     const tag = word(at);
     const value = word(at + entrySize / 2);
-    if (tag === DT_NULL) break;
+    if (tag === DT_NULL) {
+      end = at;
+      break;
+    }
     if (tag === DT_STRTAB) strtab = value;
-    raw.push({ tag, value });
+    if (tag === DT_RPATH || tag === DT_RUNPATH) hasPaths = true;
+    if (tag === DT_NEEDED) hasImports = true;
   }
-  const needsStrings = raw.some((entry) => entry.tag === DT_NEEDED || entry.tag === DT_RPATH || entry.tag === DT_RUNPATH);
-  if (!needsStrings) return { needed: [], runPaths: [] };
+  if (!hasPaths && !hasImports) return { needed: [], runPaths: [] };
   if (strtab === null) throw new RangeError("dynamic section names strings but has no DT_STRTAB");
-  const strtabAddress = strtab;
-  const segment = loads.find((load) => strtabAddress >= load.vaddr && strtabAddress < load.vaddr + load.filesz);
-  if (!segment) throw new RangeError("DT_STRTAB is outside every loaded segment");
-  const strtabOffset = segment.offset + (strtab - segment.vaddr);
-  const result: ElfDynamic = { needed: [], runPaths: [] };
-  for (const entry of raw) {
-    if (entry.tag === DT_NEEDED) result.needed.push(b.cstring(strtabOffset + entry.value));
-    if (entry.tag === DT_RPATH || entry.tag === DT_RUNPATH) result.runPaths.push(...b.cstring(strtabOffset + entry.value).split(":"));
+  let stringOffset: number | undefined;
+  for (let i = 0; i < phnum; i += 1) {
+    const at = phoff + i * phentsize;
+    if (b.u32(at) !== PT_LOAD) continue;
+    const vaddr = word(at + (is64 ? 16 : 8));
+    const filesz = word(at + (is64 ? 32 : 16));
+    if (strtab >= vaddr && strtab < vaddr + filesz) {
+      stringOffset = word(at + (is64 ? 8 : 4)) + (strtab - vaddr);
+      break;
+    }
   }
-  return result;
+  if (stringOffset === undefined) throw new RangeError("DT_STRTAB is outside every loaded segment");
+  // Give strings their own read window so a lookup does not evict the dynamic table page.
+  const strings = data instanceof FileRange ? new Bytes(data.slice(0, data.length), b.little) : b;
+  const base = stringOffset;
+  function* names(kind: "imports" | "paths"): Generator<string> {
+    for (let at = start; at + entrySize <= end; at += entrySize) {
+      const tag = word(at);
+      if (kind === "imports" ? tag === DT_NEEDED : tag === DT_RPATH || tag === DT_RUNPATH) {
+        yield strings.cstring(base + word(at + entrySize / 2));
+      }
+    }
+  }
+  const runPaths: string[] = [];
+  let chars = 0;
+  if (hasPaths) {
+    for (const paths of names("paths")) {
+      // A short component can retain its entire backing string.
+      chars += paths.length;
+      if (chars > MAX_ELF_RUN_PATH_CHARS) throw new RangeError("ELF run path text is too large");
+      for (const component of paths.split(":")) {
+        if (!component) continue;
+        if (runPaths.length >= MAX_ELF_RUN_PATHS) throw new RangeError("too many ELF run paths");
+        runPaths.push(component);
+      }
+    }
+  }
+  return { needed: hasImports ? names("imports") : [], runPaths };
 }
 
 function originRelative(component: string): boolean {
@@ -133,33 +171,34 @@ function elfProblems(tree: DependencyTree, executables: ReadonlySet<string>): Re
   const problems: RelocatabilityProblem[] = [];
   for (const entry of tree.entries.values()) {
     if (entry.kind !== "file") continue;
-    let dynamic: ElfDynamic | null;
+    if (problems.length >= MAX_LISTED_PROBLEMS) break;
     try {
-      dynamic = inspectBinary(entry.data, (data) => isElf(data) ? parseElfDynamic(data) : null);
+      inspectBinary(entry.data, (data) => {
+        if (!isElf(data)) return;
+        const dynamic = parseElfDynamic(data);
+        if (!dynamic) return;
+        const dir = posix.dirname(entry.path);
+        const paths: string[] = [];
+        for (const component of dynamic.runPaths) {
+          if (originRelative(component)) paths.push(component.replace(/^\$\{?ORIGIN\}?/u, "."));
+          else problems.push({ file: entry.path, entry: `run path ${component}`, why: "is not $ORIGIN-relative" });
+          if (problems.length >= MAX_LISTED_PROBLEMS) return;
+        }
+        for (const needed of dynamic.needed) {
+          if (LINUX_SYSTEM_LIBRARIES.has(needed)) continue;
+          if (dynamic.runPaths.length === 0) {
+            problems.push({ file: entry.path, entry: `DT_NEEDED ${needed}`, why: "is outside the system loader set and the file has no $ORIGIN run path" });
+          } else if (executables.has(entry.path) && !paths.some((relative) => {
+            const candidate = posix.join(dir, relative, needed);
+            return !candidate.startsWith("../") && tree.entries.has(candidate);
+          })) {
+            problems.push({ file: entry.path, entry: `DT_NEEDED ${needed}`, why: "is not under any of its $ORIGIN run paths" });
+          }
+          if (problems.length >= MAX_LISTED_PROBLEMS) return;
+        }
+      });
     } catch (error) {
       problems.push({ file: entry.path, entry: "ELF header", why: `cannot be parsed (${(error as Error).message})` });
-      continue;
-    }
-    if (dynamic === null) continue;
-    const runPaths = dynamic.runPaths.filter((component) => component.length > 0);
-    for (const component of runPaths) {
-      if (!originRelative(component)) problems.push({ file: entry.path, entry: `run path ${component}`, why: "is not $ORIGIN-relative" });
-    }
-    for (const needed of dynamic.needed) {
-      if (LINUX_SYSTEM_LIBRARIES.has(needed)) continue;
-      if (runPaths.length === 0) {
-        problems.push({ file: entry.path, entry: `DT_NEEDED ${needed}`, why: "is outside the system loader set and the file has no $ORIGIN run path" });
-        continue;
-      }
-      // A declared executable must find each non-system library under one of its own $ORIGIN run paths.
-      if (!executables.has(entry.path)) continue;
-      const dir = posix.dirname(entry.path);
-      const found = runPaths.filter(originRelative).some((component) => {
-        const relative = component.replace(/^\$\{?ORIGIN\}?/u, ".");
-        const candidate = posix.normalize(posix.join(dir, relative, needed));
-        return !candidate.startsWith("../") && tree.entries.has(candidate);
-      });
-      if (!found) problems.push({ file: entry.path, entry: `DT_NEEDED ${needed}`, why: "is not under any of its $ORIGIN run paths" });
     }
   }
   return problems;
@@ -368,9 +407,9 @@ export function assertRelocatable(
 ): void {
   const problems = relocatabilityProblems(tree, platform, executables);
   if (problems.length === 0) return;
-  const listed = problems.slice(0, 5).map((problem) => `${problem.file}: ${problem.entry} ${problem.why}`).join("; ");
+  const listed = problems.slice(0, MAX_LISTED_PROBLEMS).map((problem) => `${problem.file}: ${problem.entry} ${problem.why}`).join("; ");
   throw new PluginDependencyError(
     "dependency-not-relocatable",
-    `dependency "${dependencyId}" for ${platform}: ${listed}${problems.length > 5 ? `; and ${problems.length - 5} more` : ""}`,
+    `dependency "${dependencyId}" for ${platform}: ${listed}${problems.length > MAX_LISTED_PROBLEMS ? `; and ${problems.length - MAX_LISTED_PROBLEMS} more` : ""}`,
   );
 }
