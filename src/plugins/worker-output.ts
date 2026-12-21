@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fstatSync, linkSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -37,13 +37,24 @@ function checkFile(path: string, expected: BigIntStats): void {
 
 // Renaming into the workers parent takes the entry out of the worker's grant.
 // Rename changes ctime, so capture the post-claim identity through the original handle.
-function checkClaim(claimed: string, input: FileHandle, opened: BigIntStats): BigIntStats {
+async function checkClaim(claimed: string, input: FileHandle, opened: BigIntStats, digest: string): Promise<BigIntStats> {
   const entry = ordinaryEntry(claimed);
   if (entry.dev !== opened.dev || entry.ino !== opened.ino || entry.size !== opened.size
     || entry.mtimeNs !== opened.mtimeNs || entry.nlink !== 1n) {
     throw new Error("Worker output replaced during cleanup");
   }
   const current = fstatSync(input.fd, { bigint: true });
+  checkFile(claimed, current);
+  // A producer can rewrite the same inode and restore its mtime before the rename.
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(256 * 1024);
+  for (let offset = 0; offset < opened.size;) {
+    const { bytesRead } = await input.read(chunk, 0, chunk.length, offset);
+    if (!bytesRead) throw new Error("Worker output truncated during cleanup");
+    hash.update(chunk.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  if (hash.digest("hex") !== digest) throw new Error("Worker output changed during cleanup");
   checkFile(claimed, current);
   return current;
 }
@@ -81,7 +92,8 @@ function checkTarget(path: string): void {
 }
 
 async function copyOutput(input: FileHandle, opened: BigIntStats,
-  output: { write(bytes: Uint8Array): Promise<void>; stat(): Promise<BigIntStats>; close(): Promise<void> }): Promise<BigIntStats> {
+  output: { write(bytes: Uint8Array): Promise<void>; stat(): Promise<BigIntStats>; close(): Promise<void> }) {
+  const hash = createHash("sha256");
   let written: BigIntStats;
   try {
     const chunk = Buffer.alloc(256 * 1024);
@@ -91,7 +103,9 @@ async function copyOutput(input: FileHandle, opened: BigIntStats,
       if (!bytesRead) break;
       total += bytesRead;
       if (total > opened.size) throw new Error("Worker output grew during transfer");
-      await output.write(chunk.subarray(0, bytesRead));
+      const bytes = chunk.subarray(0, bytesRead);
+      hash.update(bytes);
+      await output.write(bytes);
     }
     written = await output.stat();
     if (written.size !== opened.size || written.nlink !== 1n) throw new Error("Incomplete worker output");
@@ -102,7 +116,7 @@ async function copyOutput(input: FileHandle, opened: BigIntStats,
   if (!isOrdinaryFileHandle(input.fd, final) || verifiedFileIdentity(final) !== verifiedFileIdentity(opened)) {
     throw new Error("Worker output changed during transfer");
   }
-  return written;
+  return { written, digest: hash.digest("hex") };
 }
 
 /** Only the host names the plugin and its roots. No transfer is a grant to a worker. */
@@ -158,7 +172,7 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
           verifyStorageEffectTargets();
           const output = await bindAveHomeFiles(temp).createExclusive(temp, 0o600);
           staged = true;
-          const written = await copyOutput(input, opened, output);
+          const { written, digest } = await copyOutput(input, opened, output);
           const claimed = join(workers, `.worker-${randomUUID()}.retired`);
           const claim = bindAveHomeFilesSync(claimed);
           await commit(() => {
@@ -168,7 +182,7 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
             claim.rename(source, claimed);
           });
           try {
-            const current = checkClaim(claimed, input, opened);
+            const current = await checkClaim(claimed, input, opened, digest);
             await commit(() => {
               verifyStorageEffectTargets();
               checkRoots();

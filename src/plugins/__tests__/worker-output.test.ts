@@ -1,4 +1,4 @@
-import { existsSync, linkSync, readFileSync, readdirSync, symlinkSync, truncateSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as moves from "../../lib/transient-fs-lock-retry.js";
@@ -86,6 +86,32 @@ describe("moving worker output to plugin data", () => {
       expect(readdirSync(dirname(state))).toEqual(["encoder"]);
       expect(readdirSync(data)).toEqual(["segments"]);
       expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "refused" }), "warn");
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
+  it("restores an in-place rewrite with the same size and modification time at claim", async () => {
+    const stamp = new Date(1_700_000_000_000);
+    publishAveHomeAuthority(bindAveHomeAuthority(source), () => utimesSync(source, stamp, stamp));
+    const original = statSync(source, { bigint: true });
+    const rename = moves.renameFileOnceSync;
+    const replace = vi.spyOn(moves, "renameFileOnceSync").mockImplementation((from, to) => {
+      if (from === source) {
+        writeFileSync(source, "second");
+        utimesSync(source, stamp, stamp);
+      }
+      rename(from, to);
+    });
+    try {
+      await expect(move()).rejects.toThrow(/refused/);
+      expect(statSync(source, { bigint: true })).toMatchObject({
+        ino: original.ino, size: original.size, mtimeNs: original.mtimeNs,
+      });
+      expect(readFileSync(source, "utf8")).toBe("second");
+      expect(readFileSync(target, "utf8")).toBe("previous");
+      expect(readdirSync(dirname(state))).toEqual(["encoder"]);
+      expect(readdirSync(data)).toEqual(["segments"]);
     } finally {
       replace.mockRestore();
     }
