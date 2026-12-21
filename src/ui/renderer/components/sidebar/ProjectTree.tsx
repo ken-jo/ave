@@ -440,6 +440,11 @@ export function belongsToProject(root: string | undefined, project: ProjectIdent
   return !projects.some((each) => !each.isDefault && projectRootEquals(each.projectRoot, root));
 }
 
+/** The conversations one project's list nests over. */
+export function projectSessions(sessions: readonly SessionSummary[], project: ProjectIdentity, projects: readonly ProjectIdentity[]): SessionSummary[] {
+  return sessions.filter((session) => belongsToProject(session.projectRoot, project, projects));
+}
+
 const BUCKET_LABEL_KEYS: Record<TreeBucket, string> = {
   pinned: "sidebar.treePinned",
   recent: "sidebar.treeRecent",
@@ -650,7 +655,7 @@ export function ProjectTree({
   const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? sessionRoot.get(surface.sessionId) : undefined);
   const now = Date.now();
   const entriesOf = (project: ProjectIdentity): TreeEntry[] => nestSessionEntries(treeEntries({
-    sessions: sessions.filter((session) => belongsToProject(session.projectRoot, project, projects)),
+    sessions: projectSessions(sessions, project, projects),
     surfaces: surfaces.filter((surface) => belongsToProject(surfaceRoot(surface), project, projects) && (visibleSurfaceIds === undefined || visibleSurfaceIds.includes(surface.tabId))),
     isPinned: isSessionPinned,
     surfaceAt: (tabId) => surfaceUsedAt(tabId, now),

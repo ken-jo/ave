@@ -41,7 +41,7 @@ import { PlateList, plateRow } from "./sidebar/SelectionPlate.js";
 import { ProjectMark, ProjectMenu, type ProjectMenuModel } from "./sidebar/ProjectMenu.js";
 import { ProjectPicker } from "./sidebar/ProjectPicker.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
-import { ProjectTree, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
+import { belongsToProject, ProjectTree, projectSessions, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
 import { rememberSessionBranch, selectedTreeSessionId, sessionHasRowsBelow, type SessionBranches } from "./sidebar/project-tree-model.js";
 import type { InlineViewKey } from "../../../shared/view-key.js";
 import type { PluginCardSummary, PluginUiExtension } from "../types.js";
@@ -802,7 +802,11 @@ export function Sidebar({
   // not in the tree, so a selection made on the rail counts too; only a conversation with rows below it is recorded.
   const conversationSurfaceVisible = activeView === "home";
   const selectedSessionId = selectedTreeSessionId(activeSubAgentSessionId, conversationSurfaceVisible, currentSessionId);
-  const selectedHasChildren = selectedSessionId !== undefined && sessionHasRowsBelow(selectedSessionId, sessions, surfaces);
+  // Judged over the rows the tree nests it with: its project's list.
+  const selectedRoot = sessions.find((session) => session.id === selectedSessionId)?.projectRoot;
+  const treeProject = selectedProject ?? allProjectList.find((project) => belongsToProject(selectedRoot, project, allProjectList));
+  const treeSessions = treeProject ? projectSessions(sessions, treeProject, allProjectList) : sessions;
+  const selectedHasChildren = selectedSessionId !== undefined && sessionHasRowsBelow(selectedSessionId, treeSessions, surfaces);
   useEffect(() => {
     if (selectedSessionId === undefined || !selectedHasChildren) return;
     setSessionBranches((current) => selectedSessionId in current ? current : rememberSessionBranch(current, selectedSessionId, true));

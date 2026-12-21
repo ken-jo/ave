@@ -78,13 +78,13 @@ export function bucketEntries(
   return out;
 }
 
+/** The conversation a sub-agent row nests under, if it names one. */
+const subAgentOriginId = (session: SessionSummary): string | undefined => session.family === "subagent" ? session.originSessionId : undefined;
+
 /** The listed conversation a surface goes under: the one that created it, else (a sub-agent's page whose sub-agent is not
  * listed) that creator's parent, the same fallback as sub-agent nesting, else the conversation whose work panel holds it
  * (owner decision 2026-12-11: the panel belongs to the conversation). So a sub-agent's page in its parent's panel stays under
  * the sub-agent. Main picks the same parent (`sidebarSessionRows`), so both count the surface the same way. */
-/** The conversation a sub-agent row nests under, if it names one. */
-const subAgentOriginId = (session: SessionSummary): string | undefined => session.family === "subagent" ? session.originSessionId : undefined;
-
 function surfaceParentSessionId(surface: Pick<SidebarSurface, "creator" | "panelOwner">, listed: (sessionId: string) => boolean): string | undefined {
   const creator = surface.creator;
   if (creator && listed(creator.sessionId)) return creator.sessionId;
@@ -184,7 +184,8 @@ export function selectedTreeSessionId(activeSubAgentSessionId: string | undefine
 }
 
 /** Whether a listed conversation has rows below it, by the parent rules `nestSessionEntries` nests with and the expander's
- * `hasChildren`: a sub-agent it started, or a page or terminal it created, its sub-agent created, or its panel holds. */
+ * `hasChildren`: a sub-agent it started, or a page or terminal it created, its sub-agent created, or its panel holds. It leaves
+ * out the tree's same-project and cycle checks, so it errs toward yes; pass the rows the tree nests over (`projectSessions`). */
 export function sessionHasRowsBelow(
   id: string,
   sessions: readonly SessionSummary[],

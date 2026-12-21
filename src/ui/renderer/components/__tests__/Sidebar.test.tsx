@@ -3204,6 +3204,26 @@ describe("Sidebar surfaces under the conversation that created them", () => {
     } finally { act(() => control.unregister()); view.restore(); }
   });
 
+  it("records a conversation whose panel holds a page another project's sub-agent created, as the tree nests it", async () => {
+    const otherSub = sessionRow({ id: "c0000000-0000-4000-8000-0000000000b2", title: "Other sub", modifiedAt: ago(5), family: "subagent",
+      sessionKind: "subagent", originSessionId: "c0000000-0000-4000-8000-0000000000b1", projectRoot: OTHER_APP.projectRoot });
+    const control = withControl([]);
+    // Main's durable creator is the other project's sub-agent; the page is bound to A and parked in A's panel.
+    const browserTabs = { ...control.browserTabs, getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [],
+      bindings: [{ sessionId: "conv-a", browserTabIds: ["browser:x"], terminalTabIds: [] }],
+      creators: [{ tabId: "browser:x", owner: { sessionId: otherSub.id } }] }) } as unknown as NonNullable<AveApi["browserTabs"]>;
+    act(() => parkPanel("conv-a", { tabs: [{ kind: "browser", tabId: "browser:x", ordinal: 1, cwd: null, url: null }], activeTabId: null, open: false }));
+    const view = renderSidebar({ ...inProject, projects: [PROJECT, OTHER_APP], sessions: [a, b, otherSub], currentSessionId: "conv-b" }, { browserTabs });
+    try {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      view.rerenderSidebar({ currentSessionId: "conv-a" });
+      await waitFor(() => expect(rows(view.container).map((row) => [keyOf(row), row.getAttribute("aria-level")]))
+        .toEqual([["session:conv-a", "1"], ["surface:browser:x", "2"], ["session:conv-b", "1"]]));
+      view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+      expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "true");
+    } finally { act(() => { control.unregister(); resetConversationPanelsForTest(); }); view.restore(); }
+  });
+
   it("counts only the root rows toward the recent five", async () => {
     const control = withControl(Array.from({ length: 6 }, (_, index) => owned(`browser:many${index}`, { sessionId: "conv-a" })));
     const others = [1, 2, 3, 4].map((index) => sessionRow({ id: `conv-${index}`, title: `S${index}`, modifiedAt: ago(index) }));
