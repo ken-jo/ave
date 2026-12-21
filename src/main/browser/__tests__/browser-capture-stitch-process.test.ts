@@ -485,6 +485,21 @@ describe("browser capture stitch process", () => {
     },
   );
 
+  it.each(["stop", "duplicate"])("keeps the encode job pending through %s during scanline validation", async (reason) => {
+    const png = await encodeTestPng();
+    const child = mockStitchChild(42);
+    const onFault = vi.fn();
+    const stitcher = startCaptureStitcher(WIDTH, CONTENT_HEIGHT, onFault);
+    const result = stitcher.encode().catch((error: unknown) => error);
+    const frame = replyFrame({ id: 0 }, png);
+    child.stdout?.emit("data", frame);
+    if (reason === "stop") stitcher.stop();
+    else child.stdout?.emit("data", frame);
+    child.emit("close", 1, null);
+    await expect(result).resolves.toMatchObject({ code: "screenshot-failed" });
+    expect(onFault).toHaveBeenCalledTimes(reason === "stop" ? 0 : 1);
+  });
+
   it("rejects an encode PNG with an understated zlib window", async () => {
     const stride = 1 + WIDTH * 4;
     const block = fixtureBytes(30 * stride);
@@ -536,15 +551,18 @@ describe("browser capture stitch process", () => {
       });
       try {
         child.stdout?.emit("data", frame);
+        if (kind === "encode acknowledgement") {
+          expect(jobs?.has(0)).toBe(true);
+          await within<unknown>(result, "the scanline validation", stitchWorkBound());
+        }
+        expect(jobs?.has(0)).toBe(false);
       } finally {
         lookup.mockRestore();
+        child.emit("close", 0, null);
       }
-      const pending = jobs?.has(0);
-      child.emit("close", 0, null);
       if (kind === "error reply") await expect(result).rejects.toThrow("decode failed");
       else await expect(result).resolves.toEqual(kind === "encode acknowledgement" ? png : undefined);
       expect(ownership).toEqual([true]);
-      expect(pending).toBe(false);
     },
   );
 

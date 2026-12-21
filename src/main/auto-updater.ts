@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { CHANNELS } from "../contract/app-contract.js";
 import { createRequire } from "node:module";
 import { app, shell } from "electron";
@@ -33,7 +34,7 @@ export interface AutoUpdaterDeps {
   // Test seam for the native destructive-action confirmation dialog.
   confirmInstallForTest?: () => Promise<boolean>;
   // Production self-install capability requires a signing probe; tests inject the result across unsigned platforms.
-  canSelfInstall?: () => boolean;
+  canSelfInstall?: () => boolean | Promise<boolean>;
   // Test seam for opening the manual-update guide. Defaults to shell.openExternal.
   openExternal?: (url: string) => void;
   // Persisted app-update skip state. Exact-version only; a newer version surfaces again.
@@ -75,23 +76,17 @@ export interface UpdaterLike {
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 // macOS self-install requires matching developer signing; unsigned builds need manual installation. Cache the immutable running signature.
-let _canSelfInstall: boolean | null = null;
-function canSelfInstall(): boolean {
-  if (_canSelfInstall !== null) return _canSelfInstall;
-  if (process.platform !== "darwin") {
-    _canSelfInstall = true;
-    return _canSelfInstall;
-  }
-  try {
-    // `codesign -dv` writes its report to stderr; the Developer ID authority line is present only for a properly signed bundle (absent for adhoc).
-    const r = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=2", app.getPath("exe")], {
-      encoding: "utf8",
+let _canSelfInstall: Promise<boolean> | undefined;
+function canSelfInstall(platform: NodeJS.Platform): boolean | Promise<boolean> {
+  if (platform !== "darwin") return true;
+  _canSelfInstall ??= new Promise<boolean>((resolve) => {
+    execFile("/usr/bin/codesign", ["-dv", "--verbose=2", app.getPath("exe")], {
+      encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs, killSignal: "SIGKILL",
+    }, (error, stdout, stderr) => {
+      // The report normally arrives on stderr. A failed or timed-out probe may have written a partial report.
+      resolve(!error && /Authority=Developer ID Application/.test(stdout + stderr));
     });
-    const report = `${r.stdout ?? ""}${r.stderr ?? ""}`;
-    _canSelfInstall = /Authority=Developer ID Application/.test(report);
-  } catch {
-    _canSelfInstall = false;
-  }
+  }).catch(() => false);
   return _canSelfInstall;
 }
 
@@ -135,6 +130,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
   let latestFeed: UpdateFeed | undefined;
   let downloadingFeed: UpdateFeed | undefined;
   let installInProgress = false;
+  let pendingSignature: symbol | undefined;
   let autoInstallOnAppQuit: boolean | undefined;
   let downloadedVersionEligible = false;
   let unsubscribeRelaunch: (() => void) | undefined;
@@ -271,6 +267,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     });
     u.on("error", (err) => {
       log.warn("error (non-fatal): %s", err.message);
+      pendingSignature = undefined;
       installInProgress = false;
       clearAppUpdateInstallRequested();
     });
@@ -348,11 +345,11 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     }
   };
 
-  const installDownloadedUpdate = async (): Promise<{ ok: boolean; reason?: string }> => {
+  const installCandidate = (): { ok: false; reason: string } | { ok: true; u: UpdaterLike; version: string } => {
     if (isAppRelaunchRequested()) return { ok: false, reason: "relaunch-in-progress" };
     const u = loadUpdater();
     if (!u) return { ok: false, reason: "updater-unavailable" };
-    if (installInProgress) {
+    if (installInProgress || pendingSignature) {
       return { ok: false, reason: "install-in-progress" };
     }
     if (lastState.kind !== "downloaded") {
@@ -368,7 +365,13 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       broadcast({ kind: "idle" });
       return { ok: false, reason: "update-skipped" };
     }
-    const version = lastState.version;
+    return { ok: true, u, version: lastState.version };
+  };
+
+  const installDownloadedUpdate = async (): Promise<{ ok: boolean; reason?: string }> => {
+    const candidate = installCandidate();
+    if (!candidate.ok) return candidate;
+    const { u, version } = candidate;
     log.info("user-initiated install for v%s", version);
     // Open the Ave homepage update guide (test-seamed). Wrapped so a missing shell binding can never turn the fallback into an unhandled throw.
     const openUpdateGuide = (): void => {
@@ -379,7 +382,20 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       }
     };
     // Unsigned macOS builds cannot self-install; return manual-install-required and open the update guide.
-    const selfInstallable = deps.canSelfInstall ? deps.canSelfInstall() : canSelfInstall();
+    let selfInstallable = deps.canSelfInstall ? deps.canSelfInstall() : canSelfInstall(platform);
+    if (typeof selfInstallable !== "boolean") {
+      const request = Symbol();
+      pendingSignature = request;
+      try {
+        selfInstallable = await selfInstallable;
+        if (pendingSignature !== request) return { ok: false, reason: "update-check-failed" };
+      } finally {
+        if (pendingSignature === request) pendingSignature = undefined;
+      }
+      const current = installCandidate();
+      if (!current.ok) return current;
+      if (current.version !== version) return { ok: false, reason: "update-check-failed" };
+    }
     if (!selfInstallable) {
       log.info("self-install unsupported (unsigned build) — opening update guide for v%s", version);
       openUpdateGuide();
@@ -529,6 +545,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       if (timer.unref) timer.unref();
     },
     stop() {
+      pendingSignature = undefined;
       if (timer) clearInterval(timer);
       timer = undefined;
       unregisterIpc();
