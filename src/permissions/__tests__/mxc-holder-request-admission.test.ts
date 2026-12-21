@@ -457,13 +457,14 @@ describe("Windows extension holder request admission", () => {
     });
   });
 
-  it("grants only the selected seal to its delegated worker and encodes the matching image proof", async () => {
+  it.each([AVE_HOME, win32.join(PROFILE, ".ave\u0301")])("grants only the selected seal to its delegated worker under %s", async home => {
+    vi.stubEnv("AVE_HOME", home);
     const platform = currentDependencyPlatform();
     if (!platform) throw new Error("Expected a worker platform");
     const artifact = { archive: "zip" as const, url: "https://example.org/media.zip", size: 100,
       sha256: "b".repeat(64), executables: { media: "bin/media.exe" } };
     const sealKey = dependencySealKey(artifact);
-    const root = win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", sealKey);
+    const root = win32.join(home, "runtime", "plugin-deps", "sample", "media", sealKey);
     const path = win32.join(root, "bin", "media.exe");
     writeFixture(path);
     writeFixture(win32.join(root, "bin", "codec.dll"));
