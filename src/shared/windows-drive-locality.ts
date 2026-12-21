@@ -25,8 +25,8 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   let identityFailure: unknown;
   let fault: WindowsBootPathFactsFailure["kind"] | undefined;
   // Image verification finishes before the one-shot spawn timeout starts.
-  const spawnOneShot = (helper: string) => spawnSync(helper, [drive], {
-    windowsHide: true, shell: false, timeout: budget, encoding: "buffer",
+  const spawnOneShot = (helper: string, timeout: number = budget) => spawnSync(helper, [drive], {
+    windowsHide: true, shell: false, timeout, encoding: "buffer",
   });
 
   try {
@@ -68,8 +68,10 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
       oneShot = warm.result;
     }
 
-    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(helper =>
-      windowsHelper?.sync([drive], budget, 1024 * 1024) ?? spawnOneShot(helper), resourcePath));
+    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(helper => {
+      const read = windowsHelper?.read(budget);
+      return read?.sync([drive], 1024 * 1024) ?? spawnOneShot(helper, read?.remaining());
+    }, resourcePath));
     if (result.error) {
       // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
       const { code } = result.error as NodeJS.ErrnoException;

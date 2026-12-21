@@ -313,24 +313,22 @@ export class WindowsAclHost implements WindowsAclTransport {
     }
     const id = ++this.factsRequestId;
     const data = Buffer.from(operand, "utf16le").toString("hex");
-    let native;
-    try {
-      if (!facts.claimRequested && windowsHelper?.available) {
-        const helper = windowsHelper;
-        native = launch.spawnFacts?.(() => helper.exec([`--${operation}`, operand], pending.timeoutMs, MAX_DESCRIPTOR_REPLY_BYTES));
+    const readFact = async () => {
+      const read = !facts.claimRequested && windowsHelper?.available ? windowsHelper.read(pending.timeoutMs) : undefined;
+      if (read) {
+        const native = await launch.spawnFacts?.(() => read.exec([`--${operation}`, operand], MAX_DESCRIPTOR_REPLY_BYTES));
+        if (native) {
+          const line = decodeWindowsNativeReply(native.stdout);
+          if (native.status !== 0 || native.stderr.length || !/^[^\r\n]+\r\n$/u.test(line)) throw new WindowsAclHostError("Invalid Windows ACL fact");
+          return line.slice(0, -2);
+        }
+        if (this.pending !== pending) throw new WindowsAclHostError("Windows ACL request expired");
       }
-    } catch (error) {
-      this.fail(child, error);
-      return true;
-    }
-    const reply = native?.then(({ status, stdout, stderr }) => {
-      const line = decodeWindowsNativeReply(stdout);
-      if (status !== 0 || stderr.length || !/^[^\r\n]+\r\n$/u.test(line)) throw new WindowsAclHostError("Invalid Windows ACL fact");
-      return line.slice(0, -2);
-    }) ?? host.requestLine(id, `${id} ${operation} ${data}`, {
-      command: "", args: [], options: launch.options,
-    }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES });
-    void reply.then(
+      return host.requestLine(id, `${id} ${operation} ${data}`, {
+        command: "", args: [], options: launch.options,
+      }, { timeoutMs: read?.remaining() ?? pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES });
+    };
+    void readFact().then(
       (reply) => {
         if (operation === "package" && !isPackageFactReply(reply)) {
           this.fail(child, new WindowsAclHostError("Windows ACL package fact reply is invalid"));

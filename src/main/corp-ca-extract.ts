@@ -157,18 +157,18 @@ async function readWindowsTrustStore(lookup: CorpCaLookup): Promise<string> {
   windowsSystemRoot();
   try {
     const request = Buffer.from(lookup.commonName, "utf16le");
-    return await withWindowsPathKindHelper(helper => new Promise<string>((resolve, reject) => {
-      const lookup = windowsHelper?.exec(["--corp-ca-v1"], TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs, MAX_SOURCE_BYTES + 128, request);
-      if (lookup) {
-        resolve(lookup.then(({ status, stdout, stderr }) => {
-          if (status !== 0) throw new Error("Windows CA lookup failed");
-          return validateWindowsReply(stdout, stderr);
-        }));
-        return;
+    const read = windowsHelper?.read(TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs);
+    if (read) {
+      const reply = await withWindowsPathKindHelper(() => read.exec(["--corp-ca-v1"], MAX_SOURCE_BYTES + 128, request));
+      if (reply) {
+        if (reply.status !== 0) throw new Error("Windows CA lookup failed");
+        return validateWindowsReply(reply.stdout, reply.stderr);
       }
+    }
+    return await withWindowsPathKindHelper(helper => new Promise<string>((resolve, reject) => {
       const child = execFile(helper, ["--corp-ca-v1"], {
         encoding: "buffer",
-        timeout: TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs,
+        timeout: read?.remaining() ?? TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs,
         maxBuffer: MAX_SOURCE_BYTES,
         windowsHide: true,
       }, (error, stdout, stderr) => {

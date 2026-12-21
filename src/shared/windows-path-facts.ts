@@ -201,7 +201,8 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
   const oneShot = (deadline?: number): T => {
     const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
-    const native = windowsHelper?.sync(args, timeout, MAX_PATH_FACTS_OUTPUT_BYTES, input);
+    const read = windowsHelper?.read(timeout);
+    const native = read?.sync(args, MAX_PATH_FACTS_OUTPUT_BYTES, input);
     if (native) {
       if (native.status !== 0) throw Object.assign(new Error("Windows path facts helper failed"), { status: native.status });
       return decodeReply(native.stdout);
@@ -209,7 +210,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     const started = onSpawnTiming ? performance.now() : undefined;
     let reply: Buffer;
     try {
-      reply = execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input });
+      reply = execFileSync(helper, args, { windowsHide: true, timeout: read?.remaining() ?? timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input });
     } finally {
       if (started !== undefined) onSpawnTiming?.("spawn-path-kind", performance.now() - started);
     }
@@ -667,12 +668,15 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
   const timer = setTimeout(() => deadline.abort(windowsPathKindHelperUnavailable(
     `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT")), deadlineMs);
   try {
-    return await withWindowsPathKindHelperAsync(helper => new Promise<WindowsDaclFacts>((resolve, reject) => {
-      if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
-        reject(Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" }));
-        return;
-      }
-      const child = windowsHelper?.stream(args) ?? spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const decode = (status: number | null, bytes: Buffer) => {
+      if (status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
+      if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
+      const [row] = decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), 1, "--dacl", flags) as WindowsDaclFacts[];
+      if (row === undefined) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+      return row;
+    };
+    const oneShot = (helper: string) => new Promise<WindowsDaclFacts>((resolve, reject) => {
+      const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
       let settled = false;
@@ -696,24 +700,25 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         else chunks.push(chunk);
       });
       events.once("close", (status: number | null) => {
-        if (status === CONTENT_TOO_LARGE_EXIT_CODE) {
-          settle(Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" }));
-          return;
-        }
-        if (status !== 0) {
-          settle(Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status }));
-          return;
-        }
         try {
-          const output = decodeWindowsNativeReply(Buffer.concat(chunks, received));
-          const [row] = decodeWindowsPathFacts(output, 1, "--dacl", flags) as WindowsDaclFacts[];
-          if (row === undefined) settle(new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE));
-          else if (finish(false)) resolve(row);
+          const row = decode(status, Buffer.concat(chunks, received));
+          if (finish(false)) resolve(row);
         } catch (error) {
           settle(error);
         }
       });
-    }), deadline.signal);
+    });
+    return await withWindowsPathKindHelperAsync(async helper => {
+      if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
+        throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
+      }
+      if (windowsHelper) {
+        const reply = await windowsHelper.read(deadlineMs, deadline.signal).exec(args, MAX_PATH_FACTS_OUTPUT_BYTES);
+        deadline.signal.throwIfAborted();
+        if (reply) return decode(reply.status, reply.stdout);
+      }
+      return oneShot(helper);
+    }, deadline.signal);
   } finally {
     clearTimeout(timer);
   }

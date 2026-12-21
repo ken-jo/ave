@@ -1046,10 +1046,12 @@ function statusOf(last: string): number {
  * delivery order is independent of stdout. Killing and confirming exit share one independent `killMs` ceiling, including
  * when the platform's kill request does not finish. A valid outcome before a confirmed kill is retained only if the protocol stayed valid.
  */
-function runHelper(useDaemon: boolean, helper: string, args: readonly string[], proceed: Proceed, stop: AbortSignal, bounds: HelperBounds, parseInode: typeof parseUnsigned, onWriting?: (file: FileIdentity) => void, journal?: DownloadTargetJournal, onRecord?: (bytes: Buffer, file: FileIdentity) => boolean): Promise<string> {
+function runHelper(useDaemon: boolean, helper: string, args: readonly string[], proceed: Proceed, stop: AbortSignal, bounds: HelperBounds, parseInode: typeof parseUnsigned, onWriting?: (file: FileIdentity) => void, journal?: DownloadTargetJournal, onRecord?: (bytes: Buffer, file: FileIdentity) => boolean,
+  retry?: (remaining: () => number) => Promise<string>): Promise<string> {
   return new Promise((resolve, reject) => {
     const operation = useDaemon && windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT
       ? windowsHelper.stream(args) : undefined;
+    const read = operation && retry && windowsHelper?.read(bounds.stallMs, stop);
     const managed = operation ? undefined : spawnManaged(helper, args, { stdio: ["pipe", "pipe", "pipe"], shell: false, env: {} }, { label: "browser-download-files" });
     const child = operation ?? managed;
     if (!child) throw new Error("Missing directory operation");
@@ -1134,6 +1136,10 @@ function runHelper(useDaemon: boolean, helper: string, args: readonly string[], 
         fail(new HeldFileHelperUnavailableError(helper, protocolFailure));
         return;
       }
+      if (status === null && read && retry && !stop.aborted && !stillRunning) {
+        resolve(retry(read.remaining));
+        return;
+      }
       if (killed !== null) {
         if (!stillRunning && outcome !== null && pending === "") {
           settleAnswer(helperOutcome(helper, statusOf(outcome), null, outcome, errors, parseInode));
@@ -1176,7 +1182,7 @@ function runHelper(useDaemon: boolean, helper: string, args: readonly string[], 
     const awaitLine = (phase: string): void => {
       if (stopping || killed !== null) return;
       clearTimeout(timer);
-      timer = setTimeout(() => kill(`said nothing for ${bounds.stallMs} ms ${phase}`), bounds.stallMs);
+      timer = setTimeout(() => kill(`said nothing for ${bounds.stallMs} ms ${phase}`), read?.attemptMs ?? bounds.stallMs);
     };
     // Once stopped, the deadline to end is fixed: progress the helper still writes does not extend it.
     const beginStopping = (): void => {
@@ -1423,8 +1429,12 @@ function helperFileOperations(withHelper: <T>(launch: (helper: string) => T) => 
   const helper = withHelper(path => path);
   const parseInode = windowsFileIds ? parseWindowsInode : parseUnsigned;
   const run = async (args: readonly string[], proceed: Proceed, stop: AbortSignal, onWriting?: (file: FileIdentity) => void,
-    journal?: DownloadTargetJournal): Promise<string> =>
-    withHelper(path => runHelper(useDaemon, path, args, proceed, stop, bounds, parseInode, onWriting, journal));
+    journal?: DownloadTargetJournal): Promise<string> => {
+    const retry = useDaemon && ["--dir-list-records", "--dir-stamp", "--dir-read"].includes(args[0] ?? "")
+      ? async (remaining: () => number) => withHelper(path =>
+        runHelper(false, path, args, proceed, stop, { ...bounds, stallMs: remaining() }, parseInode)) : undefined;
+    return withHelper(path => runHelper(useDaemon, path, args, proceed, stop, bounds, parseInode, onWriting, journal, undefined, retry));
+  };
   const go = (): boolean => true;
   const recover: HeldFileOperations["recover"] = async (folder, name, original, identity) => {
     const left: OwnFileResult = { outcome: "left", at: { name, identity } };

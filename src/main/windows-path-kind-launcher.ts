@@ -63,11 +63,10 @@ async function readWindowsOemCodePage(): Promise<number> {
   try {
     if (executable === undefined) await access(binary);
     else assertBuiltHelper(executable.bytes);
-    const native = windowsHelper?.exec(["--oem-code-page"], TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, 1024, undefined, signal);
+    const native = await windowsHelper?.read(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, signal).exec(["--oem-code-page"], 1024);
     if (native) {
-      const { status, stdout } = await native;
-      if (status !== 0) throw new Error("Windows code page lookup failed");
-      return Number(decodeWindowsNativeReply(stdout).trim());
+      if (native.status !== 0) throw new Error("Windows code page lookup failed");
+      return Number(decodeWindowsNativeReply(native.stdout).trim());
     }
     return new Promise((resolve, reject) => {
       execFile(executable?.path ?? binary, ["--oem-code-page"], {
@@ -190,15 +189,24 @@ function helperTimeout(what: string, ms: number): NodeJS.ErrnoException {
 function runQuery(helper: string, args: string[], options: {
   windowsHide: boolean; timeout: number; maxBuffer?: number; signal?: AbortSignal; encoding: "buffer";
 }, done: (error: import("node:child_process").ExecFileException | null, stdout: Buffer, stderr: Buffer) => void) {
-  const native = windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT
-    ? windowsHelper.exec(args, options.timeout, options.maxBuffer ?? 1024 * 1024, undefined, options.signal) : undefined;
-  if (!native) {
+  const read = windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT
+    ? windowsHelper.read(options.timeout, options.signal) : undefined;
+  const native = read?.exec(args, options.maxBuffer ?? 1024 * 1024);
+  if (!read || !native) {
     execFile(helper, args, options, done);
     return;
   }
-  void native.then(({ status, stdout, stderr }) => {
+  // The initial image lock ends at dispatch. Reacquire it before spawning on a later turn.
+  const { resourcePath } = getHostResources();
+  void native.then(reply => {
+    if (!reply) {
+      read.remaining();
+      withWindowsPathKindHelper(path => execFile(path, args, { ...options, timeout: read.remaining() }, done), resourcePath);
+      return;
+    }
+    const { status, stdout, stderr } = reply;
     done(status ? Object.assign(new Error("Windows query failed"), { code: status, cmd: args.join(" ") }) : null, stdout, stderr);
-  }, error => done(error, Buffer.alloc(0), Buffer.alloc(0)));
+  }).catch(error => done(error, Buffer.alloc(0), Buffer.alloc(0)));
 }
 
 export async function queryWindowsDocumentsDirectory(signal?: AbortSignal): Promise<string> {
@@ -337,7 +345,8 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
   finish(): Promise<void>;
   close(): Promise<void>;
 }> {
-  return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
+  type Selection = Awaited<ReturnType<typeof holdWindowsFolderSelection>>;
+  const launch = (helper: string, retryMs?: number) => new Promise<Selection>((resolve, reject) => {
     let exited: (error: Error | null) => void = () => {};
     const done = new Promise<Error | null>(resolve => { exited = resolve; });
     const complete = (error: { code?: string | number } | null) => {
@@ -347,11 +356,23 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       reject(failure ?? captureError());
     };
     const args = ["--dir-capture-hold", path, ...bindings];
-    const held = windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT ? windowsHelper.stream(args) : undefined;
+    const held = retryMs === undefined && windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT ? windowsHelper.stream(args) : undefined;
+    const read = held && windowsHelper?.read(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    let exposed = false;
     const child = held ?? execFile(helper, args, {
       windowsHide: true, encoding: "buffer", maxBuffer: MAX_CAPTURE_BYTES + 4096,
     }, complete);
-    held?.once("close", (status: number | null) => complete(status === 0 ? null : { code: status ?? undefined }));
+    held?.once("close", (status: number | null) => {
+      // A selection already handed to the caller cannot be rebound to a different handle.
+      if (status === null && read && !exposed) {
+        clearTimeout(timer);
+        try {
+          resolve(withWindowsPathKindHelper(path => launch(path, read.remaining())));
+        } catch (error) {
+          reject(error);
+        }
+      } else complete(status === 0 ? null : { code: status ?? undefined });
+    });
     const startTimer = () => setTimeout(() => { child.kill(); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
     const end = async () => {
       clearTimeout(timer);
@@ -360,7 +381,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       const failure = await done;
       if (failure) throw failure;
     };
-    let timer = startTimer();
+    let timer = setTimeout(() => { child.kill(); }, retryMs ?? read?.attemptMs ?? TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
     let readStarted = false;
     child.stdin?.on("error", () => {}); // An exited helper reports the error via done.
     let reply = Buffer.alloc(0);
@@ -370,6 +391,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       child.stdout?.off("data", onMetadata);
       clearTimeout(timer);
       try {
+        exposed = true;
         const { stat, name } = parseHeldStat(reply);
         resolve({
           stat,
@@ -421,7 +443,8 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       }
     };
     child.stdout?.on("data", onMetadata);
-  })));
+  });
+  return runWindowsNative(() => withWindowsPathKindHelper(helper => launch(helper)));
 }
 
 export async function listWindowsFolder(path: string, expected: WindowsFolderIdentity, bindings: readonly string[] = []): Promise<string[]> {
@@ -517,7 +540,9 @@ export function queryWindowsSystemDirectorySync(): string {
   if (process.platform !== "win32") throw new Error("Windows system directory query requires Windows");
   return withWindowsPathKindHelper(helper => {
     const options = windowsSystemDirectorySpawnOptions(helper);
-    const result = windowsHelper?.sync(["--system-directory"], options.timeout, options.maxBuffer) ?? spawnSync(helper, ["--system-directory"], options);
+    const read = windowsHelper?.read(options.timeout);
+    const result = read?.sync(["--system-directory"], options.maxBuffer)
+      ?? spawnSync(helper, ["--system-directory"], { ...options, timeout: read?.remaining() ?? options.timeout });
     if (isWindowsPathKindHelperTimeout(result.error)) throw helperTimeout("The Windows system directory query", options.timeout);
     if (result.error || result.status !== 0 || result.stderr.length > 0) {
       throw new Error(`Windows system directory query failed. ${REPAIR}`, { cause: result.error });

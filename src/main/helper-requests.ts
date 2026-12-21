@@ -68,6 +68,7 @@ export function helperRequests(child: Child, key: Buffer) {
   let busy = false;
   let stopped = false;
   const abort = () => {
+    if (stopped) return;
     stopped = true;
     child.abort();
   };
@@ -187,8 +188,38 @@ export function helperRequests(child: Child, key: Buffer) {
       });
     });
   }
+  // Only independent observations may replay. Reserve half the original budget for verified recovery.
+  function read(timeout: number, signal?: AbortSignal) {
+    const deadline = performance.now() + timeout;
+    const attemptMs = Math.floor(timeout / 2);
+    const remaining = () => {
+      signal?.throwIfAborted();
+      const ms = Math.floor(deadline - performance.now());
+      if (ms <= 0) throw Object.assign(new Error("Helper deadline exceeded"), { code: "ETIMEDOUT" });
+      return ms;
+    };
+    const failed = (error: unknown) => {
+      signal?.throwIfAborted();
+      // Operand validation, output limits and native exit statuses are final.
+      if (!stopped || (error as NodeJS.ErrnoException)?.code === "ENOBUFS") throw error;
+      return undefined;
+    };
+    return {
+      remaining, attemptMs,
+      sync(args: readonly string[], maxBuffer: number, input?: Buffer) {
+        try {
+          return attemptMs > 0 ? sync(args, attemptMs, maxBuffer, input) : undefined;
+        } catch (error) {
+          return failed(error);
+        }
+      },
+      exec(args: readonly string[], maxBuffer: number, input?: Buffer) {
+        return attemptMs > 0 ? exec(args, attemptMs, maxBuffer, input, signal)?.catch(failed) : undefined;
+      },
+    };
+  }
   return {
-    sync, stream, exec,
+    sync, stream, exec, read,
     get available() { return !busy && !stopped; },
     get count() { return id - 1; },
     seal() {
