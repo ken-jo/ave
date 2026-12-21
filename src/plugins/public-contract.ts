@@ -1364,7 +1364,7 @@ export interface PluginWorkerSpec {
   readonly workerId: string;
   /** A host program (absolute path or lookup name), or on Windows a declared runtime dependency
    * and the logical key of an executable in its platform artifact. The host
-   * verifies the sealed executable before review and never searches for that key. */
+   * resolves the committed seal before review and rechecks the installed tree immediately before launch. */
   readonly command: string | { readonly dependency: string; readonly executable: string };
   /** Argv for the worker. */
   readonly args?: readonly string[];
@@ -1686,6 +1686,7 @@ export interface PluginHostApi {
    * run the declared mode refuses before creating the process with
    * `worker-transport-unsupported`. If the host cannot verify its managed
    * Python interpreter for a confined worker, it throws `managed-python-unverified`.
+   * On Windows a changed dependency rejects with `dependency-seal-mismatch` before launch.
    * On Linux and macOS a declared dependency command rejects before launch
    * with `dependency-launch-unsupported`.
    * Reusing a workerId that is running or

@@ -2,6 +2,7 @@ import { win32 } from "node:path";
 import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
+import { PluginDependencyError } from "../../plugins/dependencies/errors.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
 import { isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
 import { holdMxcSealedDependencyImage } from "../mxc-supervisor-image-hold.js";
@@ -40,10 +41,12 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
 
   it("rejects undeclared dependencies and propagates missing or invalid seals", async () => {
     await expect(resolveDependencyCommand("sample", manifest, { ...command, dependency: "other" })).rejects.toThrow(/Undeclared/);
-    for (const message of ["not sealed", "digest mismatch"]) {
-      resolveExecutable.mockRejectedValueOnce(new Error(message));
-      await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toThrow(/not sealed or could not be verified/);
-    }
+    resolveExecutable.mockRejectedValueOnce(new PluginDependencyError("dependency-not-ready", root));
+    await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toThrow(/not sealed or could not be verified/);
+    resolveExecutable.mockRejectedValueOnce(new PluginDependencyError("dependency-seal-mismatch", image));
+    await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toMatchObject({
+      code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
+    });
   });
 
   it("binds the declared executable to the calling plugin and the verified receipt", async () => {
@@ -59,10 +62,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
     expect(isAveHomeReadReallowed(segments.with(4, "b".repeat(64)), "win32", worker)).toBe(false);
   });
 
-  it.each([{ treeDigest: undefined }, { archiveSha256: "b".repeat(64) }])(
+  it.each([{ treeDigest: undefined }, { archiveSha256: "b".repeat(64) }, { executables: { tool: "other.exe" } }])(
     "refuses to bind a generation with an incomplete or mismatched receipt %j", async change => {
       resolveExecutable.mockResolvedValueOnce({ root, path: image, record: { ...record, ...change } });
-      await expect(WindowsDependencyWorker.resolve("sample", declaration, "tool")).rejects.toThrow();
+      await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
     });
 
   it("refuses a redirected image chain before reading the seal", async () => {

@@ -276,7 +276,10 @@ describe("PluginDependencyStore", () => {
 
   it("resolves a committed executable and refuses a root changed since sealing", async () => {
     const pin = selected(bytes);
+    await store.announce("demo", [{ dependencyId: "tool", sealKey: pin.sealKey }]);
     const record = await store.seal("demo", pin, async () => bytes);
+    await store.recordSealed("demo", record);
+    await expect(store.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-not-ready" });
     await store.commit("demo", [record]);
     const fresh = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: true });
     const resolved = await fresh.resolveExecutable("demo", "tool", pin.sealKey, "tool");
