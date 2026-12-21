@@ -93,6 +93,7 @@
       "src/plugins/isolation/__tests__/validation-session.test.ts",
       "src/shared/__tests__/windows-boot-path-facts-expiry.test.ts",
       "src/tools/__tests__/archive-entry-reader-bundle.test.ts",
+      "src/tools/__tests__/powershell-pre-card-parse.integration.test.ts",
       "src/tools/__tests__/bash-sandbox-home.native.test.ts",
       "src/tools/__tests__/browser-tools.test.ts",
       "src/tools/__tests__/document-tools-runtime.test.ts",
