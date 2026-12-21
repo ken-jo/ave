@@ -158,6 +158,9 @@ describe("script hook caller cancellation", () => {
       if (scenario === "leader close") close();
       await vi.advanceTimersByTimeAsync(0);
       expect(result).toBeUndefined();
+      if (scenario !== "leader close") {
+        expect.soft(kill).toHaveBeenCalledWith(-child.pid, "SIGKILL");
+      }
       if (scenario !== "missing close") {
         groupAlive = false;
         if (scenario === "delayed group kill") close();
@@ -165,10 +168,9 @@ describe("script hook caller cancellation", () => {
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processTreeKillMs);
       if (scenario === "leader close") {
         // A closed leader leaves only a group number. Poll for exit without signalling a possible replacement.
-        expect(kill).toHaveBeenCalledWith(-child.pid, 0);
-        expect(kill).not.toHaveBeenCalledWith(-child.pid, "SIGKILL");
-      } else {
-        expect(kill).toHaveBeenCalledWith(-child.pid, "SIGKILL");
+        const groupCalls = kill.mock.calls.filter(([pid]) => pid === -child.pid);
+        expect(groupCalls.length).toBeGreaterThan(0);
+        for (const [, signal] of groupCalls) expect(signal).toBe(0);
       }
       expect(result).toMatchObject({ decision: "deny", reason: scenario === "missing close"
         ? expect.stringContaining("hook-termination-unverified") : "Hook execution cancelled" });
