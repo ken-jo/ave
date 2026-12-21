@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -119,6 +119,18 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
   expect(sessions.searchSessions("searchable")).toHaveLength(1);
   expect(read).not.toHaveBeenCalled();
   expect(sessions.getSessionListEntry(ID)?.title).toBe("Renamed");
+});
+
+it.each([
+  ...(process.platform === "win32" ? [["ordinary", SessionRepository] as const] : []),
+  ["policy-aware", WindowsSessionRepository] as const,
+])("restores a missing search row after the index is replaced between renames in %s", async (_kind, Repository) => {
+  sessions = new Repository({ aveDir: dir });
+  await sessions.saveSession(ID, ROWS);
+  await sessions.updateSessionRowFields(ID, { title: "First" });
+  unlinkSync(join(dir, "search", "index.db"));
+  await sessions.updateSessionRowFields(ID, { title: "Renamed" });
+  expect(sessions.searchSessions("searchable")).toHaveLength(1);
 });
 
 it("reuses capture ownership until a transcript or checkpoint changes", async () => {

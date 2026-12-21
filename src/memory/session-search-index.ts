@@ -207,6 +207,16 @@ export class SessionSearchIndex {
     }
   }
 
+  hasSession(sessionId: string): boolean {
+    if (!this.db) return false;
+    try {
+      // The last projected session is normally the most recently inserted row.
+      return this.db.prepare("SELECT 1 FROM sessions_fts WHERE sessionId = ? ORDER BY rowid DESC LIMIT 1").get(sessionId) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
   // Index maintenance must never block source transcript persistence.
   upsertSession(input: IndexedSessionInput): void {
     this.upsertSessionAdmitted(input);

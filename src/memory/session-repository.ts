@@ -1202,7 +1202,8 @@ export class SessionRepository {
     const projection = version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
       ? JSON.stringify([sessionId, version, metadata?.sessionKind ?? "main", metadata?.routineId, metadata?.projectRoot])
       : undefined;
-    if (projection && this.lastProjection === projection) return true;
+    // The index may have been replaced between operations while the transcript stayed unchanged.
+    if (projection && this.lastProjection === projection && this.searchIndex.hasSession(sessionId)) return true;
     this.lastProjection = undefined;
     const rows = messages ?? this.loadSession(sessionId);
     const input = rows && this.buildIndexInput(sessionId, rows, metadata);
