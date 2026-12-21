@@ -1,57 +1,22 @@
 // The Windows OS input backend of the os-focus specs without a window: which xdotool shapes it accepts, how a DIP point
 // lands on a physical pixel, the helper arguments, and the test-only helper build (pinned toolchain, locked and offline
 // unless asked to fetch, staleness, other platforms).
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 import {
   buildWindowsOsInput, WINDOWS_OS_INPUT_TEST_WINDOW, windowsOsInputCargoArgs, windowsOsInputOutput,
 } from "../../scripts/build-windows-os-input.mjs";
 import { parseOsInputArgs, windowsOsInputArgv, windowsPhysicalPoint } from "../e2e/ui/windows-os-input-args.js";
+import { type FakeCargoCall, fakeCargo, windowsCargoFixture } from "./fixtures/fake-cargo.js";
 import { writeTimedFile } from "./fixtures/timed-file.js";
 
-const roots: string[] = [];
-const OLD = new Date("2026-01-01T00:00:00Z");
 const NEW = new Date("2026-02-01T00:00:00Z");
 const SOURCES = ["rust-toolchain.toml", "scripts/build-windows-os-input.mjs", "native/windows-os-input/Cargo.toml",
   "native/windows-os-input/Cargo.lock", "native/windows-os-input/src/main.rs", "native/windows-os-input/src/test-window.rs"];
 const OWNER = { hwnd: "1312042", pid: 4242 };
 
-function fixtureRoot(built?: Date): string {
-  const root = mkdtempSync(join(tmpdir(), "ave-os-input-"));
-  roots.push(root);
-  for (const source of SOURCES) writeTimedFile(root, source, OLD, source === "rust-toolchain.toml" ? '[toolchain]\nchannel = "1.92.0"\n' : source);
-  if (built) {
-    for (const executable of [undefined, WINDOWS_OS_INPUT_TEST_WINDOW]) {
-      const output = windowsOsInputOutput(root, "x64", executable);
-      mkdirSync(dirname(output), { recursive: true });
-      writeFileSync(output, "exe");
-      utimesSync(output, built, built);
-    }
-  }
-  return root;
-}
-
-interface Call { readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv }
-
-function fakeCargo(calls: Call[]) {
-  return ((_command: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
-    calls.push({ args, env: options.env });
-    if (args[0] === "build") {
-      const targetDir = args[args.indexOf("--target-dir") + 1] ?? "";
-      for (const bin of args.flatMap((arg, index) => args[index - 1] === "--bin" ? [arg] : [])) {
-        const output = join(targetDir, "x86_64-pc-windows-msvc", "release", `${bin}.exe`);
-        mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, "exe");
-      }
-    }
-    return { status: 0, error: undefined };
-  }) as never;
-}
-
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+const fixtureRoot = windowsCargoFixture({
+  prefix: "ave-os-input-", sources: SOURCES, output: windowsOsInputOutput, testWindow: WINDOWS_OS_INPUT_TEST_WINDOW,
 });
 
 describe("Windows OS input commands", () => {
@@ -123,7 +88,7 @@ describe("Windows OS input coordinates", () => {
 describe("Windows OS input helper build", () => {
   it("builds locked and offline with the pinned toolchain into the cache", () => {
     const root = fixtureRoot();
-    const calls: Call[] = [];
+    const calls: FakeCargoCall[] = [];
     const build = buildWindowsOsInput({ root, arch: "x64", platform: "win32", log: () => {}, spawn: fakeCargo(calls), env: { CARGO_TARGET_DIR: "elsewhere" } });
     expect(build).toEqual({ helper: windowsOsInputOutput(root, "x64"), testWindow: undefined });
     expect(calls).toHaveLength(1);
@@ -136,7 +101,7 @@ describe("Windows OS input helper build", () => {
 
   it("adds the test window only for test builds and fetches only when asked", () => {
     const root = fixtureRoot();
-    const calls: Call[] = [];
+    const calls: FakeCargoCall[] = [];
     const build = buildWindowsOsInput({ root, arch: "x64", platform: "win32", testBuilds: true, fetch: true, log: () => {}, spawn: fakeCargo(calls), env: {} });
     expect(build?.testWindow).toBe(windowsOsInputOutput(root, "x64", WINDOWS_OS_INPUT_TEST_WINDOW));
     expect(calls.map(call => call.args[0])).toEqual(["fetch", "build"]);
@@ -145,12 +110,12 @@ describe("Windows OS input helper build", () => {
   });
 
   it("skips a fresh helper and rebuilds a stale one", () => {
-    const fresh: Call[] = [];
+    const fresh: FakeCargoCall[] = [];
     buildWindowsOsInput({ root: fixtureRoot(NEW), arch: "x64", platform: "win32", ifStale: true, log: () => {}, spawn: fakeCargo(fresh), env: {} });
     expect(fresh).toHaveLength(0);
     const root = fixtureRoot(NEW);
     writeTimedFile(root, "native/windows-os-input/src/main.rs", new Date("2026-03-01T00:00:00Z"));
-    const stale: Call[] = [];
+    const stale: FakeCargoCall[] = [];
     buildWindowsOsInput({ root, arch: "x64", platform: "win32", ifStale: true, log: () => {}, spawn: fakeCargo(stale), env: {} });
     expect(stale).toHaveLength(1);
   });
