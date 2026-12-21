@@ -39,7 +39,8 @@ export function browserWorkflowGuidance(): string {
 export function browserCodeMethodReference(): string {
   return [
     "Calls: every browser.* method takes one options object (no positional arguments) and resolves to { ok, isError, header, body, raw, hasImage }.",
-    "header has tabId, url and title. body is text: snapshot lines carry refs like [ref=e12]; a fetch body is the response text.",
+    "browser.tabs() returns header.tabs, and snapshot headers include tabId, url and title.",
+    "body is text. Snapshot lines carry refs like [ref=e12]. A fetch body is the response text.",
     BROWSER_CODE_EVAL_BODY,
     "A failed call resolves with ok false and the reason in body; a refused call stops the script.",
     BROWSER_CODE_COMPUTE_IN_SCRIPT,

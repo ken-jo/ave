@@ -3136,6 +3136,8 @@ describe("browser tools", () => {
         // The call shape the measured model got wrong, the result shape scripts read, and one working flow.
         expect(execute).toContain("tabNew({ url: string })");
         expect(execute).toContain("header.tabId");
+        expect(execute).toContain("browser.tabs() returns header.tabs");
+        expect(execute).toContain("snapshot headers include tabId, url and title");
         expect(execute).toContain("JSON.parse(r.body)");
         expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
         // Actions that load a page already wait for it, so nothing the model reads may teach a fixed sleep after one.
