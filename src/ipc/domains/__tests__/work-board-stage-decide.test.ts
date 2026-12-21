@@ -152,11 +152,10 @@ it("refuses without a keyboard gesture or from a non-owner frame", async () => {
   expect(log).not.toHaveBeenCalled();
 });
 
-it("forwards a gesture-carrying decision with the host's approval surface and audits the decision, never the note", async () => {
+it("forwards a stage change request and audits the decision, never the note", async () => {
   const { event, engine, log } = setup();
   await expect(decide(WORK_BOARD.decideStage, event, 7, { ...gateInput, decision: "request_changes", note: "tighten the summary" })).resolves.toEqual({ ok: true, status: "approved" });
-  expect(engine.decideStageGate).toHaveBeenCalledWith(7, { ...gateInput, decision: "request_changes", note: "tighten the summary" },
-    { kind: "local-desktop", receipt: { epoch: expect.any(String), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
+  expect(engine.decideStageGate).toHaveBeenCalledWith(7, { ...gateInput, decision: "request_changes", note: "tighten the summary" }, undefined);
   await expect(decide(WORK_BOARD.decideJoin, event, 7, joinInput)).resolves.toEqual({ ok: true });
   expect(engine.decideStageJoin).toHaveBeenCalledWith(7, joinInput);
   await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
@@ -717,18 +716,27 @@ it("shows stored delegation edges only for the parent session of this legacy ite
   expect(listPersistedSpawnsForOrigin).toHaveBeenCalledExactlyOnceWith("parent-run");
 });
 
-it("redeems a plan decision locally and reserves attestations for workflow handoffs", async () => {
+it("redeems ordinary decisions locally and forwards an attestation for requested output approval", async () => {
   const { event, engine } = setup();
+  await bindDefaultProject(event);
   const attest = vi.spyOn(securitySettingsGestures, "attest");
+  const redeem = vi.spyOn(securitySettingsGestures, "redeem");
   try {
     const plan = { runId: RUN, planHash: HASH, decision: "approve" };
     await expect(decide(WORK_BOARD.decidePlan, event, 7, plan)).resolves.toMatchObject({ ok: true });
     expect(engine.decidePlan).toHaveBeenCalledOnce();
     await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
-    expect(attest).not.toHaveBeenCalled();
     await expect(decide(WORK_BOARD.decideStage, event, 7, gateInput)).resolves.toMatchObject({ ok: true });
+    expect(redeem).toHaveBeenLastCalledWith(expect.objectContaining({ surface: event.sender }),
+      { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, 7, gateInput) });
+    const approval = { ...gateInput, outputHash: HASH };
+    await expect(decide(WORK_BOARD.decideStage, event, 7, { ...approval, decision: "reject" })).resolves.toMatchObject({ ok: true });
+    expect(attest).not.toHaveBeenCalled();
+    await expect(decide(WORK_BOARD.decideStage, event, 7, approval)).resolves.toMatchObject({ ok: true });
     expect(attest).toHaveBeenCalledOnce();
-  } finally { attest.mockRestore(); }
+    expect(engine.decideStageGate).toHaveBeenLastCalledWith(7, approval,
+      { kind: "local-desktop", receipt: { epoch: expect.any(String), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
+  } finally { redeem.mockRestore(); attest.mockRestore(); }
 });
 
 it("spends the app-wide receipt on the actual decision channel and binding", async () => {

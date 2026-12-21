@@ -670,7 +670,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     }
     const stage = channel === WORK_BOARD.decideStage ? parseDecideStageInput(input) : null;
     const decidesOutput = channel === WORK_BOARD.retryOutput || (stage?.decision === "approve" && stage.outputHash !== undefined);
-    if (!spendDecisionIntent(e, channel, id, input, intent, onProof)) return { ok: false as const, reason: "user-gesture-required" as const };
+    if (!spendDecisionIntent(e, channel, id, input, intent, decidesOutput ? onProof : undefined)) return { ok: false as const, reason: "user-gesture-required" as const };
     if (typeof id !== "number" || !Number.isInteger(id)) return { ok: false as const, reason: "invalid-input" as const };
     const existing = await loadAuthorizedItem(id);
     if (existing.status !== "found") return { ok: false as const, reason: "not_found" as const };
@@ -686,7 +686,6 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       let proof: SecuritySettingsDecision | undefined;
       const refusal = await stageDecisionRefusal(WORK_BOARD.decideStage, e, id, input, intent, captured => { proof = captured; });
       if (refusal !== null) return refusal;
-      if (!proof) return { ok: false, reason: "user-gesture-required" };
       const parsed = parseDecideStageInput(input);
       if (parsed === null || !workBoardEngine) return { ok: false, reason: "invalid-input" };
       // Bound the note before redaction does any work on it; the engine checks the redacted note again.
@@ -699,7 +698,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         }, parsed.note);
       const { note: _sent, ...bound } = parsed;
       const decision = { ...bound, ...(note !== undefined ? { note } : {}) };
-      const result = await workBoardEngine.decideStageGate(id as number, decision, { kind: "local-desktop", receipt: proof });
+      const result = await workBoardEngine.decideStageGate(id as number, decision, proof && { kind: "local-desktop", receipt: proof });
       if (!result.ok) return result;
       // The decision only; the note body stays on the item.
       logPermissionEvent("work_board_decision", {
