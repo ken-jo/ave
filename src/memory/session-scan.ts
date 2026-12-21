@@ -116,12 +116,14 @@ function visitOrdered(source: SessionSource, emit: (message: unknown, origin?: R
   const { sessionId, journal } = source;
   let checkpoint = source.checkpointUser;
   const pending: unknown[] = [];
-  const origins = new Map<unknown, PhysicalSpan>();
   const hooks = source.hooks;
+  // Preserve positions only for consumers that request them. Most batches retain
+  // input order, so they need no identity map, even during indexed recovery.
+  const spans: PhysicalSpan[] | undefined = hooks?.onRow ? [] : undefined;
   let batchBytes = 0;
   let toolBatch = false;
   let committed = false;
-  function ordered(row: unknown, origin: RowOrigin) {
+  function ordered(row: unknown, origin?: RowOrigin) {
     if (checkpoint && !isCompactBoundaryRecord(row)) {
       emit(checkpoint, source.checkpointSpan);
       checkpoint = undefined;
@@ -136,13 +138,19 @@ function visitOrdered(source: SessionSource, emit: (message: unknown, origin?: R
     }
     // No result can move until at least two follow the same assistant.
     if (toolBatch && group.length > 2) group = orderToolResultRows(group);
-    for (const [line, row] of group.entries()) {
-      ordered(row, origins.get(row) ?? {
-        source: "journal", start: origins.get(pending[0])?.start ?? result.bytes,
-        end: result.bytes, line, committed,
-      });
+    if (!spans || group === pending) {
+      for (let i = 0; i < group.length; i++) ordered(group[i], spans?.[i]);
+    } else {
+      const origins = new Map<unknown, PhysicalSpan>();
+      for (let i = 0; i < pending.length; i++) origins.set(pending[i], spans[i]);
+      for (const [line, row] of group.entries()) {
+        ordered(row, origins.get(row) ?? {
+          source: "journal", start: spans[0]?.start ?? result.bytes,
+          end: result.bytes, line, committed,
+        });
+      }
     }
-    origins.clear();
+    if (spans) spans.length = 0;
     pending.length = batchBytes = 0;
     toolBatch = false;
   }
@@ -168,7 +176,7 @@ function visitOrdered(source: SessionSource, emit: (message: unknown, origin?: R
       if (batchBytes > MAX_BATCH_BYTES || pending.length >= MAX_BATCH_ROWS) {
         throw new RangeError("Session tool batch exceeds scan memory budget");
       }
-      origins.set(row, span);
+      spans?.push(span);
       pending.push(row);
     },
   }, source.offset);
@@ -243,7 +251,7 @@ export function scanSessionRows(source: SessionSource, visitor: SessionVisitor) 
     }, visitor);
     if (emitted < messageCount) {
       let next = source.firstIndex ?? 0;
-      visitOrdered({ ...source, hooks: { onChunk: source.hooks?.onChunk } }, (row, origin) => {
+      visitOrdered({ ...source, hooks: { onChunk: source.hooks?.onChunk, onRow: source.hooks?.onRow } }, (row, origin) => {
         const index = next++;
         if (index < emitted) return;
         const normalized = source.normalizeCapture(row);
