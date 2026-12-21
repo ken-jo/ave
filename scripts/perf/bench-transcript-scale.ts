@@ -1,0 +1,107 @@
+/** bun scripts/perf/bench-transcript-scale.ts --sizes 10M,100M,1G,3G [--compare <ref>] [--json] */
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
+import { join, resolve } from "node:path";
+import { generate, MIB, STRIDE } from "./transcript-scale/fixture.js";
+import { compareTable, ITERATIONS, parseOptions, type SizeRow, type Stage } from "./transcript-scale/results.js";
+import type { Job } from "./transcript-scale/worker.js";
+
+const repo = resolve(import.meta.dirname, "../..");
+const harness = join(import.meta.dirname, "transcript-scale");
+const options = parseOptions(process.argv.slice(2));
+const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+const revision = (ref: string) => git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
+const headSha = revision("HEAD");
+const baseSha = options.compare && revision(options.compare);
+const root = mkdtempSync(join(tmpdir(), "transcript-scale-"));
+const checkout = join(root, "base");
+
+function failure(error: unknown, operation: string): Stage {
+  const cause = error as NodeJS.ErrnoException & { signal?: string };
+  console.error(cause.message);
+  return { status: "failed", error: cause.signal ?? cause.code ?? `${operation} failed` };
+}
+
+function target(cwd: string, sha: string, scripts: string) {
+  const dir = mkdtempSync(join(root, "build-"));
+  const rows: (SizeRow & { status: Stage["status"] })[] = [];
+  const report = {
+    sha,
+    host: {
+      platform: platform(), release: release(), arch: arch(), cpu: cpus()[0].model, memoryMiB: totalmem() / MIB,
+      node: execFileSync("node", ["--version"], { encoding: "utf8" }).trim(), bun: process.versions.bun,
+    },
+    seed: 0, turnBytes: STRIDE, warmups: 1, iterations: ITERATIONS, rows,
+  };
+
+  function measure(sizeMiB: number) {
+    const home = mkdtempSync(join(root, "fixture-"));
+    function run(job: Job): Stage {
+      console.error(`${sha.slice(0, 10)} ${sizeMiB} MiB ${job}`);
+      try {
+        execFileSync("node", ["--expose-gc", "--import", "tsx", join(scripts, "worker.ts"), job, dir], {
+          cwd, env: { ...process.env, AVE_HOME: home, HOME: home, TMPDIR: home, NODE_ENV: "production" },
+          stdio: ["ignore", "pipe", "inherit"],
+        });
+        return JSON.parse(readFileSync(join(home, `${job}.json`), "utf8"));
+      } catch (error) {
+        return failure(error, job);
+      }
+    }
+
+    try {
+      try {
+        generate(home, sizeMiB);
+      } catch (error) {
+        const failed = failure(error, "fixture");
+        rows.push({ sizeMiB, status: "failed", open: failed, scan: failed });
+        return;
+      }
+      const scan = run("scan");
+      const open = run("open");
+      const row: SizeRow = { sizeMiB, open, scan };
+      if (open.status === "ok") {
+        row.renderer = run("renderer");
+        if (sizeMiB === 10) row.fourTiles = run("fourTiles");
+      }
+      const failed = [open, scan, row.renderer, row.fourTiles].some(stage => stage?.status === "failed");
+      rows.push({ ...row, status: failed ? "failed" : "ok" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+  return { report, measure };
+}
+
+let attached = false;
+function installBase(sha: string) {
+  git("worktree", "add", "--detach", checkout, sha);
+  attached = true;
+  execFileSync("bun", ["install", "--frozen-lockfile"], { cwd: checkout, stdio: ["ignore", "pipe", "inherit"] });
+  // Use the caller's probes even when the historical checkout predates the benchmark.
+  const perf = join(checkout, "scripts/perf");
+  mkdirSync(perf, { recursive: true });
+  const scripts = mkdtempSync(join(perf, "transcript-scale-"));
+  cpSync(harness, scripts, { recursive: true });
+  return target(checkout, sha, scripts);
+}
+
+try {
+  const base = baseSha ? installBase(baseSha) : undefined;
+  const head = target(repo, headSha, harness);
+  for (const size of options.sizes) {
+    base?.measure(size);
+    head.measure(size);
+  }
+  if (base) {
+    const markdown = compareTable(base.report, head.report);
+    if (options.json) {
+      console.error(markdown);
+      console.log(JSON.stringify({ base: base.report, head: head.report, markdown }, null, 2));
+    } else console.log(markdown);
+  } else console.log(JSON.stringify(head.report, null, 2));
+} finally {
+  if (attached) git("worktree", "remove", "--force", checkout);
+  rmSync(root, { recursive: true, force: true });
+}
