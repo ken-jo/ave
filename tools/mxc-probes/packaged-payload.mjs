@@ -11,6 +11,7 @@ const ARCH = "$" + "{arch}";
 const SUPERVISOR_RUNTIME_PINS = "supervisor-runtime-pins.json";
 const SDK_TREES = ["@microsoft/mxc-sdk", "koffi", `@koromix/koffi-win32-${ARCH}`];
 const NATIVE_FILES = [
+  `ave-core/${ARCH}/ave-core.exe`,
   `mxc/${ARCH}/wxc-exec.exe`,
   `windows-job/${ARCH}/ave-job.exe`,
   `windows-path-kind/${ARCH}/ave-path-kind.exe`,

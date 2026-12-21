@@ -200,7 +200,8 @@ const SAMPLE_PIN_SHA256 = "0".repeat(64);
  * not null). `pins` is the build's single list of `{ platform, sha256, declaration }`.
  */
 export function mainBundlePlatformPinBanner(pins) {
-  return pins.filter((pin) => pin.sha256 !== null).map((pin) => {
+  // A pin compiled directly into its consumer is already counted in the output bytes.
+  return pins.filter((pin) => !pin.inline && pin.sha256 !== null).map((pin) => {
     if (typeof pin.sha256 !== "string" || !PIN_SHA256.test(pin.sha256)) {
       throw new Error(`platform pin for ${pin.platform} is not a SHA-256`);
     }
@@ -212,6 +213,7 @@ export function mainBundlePlatformPinBanner(pins) {
 export function worstMainBundlePlatformPinBannerBytes(pins) {
   const byPlatform = new Map();
   for (const pin of pins) {
+    if (pin.inline) continue;
     const line = Buffer.byteLength(`${pin.declaration(SAMPLE_PIN_SHA256)}\n`);
     byPlatform.set(pin.platform, (byPlatform.get(pin.platform) ?? 0) + line);
   }
