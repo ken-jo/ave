@@ -4,7 +4,7 @@ import { BrokerOwnedSessionCleanupError } from "../../../engine/conversation-loo
 import { createChatGroupLifecycle } from "../../../boot/chat-group-lifecycle.js";
 import type { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
-import { mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { tmpdir } from "node:os";
@@ -51,12 +51,6 @@ vi.mock("electron", () => ({
 }));
 
 // Releasing a group must unsubscribe its stream adapter.
-vi.mock("../../../core/custom-commands.js", () => ({
-  listCustomCommands: vi.fn(async (projectRoot?: string) => [
-    { name: "from-project", scope: "project", description: projectRoot ?? "" },
-  ]),
-}));
-
 const unsubscribes: ReturnType<typeof vi.fn>[] = [];
 vi.mock("../../../api/platform-conversation-legacy-adapter.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../api/platform-conversation-legacy-adapter.js")>();
@@ -454,14 +448,35 @@ describe("ave:chat:* with chat groups", () => {
     } finally { resume(); releasePause(); restorePause(); expansion.mockRestore(); }
   });
 
-  it("lists custom commands from the project of the tile that asked", async () => {
-    const { invoke } = await registerWithGroups();
+  it("lists commands concurrently from the project of each requesting tile", async () => {
+    const { invoke, main, groups } = await registerWithGroups();
+    const root = await mkdtemp(join(tmpdir(), "ave-tile-commands-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await invoke(CHANNELS.chat.hasProvider, "group-2");
+    const tile = groups.get("group-2");
+    if (!tile) throw new Error("Missing chat tile");
+    for (const [id, loop] of [[MAIN_CHAT_GROUP_ID, main], ["group-2", tile]] as const) {
+      const projectRoot = join(root, id);
+      const commands = join(projectRoot, ".ave", "commands");
+      await mkdir(commands, { recursive: true });
+      await writeFile(join(commands, "review.md"), `---\ndescription: ${id}\n---\nReview`);
+      loop.getSessionProjectContext = () => ({ projectRoot });
+    }
     const listed = async (group: string) =>
       ((await invoke(CHANNELS.chat.listCustomCommands, group)) as { commands: Array<{ description: string }> })
         .commands.map((command) => command.description);
-    expect(await listed("group-2")).toEqual(["/projects/group-2"]);
-    expect(await listed(MAIN_CHAT_GROUP_ID)).toEqual([`/projects/${MAIN_CHAT_GROUP_ID}`]);
+    await expect(Promise.all([listed("group-2"), listed(MAIN_CHAT_GROUP_ID)])).resolves.toEqual([["group-2"], [MAIN_CHAT_GROUP_ID]]);
     await expect(Promise.resolve().then(() => invoke(CHANNELS.chat.listCustomCommands))).rejects.toThrow("chat-group-required");
+  });
+
+  it("surfaces a command listing import failure to the requesting tile", async () => {
+    const { invoke } = await registerWithGroups();
+    const failedImport = vi.fn(() => { throw new Error("Command module unavailable"); });
+    vi.doMock("../../../core/custom-commands.js", failedImport);
+    try {
+      await expect(invoke(CHANNELS.chat.listCustomCommands, MAIN_CHAT_GROUP_ID)).rejects.toThrow();
+      expect(failedImport).toHaveBeenCalledOnce();
+    } finally { vi.doUnmock("../../../core/custom-commands.js"); }
   });
 
   it("runs each group on its own loop, and the primary on the primary", async () => {

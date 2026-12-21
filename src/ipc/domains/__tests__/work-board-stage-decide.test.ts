@@ -153,11 +153,10 @@ it("refuses without a keyboard gesture or from a non-owner frame", async () => {
   expect(log).not.toHaveBeenCalled();
 });
 
-it("forwards a gesture-carrying decision with the host's approval surface and audits the decision, never the note", async () => {
+it("forwards a stage change request and audits the decision, never the note", async () => {
   const { event, engine, log } = setup();
   await expect(decide(WORK_BOARD.decideStage, event, 7, { ...gateInput, decision: "request_changes", note: "tighten the summary" })).resolves.toEqual({ ok: true, status: "approved" });
-  expect(engine.decideStageGate).toHaveBeenCalledWith(7, { ...gateInput, decision: "request_changes", note: "tighten the summary" },
-    { kind: "local-desktop", receipt: expect.objectContaining({ surface: testSurface(event.sender) }) });
+  expect(engine.decideStageGate).toHaveBeenCalledWith(7, { ...gateInput, decision: "request_changes", note: "tighten the summary" }, undefined);
   await expect(decide(WORK_BOARD.decideJoin, event, 7, joinInput)).resolves.toEqual({ ok: true });
   expect(engine.decideStageJoin).toHaveBeenCalledWith(7, joinInput);
   await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
@@ -718,6 +717,29 @@ it("shows stored delegation edges only for the parent session of this legacy ite
   expect(listPersistedSpawnsForOrigin).toHaveBeenCalledExactlyOnceWith("parent-run");
 });
 
+it("redeems ordinary decisions locally and forwards an attestation for requested output approval", async () => {
+  const { event, engine } = setup();
+  await bindDefaultProject(event);
+  const attest = vi.spyOn(securitySettingsGestures, "attest");
+  const redeem = vi.spyOn(securitySettingsGestures, "redeem");
+  try {
+    const plan = { runId: RUN, planHash: HASH, decision: "approve" };
+    await expect(decide(WORK_BOARD.decidePlan, event, 7, plan)).resolves.toMatchObject({ ok: true });
+    expect(engine.decidePlan).toHaveBeenCalledOnce();
+    await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
+    await expect(decide(WORK_BOARD.decideStage, event, 7, gateInput)).resolves.toMatchObject({ ok: true });
+    expect(redeem).toHaveBeenLastCalledWith(expect.objectContaining({ surface: event.sender }),
+      { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, 7, gateInput) });
+    const approval = { ...gateInput, outputHash: HASH };
+    await expect(decide(WORK_BOARD.decideStage, event, 7, { ...approval, decision: "reject" })).resolves.toMatchObject({ ok: true });
+    expect(attest).not.toHaveBeenCalled();
+    await expect(decide(WORK_BOARD.decideStage, event, 7, approval)).resolves.toMatchObject({ ok: true });
+    expect(attest).toHaveBeenCalledOnce();
+    expect(engine.decideStageGate).toHaveBeenLastCalledWith(7, approval,
+      { kind: "local-desktop", receipt: { epoch: expect.any(String), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
+  } finally { redeem.mockRestore(); attest.mockRestore(); }
+});
+
 it("spends the app-wide receipt on the actual decision channel and binding", async () => {
   const { event } = setup();
   const consume = vi.spyOn(securitySettingsGestures, "consume");
@@ -1130,6 +1152,27 @@ it("a click approves a stage with requested outputs and shows the full request",
     const retry = { runId: binding.runId, stageId: binding.stageId, attempt: binding.attempt,
       outputHash: binding.outputHash, outputId: stage.requestedOutputs?.[0].id };
     await expect(handler(WORK_BOARD.retryOutput)(event, id, retry)).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+    const stale = await captureWorkBoardTestGesture(handler, event, WORK_BOARD.retryOutput, id, retry);
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const recover = h.board.recoverRuns.bind(h.board);
+    const recovery = vi.spyOn(h.board, "recoverRuns").mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return recover(...args);
+    });
+    try {
+      const pending = handler(WORK_BOARD.retryOutput)(event, id, retry, stale);
+      await started.promise;
+      expect(execute).toHaveBeenCalledTimes(1);
+      event.sender.emit("blur");
+      resume.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      resume.resolve();
+      recovery.mockRestore();
+    }
     const retryToken = "c".repeat(36);
     event.sender.emit("before-mouse-event", {}, { type: "mouseUp" });
     await expect(handler(WORK_BOARD.captureDecisionIntent)(event, retryToken, workBoardDecisionKey(WORK_BOARD.retryOutput, id, retry))).resolves.toBe(true);

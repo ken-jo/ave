@@ -2335,7 +2335,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
   };
 
   async function retryOutput(itemId: number, input: StageOutputRetryInput, decider: StageOutputRetryDecider): Promise<StageOutputRetryResult> {
-    if ("kind" in decider) {
+    if (decider && "kind" in decider) {
       return outputEffects.retry(itemId, input, { desktop: null, controller: decider.controller }, {
         authority: decider.authority, canDeliver: decider.canDeliver,
         supervise: work => detach(() => work().catch(error => log.warn("Requested output retry could not finish (id=%d): %s", itemId, errorMessage(error)))),

@@ -56,6 +56,7 @@ const LAUNCH_FILES = [
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
   "main/terminal/shell-process.ts",
+  "main/windows-folder-capture.ts", // The same verified absolute classifier path as other folder queries.
   "main/windows-job-launcher.ts",
   "main/windows-path-kind-launcher.ts",
   "marketplace/git/global-config.ts",
