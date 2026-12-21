@@ -101,7 +101,7 @@ class Runs {
     if (this.used === this.bytes.length) {
       // The merge streams each run once. Retain just its current block instead of
       // multiplying the random-access cache and decoded rows by the run count.
-      const run = new Directory(this.path, undefined, 1);
+      const run = new Directory(this.path, this.scratch, 1);
       const out = new TreeWriter(this.table, this.scratch);
       for (const item of this.sorted()) out.push(item);
       out.finish(run);
@@ -160,9 +160,9 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
   const { source, root } = job;
   const current = root.sources[0];
   check(current);
-  const dir = new Directory(job.dir, previous);
-  const sink = new Segments((name, b) => save(name, b, false));
-  const scratch = new Segments((name, b) => save(name, b, true));
+  const dir = new Directory(job.dir, previous ?? { generation: randomId() });
+  const sink = new Segments(dir.generation, (name, b) => save(name, b, false));
+  const scratch = new Segments(randomId(), (name, b) => save(name, b, true));
   const tables = Object.keys(TABLES) as Table[];
   const trees = Object.fromEntries(tables.map(name => [name, new TreeWriter(name, sink)]));
   const runs = { navigation: new Runs("navigation", job.dir, scratch), claims: new Runs("claims", job.dir, scratch), ids: new Runs("ids", job.dir, scratch), tools: new Runs("tools", job.dir, scratch) };
@@ -437,7 +437,7 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
   current.complete = current.provisional = scan.lastCompleteOffset;
   const built: IndexRoot = {
     ...root, manifest: pointer, rows: scan.messageCount, lines, recovered: !!checkpointUser || !!source.journal,
-    generation: previous?.generation ?? randomId(), commit: (previous?.commit ?? 0) + 1,
+    generation: dir.generation, commit: (previous?.commit ?? 0) + 1,
     frontier: Math.min(turn ? get(turn, 56) : 0, current.complete),
     totals: dir.trees.get("turns")?.totals ?? [0, 0, 0, 0, 0],
   };

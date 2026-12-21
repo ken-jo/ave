@@ -17,7 +17,7 @@ import { Cursors, RangeReader, type CursorRequest, type LocateTarget, type Trans
 import { emptyStats, type BuildJob, type BuildStats } from "./transcript-index-builder.js";
 import {
   check, digest, Directory, encodeRoot, type IndexCode, type IndexRoot, randomId, readRoot,
-  readAt, ROOT_BYTES, same, SESSION_LIMIT, sourceVersion, TranscriptIndexError, version,
+  readAt, ROOT_BYTES, same, segmentName, SESSION_LIMIT, sourceVersion, TranscriptIndexError, version,
 } from "./transcript-index-format.js";
 
 export interface TranscriptScope {
@@ -36,7 +36,6 @@ export interface Snapshot {
 }
 interface Resident {
   references: Map<string, number>;
-  priorReaders?: string[];
   extension?: IndexRoot["sources"][number];
   scope: TranscriptScope; source: TranscriptSource; root: IndexRoot; stamp: string; dir: string;
   stats: BuildStats; receipts: BuildJob["receipts"]; idValidationMs: number;
@@ -134,51 +133,44 @@ function remember(entry: Resident) {
   });
 }
 
-const READER_LEASE = /^p-[a-f0-9]{32}\.lock$/;
-const SEGMENT_FILE = /^s-[a-f0-9]{32}$/;
-function hasReaders(dir: string, entries = readdirSync(dir)) {
-  return entries.some(name => READER_LEASE.test(name)
-    && lockfile.checkSync(join(dir, name.slice(0, -5)), { realpath: false }));
+// Untagged files share one group until the last untagged lease expires.
+const READER_LEASE = /^p-(?:([a-f0-9]{32})-)?[a-f0-9]{32}\.lock$/;
+const SEGMENT_FILE = /^s-(?:([a-f0-9]{32})-)?[a-f0-9]{32}$/;
+function* readerGenerations(dir: string, entries: string[]) {
+  for (const name of entries) {
+    const lease = READER_LEASE.exec(name);
+    if (lease && lockfile.checkSync(join(dir, name.slice(0, -5)), { realpath: false })) yield lease[1];
+  }
+}
+function hasReaders(dir: string) {
+  return !readerGenerations(dir, readdirSync(dir)).next().done;
 }
 
 const ROOT_STAGE = /^root\.[a-f0-9]{32}\.tmp$/;
 
-// Under maintenance a stage can only be abandoned. No published reader needs
-// it, even when the resident root is still valid for an incremental append.
-function maintenanceEntries(dir: string) {
-  return readdirSync(dir).filter(name => {
-    if (!ROOT_STAGE.test(name)) return true;
-    unlinkSync(join(dir, name));
-    return false;
-  });
-}
-
-// The store maintenance lock excludes competing builders. Reader leases keep an older
-// manifest reachable throughout each snapshot lifetime, including across processes.
-function reclaim(dir: string, root?: IndexRoot, stats?: BuildStats) {
-  const entries = maintenanceEntries(dir);
-  if (hasReaders(dir, entries)) return entries.filter(name => READER_LEASE.test(name));
-  const keep = new Set<string>();
-  if (root) {
-    const tree = new Directory(dir, root);
-    keep.add(`s-${root.manifest.segment}`);
-    for (const name of tree.segments()) keep.add(name);
-    if (stats) stats.reclaimVisits += tree.visits;
-  }
+// Under the store lock, each live lease protects every commit of its generation.
+// Reclaim replaced generations before opening a possibly damaged current tree.
+function reclaim(dir: string, root?: IndexRoot, options: { appending?: boolean; stats?: BuildStats } = {}) {
+  const entries = readdirSync(dir);
+  const pinned = new Set(readerGenerations(dir, entries));
+  const current: string[] = [];
   for (const name of entries) {
-    if (SEGMENT_FILE.test(name) && !keep.has(name)) unlinkSync(join(dir, name));
+    if (ROOT_STAGE.test(name)) {
+      unlinkSync(join(dir, name));
+      continue;
+    }
+    const segment = SEGMENT_FILE.exec(name);
+    if (!segment || pinned.has(segment[1])) continue;
+    if (root && segment[1] === root.generation) current.push(name);
+    else unlinkSync(join(dir, name));
   }
-}
-
-// Only leases present at replacement can protect older generations. A newer
-// reader can still need a zero-count segment from this generation.
-function reclaimPrior(entry: Resident) {
-  const { dir, priorReaders, references } = entry;
-  if (!priorReaders || hasReaders(dir, priorReaders)) return;
-  for (const name of readdirSync(dir)) {
-    if (SEGMENT_FILE.test(name) && !references.has(name.slice(2))) unlinkSync(join(dir, name));
-  }
-  entry.priorReaders = undefined;
+  // Appends retire individual segments through reference deltas.
+  if (!root || options.appending || !current.length) return;
+  const tree = new Directory(dir, root);
+  const keep = new Set(tree.segments());
+  keep.add(segmentName(root.generation, root.manifest.segment));
+  if (options.stats) options.stats.reclaimVisits += tree.visits;
+  for (const name of current) if (!keep.has(name)) unlinkSync(join(dir, name));
 }
 
 function sizes(store: string, dir: string) {
@@ -190,7 +182,7 @@ function sizes(store: string, dir: string) {
     const folder = join(store, key);
     check(lstatSync(folder).isDirectory(), "unavailable");
     let bytes = 0;
-    const entries = folder === dir ? maintenanceEntries(folder) : readdirSync(folder);
+    const entries = readdirSync(folder);
     for (const name of entries) {
       if (name !== "root" && !ROOT_STAGE.test(name) && !SEGMENT_FILE.test(name)) continue;
       if (folder === dir && name === "root") hasRoot = true;
@@ -311,12 +303,8 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
   const entry = await withFileLock(join(store.dir, "maintenance"), async () => {
     signal.throwIfAborted();
     check(readRoot(dir)?.stamp === disk?.stamp, "stale");
-    if (resident && resident.stamp === disk?.stamp) reclaimPrior(resident);
-    if (!previous) {
-      // No in-memory witness survived. Preserve the last visible segments during replacement.
-      try { reclaim(dir, disk?.root); } catch (error) {
-        if (!(error instanceof TranscriptIndexError && error.code === "corrupt")) throw error;
-      }
+    try { reclaim(dir, disk?.root, { appending: !!previous }); } catch (error) {
+      if (!(error instanceof TranscriptIndexError && error.code === "corrupt")) throw error;
     }
     const size = sizes(store.dir, dir);
     const budget = SESSION_LIMIT * 2 - size.session - ROOT_BYTES;
@@ -340,7 +328,7 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
         check(n >= 0);
         references.set(id, n);
       }
-      const item: Resident = { scope, dir, references, priorReaders: resident?.priorReaders,
+      const item: Resident = { scope, dir, references,
         source: { ...source, journal: null }, stamp, root: result.root, receipts: [], idValidationMs: 0,
         stats: { ...result.stats, idValidationMs: resident?.idValidationMs ?? 0 } };
       await underLock(async () => {
@@ -354,11 +342,11 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
         admit(item);
         remember(item);
       });
-      if (replacing) item.priorReaders = reclaim(dir, result.root, item.stats);
+      if (replacing) reclaim(dir, result.root, { stats: item.stats });
       else if (!hasReaders(dir)) {
         for (const [id, n] of references) {
           if (n) continue;
-          unlinkSync(join(dir, `s-${id}`));
+          unlinkSync(join(dir, segmentName(result.root.generation, id)));
           references.delete(id);
         }
       }
@@ -421,7 +409,7 @@ export async function ensureIndex(scope: TranscriptScope, signal?: AbortSignal,
         admit(item);
         const { generation, commit, totals, rows } = entry.root;
         const snapshot = Object.freeze({ generation, commit, turns: totals[0], rows, stats: Object.freeze(entry.stats) });
-        const unlock = lockfile.lockSync(join(entry.dir, `p-${randomId()}`), {
+        const unlock = lockfile.lockSync(join(entry.dir, `p-${generation}-${randomId()}`), {
           realpath: false,
           // The heartbeat has already relinquished ownership. Invalidate only its snapshot.
           onCompromised: () => { pins.delete(snapshot); },

@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { readdirSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
-import { readTurns, release } from "../transcript-index.js";
+import { ensureIndex, readTurns, release } from "../transcript-index.js";
 import { SESSION_LIMIT } from "../transcript-index-format.js";
 
 const fixture = transcriptFixture();
@@ -90,6 +91,35 @@ it("reclaims a replaced generation before reserving append quota once its last r
   const next = await build();
   expect(next).toMatchObject({ generation: current.generation, commit: 3, stats: { fullScans: 0, reclaimVisits: 0 } });
   expect(readdirSync(folder)).not.toContain(segment);
+  expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
+});
+
+it("reclaims a released generation after resident eviction while its replacement stays pinned", async () => {
+  const { sessions, build, dir } = fixture();
+  await sessions.saveSession(SESSION_ID, [question("old")]);
+  const old = await build();
+  const store = join(dir, "transcript-index");
+  const folder = join(store, readdirSync(store)[0]);
+  const segments = () => readdirSync(folder).filter(name => name.startsWith("s-"));
+  const [original] = segments();
+  const rows = [question("new")];
+  await sessions.saveSession(SESSION_ID, rows);
+  const replacement = await build();
+  expect(replacement.generation).not.toBe(old.generation);
+  const [current] = segments().filter(name => name !== original);
+  for (let i = 0; i < 64; i++) {
+    const sessionId = randomUUID();
+    await sessions.saveSession(sessionId, [question("other")]);
+    release(await ensureIndex({ repository: sessions, sessionId }));
+  }
+  expect(segments()).toContain(original);
+  release(old);
+  truncateSync(join(folder, original), SESSION_LIMIT);
+  rows.push(question("next"));
+  expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
+  const next = await build();
+  expect(segments()).not.toContain(original);
+  expect(segments()).toContain(current);
   expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
 });
 

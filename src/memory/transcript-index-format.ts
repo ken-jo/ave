@@ -42,6 +42,7 @@ export function check(valid: unknown, code: IndexCode = "corrupt"): asserts vali
 export const digest = (data: Uint8Array) => hash("sha256", data, "hex");
 export const fingerprint = (id: string) => hash("sha256", Buffer.from(id, "utf16le"), "buffer").readBigUInt64LE();
 export const randomId = () => randomBytes(16).toString("hex");
+export const segmentName = (generation: string, id: string) => `s-${generation}-${id}`;
 
 function safe(n: number) {
   check(Number.isSafeInteger(n) && n >= 0);
@@ -183,10 +184,10 @@ export class Segments {
   private bytes = Buffer.allocUnsafe(SEGMENT);
   private used = 0;
   written = 0;
-  constructor(private readonly save: (name: string, bytes: Buffer) => void) {}
+  constructor(readonly generation: string, private readonly save: (name: string, bytes: Buffer) => void) {}
   flush() {
     if (!this.used) return;
-    this.save(`s-${this.id}`, this.bytes.subarray(0, this.used));
+    this.save(segmentName(this.generation, this.id), this.bytes.subarray(0, this.used));
     this.used = 0;
     this.id = randomId();
   }
@@ -283,8 +284,10 @@ export class Directory {
   private decoded = new WeakMap<Buffer, Buffer[]>();
   bytes = 0;
   visits = 0;
-  constructor(private readonly dir: string, root?: IndexRoot, private readonly cacheBlocks = 64) {
-    if (!root) return;
+  readonly generation: string;
+  constructor(private readonly dir: string, root: IndexRoot | Pick<IndexRoot, "generation">, private readonly cacheBlocks = 64) {
+    this.generation = root.generation;
+    if (!("manifest" in root)) return;
     const b = this.load(root.manifest);
     const count = counts(b, MANIFEST, 0, CHILD);
     for (let i = 0; i < count; i++) {
@@ -300,7 +303,7 @@ export class Directory {
     const key = `${p.segment}:${p.offset}:${p.digest}`;
     let b = this.cache.get(key);
     if (!b) {
-      b = readAt(join(this.dir, `s-${p.segment}`), p.offset, p.length);
+      b = readAt(join(this.dir, segmentName(this.generation, p.segment)), p.offset, p.length);
       this.bytes += b.length;
       check(digest(b) === p.digest);
       if (this.cache.size >= this.cacheBlocks) this.cache.delete(this.cache.keys().next().value ?? "");
@@ -360,7 +363,7 @@ export class Directory {
     if (!c) {
       for (const root of this.trees.values()) yield* this.segments(root);
     } else {
-      yield `s-${c.segment}`;
+      yield segmentName(this.generation, c.segment);
       if (c.level) for (const child of this.children(c)) yield* this.segments(child);
       else this.visits++;
     }
