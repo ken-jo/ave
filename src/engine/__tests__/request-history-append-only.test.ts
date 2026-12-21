@@ -135,6 +135,8 @@ interface LoopOptions {
   promptCacheExtendedTtl?: boolean;
   headless?: boolean;
   approvalSurface?: "unavailable";
+  /** A write tool strict mode stops on, for the authorization-required exit. */
+  writeProbe?: boolean;
 }
 
 function makeLoop(repository: SessionRepository, provider: RecordingProvider, autoCompact = true, options: LoopOptions = {}): ConversationLoop {
@@ -152,6 +154,12 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider, au
     getMemoryContext: () => "",
   };
   const tools = registry();
+  if (options.writeProbe) {
+    tools.register(createDynamicTool({
+      name: "write_probe", description: "Write probe", source: "builtin", category: "write",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "should not execute", isError: false }),
+    }));
+  }
   if (host.pane) {
     tools.register(createDynamicTool({
       name: "browser_execute", description: "Run a browser script.", source: "builtin", category: "read", isReadOnly: () => true,
@@ -169,7 +177,11 @@ function makeLoop(repository: SessionRepository, provider: RecordingProvider, au
     memoryManager: memory as never,
     memoryReviewer: makeConversationLoopMemoryReviewer(),
     toolRegistry: tools,
-    permissionManager: new PermissionManager(),
+    permissionManager: (() => {
+      const manager = new PermissionManager();
+      if (options.writeProbe) manager.setMode("strict");
+      return manager;
+    })(),
     skillMemory: { trackTurn: () => undefined, recallForCurrentTurn: () => skillRecall } as never,
     ...(options.headless ? { headless: true } : {}),
     ...(options.approvalSurface ? { approvalSurface: options.approvalSurface } : {}),
@@ -817,6 +829,33 @@ describe("the system prompt is frozen per conversation, and the cache lifetime f
     const sendsThinking = provider.requests.at(-1)?.messages.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0);
     expect(sendsThinking).toBe(!withholds);
     expect(decisions.some((event) => event.kind === "system_prompt.changed" && event.branch === "turn-start")).toBe(withholds);
+  });
+
+  it("keeps the open tool round's thinking when a system change follows a turn the authorization-required exit ended", async () => {
+    let agents = "# Agents\nfirst rules";
+    const provider = new RecordingProvider();
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, {
+      host: { agentsMd: () => agents }, writeProbe: true, approvalSurface: "unavailable",
+    });
+    await loop.resetAndResume(SESSION_ID);
+    const thinking = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    provider.script.push(thinking(toolCall("toolu_small", "small"), "closed"), thinking(toolCall("toolu_write", "write_probe"), "open"));
+    const stopped = await loop.runTurn("write it", undefined, undefined, { ...userKeyboardTurn() });
+    expect(stopped.stopReason).toBe("authorization-required");
+    // No assistant row follows the blocked call's result: the round is still open when the next turn starts.
+    expect(loop.getHistory().getMessages().at(-1)?.role).toBe("tool_result");
+
+    agents = "# Agents\nedited rules";
+    const decisions: TurnDecisionEvent[] = [];
+    provider.script.push(answer("done"));
+    await loop.runTurn("go on", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: "system_prompt.changed", branch: "turn-start", data: { withheldThinking: 1 } }));
+    type AssistantRow = Extract<GenericMessage, { role: "assistant" }>;
+    const callRow = (callId: string) => provider.requests.at(-1)?.messages
+      .find((row): row is AssistantRow => row.role === "assistant" && (row.toolCalls?.some((call) => call.id === callId) ?? false));
+    expect(callRow("toolu_small")?.thinkingBlocks ?? []).toEqual([]);
+    expect(callRow("toolu_write")?.thinkingBlocks).toEqual([{ thinking: "reasoning open", signature: "sig-open" }]);
   });
 
   it("asks an interactive turn for the one-hour cache on every request, and keeps the prefix warm for the hour the provider wrote", async () => {

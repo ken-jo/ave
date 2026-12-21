@@ -598,7 +598,9 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged);
+        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row);
+        // that round's thinking must go back with its results.
+        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: true });
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
@@ -610,11 +612,10 @@ export async function queryLoop(
     const withholdThinkingOnSystemChange = (branch: "turn-start" | "compaction") => {
       if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === systemPromptSha256(systemPrompt)) return;
       const first = self.history.getMessages()[0];
-      // Inside a turn the open tool round's thinking must go back with its results, as compaction itself keeps it; only
-      // the closed rounds' blocks are withheld. At turn start no round of this turn is open yet.
-      const withheld = first
-        ? self.history.withholdReplayedThinkingAfter(first, branch === "compaction" ? { keepOpenToolRound: true } : {})
-        : 0;
+      // An open tool round's thinking must go back with its results, as compaction itself keeps it; only closed rounds'
+      // blocks are withheld. A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
+      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: true }) : 0;
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
     };
     withholdThinkingOnSystemChange("turn-start");
