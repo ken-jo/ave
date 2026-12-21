@@ -183,7 +183,10 @@ describe("Welcome and Getting Started in the App", () => {
       settings: { ...MOCK_DEFAULT_SETTINGS, features: { suggestedRepliesEnabled: true } },
     });
     await waitFor(() => expect(tourOf(api).getState).toHaveBeenCalled());
-    const hook = deferStopHookRevision();
+    // Suggestions are skipped for a short answer, so the revision is a realistic final answer,
+    // still short enough for the echoed suggestion to fit the reply length limit.
+    const revisedAnswer = "Revised answer: the build passes with the pinned tools.";
+    const hook = deferStopHookRevision(undefined, 0, revisedAnswer);
     const provider = required(hook.loop.provider, "test provider");
     provider.generateStructured = vi.fn(async ({ prompt }: StructuredOutputRequest) => ({
       suggestions: [`Follow up on: ${(JSON.parse(prompt) as { answer: string }).answer}`],
@@ -203,11 +206,11 @@ describe("Welcome and Getting Started in the App", () => {
     } finally {
       await act(async () => { hook.release(); await running; });
     }
-    expect(screen.getByText("Revised answer")).toBeVisible();
+    expect(screen.getByText(revisedAnswer)).toBeVisible();
     expect(screen.queryByText("Draft answer")).toBeNull();
     await waitFor(() => expect(tourOf(api).completeMilestone.mock.calls.filter(([id]) => id === "first-reply")).toHaveLength(1));
-    expect(await screen.findByTestId("suggested-replies-ghost")).toHaveTextContent("Follow up on: Revised answer");
-    const revised = frames.find((frame) => frame.type === "assistant_round" && frame.text === "Revised answer");
+    expect(await screen.findByTestId("suggested-replies-ghost")).toHaveTextContent(`Follow up on: ${revisedAnswer}`);
+    const revised = frames.find((frame) => frame.type === "assistant_round" && frame.text === revisedAnswer);
     expect(revised).toMatchObject({ roundIndex: 1, messageId: expect.any(String) });
     expect(frames.find((frame) => frame.type === "done")?.answerSucceeded?.messageId).toBe(revised?.messageId);
     const work = within(screen.getByTestId("work-group"));

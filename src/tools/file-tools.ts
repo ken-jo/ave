@@ -24,6 +24,7 @@ import {
   dirname,
   isAbsolute,
   join,
+  posix,
   relative,
   resolve as pathResolve,
   sep,
@@ -129,6 +130,8 @@ import type {
   BrokeredWorkloadCapability,
   WorkloadToolCorrelationAuthority,
 } from "../workload/runtime.js";
+import { WorkloadFileGlobOutputSchema, WorkloadFileListOutputSchema } from "../workload/protocol.js";
+import { renderGlobFilesText, renderListFilesText } from "../shared/file-listing-text.js";
 
 type ToolErrorResult = ToolExecutionResult & { isError: true };
 type Result<T> = { ok: true; value: T } | { ok: false; error: ToolErrorResult };
@@ -272,6 +275,8 @@ export const ListFilesInputSchema = FilePathSchema.extend({
     .describe(`Directory levels below path to list. Default ${DEFAULT_LIST_DEPTH}, at most ${MAX_LIST_DEPTH}.`),
   limit: z.number().int().min(1).max(MAX_RESULT_LIMIT).default(DEFAULT_RESULT_LIMIT)
     .describe(`Maximum entries to return. Default ${DEFAULT_RESULT_LIMIT}, at most ${MAX_RESULT_LIMIT}.`),
+  includeMtime: z.boolean().default(false)
+    .describe("Add each entry's modification time (ISO-8601 UTC) as a last field. Default false."),
 });
 
 export const GlobFilesInputSchema = z.object({
@@ -1071,13 +1076,13 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
   override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
-    "List files and directories under a workspace path. Returns JSON with path, entries and truncated; each " +
-    "entry has path, relativePath, type (file, directory, symlink or other) and, where available, size and " +
-    "mtimeMs. truncated is true when the entry limit or the scan cap was reached, so narrow path or " +
-    "raise limit to see the rest. The walk stops at its depth limit and does not enter .git, node_modules, " +
-    "dist, build and similar output folders; those stops are not marked as truncated. Sensitive and policy-denied paths are left out, and entries that could " +
-    "not be read are reported in skippedUnreadable. Use glob_files to find files by name pattern and " +
-    "grep_files to search file contents.";
+    "List files and directories under a workspace path. Line 1 is the absolute root; each other line is " +
+    "one entry relative to it: `path<TAB>size` (file), `path/` (directory), `path<TAB>symlink|other`, plus " +
+    "a modification time with includeMtime. A path with a tab, line break or leading quote is a JSON string. " +
+    "Line 1 ends with `<TAB>truncated` when limit or the scan cap was hit (narrow path or raise limit), and " +
+    "with `<TAB>skippedUnreadable=` when entries could not be read. The walk stops at its depth and skips " +
+    ".git, node_modules, dist, build and similar folders without marking truncation; sensitive and " +
+    "policy-denied paths are left out. Use glob_files for name patterns and grep_files for contents.";
   readonly inputSchema = ListFilesInputSchema;
   override readonly category: ToolCategory = "read";
 
@@ -1101,7 +1106,7 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
         brokerFilePayload({ path: root, depth: input.depth, limit: input.limit }),
         transport.correlationAuthority,
         ctx.abortSignal,
-      );
+      ).then((result) => renderBrokeredList(result, input.includeMtime));
     }
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
@@ -1109,14 +1114,15 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal);
     if (!listed.ok) return listed.error;
     return {
-      output: JSON.stringify({
-        path: root,
+      output: renderListFilesText({
+        root,
         entries: listed.value.entries,
         truncated: listed.value.truncated,
-        ...skippedUnreadableField(listed.value.skippedUnreadable),
+        skippedUnreadable: listed.value.skippedUnreadable,
+        includeMtime: input.includeMtime,
       }),
       isError: false,
-      metadata: { path: root, truncated: listed.value.truncated },
+      metadata: { path: root, truncated: listed.value.truncated, entryCount: listed.value.entries.length },
     };
   }
 }
@@ -1127,7 +1133,9 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
   override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
-    "Find files by glob pattern under the workspace. Searches paths, not file contents.";
+    "Find files by glob pattern under the workspace (paths, not contents). Line 1 is the absolute root " +
+    "and the pattern; each other line is a match relative to the root (JSON string if it holds a tab, line " +
+    "break or leading quote). Line 1 ends with `<TAB>truncated` when limit or the scan cap was hit.";
   readonly inputSchema = GlobFilesInputSchema;
   override readonly category: ToolCategory = "read";
   readonly pathFieldDefaults = { path: "." };
@@ -1152,7 +1160,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
         brokerFilePayload({ path: root, pattern: input.pattern, limit: input.limit }),
         transport.correlationAuthority,
         ctx.abortSignal,
-      );
+      ).then(renderBrokeredGlob);
     }
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
@@ -1160,17 +1168,17 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     const regex = globToRegExp(input.pattern);
     const listed = await collectFiles(root, MAX_SCAN_FILES, ctx.fileTargetSeal);
     if (!listed.ok) return listed.error;
-    const allMatches = listed.value.files
-      .filter((entry) => regex.test(entry.relativePath))
-      .map((entry) => entry.path);
+    const allMatches = listed.value.files.filter((entry) => regex.test(entry.relativePath));
     const matches = allMatches.slice(0, input.limit);
+    // A file root lists itself by name, so its parent folder is the root the names are relative to.
+    const base = listed.value.files.length === 1 && listed.value.files[0].path === root ? dirname(root) : root;
     return {
-      output: JSON.stringify({
-        path: root,
+      output: renderGlobFilesText({
+        root: base,
         pattern: input.pattern,
-        matches,
+        relativePaths: matches.map((entry) => entry.relativePath),
         truncated: listed.value.truncated || allMatches.length > input.limit,
-        ...skippedUnreadableField(listed.value.skippedUnreadable),
+        skippedUnreadable: listed.value.skippedUnreadable,
       }),
       isError: false,
       metadata: { path: root, pattern: input.pattern, matchCount: matches.length },
@@ -2211,9 +2219,63 @@ function skipUnreadable(err: unknown, root: string, path: string, state: WalkSta
   return true;
 }
 
-/** The listing's JSON field, present only when something was skipped. */
-function skippedUnreadableField(skipped: SkippedUnreadable): { skippedUnreadable?: SkippedUnreadable } {
-  return skipped.count > 0 ? { skippedUnreadable: skipped } : {};
+type BrokeredResult = ToolExecutionResult;
+
+function malformedBrokerListing(operation: "file.list" | "file.glob", detail: string): ToolErrorResult {
+  return {
+    output: `Workload broker returned a malformed ${operation} result: ${detail}`,
+    isError: true,
+    metadata: { brokerContractViolation: operation },
+  };
+}
+
+/** The broker answers `file.list` in JSON; the model gets the same text the local route returns. */
+function renderBrokeredList(result: BrokeredResult, includeMtime: boolean): ToolExecutionResult {
+  if (result.isError) return result;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(result.output);
+  } catch (err) {
+    return malformedBrokerListing("file.list", errorMessage(err));
+  }
+  const parsed = WorkloadFileListOutputSchema.safeParse(raw);
+  if (!parsed.success) return malformedBrokerListing("file.list", parsed.error.issues[0]?.message ?? "invalid shape");
+  const { path, entries, truncated, skippedUnreadable } = parsed.data;
+  return {
+    output: renderListFilesText({ root: path, entries, truncated, ...(skippedUnreadable ? { skippedUnreadable } : {}), includeMtime }),
+    isError: false,
+    metadata: { ...result.metadata, path, truncated, entryCount: entries.length },
+  };
+}
+
+/** The broker answers `file.glob` with absolute guest paths; the model gets paths relative to the root. */
+function renderBrokeredGlob(result: BrokeredResult): ToolExecutionResult {
+  if (result.isError) return result;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(result.output);
+  } catch (err) {
+    return malformedBrokerListing("file.glob", errorMessage(err));
+  }
+  const parsed = WorkloadFileGlobOutputSchema.safeParse(raw);
+  if (!parsed.success) return malformedBrokerListing("file.glob", parsed.error.issues[0]?.message ?? "invalid shape");
+  const { path, pattern, matches, truncated, skippedUnreadable } = parsed.data;
+  // A file root matches only itself, so its parent folder is the root the name is relative to.
+  const base = matches.length === 1 && matches[0] === path ? posix.dirname(path) : path;
+  const prefix = base.endsWith("/") ? base : `${base}/`;
+  const outside = matches.find((match) => !match.startsWith(prefix));
+  if (outside !== undefined) return malformedBrokerListing("file.glob", "a match lies outside the search root");
+  return {
+    output: renderGlobFilesText({
+      root: base,
+      pattern,
+      relativePaths: matches.map((match) => match.slice(prefix.length)),
+      truncated,
+      ...(skippedUnreadable ? { skippedUnreadable } : {}),
+    }),
+    isError: false,
+    metadata: { ...result.metadata, path, pattern, matchCount: matches.length },
+  };
 }
 
 async function walk(

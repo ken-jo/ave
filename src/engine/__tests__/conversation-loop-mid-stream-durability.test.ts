@@ -32,6 +32,7 @@ import { unavailableSecretEncryption } from "../../__tests__/support/host-runtim
 import { SettingsService, type LLMSettings } from "../../data/settings-store.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
+import { TransientStructuredOutputError } from "../llm/structured-output-error.js";
 
 const SESSION_ID = "5d1e2f3a-46a9-493a-8a3e-f277ba673230";
 
@@ -96,6 +97,9 @@ function okTool(name: string, output: string, parallelSafe = false) {
     execute: async () => ({ output, isError: false }),
   });
 }
+
+// Long enough to earn a suggestion call (shorter answers are skipped by rule).
+const ANSWER = "An answer long enough to earn a suggested follow-up reply.";
 
 function toolRound(text: string, id: string, name: string): StreamEvent[] {
   return [
@@ -384,7 +388,7 @@ describe("mid-stream durability", () => {
   });
 
   it("settles the same literal answer with suggestions enabled or disabled and retries only the auxiliary call", async () => {
-    const chunks = ["  시작 ", "\n<suggested_", "replies>literal</suggested_replies>", "  \n"];
+    const chunks = ["  시작합니다. 이 답변은 후속 제안을 받을 만큼 충분히 긴 한국어 문장입니다. ", "\n<suggested_", "replies>literal</suggested_replies>", "  \n"];
     const text = chunks.join("");
     const results = [];
     for (const enabled of [true, false]) {
@@ -393,7 +397,7 @@ describe("mid-stream durability", () => {
         { type: "message_complete", stopReason: "end_turn" },
       ]]);
       const generateStructured = vi.fn<(request: StructuredOutputRequest) => Promise<unknown>>()
-        .mockRejectedValueOnce(new Error("connection lost"))
+        .mockRejectedValueOnce(new TransientStructuredOutputError(new Error("overloaded")))
         .mockResolvedValueOnce({ suggestions: ["Show another example"] });
       const loop = buildLoop(
         new MemoryManager({ aveDir: dir }), new ToolRegistry(),
@@ -430,8 +434,8 @@ describe("mid-stream durability", () => {
     const calls = signal();
     const aborted = signal();
     const provider = new ScriptedProvider([
-      [{ type: "text_delta", text: "An answer" }, { type: "message_complete", stopReason: "end_turn" }],
-      [{ type: "text_delta", text: "A later answer" }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "text_delta", text: ANSWER }, { type: "message_complete", stopReason: "end_turn" }],
+      [{ type: "text_delta", text: `A later ${ANSWER}` }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
     const generateStructured = vi.fn(async ({ abortSignal }: StructuredOutputRequest) => {
       calls.fire();
@@ -471,18 +475,61 @@ describe("mid-stream durability", () => {
     expect(generateStructured).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: "a short answer", failFirst: false, rounds: [[{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }]] },
+    { label: "an answer after a failed tool", failFirst: true, rounds: [
+      toolRound("", "failing", "failing_tool"),
+      [{ type: "text_delta", text: ANSWER }, { type: "message_complete", stopReason: "end_turn" }],
+    ] },
+  ] as { label: string; failFirst: boolean; rounds: StreamEvent[][] }[])("makes no suggestion call for $label", async ({ rounds }) => {
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: "failing_tool", description: "fails", source: "builtin", category: "read", parallelSafe: true,
+      isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "failed", isError: true }),
+    }));
+    const generateStructured = vi.fn(async () => ({ suggestions: ["Unused"] }));
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), registry, Object.assign(new ScriptedProvider(rounds), { generateStructured }));
+    const events: PlatformConversationEvent[] = [];
+    await runStreamedTurn(loop, "Question", event => { events.push(event); }, { ...userKeyboardTurn(), suggestionInput: "Question" });
+    await Promise.resolve();
+    expect(events.some(event => event.kind === "turn.completed")).toBe(true);
+    expect(generateStructured).not.toHaveBeenCalled();
+  });
+
+  it("asks for suggestions again once a later tool batch succeeds", async () => {
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: "failing_tool", description: "fails", source: "builtin", category: "read", parallelSafe: true,
+      isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "failed", isError: true }),
+    }));
+    registry.register(okTool("finished_tool", "finished output", true));
+    const generateStructured = vi.fn(async (_request: StructuredOutputRequest) => ({ suggestions: ["Next step"] }));
+    const provider = new ScriptedProvider([
+      toolRound("", "failing", "failing_tool"),
+      toolRound("", "finished", "finished_tool"),
+      [{ type: "text_delta", text: ANSWER }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = buildLoop(new MemoryManager({ aveDir: dir }), registry, Object.assign(provider, { generateStructured }));
+    const events: PlatformConversationEvent[] = [];
+    await runStreamedTurn(loop, "Question", event => { events.push(event); }, { ...userKeyboardTurn(), suggestionInput: "Question" });
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ kind: "suggestions.updated", reply: "Next step" }));
+    expect(generateStructured).toHaveBeenCalledOnce();
+  });
+
   it("aborts a held request when opt-out is saved and makes no further attempt", async () => {
     const settingsService = new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption });
     const started = signal();
     const fail = signal();
     const provider = new ScriptedProvider([[
-      { type: "text_delta", text: "An answer" },
+      { type: "text_delta", text: ANSWER },
       { type: "message_complete", stopReason: "end_turn" },
     ]]);
     const generateStructured = vi.fn(async (_request: StructuredOutputRequest) => {
       started.fire();
       await fail.fired;
-      throw new Error("connection lost");
+      throw new TransientStructuredOutputError(new Error("overloaded"));
     });
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(),
       Object.assign(provider, { generateStructured }), undefined, true, { settingsService });
@@ -526,7 +573,7 @@ describe("mid-stream durability", () => {
       usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
     }));
     const provider = new ScriptedProvider([[
-      { type: "text_delta", text: "An answer" },
+      { type: "text_delta", text: ANSWER },
       { type: "message_complete", stopReason: "end_turn" },
     ]]);
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider,
@@ -551,7 +598,7 @@ describe("mid-stream durability", () => {
 
   it("cancels deferred suggestion startup if the conversation changes before publication", async () => {
     const provider = new ScriptedProvider([[
-      { type: "text_delta", text: "An answer" },
+      { type: "text_delta", text: ANSWER },
       { type: "message_complete", stopReason: "end_turn" },
     ]]);
     const generateStructured = vi.fn();

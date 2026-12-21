@@ -762,6 +762,11 @@ export interface StructuredOutputRequest {
   onUsage: (usage: TokenUsage) => void;
   /** The call class; see `StreamTurnParams.functionId`. */
   functionId: import("../telemetry/model-call-ids.js").ModelCallFunctionId;
+  /**
+   * The highest reasoning level the call wants; the adapter sends the least the model's catalog entry allows
+   * (`planStructuredReasoning`), `none` where the model accepts it. Absent: no reasoning setting at all.
+   */
+  reasoningEffort?: import("../../shared/reasoning-effort.js").ReasoningEffort;
 }
 
 export interface LLMProvider {
@@ -791,6 +796,7 @@ export interface LLMProvider {
   ): ProviderRequestInputProjection | undefined;
   streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent>;
   /** Undefined output means this route has no native schema mode or returned no valid object. */
+  /** Throws `TransientStructuredOutputError` only for a failure a retry may fix. */
   generateStructured?(request: StructuredOutputRequest): Promise<unknown>;
 }
 

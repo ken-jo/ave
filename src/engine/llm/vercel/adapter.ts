@@ -78,7 +78,8 @@ import { isGuardedInsecureCredentialedModelProviderFetch } from "../marketplace-
 import { normalizeOutputTokenLimit } from "../output-token-limit.js";
 import { configuredEndpointId } from "../pricing.js";
 import { urlIsUnderBase, vendorNativeBase, type ServedRouteEvidence } from "../../../shared/model-pricing.js";
-import { planReasoning, usesOpenAIResponsesWire } from "../reasoning-plan.js";
+import { planReasoning, planStructuredReasoning, usesOpenAIResponsesWire } from "../reasoning-plan.js";
+import { TransientStructuredOutputError } from "../structured-output-error.js";
 import {
   catalogModelFor,
   resolveInputModalities,
@@ -408,6 +409,15 @@ export class VercelUnifiedProvider implements LLMProvider {
     const model = this.resolveModel(request.model, responses, (address) => {
       served = servedRouteEvidence(slot, baseUrl?.trim() || undefined, sdkBaseUrl(slot, baseUrl), address);
     });
+    // Held to the least reasoning the catalog allows for this model (`planStructuredReasoning`).
+    const reasoning = request.reasoningEffort === undefined
+      ? undefined
+      : planStructuredReasoning({ vendor: slot, entry: catalog.model, requestedEffort: request.reasoningEffort });
+    const openaiOptionsKey = slot === "azure-foundry" ? "azure" : "openai";
+    const openaiOptions = {
+      ...(responses ? { store: false } : {}),
+      ...(reasoning?.kind === "openai-effort" ? { reasoningEffort: reasoning.effort, forceReasoning: true } : {}),
+    };
     try {
       const result = await generateText({
         model,
@@ -418,8 +428,12 @@ export class VercelUnifiedProvider implements LLMProvider {
         maxOutputTokens: request.outputTokenLimit,
         abortSignal: request.abortSignal,
         output: Output.object({ name: "suggested_replies", schema: jsonSchema(request.schema) }),
-        ...(slot === "claude" ? { providerOptions: { anthropic: { structuredOutputMode: "outputFormat" } } }
-          : responses ? { providerOptions: { [slot === "azure-foundry" ? "azure" : "openai"]: { store: false } } }
+        ...(slot === "claude"
+          ? { providerOptions: { anthropic: {
+              structuredOutputMode: "outputFormat",
+              ...(reasoning?.kind === "anthropic-adaptive" ? { effort: reasoning.effort } : {}),
+            } } }
+          : Object.keys(openaiOptions).length > 0 ? { providerOptions: { [openaiOptionsKey]: openaiOptions } }
           : {}),
         telemetry: { recordInputs: false, recordOutputs: false, functionId: request.functionId },
         onStepEnd: ({ usage }) => {
@@ -440,6 +454,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       return result.finishReason === "stop" ? result.output : undefined;
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error) || (APICallError.isInstance(error) && !error.isRetryable)) return undefined;
+      if (APICallError.isInstance(error)) throw new TransientStructuredOutputError(error);
       throw error;
     }
   }
