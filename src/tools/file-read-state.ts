@@ -73,6 +73,72 @@ export function forgetFileRead(sessionId: string, key: string): void {
 
 export function disposeSessionFileReads(sessionId: string): void {
   sessions.delete(sessionId);
+  shownReads.delete(sessionId);
+  readPointers.delete(sessionId);
+}
+
+/** The read_file result that last carried a file's text into the conversation: which bytes, which window, and a digest of
+ * exactly what it showed. It only names that result; whether the model still has it is checked against the history. */
+export interface ShownReadRecord {
+  readonly sha256: string;
+  readonly offset: number;
+  readonly limit: number | undefined;
+  readonly toolUseId: string;
+  readonly outputSha256: string;
+  readonly outputLength: number;
+}
+
+/** The read_file result that stands in for a re-read of unchanged text: it names the earlier result that shows it. */
+export function unchangedReadPointer(path: string, toolUseId: string, firstLine: number, lastLine: number, totalLines: number): string {
+  return `${path} is unchanged since the read_file result ${toolUseId} earlier in this conversation, which still shows lines ` +
+    `${firstLine}-${lastLine} of ${totalLines} exactly as they are now. Use that result instead of reading the file again.`;
+}
+
+// read_file results that returned an unchangedReadPointer, by session: pointer toolUseId -> the toolUseId it names. The
+// loop takes the entry when it appends the result and keeps it on the row (MessageMeta.readPointerTo); the text is never
+// parsed back.
+const readPointers = new Map<string, Map<string, string>>();
+
+export function recordReadPointer(sessionId: string, pointerToolUseId: string, targetToolUseId: string): void {
+  let pointers = readPointers.get(sessionId);
+  if (!pointers) {
+    pointers = new Map();
+    readPointers.set(sessionId, pointers);
+  }
+  pointers.set(pointerToolUseId, targetToolUseId);
+}
+
+/** The toolUseId the read_file result `pointerToolUseId` pointed at, once: the entry is removed. */
+export function takeReadPointer(sessionId: string, pointerToolUseId: string): string | undefined {
+  const pointers = readPointers.get(sessionId);
+  const target = pointers?.get(pointerToolUseId);
+  if (target !== undefined) pointers?.delete(pointerToolUseId);
+  return target;
+}
+
+const shownReads = new Map<string, Map<string, ShownReadRecord>>();
+
+export function recordShownRead(sessionId: string, key: string, record: ShownReadRecord): void {
+  let records = shownReads.get(sessionId);
+  if (records) shownReads.delete(sessionId);
+  else records = new Map();
+  shownReads.set(sessionId, records);
+  while (shownReads.size > MAX_TRACKED_SESSIONS) {
+    const oldest = shownReads.keys().next().value;
+    if (oldest === undefined) break;
+    shownReads.delete(oldest);
+  }
+  records.delete(key);
+  records.set(key, record);
+  while (records.size > MAX_TRACKED_PATHS_PER_SESSION) {
+    const oldest = records.keys().next().value;
+    if (oldest === undefined) break;
+    records.delete(oldest);
+  }
+}
+
+export function lookupShownRead(sessionId: string, key: string): ShownReadRecord | undefined {
+  return shownReads.get(sessionId)?.get(key);
 }
 
 export function sha256Hex(bytes: Buffer | string): string {

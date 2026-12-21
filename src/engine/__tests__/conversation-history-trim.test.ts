@@ -19,6 +19,9 @@ function floorHistory(): ConversationHistory {
   return h;
 }
 
+// These rows carry no thinking, so the route's thinking rule does not change what is stubbed.
+const NO_THINKING = { prefixCheckedThinking: true };
+
 describe("ConversationHistory — Issue #902 tool_result cap", () => {
   it("marks meta.truncated on append for oversized tool_result", () => {
     const h = floorHistory();
@@ -317,7 +320,7 @@ describe("ConversationHistory — per-model tool_result cap", () => {
       .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
     expect(onWire()).toBeGreaterThan(5_000);
 
-    const stubbed = h.stubLargestToolResultsUntil(() => onWire() <= 5_000);
+    const stubbed = h.stubLargestToolResultsUntil(() => onWire() <= 5_000, NO_THINKING);
     expect(onWire()).toBeLessThanOrEqual(5_000);
     // Ties go to the later call, and it stops as soon as the request fits.
     expect(stubbed).toEqual(["e", "d", "c", "b"]);
@@ -347,12 +350,12 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     const h = build();
     const start = onWire(h);
     // Two sent results free enough; the unseen 20K read stays whole.
-    expect(h.stubLargestToolResultsUntil(() => onWire(h) <= start - 4_000)).toEqual(["c", "b"]);
+    expect(h.stubLargestToolResultsUntil(() => onWire(h) <= start - 4_000, NO_THINKING)).toEqual(["c", "b"]);
     expect(h.getMessages().find((m) => m.role === "tool_result" && m.toolUseId === "d")?.meta?.truncated).toBeUndefined();
 
     // Only when every sent result is a stub and the request still does not fit is the unseen one stubbed.
     const tight = build();
-    expect(tight.stubLargestToolResultsUntil(() => onWire(tight) <= 5_000)).toEqual(["c", "b", "a", "d"]);
+    expect(tight.stubLargestToolResultsUntil(() => onWire(tight) <= 5_000, NO_THINKING)).toEqual(["c", "b", "a", "d"]);
   });
 
   it("refuses to stub a row it does not hold, a non-result, or one that is already a stub", () => {
@@ -364,7 +367,7 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     if (row === undefined) throw new Error("missing row");
     expect(() => h.markToolResultStubbed({ ...row }, "compaction-fit")).toThrow(/not a tool result this history holds/);
     expect(() => h.markToolResultStubbed(h.getMessages()[0] as GenericMessage, "compaction-fit")).toThrow(/not a tool result/);
-    h.markToolResultStubbed(row, "compaction-fit");
+    h.markToolResultStubbed(row, "compaction-fit", { thinking: "extended" });
     const marked = h.getMessages().find((m) => m.role === "tool_result");
     expect(marked?.meta?.truncated).toBeDefined();
     expect(() => h.markToolResultStubbed(marked as GenericMessage, "round-budget")).toThrow(/already a stub/);
@@ -376,8 +379,8 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     callRound(h, ["a", "b"]);
     result(h, "a", "y".repeat(500 * 4));
     result(h, "b", "y".repeat(3_000 * 4));
-    expect(h.stubLargestToolResultsUntil(() => true)).toEqual([]);
-    expect(h.stubLargestToolResultsUntil(() => false)).toEqual(["b"]);
+    expect(h.stubLargestToolResultsUntil(() => true, NO_THINKING)).toEqual([]);
+    expect(h.stubLargestToolResultsUntil(() => false, NO_THINKING)).toEqual(["b"]);
     expect(h.getMessages().find((m) => m.role === "tool_result" && m.toolUseId === "a")?.meta?.truncated).toBeUndefined();
   });
 

@@ -143,6 +143,18 @@ export interface MessageMeta {
 
   compactedAt?: string;
   /**
+   * On an assistant row: its signed thinking is no longer sent. A model with preserved thinking binds each thinking block
+   * to everything before it, so once the host rewrites an earlier row (the turn-start tool-result clear, the turn-boundary
+   * image placeholder), the blocks after that row fail the provider's prefix check. Leaving out the newest blocks is
+   * allowed; the row's text and tool calls stay.
+   */
+  replayedThinkingWithheld?: true;
+  /**
+   * On a read_file result: it stands in for an unchanged re-read and names this earlier read_file result (its toolUseId)
+   * as still showing the text. Set by the loop from what read_file recorded, never from the text.
+   */
+  readPointerTo?: string;
+  /**
    * The tool result carried an image when it was appended. Once the image is gone (the turn boundary, or a reload,
    * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
    */
@@ -333,6 +345,18 @@ export function latestUserPromptIndex(messages: readonly GenericMessage[]): numb
 export function isTurnStartMessage(message: GenericMessage): message is Extract<GenericMessage, { role: "user" }> {
   return message.role === "user" && message.meta?.compactBoundary !== true
     && message.meta?.withinTurn !== true && message.meta?.reasoningNudge !== true;
+}
+
+/**
+ * Every tool_result row with this id, oldest first. Ids can repeat (OpenAI-compatible backends reuse `call_0`), so the chunk reader
+ * and the memory taint both read this one lookup: the reader serves the first row, and the taint weighs every row.
+ */
+export function toolResultRowsWithId(
+  messages: readonly GenericMessage[],
+  toolUseId: string,
+): Array<Extract<GenericMessage, { role: "tool_result" }>> {
+  return messages.filter((message): message is Extract<GenericMessage, { role: "tool_result" }> =>
+    message.role === "tool_result" && message.toolUseId === toolUseId);
 }
 
 /** A turn start the user typed: not a row the host injected (an agent message, guidance, reports, hook feedback, the
@@ -691,6 +715,14 @@ export interface StreamTurnParams {
    * prefixes by a caller key forward it; the rest ignore it.
    */
   promptCacheKey?: string;
+  /**
+   * The call class this request belongs to (chat round, reviewer, compaction...). It names the
+   * SDK telemetry span and the per-request usage record. Absent is recorded as `ave.unclassified`,
+   * never as a chat round; a guard test keeps every production caller naming one.
+   */
+  functionId?: import("../telemetry/model-call-ids.js").ModelCallFunctionId;
+  /** Caller-side identity and projection for the usage record; read only while telemetry records. */
+  usageContext?: import("../telemetry/model-call-usage.js").ModelCallUsageContext;
   /** Abort signal to cancel the streaming request. Providers forward to the underlying SDK when supported. */
   abortSignal?: AbortSignal;
 }
@@ -704,6 +736,8 @@ export interface ProviderRequestInputProjectionParams {
   systemPrompt: string;
   messages: GenericMessage[];
   toolSchemas: ToolSchema[];
+  /** The image tokenizer of the route this request goes to (`resolveImageTokenRoute`). */
+  imageTokenRoute: import("../../shared/multimodal-token-estimate.js").ImageTokenRoute;
   continuationPrefill?: boolean;
   enableThinking?: boolean;
   thinkingBudgetTokens?: number;
@@ -726,6 +760,8 @@ export interface StructuredOutputRequest {
   outputTokenLimit: number;
   abortSignal: AbortSignal;
   onUsage: (usage: TokenUsage) => void;
+  /** The call class; see `StreamTurnParams.functionId`. */
+  functionId: import("../telemetry/model-call-ids.js").ModelCallFunctionId;
 }
 
 export interface LLMProvider {

@@ -248,6 +248,13 @@ export class ScriptHookManager {
     return [...this.registry, ...[...this.sourceRegistries.values()].flat(), ...[...this.pluginRegistries.values()].flat()].filter((entry) => this.sourceAllowed(entry));
   }
 
+  /** Whether any hook, project hooks for `cwd` included, may run after a tool handler (PostToolUse or PostToolUseFailure).
+   * Such a hook can open its own card, so the executor keeps calls ordered while one exists. Matchers are not applied. */
+  async hasPostExecutionHooks(cwd?: string): Promise<boolean> {
+    const registry = await this.registryFor(cwd === undefined ? undefined : { cwd });
+    return registry.some((entry) => entry.event === "post" || entry.event === "PostToolUseFailure");
+  }
+
   hooksOfType(type: ScriptHookType): HookRegistryEntry[] {
     return this.snapshotRegistry().filter((e) => e.event === type);
   }

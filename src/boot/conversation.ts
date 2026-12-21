@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SettingsService } from "../data/settings-store.js";
 import type { MemoryManager, PromptMemorySource } from "../memory/memory-manager.js";
@@ -26,7 +27,7 @@ import {
   ApprovalGate,
   type ApprovalSurfaceResolver,
 } from "../permissions/approval-gate.js";
-import { loadPolicy } from "../permissions/policy-store.js";
+import { loadPolicy, type PolicyLoadStep } from "../permissions/policy-store.js";
 import { registerStandardCategories } from "../permissions/category-registry.js";
 import { ConversationLoop } from "../engine/conversation-loop.js";
 import type { RationaleCoordinatorFactory } from "../engine/turn/rationale-conversation-orchestration.js";
@@ -130,9 +131,10 @@ export async function createApprovalGate(
   /** Where each card is drawn, resolved per request; null for a headless run. */
   surface: ApprovalSurfaceResolver | null,
   notificationService?: NotificationService,
+  onPolicyStep?: PolicyLoadStep,
 ): Promise<ApprovalGate> {
 
-  const bootPolicy = await loadPolicy();
+  const bootPolicy = await loadPolicy(undefined, undefined, onPolicyStep);
   return new ApprovalGate(
     surface,
     bootPolicy,
@@ -438,6 +440,8 @@ type CallLlmOptions = {
   maxTokens?: number;
   systemPrompt?: string;
   signal?: AbortSignal;
+  /** Host-side call class; the wiring of each consumer sets it, never a plugin. */
+  functionId?: ModelCallFunctionId;
 };
 
 /** Translate the public maxTokens field into the host-owned background output ceiling. */
@@ -446,12 +450,12 @@ function callLlmWithOptionalOutputLimit(
   prompt: string,
   opts?: CallLlmOptions,
 ): Promise<string> {
-  return opts?.maxTokens === undefined
-    ? conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal)
-    : conversationLoop.generateText(
-      prompt, opts?.systemPrompt, opts?.signal, { outputTokenLimit: opts.maxTokens },
-    );
+  return conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal, {
+    ...(opts?.maxTokens === undefined ? {} : { outputTokenLimit: opts.maxTokens }),
+    ...(opts?.functionId === undefined ? {} : { functionId: opts.functionId }),
+  });
 }
+
 
 export function createCallLlmForPlugin(
   conversationLoop: ConversationLoop,
@@ -477,7 +481,7 @@ export function createCallLlmForPlugin(
 
     logPermissionEvent("plugin_llm_called", { sessionId: permissionLogId("plugin"), pluginId: permissionLogId(pluginId) });
 
-    return callLlmWithOptionalOutputLimit(conversationLoop, prompt, opts);
+    return callLlmWithOptionalOutputLimit(conversationLoop, prompt, { ...opts, functionId: MODEL_CALL_FUNCTION_IDS.plugin });
   };
 }
 
@@ -486,7 +490,7 @@ export function createCallLlm(
   conversationLoop: ConversationLoop,
 ): (
   prompt: string,
-  opts?: { maxTokens?: number; systemPrompt?: string; signal?: AbortSignal },
+  opts?: CallLlmOptions,
 ) => Promise<string> {
   return (prompt, opts) => {
     return callLlmWithOptionalOutputLimit(conversationLoop, prompt, opts);

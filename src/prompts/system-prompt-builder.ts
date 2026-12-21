@@ -1,6 +1,6 @@
 import { hostname, platform, userInfo } from "node:os";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
-import type { NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
+import type { MemoryTurnQuery, NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
 import { memoryUseStoreForSessionId, type MemoryUsageRecorder } from "../memory/memory-usage-log.js";
 import {
   MAX_SKILL_TRIGGERS,
@@ -120,6 +120,8 @@ export interface TurnMemoryUse {
   recorded: Set<string>;
 }
 
+const MAX_FROZEN_MEMORY_OVERVIEWS = 32;
+
 export class SystemPromptBuilder {
   private readonly sources: PromptSource[] = [];
   private readonly deps: SystemPromptBuilderDeps;
@@ -135,6 +137,9 @@ export class SystemPromptBuilder {
   private projectContext: ProjectIdentity | null = null;
   /** Bind the active session before each build so session context cannot leak across sessions. */
   private activeSessionId: string | null = null;
+  /** The long-term overview each conversation started with, so a note saved mid-session does not change the cached
+   * system prompt; a removal (delete, retire, a user's rewrite or undo) re-reads it. Bounded to recent conversations. */
+  private readonly frozenOverviews = new Map<string, string>();
   private activeRolePrompt: ActiveRolePrompt | null = null;
   /** Titles are host-managed inert context; final answers must not emit hidden title tags. */
   private sessionTitle: string | null = null;
@@ -162,7 +167,12 @@ export class SystemPromptBuilder {
    * The turn-context items, in send order; renderTurnContext turns them into the block a turn writes into history.
    * Pass `memoryUse` only for context assembled for send; estimation builds omit it so they never record use.
    */
-  turnContextItems(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+  /** Async work this turn's memory selection can use, done once before the turn's first request. */
+  prepareMemoryQuery(memoryQuery: MemoryTurnQuery, signal?: AbortSignal): Promise<void> {
+    return this.deps.memoryManager.prepareMemoryQuery(memoryQuery.text, { previousTurns: memoryQuery.previousTurns }, signal);
+  }
+
+  turnContextItems(memoryQuery: MemoryTurnQuery | undefined, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
     // The date, not the minute: the block is written into history once and only resent when an item changes,
     // so a clock that ticks every minute would add a block to every turn. The offset comes from the same instant (DST-safe).
     const localIso = formatLocalIsoWithOffset(new Date());
@@ -191,7 +201,7 @@ export class SystemPromptBuilder {
           includeUnscoped: this.projectContext.isDefault === true,
         }
       : undefined;
-    const selection = this.deps.memoryManager.selectRelevantMemories(memoryQuery, memoryScope);
+    const selection = this.deps.memoryManager.selectRelevantMemories(memoryQuery?.text ?? "", { ...memoryScope, previousTurns: memoryQuery?.previousTurns ?? [] });
     const notes = selection.context;
     if (notes) {
       items.push({ key: "memory", text: [
@@ -354,6 +364,21 @@ export class SystemPromptBuilder {
     deferral?: boolean;
   } | null): void {
     this.toolScope = scope;
+  }
+
+  private sessionLongTermMemoryOverview(scope: { projectRoot: string; projectName?: string } | undefined): string {
+    const memoryManager = this.deps.memoryManager;
+    const key = JSON.stringify([this.activeSessionId, scope?.projectRoot ?? null, memoryManager.getPromptMemoryRemovalGeneration?.() ?? 0]);
+    const frozen = this.frozenOverviews.get(key);
+    if (frozen !== undefined) return frozen;
+    const overview = memoryManager.getPromptLongTermMemoryOverview(scope);
+    this.frozenOverviews.set(key, overview);
+    while (this.frozenOverviews.size > MAX_FROZEN_MEMORY_OVERVIEWS) {
+      const oldest = this.frozenOverviews.keys().next().value;
+      if (oldest === undefined) break;
+      this.frozenOverviews.delete(oldest);
+    }
+    return overview;
   }
 
   setActiveSessionId(sessionId: string | null): void {
@@ -700,7 +725,7 @@ export class SystemPromptBuilder {
             }
           : undefined;
         const memoryIndex = memoryManager.getPromptMemoryIndex();
-        const longTermMemoryOverview = memoryManager.getPromptLongTermMemoryOverview(longTermMemoryScope);
+        const longTermMemoryOverview = this.sessionLongTermMemoryOverview(longTermMemoryScope);
         const parts: string[] = [];
         if (prefs) {
           parts.push([

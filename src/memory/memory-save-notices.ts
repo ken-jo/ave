@@ -3,7 +3,7 @@
 // the memory still holds what that change wrote.
 import { randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
-import type { MemoryManager, MemorySaveResult, NoteEntry } from "./memory-manager.js";
+import type { MemoryManager, MemoryRetireResult, MemorySaveResult, NoteEntry } from "./memory-manager.js";
 import type {
   MemorySaveNoticeResult,
   MemorySaveResultEvent,
@@ -25,12 +25,20 @@ export interface MemoryNoticeTarget {
 
 // `memoryId` names the memory a record belongs to. A file name is reused by the next create of the same title, so only the
 // id tells an earlier memory's records from a new one's.
-type UndoRecord =
+// `retired` lists the memories the same save retired; undo puts them back after it undoes the save itself.
+type RetiredByUndo = { retired?: Array<{ retiredFile: string; projectRoot?: string }> };
+type UndoRecord = RetiredByUndo & (
   | { kind: "created"; memoryId: string; filename: string; title: string; fileDigest: string }
   | { kind: "updated"; memoryId: string; filename: string; title: string; fileDigest: string; priorContent: string }
-  | { kind: "deleted"; memoryId: string; filename: string; title: string; priorContent: string };
+  | { kind: "deleted"; memoryId: string; filename: string; title: string; priorContent: string });
 
-type UndoStore = Pick<MemoryManager, "deleteMemoryIfUnchanged" | "restoreMemoryIfUnchanged" | "restoreDeletedMemory">;
+type UndoStore = Pick<MemoryManager, "deleteMemoryIfUnchanged" | "restoreMemoryIfUnchanged" | "restoreDeletedMemory" | "restoreRetiredMemory">;
+
+/** What the memory manager did beside the save itself, for the notice and its undo. */
+export interface ManagedSaveNotice {
+  retired?: readonly MemoryRetireResult[];
+  managerUnavailable?: true;
+}
 
 export class MemorySaveNotices {
   private readonly records = new Map<string, UndoRecord>();
@@ -44,15 +52,27 @@ export class MemorySaveNotices {
   }
 
   /** A save landed; the returned token undoes it. An update whose earlier bytes could not be read has nothing to put back. */
-  saved(target: MemoryNoticeTarget | undefined, result: Pick<MemorySaveResult, "op" | "entry" | "fileDigest" | "priorContent">): string | undefined {
+  saved(
+    target: MemoryNoticeTarget | undefined,
+    result: Pick<MemorySaveResult, "op" | "entry" | "fileDigest" | "priorContent">,
+    managed: ManagedSaveNotice = {},
+  ): string | undefined {
     const { op, entry, fileDigest, priorContent } = result;
     const id = requireId(entry);
+    const retired = managed.retired ?? [];
+    const undoRetired: RetiredByUndo = retired.length > 0
+      ? { retired: retired.map(({ retiredFile, entry: gone }) => ({ retiredFile, ...(gone.projectRoot ? { projectRoot: gone.projectRoot } : {}) })) }
+      : {};
     const undoToken = op === "created"
-      ? this.remember({ kind: "created", memoryId: id, filename: entry.filename, title: entry.title, fileDigest })
+      ? this.remember({ kind: "created", memoryId: id, filename: entry.filename, title: entry.title, fileDigest, ...undoRetired })
       : priorContent !== undefined
-        ? this.remember({ kind: "updated", memoryId: id, filename: entry.filename, title: entry.title, fileDigest, priorContent })
+        ? this.remember({ kind: "updated", memoryId: id, filename: entry.filename, title: entry.title, fileDigest, priorContent, ...undoRetired })
         : undefined;
-    this.emit(target, { status: "saved", op, entry: noticeEntry(id, entry), ...(undoToken ? { undoToken } : {}) });
+    this.emit(target, {
+      status: "saved", op, entry: noticeEntry(id, entry), ...(undoToken ? { undoToken } : {}),
+      ...(retired.length > 0 ? { retired: retired.map(({ entry: gone }) => ({ id: requireId(gone), title: gone.title })) } : {}),
+      ...(managed.managerUnavailable ? { managerUnavailable: true as const } : {}),
+    });
     return undoToken;
   }
 
@@ -95,6 +115,15 @@ export class MemorySaveNotices {
     if (outcome === "changed") return { ok: false, error: "changed" };
     // Undoing a create deletes the memory, which scrubs its history, so no earlier text is kept for it either.
     if (record.kind === "created") this.forget(record.memoryId);
+    // The memories the save retired come back too. One that cannot (its title is taken again) stays in the retired area, where
+    // the memory panel can still restore it.
+    for (const { retiredFile, projectRoot } of record.retired ?? []) {
+      try {
+        await this.memoryManager.restoreRetiredMemory(retiredFile, projectRoot ? { projectRoot } : {}, "user");
+      } catch (error) {
+        log.warn("undo could not restore a retired memory: %s", (error as Error).message);
+      }
+    }
     return { ok: true, undone: record.kind, title: record.title };
   }
 

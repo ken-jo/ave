@@ -3,6 +3,7 @@
 import { t } from "../i18n/index.js";
 import {
   estimateUserMessageTokens,
+  type ImageTokenRoute,
   type UserContentForTokenEstimate,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
@@ -16,6 +17,8 @@ export interface EstimateInput {
   draft: UserContentForTokenEstimate | undefined;
   /** Reuse canonical draft estimates to avoid serializing twice per keystroke. */
   draftTokens?: number;
+  /** The route's image tokenizer, for a draft estimated here. */
+  imageRoute: ImageTokenRoute;
   maxOutputTokens: number;
 }
 
@@ -68,7 +71,7 @@ export function estimateTurnTokens(input: EstimateInput): Pick<EstimateBreakdown
   );
   const precomputedDraftTokens = normalizePrecomputedTokens(input.draftTokens);
   const draftTokens = precomputedDraftTokens ??
-    (hasDraftPayload(input.draft) ? estimateUserMessageTokens(input.draft) : 0);
+    (hasDraftPayload(input.draft) ? estimateUserMessageTokens(input.draft, input.imageRoute) : 0);
   return {
     inputTokens: historyTokens + draftTokens,
     outputTokens: Math.max(0, input.maxOutputTokens),

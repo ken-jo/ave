@@ -456,8 +456,12 @@ export async function runToolInvocation(
             trustOrigin: provenanceTrustOrigin(RULE_PROVENANCE, "deny", opts.permissionContext?.trustOrigin ?? "unknown" as const), tool: toolUse.name,
             source: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.source ?? "builtin" as const,
             category: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.category ?? "meta" as const, hookChain };
-          await commitTerminalRow(services.invocationTerminal, (row) => row({
-            entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" }));
+          await commitTerminalRow(services.invocationTerminal, (row) => {
+            const written = row({ entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" });
+            // Claimed as a refusal: a browser_execute run stops its other calls before the row's write awaits.
+            if (services.invocationTerminal.denyKind === "denied") opts.onBrowserActionRefused?.();
+            return written;
+          });
         }
         if (denied) {
           const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
@@ -491,6 +495,7 @@ async function runToolInvocationAttempt(
       memoryIncludeUnscoped,
       turnMessageId,
       memoryWriteTainted,
+      memoryExternalToolResult,
       supportsA2AParentDelivery,
       approvalReasonPrefix,
       abortSignal,
@@ -587,6 +592,8 @@ async function runToolInvocationAttempt(
       }
     };
     let denialRecorded = false;
+    // A deny row this invocation writes while returning a plain error rather than a host refusal.
+    let denialIsNotRefusal = false;
     // The invocation's own row writers, one per kind a deny row records: its permission denials, and the
     // cancellations (a user abort or the host's stop of a call no permission refused).
     const auditToolCallAs = (kind: TerminalDenyKind) => async (...args: AuditToolCallArgs): Promise<void> => {
@@ -602,6 +609,12 @@ async function runToolInvocationAttempt(
       if (before !== "open" || terminal.state === "open") return written;
       written.catch(() => {});
       const denied = args[8];
+      // The refusal is decided once its row is claimed: a browser_execute run stops its other calls now, before the
+      // awaits below (Recently denied history), so a sibling approved while they run never acts. The refused result
+      // follows. For a browser action, a denied, erroring row is the refusal its result reports as hostRefused.
+      if (terminal.denyKind === "denied" && denied?.decision === "deny" && args[6] === true && !denialIsNotRefusal) {
+        opts.onBrowserActionRefused?.();
+      }
       if (terminal.denyKind !== undefined && args[14] !== "user-abort" && args[14] !== "host-shutdown") {
         observeShellRefusal(args[4], terminal.denyKind);
       }
@@ -1316,6 +1329,8 @@ async function runToolInvocationAttempt(
     const returnExecutionRouteFailure = async (error: unknown): Promise<ToolResult> => {
       const reason = `Execution route unavailable: ${errorMessage(error)}`;
       const durationMs = Date.now() - startTime;
+      // A plain error, not a host refusal.
+      denialIsNotRefusal = true;
       emitToolStart(callbacks, toolUse.name, finalInput, meta);
       callbacks?.onToolEnd?.(toolUse.name, reason, true, meta, undefined, durationMs);
       await auditCurrentToolCall(
@@ -1426,6 +1441,8 @@ async function runToolInvocationAttempt(
       callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
       // Never reached a permission decision, and the same call would fail the same way: nothing to rerun from Recently denied.
       denialRecorded = true;
+      // An unavailable tool is a plain error, not a host refusal.
+      denialIsNotRefusal = unavailable;
       await auditCurrentToolCall(
         sessionId,
         toolUse.name,
@@ -3227,6 +3244,7 @@ async function runToolInvocationAttempt(
       executionCwd,
       auditCurrentToolCall,
       auditCancelledToolCall,
+      ...(opts.onBrowserActionRefused ? { onBrowserActionRefused: opts.onBrowserActionRefused } : {}),
       terminalClaimed: () => services.invocationTerminal.state !== "open",
       auditCurrentPermissionAsk,
       withHostShellExecutionPlan,
@@ -3383,6 +3401,7 @@ async function runToolInvocationAttempt(
       refreshApprovedInvocation: opts.refreshApprovedInvocation,
       onBrowserActionActing: opts.onBrowserActionActing,
       browserCallerAbortSignal: opts.browserCallerAbortSignal,
+      onBrowserActionRefused: opts.onBrowserActionRefused,
       fileTargetSeal,
       imageTargetPath: isWindows && tool.name === "view_image" ? canonicalTargets[0]?.runtimePath : undefined,
       abortSignal,
@@ -3415,6 +3434,7 @@ async function runToolInvocationAttempt(
       memoryIncludeUnscoped,
       turnMessageId,
       memoryWriteTainted,
+      memoryExternalToolResult,
       a2aCausalContext,
       toolResultChunkReader,
       toolResultTokenCap,

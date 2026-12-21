@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import type { SessionIdNamespaceKind } from "../shared/session-id.js";
@@ -114,5 +114,58 @@ export class MemoryUsageLog implements MemoryUsageRecorder {
   /** Resolves once every queued row is written or reported. */
   whenIdle(): Promise<void> {
     return this.tail;
+  }
+
+  /** The retained rows, for the memory lifecycle's "never used" signal. A missing file is an empty log. */
+  async readUsage(): Promise<MemoryUsageSummary> {
+    await this.tail;
+    let text = "";
+    try {
+      text = await readFile(this.path, "utf-8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    const rows: Array<{ memoryId: string; sessionId: string; at: string }> = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line) as Partial<MemoryUseRecordV1>;
+        if (row.v === 1 && typeof row.memoryId === "string" && typeof row.sessionId === "string" && typeof row.at === "string") {
+          rows.push({ memoryId: row.memoryId.toLowerCase(), sessionId: row.sessionId, at: row.at });
+        }
+      } catch {
+        // A torn line (a crash mid-append) carries no usable row.
+      }
+    }
+    return new MemoryUsageSummary(rows);
+  }
+}
+
+/**
+ * How long a memory has gone unused, counted in conversations. The log is size-capped and drops its oldest rows, so
+ * "unused" is only known inside the window it still covers: counts start at the later of the memory's creation and the
+ * oldest retained row.
+ */
+export class MemoryUsageSummary {
+  readonly windowStart: string | undefined;
+
+  constructor(private readonly rows: ReadonlyArray<{ memoryId: string; sessionId: string; at: string }>) {
+    this.windowStart = rows.reduce<string | undefined>((oldest, row) => (oldest === undefined || row.at < oldest ? row.at : oldest), undefined);
+  }
+
+  /** Conversations seen since `since` (or since the memory was last used, if later) in which the memory was never used. */
+  sessionsWithoutUse(memoryId: string, since: string | undefined): number {
+    const id = memoryId.toLowerCase();
+    let from = since && this.windowStart && since > this.windowStart ? since : this.windowStart ?? since ?? "";
+    for (const row of this.rows) if (row.memoryId === id && row.at > from) from = row.at;
+    const sessions = new Set<string>();
+    const used = new Set<string>();
+    for (const row of this.rows) {
+      if (row.at < from) continue;
+      sessions.add(row.sessionId);
+      if (row.memoryId === id) used.add(row.sessionId);
+    }
+    for (const session of used) sessions.delete(session);
+    return sessions.size;
   }
 }

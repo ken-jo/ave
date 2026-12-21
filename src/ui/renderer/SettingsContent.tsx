@@ -648,6 +648,8 @@ export function SettingsContent({
               setIdlePreferenceRefresh={s.setIdlePreferenceRefresh}
               idleMemoryConsolidation={s.idleMemoryConsolidation}
               setIdleMemoryConsolidation={s.setIdleMemoryConsolidation}
+              memoryRetrievalEmbeddings={s.memoryRetrievalEmbeddings}
+              setMemoryRetrievalEmbeddings={s.setMemoryRetrievalEmbeddings}
               suggestedRepliesEnabled={s.suggestedRepliesEnabled}
               setSuggestedRepliesEnabled={s.setSuggestedRepliesEnabled}
               automaticSkillMemory={s.automaticSkillMemory}

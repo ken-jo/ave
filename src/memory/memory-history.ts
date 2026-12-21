@@ -21,7 +21,11 @@ const HISTORY_STATE_FILE = "history-state.json";
 const DEFAULT_MAX_HISTORY_BYTES = 5 * 1024 * 1024;
 export const MAX_HISTORY_TEXT_CHARS = 2_048;
 
-type MemoryHistoryOp = "created" | "updated" | "deleted";
+/**
+ * `retired`: moved to the retired area by the memory lifecycle; unlike `deleted`, its rows keep their text.
+ * `restored`: put back from the retired area (an undo or the memory panel).
+ */
+type MemoryHistoryOp = "created" | "updated" | "deleted" | "retired" | "restored";
 
 export type MemoryHistoryActor = "user" | "assistant" | "capture" | "import";
 
@@ -61,7 +65,7 @@ interface MemoryHistoryState {
   incomplete?: Record<string, string>;
 }
 
-const OPS = new Set<MemoryHistoryOp>(["created", "updated", "deleted"]);
+const OPS = new Set<MemoryHistoryOp>(["created", "updated", "deleted", "retired", "restored"]);
 const ACTORS = new Set<MemoryHistoryActor>(["user", "assistant", "capture", "import"]);
 const SCOPES = new Set<MemoryHistoryScope>(["global", "project"]);
 const ROW_OWNER = /"memoryId"\s*:\s*"([0-9A-Fa-f-]{36})"/;
@@ -192,6 +196,43 @@ export class MemoryHistory {
       ...(state.truncatedBefore ? { truncatedBefore: state.truncatedBefore } : {}),
       ...(incomplete ? { historyIncomplete: true as const } : {}),
     };
+  }
+
+  /**
+   * The newest row of every memory, in one pass, for the one-shot re-admission of notes written before note provenance existed
+   * (owner decision 2026-12-21). A memory with a failed append, a broken line that may be its own, or an unreadable state or file is
+   * reported as unsure: its newest row cannot vouch for it.
+   */
+  async readNewestRows(): Promise<{ newest: Map<string, MemoryHistoryRow>; unsure: (memoryId: string) => boolean }> {
+    await this.tail.catch(() => undefined);
+    const state = await this.readState();
+    let raw = "";
+    const unreadable = state.invalid;
+    try {
+      raw = await readFile(this.path, "utf-8");
+    } catch (err) {
+      // A read that fails for a reason other than absence may pass; the caller must not treat it as "nothing vouched".
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`memory history unreadable: ${(err as Error).message}`);
+    }
+    const newest = new Map<string, MemoryHistoryRow>();
+    const broken = new Set<string>();
+    let brokenUnowned = false;
+    for (const line of raw.split("\n")) {
+      if (line.length === 0) continue;
+      const row = parseHistoryRow(line);
+      if (!row) {
+        const owner = lineOwner(line);
+        if (owner === undefined) brokenUnowned = true;
+        else broken.add(owner);
+        continue;
+      }
+      newest.set(row.memoryId.toLowerCase(), row);
+    }
+    const unsure = (memoryId: string): boolean => {
+      const id = memoryId.toLowerCase();
+      return unreadable || brokenUnowned || broken.has(id) || state.incomplete[id] !== undefined || this.unrecordedFailures.has(id);
+    };
+    return { newest, unsure };
   }
 
   private enqueue(job: () => Promise<void>): Promise<void> {

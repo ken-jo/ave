@@ -1,5 +1,5 @@
 import { checkAdminPolicyPath } from "./ave-home-test-guard.js";
-import { admitWindowsReparse, readWindowsDacls, windowsPolicyDescriptor, windowsPolicyTrustFailure } from "./windows-path-facts.js";
+import { admitWindowsReparse, readWindowsDaclSnapshot, windowsPolicyDescriptor, windowsPolicyTrustFailure } from "./windows-path-facts.js";
 
 export { windowsPolicyTrustFailure, type WindowsPolicyDescriptor } from "./windows-path-facts.js";
 
@@ -15,7 +15,8 @@ export class WindowsPolicyReadError extends Error {
 export async function readWindowsAdminPolicy(path: string): Promise<Buffer> {
   checkAdminPolicyPath(path);
   try {
-    const row = readWindowsDacls([path], { parent: true, content: true })[0]!;
+    // Off the main thread with a deadline that holds even if the helper never exits (#1075).
+    const row = await readWindowsDaclSnapshot(path);
     if (!admitWindowsReparse(row, "evidence")) throw new WindowsPolicyReadError(path, "Reparse point refused");
     if (row.exists === false) throw new WindowsPolicyReadError(path, "File not found", "ENOENT");
     if (!row.dacl || !row.parent || row.directory || row.contentHex == null) throw new WindowsPolicyReadError(path, "Incomplete policy snapshot");

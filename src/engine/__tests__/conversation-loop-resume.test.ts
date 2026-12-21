@@ -745,7 +745,7 @@ describe("ConversationLoop command routing", () => {
         const platform = process.platform;
         const policyPath = win32.join(process.env.ProgramData ?? "C:\\test-policy", "Ave", "policy.json");
         // The unit fixture has no composed host resources. Exercise its native lookup without requiring a foreign kernel.
-        const snapshot = vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation(() => {
+        const snapshot = vi.spyOn(windowsPathFacts, "readWindowsDaclSnapshot").mockImplementation(async () => {
           resolveWindowsPathKindHelper();
           throw new Error("Unexpected native helper access");
         });
@@ -755,7 +755,7 @@ describe("ConversationLoop command routing", () => {
             code: "untrusted-policy", cause: { message: "host-resources-unavailable" },
           });
           policy = await loadHookRuntimePolicy(policyPath);
-          expect(snapshot).toHaveBeenCalledWith([policyPath], { parent: true, content: true });
+          expect(snapshot).toHaveBeenCalledWith(policyPath);
           expect(policy.allowManagedHooksOnly).toBe(true);
         } finally {
           setProcessPlatform(platform);

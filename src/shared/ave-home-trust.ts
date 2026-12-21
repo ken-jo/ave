@@ -8,6 +8,7 @@
  * these files as before, the same scope slice 1 gives `isInRefusedAveHome`.
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats, type WriteFileOptions } from "node:fs";
+import { isMemoryNoteFilename } from "./memory-note-name.js";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -37,6 +38,11 @@ interface TrustManifest {
    * (D3①), or the manifest was missing or unreadable and recreated. "Approve all" is never offered; each item is reviewed.
    */
   oneByOne?: true;
+  /**
+   * Set once the first attended session after memory note provenance existed has re-admitted the notes Ave's own change history
+   * vouches for (owner decision 2026-12-21). The history is never an admission source again.
+   */
+  memoryNotesReadmitted?: true;
   entries: Record<string, ManifestEntry>;
 }
 
@@ -121,6 +127,23 @@ const COVERED_FILES: readonly string[] = Object.freeze([
   "packages/mcp-installs.json",
 ]);
 
+/**
+ * Individual memory notes (`memories/<name>.md`, not the `MEMORY.md` index) carry a provenance entry: the SHA-256 of the bytes Ave
+ * last wrote (owner decision 2026-12-21). They are not review items: they never make the home pending at boot, never force
+ * confinement and are never listed in the home review. A note without a matching entry is only held out of prompts and recall.
+ */
+const MEMORY_NOTE_DIRECTORY = "memories";
+
+/** Retired notes keep their provenance one level down, in the store's `retired/` area, so a restore admits only bytes Ave moved there. */
+const RETIRED_MEMORY_NOTE_DIRECTORY = "retired";
+
+function isMemoryNoteKey(folded: readonly string[]): boolean {
+  const [directory, name, retiredName] = folded;
+  if (directory !== MEMORY_NOTE_DIRECTORY || name === undefined) return false;
+  if (folded.length === 3) return name === RETIRED_MEMORY_NOTE_DIRECTORY && retiredName !== undefined && isMemoryNoteFilename(retiredName);
+  return folded.length === 2 && isMemoryNoteFilename(name);
+}
+
 /** Directories whose every first-level entry (a file, or a whole tree hashed as one item) is an item. */
 const ENTRY_DIRECTORIES: readonly string[] = Object.freeze(["skills", "agents", "commands"]);
 
@@ -134,11 +157,12 @@ const COVERED_FILE_KEYS = new Set(COVERED_FILES.map(foldKey));
  * The manifest key of a covered input at `segments` below the home, or undefined when the path is not covered. `entry` marks a
  * first-level item of skills/, agents/ or commands/; `inside` marks a path within such a tree item, which has no key of its own.
  */
-function coveredKey(segments: readonly string[]): { key: string; kind: "file" | "entry" | "inside" } | undefined {
+function coveredKey(segments: readonly string[]): { key: string; kind: "file" | "entry" | "inside" | "note" } | undefined {
   if (segments.length === 0 || segments.some((segment) => segment === "" || segment === "." || segment === "..")) return undefined;
   const folded = segments.map(foldKey);
   const rel = folded.join("/");
   if (COVERED_FILE_KEYS.has(rel)) return { key: rel, kind: "file" };
+  if (isMemoryNoteKey(folded)) return { key: rel, kind: "note" };
   const [first, second, third, fourth] = folded;
   if (ENTRY_DIRECTORIES.includes(first!) && second !== undefined && !second.startsWith(".")) {
     return { key: `${first}/${second}`, kind: segments.length === 2 ? "entry" : "inside" };
@@ -161,7 +185,7 @@ function homeSegments(home: string, path: string): string[] | undefined {
 }
 
 /** The active trust and the covered key of `path`, when the gate applies to it. */
-function gateFor(path: string): { trust: ActiveTrust; key: string; kind: "file" | "entry" | "inside" } | undefined {
+function gateFor(path: string): { trust: ActiveTrust; key: string; kind: "file" | "entry" | "inside" | "note" } | undefined {
   if (active === undefined) return undefined;
   const segments = homeSegments(active.home, path);
   const covered = segments === undefined ? undefined : coveredKey(segments);
@@ -202,7 +226,7 @@ function assertNoLinkBelow(home: string, path: string): Stats | undefined {
 }
 
 /** The bytes of one regular file read through a no-follow handle whose identity matches its pinned entry, or undefined when absent. */
-function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number; opened: Stats } {
+function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number } {
   if (pinned && !pinned.isFile()) throw new LinkedInputError(path);
   const flags = process.platform === "win32" ? 0 : constants.O_NONBLOCK | (pinned ? constants.O_NOFOLLOW : 0);
   const descriptor = openSync(path, constants.O_RDONLY | flags);
@@ -217,26 +241,21 @@ function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: nu
       if (count === 0) break;
       filled += count;
     }
-    return { bytes: bytes.subarray(0, filled), uid: opened.uid, opened };
+    return { bytes: bytes.subarray(0, filled), uid: opened.uid };
   } finally { closeSync(descriptor); }
 }
 
 /**
  * Covered single files a caller only derives from (a digest, a parsed document it never changes), by resolved path: the
- * bytes and digest last read, under the identity of the entry they were read from. A read that asks for reuse still runs
- * the whole verification live (no link from the home down, the entry a regular file, owner, placeholder and trust verdict);
- * only the open, read and hash are skipped, and only while the pinned entry has the same device, inode, size, modification
- * and change time as the handle the bytes were read through. Any write changes the change time, and a replacement the
- * inode. An entry is kept only when the whole file was read, the handle matched the pinned entry, and the file last changed
- * before the racy window: a write within the same timestamp tick as the read could otherwise leave every time as it was.
- * The bytes are shared between callers, which must not change them.
+ * bytes and digest last read. A read that asks for reuse runs the whole verification and the read live (no link from the
+ * home down, the entry a regular file, the no-follow open and read, owner, placeholder and trust verdict); only when the
+ * bytes just read equal the ones last read does it hand out the earlier buffer and digest, so the hash and any derivation
+ * keyed by the buffer are skipped. No file metadata is trusted to prove the bytes unchanged: an in-place edit can restore
+ * size, modification and change time together where the change time is settable (NTFS ChangeTime, and the SMB, FUSE and
+ * WSL routes onto it) or is the modification time (FAT and exFAT). The bytes are shared between callers, which must not
+ * change them.
  */
-const REUSED_INPUT_RACY_WINDOW_MS = 2_000;
-const reusedInputs = new Map<string, { identity: string; bytes: Buffer; hash: string }>();
-
-function inputIdentity(entry: Stats): string {
-  return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.ctimeMs}`;
-}
+const reusedInputs = new Map<string, { bytes: Buffer; hash: string }>();
 
 // A dangling component or an unreadable path cannot prove absence of a policy input.
 function isRegularInputAbsent(filePath: string): boolean {
@@ -338,7 +357,7 @@ function verdict(trust: ActiveTrust, key: string, hash: string, uids: Iterable<n
 export function readAveHomeInputSync(path: string, { requireRegularFile = false, reuseUnchanged = false } = {}): AveHomeInput {
   const gate = gateFor(path);
   // A file that is (or sits inside) a first-level item of skills/, agents/ or commands/ is vouched for by that whole item.
-  if (gate !== undefined && gate.kind !== "file") return readThroughEntry(gate.trust.home, gate.key, path);
+  if (gate !== undefined && gate.kind !== "file" && gate.kind !== "note") return readThroughEntry(gate.trust.home, gate.key, path);
   if (gate === undefined) {
     if (isInRefusedAveHome(path)) return readRefusedInput(path);
     try { return { status: "trusted", bytes: requireRegularFile ? readRegularFile(path).bytes : readFileSync(path) }; }
@@ -355,26 +374,23 @@ export function readAveHomeInputSync(path: string, { requireRegularFile = false,
   }
   if (pinned === undefined) return { status: "absent" };
   const reuseKey = reuseUnchanged ? resolve(path) : undefined;
-  const reused = reuseKey === undefined ? undefined : reusedInputs.get(reuseKey);
   let read: { bytes: Buffer; uid: number };
+  try { read = readRegularFile(path, pinned); }
+  catch (error) {
+    if (reuseKey !== undefined) reusedInputs.delete(reuseKey);
+    if (isMissingPathError(error)) return { status: "absent" };
+    if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
+    throw error;
+  }
   let hash: string;
-  if (reused !== undefined && pinned.isFile() && reused.identity === inputIdentity(pinned)) {
-    read = { bytes: reused.bytes, uid: pinned.uid };
+  const reused = reuseKey === undefined ? undefined : reusedInputs.get(reuseKey);
+  // Bytes equal to the last read share its buffer and digest, so derivations keyed by the buffer still hit.
+  if (reused?.bytes.equals(read.bytes)) {
+    read = { bytes: reused.bytes, uid: read.uid };
     hash = reused.hash;
   } else {
-    if (reuseKey !== undefined) reusedInputs.delete(reuseKey);
-    let opened: Stats;
-    try { ({ opened, ...read } = readRegularFile(path, pinned)); }
-    catch (error) {
-      if (isMissingPathError(error)) return { status: "absent" };
-      if (error instanceof LinkedInputError) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "link" };
-      throw error;
-    }
     hash = sha256Hex(read.bytes);
-    if (reuseKey !== undefined && read.bytes.length === opened.size && inputIdentity(opened) === inputIdentity(pinned)
-      && opened.ctimeMs < Date.now() - REUSED_INPUT_RACY_WINDOW_MS) {
-      reusedInputs.set(reuseKey, { identity: inputIdentity(opened), bytes: read.bytes, hash });
-    }
+    if (reuseKey !== undefined) reusedInputs.set(reuseKey, { bytes: read.bytes, hash });
   }
   // An empty file nothing vouches for is what a file lock leaves before its first write: it holds no content, so it reads as
   // absent rather than pending. Once a hash is recorded for the key, an emptied file is a change like any other.
@@ -485,6 +501,9 @@ function admitWrite(path: string, action: string): { trust: ActiveTrust; key: st
   // Only the host-instance lock owner writes trusted inputs: a writer without it would leave drift or skip the record.
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, action, gate.trust.unavailable);
+  // A memory note write replaces the whole file with what Ave composed, so it may replace a held-out note (a user re-saving it);
+  // the entry then vouches for exactly those bytes (owner decision 2026-12-21).
+  if (gate.kind === "note") return { trust: gate.trust, key: gate.key, kind: "file" };
   const current = gate.kind === "entry" ? readAveHomeEntrySync(path) : readAveHomeInputSync(path);
   // Rewriting a pending item from its absent view would erase content the user has not reviewed: review first.
   if (current.status === "untrusted") {
@@ -636,8 +655,11 @@ export function forgetAveHomeInputSync(path: string): void {
   if (gate.trust.manifest.entries[gate.key] === undefined) return;
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   assertAveHomeRootWritable(gate.trust.home, path);
+  const entry = gate.trust.manifest.entries[gate.key];
   delete gate.trust.manifest.entries[gate.key];
-  persist(gate.trust);
+  // A drop that cannot be recorded is undone in memory too, so the input stays admitted, as it still is on disk.
+  try { persist(gate.trust); }
+  catch (error) { gate.trust.manifest.entries[gate.key] = entry; throw error; }
 }
 
 /** One covered input that exists on disk. */
@@ -713,7 +735,8 @@ export function listAveHomeCoveredInputs(home: string): CoveredInput[] {
  */
 export function initialAveHomeTrustManifest(home: string, legacyRootConfiguration: boolean, movedConfiguration = false): string {
   const state: AveHomeTrustState = legacyRootConfiguration || listAveHomeCoveredInputs(home).some((input) => !isEmptyFile(input.path)) ? "bootstrapped:false" : "fresh";
-  return `${JSON.stringify({ version: 1, state, ...(movedConfiguration ? { oneByOne: true } : {}), entries: {} } satisfies TrustManifest, null, 2)}\n`;
+  // A fresh home has no memory notes from before provenance, so the one-shot re-admission starts closed (owner decision 2026-12-21).
+  return `${JSON.stringify({ version: 1, state, ...(movedConfiguration ? { oneByOne: true } : {}), ...(state === "fresh" ? { memoryNotesReadmitted: true } : {}), entries: {} } satisfies TrustManifest, null, 2)}\n`;
 }
 
 function parseManifest(bytes: Buffer): TrustManifest | undefined {
@@ -724,6 +747,8 @@ function parseManifest(bytes: Buffer): TrustManifest | undefined {
   const { version, state, entries, oneByOne } = parsed as Partial<TrustManifest>;
   if (version !== 1 || (state !== "fresh" && state !== "bootstrapped:false" && state !== "bootstrapped:true")) return undefined;
   if (oneByOne !== undefined && oneByOne !== true) return undefined;
+  const { memoryNotesReadmitted } = parsed as Partial<TrustManifest>;
+  if (memoryNotesReadmitted !== undefined && memoryNotesReadmitted !== true) return undefined;
   if (!entries || typeof entries !== "object" || Array.isArray(entries)) return undefined;
   const clean: Record<string, ManifestEntry> = {};
   for (const [key, value] of Object.entries(entries)) {
@@ -735,6 +760,7 @@ function parseManifest(bytes: Buffer): TrustManifest | undefined {
   }
   return {
     version: 1, state, ...(oneByOne ? { oneByOne } : {}),
+    ...(memoryNotesReadmitted ? { memoryNotesReadmitted } : {}),
     entries: clean,
   };
 }
@@ -860,14 +886,19 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     // config/ was committed before the manifest existed, so it keeps "approve all" (D1, still gated on clean evidence and every
     // row approvable). Bytes that are present but do not parse are damage: those items are reviewed one by one.
     const corrupt = bytes !== undefined;
-    manifest = inputs.length === 0 ? { version: 1, state: "fresh", entries: {} }
-      : { version: 1, state: "bootstrapped:false", ...(corrupt ? { oneByOne: true as const } : {}), entries: {} };
+    // Damaged bytes also close the one-shot memory note re-admission: the note entries they held are gone, and history must not
+    // re-vouch for notes a damaged manifest can no longer speak for (owner decision 2026-12-21). A fresh home has no notes from before
+    // provenance, so its window starts closed too; otherwise a manifest deleted together with every covered file would reopen it
+    // without a pending review.
+    manifest = inputs.length === 0 ? { version: 1, state: "fresh", memoryNotesReadmitted: true, entries: {} }
+      : { version: 1, state: "bootstrapped:false", ...(corrupt ? { oneByOne: true as const, memoryNotesReadmitted: true as const } : {}), entries: {} };
     changed = true;
   }
   const byKey = new Map(inputs.map((input) => [input.key, input]));
   for (const [key, entry] of Object.entries(manifest.entries)) {
     if (entry.pendingWrite === undefined) continue;
-    const input = byKey.get(key);
+    // Memory notes are not review inputs, so a note's write intent is checked against the note itself.
+    const input = byKey.get(key) ?? memoryNoteInput(root, key);
     const hash = input === undefined ? undefined : currentHash(input, root)?.hash;
     // A file matching its intent collapses into `current`; anything else drops the intent, so a stale one never vouches later.
     manifest.entries[key] = hash === entry.pendingWrite ? { current: entry.pendingWrite } : { ...(entry.current !== undefined ? { current: entry.current } : {}) };
@@ -887,6 +918,59 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
   active = { ...active, pendingAtBoot: pending };
   setAtomicWriteGuard(guardWrite, guardWritePhase);
   return { pending, state: manifest.state };
+}
+
+function memoryNoteInput(home: string, key: string): Omit<CoveredInput, "name"> | undefined {
+  const segments = key.split("/");
+  return isMemoryNoteKey(segments) ? { key, path: join(home, ...segments), kind: "file" } : undefined;
+}
+
+/**
+ * The provenance of one memory note's bytes (owner decision 2026-12-21). `verified`: they match the entry Ave recorded when it last
+ * wrote the note. `held-out`: no entry, a different digest, a refused home, or owner/ACL evidence withdrawing it. `ungated`: the path
+ * is not a note of the trusted home (another store, or no manifest active, as in a single store under test), so the caller reads as before.
+ * Callers hash exactly the bytes they parse; the check opens nothing.
+ */
+export function aveHomeMemoryNoteProvenance(path: string, content: string | Uint8Array): "verified" | "held-out" | "ungated" {
+  const gate = gateFor(path);
+  if (gate === undefined) return isInRefusedAveHome(path) ? "held-out" : "ungated";
+  if (gate.kind !== "note") return "ungated";
+  return verdict(gate.trust, gate.key, sha256Hex(content), []).trusted ? "verified" : "held-out";
+}
+
+/** Whether the one-shot re-admission of notes from before provenance existed is still due. Never true without an active, usable manifest. */
+export function isAveHomeMemoryNoteReadmissionDue(): boolean {
+  // Never while the home review is pending: a manifest that was deleted or replaced reopens the window, and history must not vouch
+  // for notes before the user has settled that review (owner decision 2026-12-21).
+  return active !== undefined && active.unavailable === undefined && !active.pendingAtBoot && active.manifest.memoryNotesReadmitted !== true;
+}
+
+/**
+ * Finish the one-shot re-admission: record each vouched note's current digest and close the window for good, in one manifest write.
+ * A note whose bytes changed since the caller read them is not recorded. Only the host-instance lock owner may do this.
+ */
+export function completeAveHomeMemoryNoteReadmissionSync(vouched: ReadonlyArray<{ path: string; content: string }>): number {
+  const trust = active;
+  if (trust === undefined || trust.unavailable !== undefined) throw new Error("Memory note re-admission needs a usable home content trust manifest");
+  if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
+  if (trust.manifest.memoryNotesReadmitted === true) return 0;
+  if (trust.pendingAtBoot) throw new Error("Memory note re-admission waits until the Ave home review is settled");
+  assertAveHomeRootWritable(trust.home, trust.home, "re-admit memory notes");
+  const before = structuredClone(trust.manifest);
+  let recorded = 0;
+  for (const note of vouched) {
+    const gate = gateFor(note.path);
+    if (gate?.kind !== "note" || trust.manifest.entries[gate.key] !== undefined) continue;
+    const disk = currentHash({ key: gate.key, path: note.path, kind: "file" }, trust.home);
+    const hash = sha256Hex(note.content);
+    if (disk?.hash !== hash || posixForeign(disk.uids)) continue;
+    trust.manifest.entries[gate.key] = { current: hash };
+    recorded += 1;
+  }
+  trust.manifest.memoryNotesReadmitted = true;
+  try { persist(trust); }
+  catch (error) { trust.manifest = before; throw error; }
+  return recorded;
 }
 
 /** Whether this boot found any untrusted input; read by sandbox-init to force confinement. Never consults settings. */

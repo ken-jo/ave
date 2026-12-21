@@ -54,6 +54,8 @@ type HistoryEntry =
 
 /** What was committed under a row id: the row object, and digests of it with and without its metadata. */
 interface CommittedRow { row: GenericMessage; full: string; bare: string }
+/** Opaque: only {@link ConversationHistory.holdsUnchanged} reads it. */
+export type HeldRowsSnapshot = readonly object[];
 
 export class ConversationHistory {
   /** Written only by commit(); every other method builds the next array and hands it there. */
@@ -112,7 +114,7 @@ export class ConversationHistory {
     let total = rows.reduce((sum, row) => sum + cost(row), 0);
     const stubbed: string[] = [];
     if (total <= this.toolResultCaps.perRound) return stubbed;
-    for (const { row, tokens } of this.stubCandidates(rows).filter((candidate) => candidate.tokens > MIN_TOOL_RESULT_TOKENS)) {
+    for (const { row, tokens } of this.stubCandidates(rows, "round-budget").filter((candidate) => candidate.tokens > MIN_TOOL_RESULT_TOKENS)) {
       if (total <= this.toolResultCaps.perRound) break;
       this.markToolResultStubbed(row, "round-budget");
       total -= tokens - TOOL_RESULT_STUB_TOKENS;
@@ -128,49 +130,156 @@ export class ConversationHistory {
    * first, largest first; results it has not seen yet (the round the next request carries) only when those are not
    * enough, since stubbing one of those costs the model a chunk read to see it at all. The sent rows change, so this
    * breaks the cache once, as the compaction that runs it does.
+   *
+   * `prefixCheckedThinking` says whether the route binds each replayed thinking block to everything before it (true
+   * also when unknown). It may run inside a turn with compaction having changed nothing, so on such a route a sent
+   * result with sendable thinking after it is stubbed only after that thinking is left out (see markToolResultStubbed).
    */
-  stubLargestToolResultsUntil(fits: () => boolean): string[] {
+  stubLargestToolResultsUntil(fits: () => boolean, options: { prefixCheckedThinking: boolean }): string[] {
     const stubbed: string[] = [];
     if (fits()) return stubbed;
     const rows = this.messages.filter((row): row is ToolResultRow => row.role === "tool_result");
-    for (const { row } of this.stubCandidates(rows)) {
-      this.markToolResultStubbed(row, "compaction-fit");
+    const candidates = this.stubCandidates(rows, "compaction-fit").map(({ row }) => row);
+    const stub = (row: ToolResultRow, thinking: CompactionFitThinking): boolean => {
+      this.markToolResultStubbed(row, "compaction-fit", { thinking });
       stubbed.push(row.toolUseId);
-      if (fits()) break;
+      return fits();
+    };
+    if (!options.prefixCheckedThinking) {
+      for (const row of candidates) if (stub(row, "extended")) break;
+      return stubbed;
+    }
+    // Preserved thinking binds each block to everything before it, and only the oldest, the newest or all blocks may be
+    // left out, never one in between. First stub only results no sent thinking follows, which changes no block's prefix.
+    const lastThinking = this.messages.findLastIndex(sendsReplayedThinking);
+    const later = candidates.filter((row) => this.messages.indexOf(row) > lastThinking);
+    for (const row of later) if (stub(row, "prefix-checked")) return stubbed;
+    // Still over: before each further stub, leave out every replayed thinking block after the row, the open round's
+    // included (the newest blocks, which the provider allows leaving out; adaptive thinking needs no block at the start of
+    // the open turn, and a withheld block stays out). The unbroken run of older blocks keeps its unchanged prefix.
+    for (const row of candidates.filter((candidate) => !later.includes(candidate))) {
+      this.withholdReplayedThinkingAfter(row);
+      if (stub(row, "prefix-checked")) break;
     }
     return stubbed;
   }
 
   /**
    * The one entry point that turns a held tool result into a stub on the wire; the full text stays in the row and is
-   * recoverable by toolUseId. The reason says why, and so which mark the row gets. Its directory instructions no longer
-   * reach the model, so they are un-recorded and attach again to the next eligible result. A row this history does not
-   * hold, a non-result, or one that is already a stub or must stay whole is a caller error.
+   * recoverable by toolUseId. The reason says why, and so which mark the row gets and what happens to the signed
+   * thinking after it. Its directory instructions no longer reach the model, so they are un-recorded and attach again to
+   * the next eligible result. A row this history does not hold, a non-result, or one that is already a stub or must stay
+   * whole is a caller error.
+   *
+   * Thinking: on models with preserved thinking a block is bound to everything before it, so a sent row that changes
+   * invalidates every block after it. `round-budget` stubs results the next request carries for the first time: nothing
+   * sent follows them, so no thinking is withheld (the round's own call, before them, keeps its thinking, which an open
+   * tool round must send back). `turn-start-clear` runs before the turn's first request, with no round open, so every
+   * block after the row is withheld. `compaction-fit` depends on the route (`thinking`): an extended-thinking model
+   * without prefix checks keeps only the turn in progress, so blocks after a sent row are withheld except the open tool
+   * round's, which must be sent back; on a model with prefix checks the caller (stubLargestToolResultsUntil) must
+   * have left no sendable thinking after the row, and anything else is a contract violation.
    */
-  markToolResultStubbed(row: GenericMessage, reason: ToolResultStubReason): void {
+  markToolResultStubbed(
+    row: GenericMessage,
+    reason: ToolResultStubReason,
+    options: { at?: string; thinking?: CompactionFitThinking } = {},
+  ): void {
     if (row.role !== "tool_result" || !this.messages.includes(row)) {
       throw new Error(`tool result stub (${reason}): the row is not a tool result this history holds`);
     }
     if (!toolResultIsMarkable(row)) {
       throw new Error(`tool result stub (${reason}): the row is already a stub or must stay whole`);
     }
+    const sent = this.wasSent(row);
     switch (reason) {
       // Both keep a bounded head/tail preview, so the model sees what it was and its size.
       case "round-budget":
-      case "compaction-fit":
         this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
+        return;
+      case "compaction-fit": {
+        const thinking = options.thinking;
+        if (thinking === undefined) throw new Error("tool result stub (compaction-fit): the route's thinking rule is required");
+        const from = this.messages.indexOf(row);
+        if (thinking === "prefix-checked" && sent && this.messages.slice(from + 1).some(sendsReplayedThinking)) {
+          throw new Error("tool result stub (compaction-fit): sendable thinking follows the row on a prefix-checked route");
+        }
+        this.updateRowMeta(row, { truncated: measureToolResult(row.content), directoryInstructions: undefined });
+        if (thinking === "extended" && sent) this.withholdReplayedThinkingAfter(row, { keepOpenToolRound: true });
+        return;
+      }
+      // The short stub naming the result and how to read it back (owner decision 2026-12-21).
+      case "turn-start-clear":
+        this.updateRowMeta(row, { compactedAt: options.at ?? new Date().toISOString(), directoryInstructions: undefined });
+        this.withholdReplayedThinkingAfter(row);
         return;
     }
   }
 
-  /** Results the host may stub, in the order to stub them: rows already sent before rows not yet sent, then largest
-   * first, ties to the later row. Only results larger than their stub qualify, which is also what a restore keeps a
-   * mark for. */
-  private stubCandidates(rows: readonly ToolResultRow[]): Array<{ row: ToolResultRow; tokens: number }> {
+  /** The results the turn-start clear may take among the rows before `keptFrom` (the oldest kept turn): markable,
+   * larger than their stub, not an error or an image, and not named by a read_file pointer in a kept row. */
+  toolResultClearCandidates(keptFrom: number): ToolResultRow[] {
+    const rows = this.messages.slice(0, keptFrom).filter((row): row is ToolResultRow => row.role === "tool_result");
+    return this.stubCandidates(rows, "turn-start-clear", keptFrom).map(({ row }) => row)
+      .sort((a, b) => this.messages.indexOf(a) - this.messages.indexOf(b));
+  }
+
+  /**
+   * After the host rewrites `changed` (a stub, or the turn-boundary image placeholder), stop sending the signed thinking
+   * of every assistant row after it: a block after a changed row fails the provider's prefix check (a 400, or the
+   * reasoning dropped), while blocks before it stay valid, so the thinking sent stays one unbroken run of the oldest
+   * blocks. `keepOpenToolRound` keeps the last assistant row's when its tool round is still open, since those blocks must
+   * be sent back. Metadata-only, so the history does not treat it as new content.
+   */
+  withholdReplayedThinkingAfter(changed: GenericMessage, options: { keepOpenToolRound?: boolean } = {}): number {
+    const from = this.messages.indexOf(changed);
+    if (from < 0) throw new Error("withholdReplayedThinkingAfter: the changed row is not held by this history");
+    const lastAssistant = this.messages.findLastIndex((row) => row.role === "assistant");
+    const last = this.messages[lastAssistant];
+    const openRound = options.keepOpenToolRound === true && last?.role === "assistant" && (last.toolCalls?.length ?? 0) > 0
+      ? lastAssistant : -1;
+    let withheld = 0;
+    this.messages.slice(from + 1).forEach((row, offset) => {
+      if (from + 1 + offset === openRound) return;
+      if (row.role !== "assistant" || (row.thinkingBlocks?.length ?? 0) === 0 || row.meta?.replayedThinkingWithheld === true) return;
+      this.updateRowMeta(row, { replayedThinkingWithheld: true });
+      withheld += 1;
+    });
+    return withheld;
+  }
+
+  /**
+   * Results the host may stub for `reason`, in the order to stub them. Only markable results qualify: for the preview
+   * stub, ones larger than it, which is also what a restore keeps a mark for; the turn-start clear leaves errors and
+   * images whole and sizes its own candidates.
+   *
+   * A read_file pointer (`meta.readPointerTo`) tells the model an earlier result still shows a file's text. A result a
+   * pointer names is pinned: the turn-start clear never takes one named from a kept row (at or after `keptFrom`), and the
+   * other reasons take pinned results last. A pointer whose result is stubbed anyway is sent as a line saying the result
+   * was summarized or cleared (prepareMarkedToolResultsForWire), so the model is never sent to a stub.
+   *
+   * Otherwise: rows already sent before rows not yet sent, then largest first, ties to the later row.
+   */
+  private stubCandidates(
+    rows: readonly ToolResultRow[],
+    reason: ToolResultStubReason,
+    keptFrom = 0,
+  ): Array<{ row: ToolResultRow; tokens: number }> {
+    const pinned = new Set<string>();
+    this.messages.forEach((row, index) => {
+      const target = row.role === "tool_result" && !toolResultIsStubbed(row) ? row.meta?.readPointerTo : undefined;
+      if (target !== undefined && index >= keptFrom) pinned.add(target);
+    });
+    const clear = reason === "turn-start-clear";
     return rows
-      .map((row, order) => ({ row, order, tokens: estimateTokens(row.content), unseen: this.wasSent(row) ? 0 : 1 }))
-      .filter(({ row }) => toolResultIsMarkable(row) && toolResultWorthStubbing(row.content))
-      .sort((a, b) => a.unseen - b.unseen || b.tokens - a.tokens || b.order - a.order);
+      .map((row, order) => ({
+        row, order, tokens: estimateTokens(row.content), unseen: this.wasSent(row) ? 0 : 1, pin: pinned.has(row.toolUseId) ? 1 : 0,
+      }))
+      // The preview stub is worth it only for a result larger than the preview; the clear's short named stub is smaller,
+      // and the clear applies its own size floor (TOOL_RESULT_CLEAR_MIN_TOKENS).
+      .filter(({ row, pin }) => toolResultIsMarkable(row)
+        && (clear ? clearable(row) && pin === 0 : toolResultWorthStubbing(row.content)))
+      .sort((a, b) => a.unseen - b.unseen || a.pin - b.pin || b.tokens - a.tokens || b.order - a.order);
   }
 
   append(message: GenericMessage, provenance?: HistoryAppendProvenance): StoredMessage {
@@ -308,6 +417,27 @@ export class ConversationHistory {
     if (index < 0) return false;
     this.commit(this.messages.filter((_, i) => i !== index), { via: "transform" });
     return true;
+  }
+
+  /** What each held row among `requestRows` was when a request carried it, so a later caller can prove none of them changed
+   * (see {@link holdsUnchanged}). Rows the history does not hold (host parts, schedule runs) are not part of it. */
+  snapshotHeldRows(requestRows: readonly GenericMessage[]): HeldRowsSnapshot {
+    const held = new Set(this.messages);
+    return requestRows.flatMap((row) => {
+      const id = row.meta?.messageId;
+      const entry = typeof id === "string" ? this.committed.get(id) : undefined;
+      return entry && held.has(entry.row) ? [entry] : [];
+    });
+  }
+
+  /** True when every row of the snapshot is still held and unchanged: not removed, rewritten or given new metadata since. */
+  holdsUnchanged(snapshot: HeldRowsSnapshot): boolean {
+    const held = new Set(this.messages);
+    return snapshot.every((entry) => {
+      const { row } = entry as CommittedRow;
+      const id = row.meta?.messageId;
+      return typeof id === "string" && this.committed.get(id) === entry && held.has(row);
+    });
   }
 
   /** A request carrying `requestRows` was handed to the provider: the model has seen each held row among them. A row
@@ -645,7 +775,24 @@ export function normalizeToolPairInvariant(
 type ToolResultRow = Extract<GenericMessage, { role: "tool_result" }>;
 
 /** Why the host stubs a held tool result (see markToolResultStubbed). */
-type ToolResultStubReason = "round-budget" | "compaction-fit";
+export type ToolResultStubReason = "round-budget" | "compaction-fit" | "turn-start-clear";
+
+/** How the route treats replayed thinking when compaction-fit stubs a row (see stubLargestToolResultsUntil). */
+type CompactionFitThinking = "prefix-checked" | "extended";
+
+/** An assistant row whose signed thinking the wire still sends. */
+function sendsReplayedThinking(row: GenericMessage): boolean {
+  return row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0 && row.meta?.replayedThinkingWithheld !== true;
+}
+
+/**
+ * The turn-start clear's own exclusions, beyond what every reason requires: an error, an image, a `skill` result
+ * (compaction pins those, see structured-compact collectPinned), and a row carrying directory instructions, which would
+ * attach again to the next result on every turn.
+ */
+function clearable(row: ToolResultRow): boolean {
+  return row.isError !== true && row.image === undefined && row.toolName !== "skill" && row.meta?.directoryInstructions === undefined;
+}
 
 /** Whether the wire sends a tool result as a stub (marked, compacted, artifact-backed, or already a persisted stub). */
 function toolResultIsStubbed(row: Extract<GenericMessage, { role: "tool_result" }>): boolean {

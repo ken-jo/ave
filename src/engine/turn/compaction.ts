@@ -1,23 +1,35 @@
 import { RetiredModelError } from "../llm/retired-model-error.js";
+import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
+import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
 import type { GenericMessage, MessageMeta } from "../llm/types.js";
 import type {
+  CachedChatRequest,
   CompactTriggerSource,
   PreflightGuardOptions,
   RequestProjectionContext,
   TurnCallbacks,
 } from "./types.js";
-import { compactWithBoundary, DEFAULT_PRESERVE_RECENT_TURNS, renderBoundaryAsPreamble, type CompactRecapReviewer } from "../structured-compact.js";
+import {
+  compactWithBoundary,
+  DEFAULT_PRESERVE_RECENT_TURNS,
+  renderBoundaryAsPreamble,
+  type CompactionCachedPrefix,
+  type CompactRecapReviewer,
+} from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import {
+  clearAgedToolResults,
   estimateMessagesTokens,
   getModelPreflightThreshold,
   getModelPreflightThresholdSource,
   getModelUsableContext,
+  PROMPT_CACHE_LIFETIME_MS,
   type PreflightThresholdSource,
+  type WireEstimateRoute,
 } from "../auto-compact.js";
 import { t } from "../../i18n/index.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
@@ -29,6 +41,7 @@ import {
   llmRouteCatalogAddress,
   resolveContextWindowForRoute,
   resolveModelContextWindow,
+  resolveSubscriptionImageTokenRoute,
   type ContextWindowSource,
   type ResolvedOutputTokenLimit,
   type RouteContextWindow,
@@ -39,6 +52,7 @@ import {
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
 
 const log = createLogger("ave");
 
@@ -64,6 +78,8 @@ interface RuntimeContextBudget
   readonly contextWindow?: number;
   // API output controls record requested, model ceiling, and effective limit; subscriptions own theirs.
   readonly output?: ResolvedOutputTokenLimit;
+  /** How this runtime's model counts images, for every estimate of what it is sent. */
+  readonly imageTokenRoute: ImageTokenRoute;
 }
 
 // Warn once per route; repeated preflight evaluations must not flood long-turn logs.
@@ -150,6 +166,11 @@ function hasPendingCodexProfileFallback(
     && activeChatRuntime.model !== subscriptionRuntime.model;
 }
 
+/** The vendor and image tokenizer the request projection counts with, so compaction's own size checks agree with it. */
+function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBudget, "imageTokenRoute">): WireEstimateRoute {
+  return { ...(self.provider ? { vendor: self.provider.vendor } : {}), imageRoute: budget.imageTokenRoute };
+}
+
 /** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
  * list, preflight, manual compaction and request estimates all read it, so they see the request the wire sends. */
 export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
@@ -171,6 +192,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
     const model = subscriptionRuntime.model ?? "default";
+    const imageTokenRoute = resolveSubscriptionImageTokenRoute(subscriptionRuntime);
     if (subscriptionRuntime.provider === "codex" && subscriptionRuntime.model) {
       if (hasPendingCodexProfileFallback(self, subscriptionRuntime)) {
         return {
@@ -178,6 +200,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
           usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
           identity: `subscription:codex/${model}`,
+          imageTokenRoute,
           thresholdSource: "subscription-fallback",
           contextWindowSource: "subscription-fallback",
         };
@@ -203,6 +226,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           ? Math.min(catalogUsableContext, reportedBudget.usableContext)
           : catalogUsableContext,
         identity: `subscription:codex/${model}`,
+        imageTokenRoute,
         thresholdSource: reportedIsTighter
           ? "reported-context-window"
           : getModelPreflightThresholdSource("openai", model),
@@ -216,6 +240,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
       preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
       usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
       identity: `subscription:${subscriptionRuntime.provider}/${model}`,
+      imageTokenRoute,
       thresholdSource: "subscription-fallback",
       contextWindowSource: "subscription-fallback",
     };
@@ -255,6 +280,7 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
     ...(route.inputModalities !== undefined ? { inputModalities: route.inputModalities } : {}),
     ...(route.toolCall !== undefined ? { toolCall: route.toolCall } : {}),
     ...(route.reasoning !== undefined ? { reasoning: route.reasoning } : {}),
+    imageTokenRoute: route.imageTokenRoute,
     ...(route.reportedPricing !== undefined ? { reportedPricing: route.reportedPricing } : {}),
     ...(route.reportedPricingEndpoint !== undefined ? { reportedPricingEndpoint: route.reportedPricingEndpoint } : {}),
   };
@@ -266,18 +292,56 @@ export type ManualCompactOptions = Pick<TurnCallbacks, "onCompactOccurred" | "on
   focus?: string;
 };
 
-/** Keep the shared reviewer queue, but resolve the summarizer on the loop whose history is being compacted. */
+/** Keep the shared reviewer queue, but resolve the summarizer on the loop whose history is being compacted. A request
+ * offered as a cached prefix (see compactionCachedPrefix) is sent through the chat provider after that prefix. */
 function compactionReviewer(self: ConversationLoop): CompactRecapReviewer | undefined {
   const shared = self.deps.memoryReviewer;
   if (!shared) return undefined;
   return {
-    review: (task, prompt, options) => shared.review(task, prompt, {
-      ...options,
-      recapCaller: (text, generation) => self.generateCompactionText(
-        text, generation.systemPrompt, generation.signal, generation.maxTokens,
-      ),
-    }),
+    review: (task, prompt, options) => {
+      const { cachedPrefix, ...rest } = options ?? {};
+      return shared.review(task, prompt, {
+        ...rest,
+        recapCaller: (text, generation) => cachedPrefix === undefined
+          ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens)
+          : self.generateCompactionTextOnCachedPrefix(
+            cachedPrefix as CachedChatRequest, text, generation.systemPrompt, generation.signal, generation.maxTokens,
+          ),
+      });
+    },
   };
+}
+
+/**
+ * The last chat request, offered to compaction as a cached prefix only when it can really hit the provider's prompt cache:
+ * the provider reported cache use for it and the primary route answered it (not a fallback model), compaction runs on the
+ * same chat provider, route and cache key (no separate compaction model, which can never share the chat cache), within
+ * the cache lifetime, every history row it carried is still held unchanged, and appending a user message keeps its
+ * thinking in context (see CachedChatRequest.appendKeepsThinking). Forced recovery follows a request the route refused as
+ * too large, and a rate-limit compaction must not spend a second large request, so neither repeats one. Otherwise there is
+ * none, and the summary request is today's digest alone.
+ */
+function withCachedPrefix(cachedPrefix: CompactionCachedPrefix | undefined): { cachedPrefix?: CompactionCachedPrefix } {
+  return cachedPrefix === undefined ? {} : { cachedPrefix };
+}
+
+function compactionCachedPrefix(self: ConversationLoop, forced = false): CompactionCachedPrefix | undefined {
+  const request = self.lastCachedChatRequest;
+  if (!request || forced || !self.provider || request.chatProvider !== self.provider || !request.appendKeepsThinking) return undefined;
+  const llm = self.deps.settingsService.get("llm");
+  const selection = compactionModelSelection(llm, self.deps.settingsService.get("marketplace").installedProviderPresets);
+  if (selection.model || selection.unavailableLabel) return undefined;
+  if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
+  const budget = contextBudgetForCurrentRuntime(self);
+  if (request.identity !== budget.identity || request.params.promptCacheKey !== self.sessionId) return undefined;
+  if (Date.now() - request.sentAt > PROMPT_CACHE_LIFETIME_MS) return undefined;
+  if (!self.history.holdsUnchanged(request.heldRows)) return undefined;
+  const prefixTokens = self.projectProviderRequestInput({
+    systemPrompt: request.params.systemPrompt,
+    messages: request.params.messages,
+    toolSchemas: request.params.tools ?? [],
+  }).totalTokens;
+  return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
 function compactionInputBudget(self: ConversationLoop, chatPreflight: number): number | undefined {
@@ -337,7 +401,9 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
           removedMessageCount: 0,
         };
       }
-      const { preflight } = contextBudgetForCurrentRuntime(self);
+      const runtimeBudget = contextBudgetForCurrentRuntime(self);
+      const { preflight } = runtimeBudget;
+      const wireRoute = wireEstimateRoute(self, runtimeBudget);
       const preserveRecentTokens = Math.max(1_000, Math.floor(preflight * 0.4));
       const messagesBefore = self.history.getMessages();
       const scope = self.resolveToolScope("");
@@ -367,7 +433,10 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         compactNum,
         sessionId,
         preflightTokens: preflight,
+        wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
+        ...withCachedPrefix(compactionCachedPrefix(self)),
+        prefixCheckedThinking: routePrefixChecksThinking(self),
         abortSignal,
         ...(callbacks?.focus !== undefined ? { focus: callbacks.focus } : {}),
       });
@@ -449,6 +518,28 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
     }
   }
 
+/**
+ * Before the rewrite drops rows, hand the user rows it drops to memory capture for one bounded harvest. Queuing is all
+ * that happens here: the harvest runs later in the capture queue, so it can never fail or delay the compaction.
+ */
+function queueMemoryHarvest(
+  self: ConversationLoop,
+  sessionId: string,
+  messagesBefore: readonly import("../llm/types.js").GenericMessage[],
+  newHistory: readonly import("../llm/types.js").GenericMessage[],
+): void {
+  const enqueueHarvest = self.deps.memoryCaptureService?.enqueueHarvest;
+  if (!enqueueHarvest) return;
+  try {
+    const kept = new Set(newHistory.flatMap((message) => message.meta?.messageId ? [message.meta.messageId] : []));
+    const messageIds = messagesBefore.flatMap((message) =>
+      message.role === "user" && message.meta?.messageId && !kept.has(message.meta.messageId) ? [message.meta.messageId] : []);
+    if (messageIds.length > 0) enqueueHarvest.call(self.deps.memoryCaptureService, { sessionId, messageIds });
+  } catch (error) {
+    log.warn(`applyBoundaryToSession: memory harvest was not queued — ${(error as Error).message}`);
+  }
+}
+
 export async function applyBoundaryToSession(
   self: ConversationLoop,
     result: import("../structured-compact.js").CompactWithBoundaryResult,
@@ -462,6 +553,7 @@ export async function applyBoundaryToSession(
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const sessionId = self.sessionId;
+    queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
       await self.deps.memoryManager.sessions.keepTranscriptTitle(sessionId, messagesBefore);
@@ -615,6 +707,49 @@ function tracePreflightGuard(
   self.tracer.step("PREFLIGHT_GUARD", { outcome, reason, ...extra });
 }
 
+/** Pair the local projection with the provider-calibrated context fill; cumulative billing is not context pressure. */
+function calibratedContextTokens(self: ConversationLoop, estimated: number): number {
+  const pendingInputDelta = self.lastContextInputProjectionTokens > 0
+    ? Math.max(0, estimated - self.lastContextInputProjectionTokens)
+    : 0;
+  return self.lastContextInputTokens > 0 ? self.lastContextInputTokens + pendingInputDelta : estimated;
+}
+
+/**
+ * The turn-boundary tool-result clear (see clearAgedToolResults), run just before the turn-start preflight guard so a
+ * pass that brings the request back under the threshold replaces a compaction. It is a context-management rewrite like
+ * compaction, so it follows the same switches, and it reads the same pressure the guard does. The provider cache counts as
+ * lapsed when the last request it reported cache use for was sent longer ago than its lifetime, or there is none. After a pass the calibrated fill is reset to the new
+ * projection, as compaction does, so the guard does not compact on the last provider report from before the clear.
+ */
+export function clearAgedToolResultsAtTurnStart(
+  self: ConversationLoop,
+  projectionContext: RequestProjectionContext,
+  callbacks?: TurnCallbacks,
+): void {
+  if (!self.isAutoCompactEnabled() || self.deps.disableSessionPersistence || self.isCompacting) return;
+  const { preflight } = contextBudgetForCurrentRuntime(self);
+  if (preflight <= 0) return;
+  const estimated = projectionContext.estimateCurrent().totalTokens;
+  const pass = clearAgedToolResults(self.history, {
+    requestTokens: Math.max(estimated, calibratedContextTokens(self, estimated)),
+    preflight,
+    armedAbove: self.toolResultClearArmedAbove,
+    // No request with reported cache use since the session started or resumed: nothing is known to be cached.
+    cacheLapsed: self.lastPromptCacheWriteAt === undefined || Date.now() - self.lastPromptCacheWriteAt > PROMPT_CACHE_LIFETIME_MS,
+  });
+  self.toolResultClearArmedAbove = pass.armedAbove;
+  if (pass.cleared === 0) return;
+  const after = projectionContext.estimateCurrent().totalTokens;
+  self.lastContextInputTokens = after;
+  self.lastContextInputProjectionTokens = after;
+  try {
+    callbacks?.onDecision?.({ kind: "tool_result.clear", branch: "turn-start", data: { cleared: pass.cleared, freedTokens: pass.freedTokens } });
+  } catch {
+    // Decision reporting is observational.
+  }
+}
+
 /** Where the fit step stops, as a share of the threshold: far enough under it that the next request, which adds a
  * reply and a new message or round, does not cross it again and compact once more. */
 const STUB_FIT_TARGET_SHARE = 0.9;
@@ -626,10 +761,23 @@ const STUB_FIT_TARGET_SHARE = 0.9;
  * and nothing is dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is
  * stubbed.
  */
+/**
+ * Whether the current route binds replayed thinking to everything before it: the last request's reasoning control, if it
+ * went to the current route. Unknown counts as checked: keeping a block back costs reasoning, a broken prefix fails the
+ * request.
+ */
+function routePrefixChecksThinking(self: ConversationLoop): boolean {
+  const last = self.lastRequestReasoning;
+  const kind = last?.identity === contextBudgetForCurrentRuntime(self).identity ? last.kind : undefined;
+  return claudeThinkingIsAdaptive(kind) !== false;
+}
+
 function stubToolResultsToFit(self: ConversationLoop, projectionContext: RequestProjectionContext, threshold: number): string[] {
   if (threshold <= 0 || projectionContext.estimateCurrent().totalTokens < threshold) return [];
   const target = Math.floor(threshold * STUB_FIT_TARGET_SHARE);
-  const stubbed = self.history.stubLargestToolResultsUntil(() => projectionContext.estimateCurrent().totalTokens <= target);
+  const stubbed = self.history.stubLargestToolResultsUntil(
+    () => projectionContext.estimateCurrent().totalTokens <= target, { prefixCheckedThinking: routePrefixChecksThinking(self) },
+  );
   if (stubbed.length === 0) return stubbed;
   const after = projectionContext.estimateCurrent().totalTokens;
   self.lastContextInputTokens = after;
@@ -691,7 +839,9 @@ export async function runPreflightGuard(
       return false;
     }
 
-    const { preflight, identity, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry } = contextBudgetForCurrentRuntime(self);
+    const runtimeBudget = contextBudgetForCurrentRuntime(self);
+    const { preflight, identity, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry } = runtimeBudget;
+    const wireRoute = wireEstimateRoute(self, runtimeBudget);
     if (!forceRecover && !forceRateLimit && preflight <= 0) {
       tracePreflightGuard(self, "skipped", "invalid-preflight-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity,
@@ -703,13 +853,7 @@ export async function runPreflightGuard(
     const messagesBefore = self.history.getMessages();
     const requestProjection = projectionContext.estimateCurrent();
     const estimated = requestProjection.totalTokens;
-    // Pair local projection with provider-calibrated context fill; cumulative billing is not context pressure.
-    const pendingInputDelta = self.lastContextInputProjectionTokens > 0
-      ? Math.max(0, estimated - self.lastContextInputProjectionTokens)
-      : 0;
-    const contextTokensIn = self.lastContextInputTokens > 0
-      ? self.lastContextInputTokens + pendingInputDelta
-      : estimated;
+    const contextTokensIn = calibratedContextTokens(self, estimated);
     if (!forceRecover && !forceRateLimit && !forceImageCount && estimated < preflight && contextTokensIn < preflight) {
       tracePreflightGuard(self, "not-reached", "below-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
@@ -750,7 +894,7 @@ export async function runPreflightGuard(
           : Math.max(1_000, Math.floor(preflight * 0.4));
       const latestMessage = messagesBefore.at(-1);
       const currentUserPreserveTokens = latestMessage?.role === "user"
-        ? Math.max(1, estimateMessagesTokens([latestMessage]))
+        ? Math.max(1, estimateMessagesTokens([latestMessage], wireRoute))
         : 0;
       // Preserve the just-entered question verbatim even during forced recovery.
       const preserveRecentTokens = Math.max(basePreserveRecentTokens, currentUserPreserveTokens);
@@ -774,7 +918,10 @@ export async function runPreflightGuard(
         compactNum: self.compactNum + 1,
         sessionId,
         preflightTokens: preflight,
+        wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
+        ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
+        prefixCheckedThinking: routePrefixChecksThinking(self),
         ...(abortSignal !== undefined && { abortSignal }),
       });
 

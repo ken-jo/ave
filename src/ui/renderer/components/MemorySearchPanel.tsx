@@ -148,7 +148,7 @@ type PanelToast =
   | { kind: "message"; text: string };
 
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, loading, refresh } = useMemorySearch(api, project);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
@@ -266,6 +266,27 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
     }
   };
 
+  const handleRestoreRetired = async (retiredFile: string, title: string) => {
+    setBusy(true);
+    try {
+      const opts = memoryProjectOptions(project);
+      const result = opts ? await api.memoryRestoreRetired(retiredFile, opts) : await api.memoryRestoreRetired(retiredFile);
+      setToast({
+        kind: "message",
+        text: result.ok
+          ? t("memorySearchPanel.retiredRestored", { title })
+          : result.error === "conflict"
+            ? t("memorySearchPanel.retiredRestoreConflict", { title })
+            : t("memorySearchPanel.retiredRestoreFailed", { title }),
+      });
+      if (result.ok) await refresh();
+    } catch {
+      setToast({ kind: "message", text: t("memorySearchPanel.retiredRestoreFailed", { title }) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleUndoDelete = async (title: string, token: string) => {
     setBusy(true);
     const retryable = () => setToast({ kind: "deleted", title, undoToken: token, undoFailed: true });
@@ -349,6 +370,24 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
           </div>
         ) : null}
         {summaries?.ok && (summaries.incomplete || summaries.limited) && <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
+        {summaries?.ok && summaries.heldOut && summaries.heldOut.length > 0 && <p role="status" className="text-micro text-muted-foreground" data-testid="memory-held-out">
+          {t("memorySearchPanel.heldOut", { count: summaries.heldOut.length, titles: summaries.heldOut.map((note) => note.title).join(", ") })}
+        </p>}
+        {summaries?.ok && summaries.retired && summaries.retired.length > 0 && <details className="rounded-md border px-3 py-2 text-micro" data-testid="memory-retired">
+          <summary className="cursor-pointer font-medium">{t("memorySearchPanel.retiredTitle", { count: summaries.retired.length })}</summary>
+          <p className="py-1 text-muted-foreground">{t("memorySearchPanel.retiredDescription")}</p>
+          <ul className="space-y-1">
+            {summaries.retired.map((item) => <li key={item.retiredFile} className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-medium">{item.title}</span>
+                <span className="text-muted-foreground"> · {item.decidedBy === "expired" ? t("memorySearchPanel.retiredExpired") : item.reason ?? t("memorySearchPanel.retiredByManager")}</span>
+                {item.retiredAt && <time dateTime={item.retiredAt} className="text-muted-foreground"> · {new Date(item.retiredAt).toLocaleDateString(locale)}</time>}
+              </span>
+              <Button size="sm" variant="ghost" disabled={busy} aria-label={t("memorySearchPanel.retiredRestoreAriaLabel", { title: item.title })}
+                onClick={() => void handleRestoreRetired(item.retiredFile, item.title)}>{t("memorySearchPanel.retiredRestore")}</Button>
+            </li>)}
+          </ul>
+        </details>}
         {summaries?.ok && <section className="grid grid-cols-2 gap-2 @[700px]:grid-cols-3" aria-label={t("memorySearchPanel.scopes")}>
           <button type="button" aria-pressed={scope !== "global"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "global" ? `border-transparent ${SELECTED_ROW_RAISE}` : ""}`} onClick={() => { setScope(scope === "project" ? "all" : "project"); setSelectedKey(null); }}>
             <span className="flex justify-between gap-2 text-micro font-semibold"><span className="truncate">{project?.projectName ?? t("memorySearchPanel.currentProject")}</span><span>{summaries.scopeCounts.project}</span></span>

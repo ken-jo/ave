@@ -637,6 +637,7 @@ describe("preload contextBridge world shape lock", () => {
           ],
           "memoryRefreshLongTerm": "function",
           "memoryRefreshUserPrefs": "function",
+          "memoryRestoreRetired": "function",
           "memorySearchEntries": "function",
           "memorySearchSessions": "function",
           "memoryUndo": "function",

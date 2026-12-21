@@ -43,7 +43,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
-import { browserCodeLimits } from "./browser-code-catalog.js";
+import { browserCodeLimits, browserCodeMethodReference } from "./browser-code-catalog.js";
 
 /** What the tools need of the main-side tab registry. */
 interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
@@ -651,7 +651,7 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.execute,
-      description: t("be_browserTools.executeDescription", browserCodeLimits()),
+      description: `${t("be_browserTools.executeDescription", browserCodeLimits())}\n${browserCodeMethodReference()}`,
       category: "read",
       isReadOnly: () => true,
       // Derived from the script time cap, never set on its own: it follows the owner's cap (120 s gives 510 s).

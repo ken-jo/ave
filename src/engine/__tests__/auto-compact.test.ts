@@ -189,10 +189,22 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
       },
     ];
     const message: GenericMessage = { role: "user", content };
-    const expected = estimateUserMessageTokens(content);
+    // A caller that names no route counts images conservatively: the larger of Claude patches and OpenAI tiles.
+    const expected = estimateUserMessageTokens(content, { kind: "conservative" });
 
     expect(estimateMessageTokensForWire(message)).toBe(expected);
     expect(estimateMessagesTokens([message])).toBe(expected);
+  });
+
+  it("counts images with the route's own tokenizer", () => {
+    const content = [{ type: "image" as const, image: "data:image/png;base64,abc", mimeType: "image/png", width: 1024, height: 1024 }];
+    const message: GenericMessage = { role: "user", content };
+    const claude = { vendor: "claude", imageRoute: { kind: "anthropic", tier: "high-resolution" } } as const;
+    const openai = { vendor: "openai", imageRoute: { kind: "openai" } } as const;
+    expect(estimateMessageTokensForWire(message, claude)).toBe(estimateUserMessageTokens(content, claude.imageRoute));
+    expect(estimateMessageTokensForWire(message, openai)).toBe(estimateUserMessageTokens(content, openai.imageRoute));
+    // 37 x 37 Claude patches against 4 OpenAI tiles.
+    expect(estimateMessageTokensForWire(message, claude) - estimateMessageTokensForWire(message, openai)).toBe(37 * 37 - 765);
   });
 
   it("counts legacy stripped tool_results as serialization stubs, not verbatim memory", () => {

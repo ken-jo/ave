@@ -60,6 +60,7 @@ describe("common provider request policy", () => {
     const original = structuredClone(messages);
     const tools = [{ ...TOOL, hostOnly: "do-not-send" }];
     const input = {
+      imageTokenRoute: { kind: "openai" } as const,
       systemPrompt: "Use governed tools.", messages, toolSchemas: tools,
       continuationPrefill: true, enableThinking: true, thinkingBudgetTokens: 14000,
     };
@@ -90,10 +91,11 @@ describe("common provider request policy", () => {
     const provider = createOpenAiProvider({ kind: "api-key", transport: {
       async *streamTurn(input) { sent = input; },
     } });
-    const input = { systemPrompt: "system", messages: history(), toolSchemas: [TOOL] };
+    const input = { systemPrompt: "system", messages: history(), toolSchemas: [TOOL], imageTokenRoute: { kind: "openai" } as const };
     const projection = provider.projectRequestInput(input);
     await collectAsyncIterable(provider.streamTurn({ ...input, model: "selected", tools: input.toolSchemas }));
     expect(projection).toEqual(estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: sent!.systemPrompt, messages: sent!.messages, toolSchemas: sent!.tools!,
     }, { vendor: "openai" }));
   });

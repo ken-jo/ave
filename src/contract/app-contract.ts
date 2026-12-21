@@ -175,6 +175,8 @@ export const CHANNELS = {
     entriesDelete: "ave:memory:entries:delete",
     // Undo a memory create or delete by the token its notice or delete returned.
     undo: "ave:memory:undo",
+    // Put a memory the memory manager retired back from the retired area (the memory panel's restore action).
+    retiredRestore: "ave:memory:retired:restore",
     // main → host renderer: the live notice for a memory save, update, delete or refusal in a conversation.
     saveResult: "ave:memory:save-result",
     entriesSearch: "ave:memory:entries:search",
@@ -703,6 +705,8 @@ export const CHANNELS = {
   dev: {
     setPreflightOverride: "ave:dev:setPreflightOverride",
     getPreflightStatus: "ave:dev:getPreflightStatus",
+    /** E2E runtime only: an empty round trip for the IPC latency metric (core-split design §7.1 M3). */
+    perfNoop: "ave:dev:perfNoop",
   },
   attach: {
     openFile: "ave:attach:openFile",

@@ -8,14 +8,15 @@ useConfigurationOwner();
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { mkdir, open } from "node:fs/promises";
+import { lstat, mkdir, open } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, resolve } from "node:path";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { tmpdir } from "node:os";
-import { loadPolicy, savePolicy, getAdminPolicyPath, PolicyWriteError } from "../policy-store.js";
+import { loadPolicy, savePolicy, getAdminPolicyPath, PolicyWriteError, type LoadedPolicy } from "../policy-store.js";
 import { isPolicyUserEditable } from "../../shared/policy-editability.js";
 import { makeTestPolicy } from "./test-helpers.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 // Mock fs/promises Intercept readFile / mkdir / open so tests stay in-memory.
 
@@ -181,6 +182,35 @@ describe("policy-store", () => {
     expect(result.adminPath).toBe(ADMIN_PATH);
     expect(result.adminOverrides).toContain("requireExplicitApproval");
     expect(result.adminOverrides).toContain("managed");
+  });
+
+  it("reports each boot read step in order without changing the merged policy", async () => {
+    writeFile(USER_PATH,  makeTestPolicy({ requireExplicitApproval: false, managed: false }));
+    writeFile(ADMIN_PATH, makeTestPolicy({ requireExplicitApproval: true,  managed: true  }));
+    const steps: string[] = [];
+
+    const result = await loadPolicy(USER_PATH, ADMIN_PATH, (step, durationMs) => {
+      expect(durationMs).toBeGreaterThanOrEqual(0);
+      steps.push(step);
+    });
+    expect(steps).toEqual(["policy-resolve", "policy-user-sync", "policy-admin-sync", "policy-admin-read", "policy-overlay"]);
+    expect(result).toEqual({ ...(await loadPolicy(USER_PATH, ADMIN_PATH)), updatedAt: result.updatedAt });
+  });
+
+  it("an admin absence probe that never answers loads the unreadable-admin policy within its bound", async () => {
+    vi.useFakeTimers();
+    try {
+      writeFile(USER_PATH, makeTestPolicy({ requireExplicitApproval: false, managed: false }));
+      vi.mocked(lstat).mockImplementationOnce(() => new Promise<never>(() => {}));
+      const pending = Symbol("pending");
+      const loaded = loadPolicy(USER_PATH, ADMIN_PATH);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.adminPolicyAbsenceProbeMs);
+      const result = await Promise.race([loaded, Promise.resolve(pending)]);
+      expect(result).toMatchObject({ source: "merged", requireExplicitApproval: true, managed: true, adminStatus: "invalid" });
+      expect((result as LoadedPolicy).adminReason).toMatch(/absence check timed out$/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("admin managed:true + user managed:false → 최종 managed:true", async () => {
