@@ -57,7 +57,8 @@ export function browserCodeMethodReference(): string {
 
 /** The page actions whose settle waits for a page load they start, and the content bound that wait uses. */
 const PAGE_LOAD_ACTIONS = "click, type, pressKey, select, hover, drag, scroll or eval";
-const CONTENT_WAIT = `${TOOL_TIMEOUT_POLICY.browserContentSettleMs / 1000} s`;
+// The content bound plus the 500 ms DOM settle that follows it (settleNewDocument in browser-actions.ts).
+const CONTENT_WAIT = `${(TOOL_TIMEOUT_POLICY.browserContentSettleMs + 500) / 1000} s`;
 
 /**
  * What a script may rely on after an action that loads a page. Written once and quoted wherever the model reads about waiting, so the
