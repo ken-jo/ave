@@ -5,10 +5,6 @@ import { browserTabRegistry } from "./browser/browser-tab-registry.js";
 // separate before-quit listeners.
 import { createLogger, closeFileLogSink, flushLogDestinations } from "../lib/logger.js";
 import { runShutdownRoutines } from "./shutdown-routines.js";
-import { stopLocalApiServer } from "./local-api-server.js";
-import { stopTailnetObserverServer } from "./tailnet-surface-server.js";
-import { stopTelegramBridgeServer } from "./telegram-bridge-server.js";
-import { stopRemoteA2AReceiverServer } from "./a2a-remote-receiver-server.js";
 import { stopSubscriptionRuntimes } from "./subscription-runtime-service.js";
 import { stopHostDocumentEngineSessions } from "../observation/document-engine-host.js";
 import { backgroundShellManager } from "../tools/shell-tools.js";
@@ -52,6 +48,20 @@ const INCOMPLETE_BOOT_SHUTDOWN_REASON = "host bootstrap interrupted or failed";
 
 const log = createLogger("ave");
 let shutdownHost: BootHost | undefined;
+
+interface TransportShutdown {
+  stopLocalApiServer(): Promise<void>;
+  stopTailnetObserverServer(): Promise<void>;
+  stopTelegramBridgeServer?(): Promise<void>;
+  stopRemoteA2AReceiverServer?(): Promise<void>;
+}
+let transports: TransportShutdown | undefined;
+
+export function registerTransportShutdown(shutdown: TransportShutdown): void {
+  if (transports || isAppShutdownStarted()) throw new Error("Cannot register transport shutdown");
+  transports = shutdown;
+}
+
 // Stop plugin admission before disconnecting transports and ending the runtime.
 export interface BootPluginShutdown {
   // Close plugin admission without stopping anything (before MCP disconnects).
@@ -323,22 +333,17 @@ export async function runAppShutdownCleanup(options: {
         log.error({ error }, "shutdown: tab bindings could not be persisted");
       });
       if (signal.aborted) return;
-      // Close local API streams and blank discovery early so stale bearer credentials and ports cannot survive shutdown.
-      await stopLocalApiServer();
-      if (signal.aborted) return;
-      // Tailnet observer is a separate listener over the shared projection. Close its SSE streams before the host conversation runtime is disposed.
-      await stopTailnetObserverServer();
-      if (signal.aborted) return;
-
-      // Telegram is a distinct external-platform ingress/egress adapter. Its runtime guard is revoked before the shared conversation services go down, so a
-      // late webhook or queued delivery cannot outlive shutdown.
-      await stopTelegramBridgeServer();
-      if (signal.aborted) return;
-
-      // Independent P4-5 listener: close it before the owning remote runtime is disposed by services.shutdown(). This is a no-op when its gate was OFF and is
-      // idempotent on repeated cleanup attempts.
-      await stopRemoteA2AReceiverServer();
-      if (signal.aborted) return;
+      // Stop ingress and retire discovery before tearing down the shared conversation runtime.
+      if (transports) {
+        await transports.stopLocalApiServer();
+        if (signal.aborted) return;
+        await transports.stopTailnetObserverServer();
+        if (signal.aborted) return;
+        await transports.stopTelegramBridgeServer?.();
+        if (signal.aborted) return;
+        await transports.stopRemoteA2AReceiverServer?.();
+        if (signal.aborted) return;
+      }
       // v2 shutdown routines — fire all active shutdown-trigger routines with a 5s timeout so a hung LLM call cannot block app.quit() indefinitely.
       await runShutdownRoutines(svc);
       if (signal.aborted) return;

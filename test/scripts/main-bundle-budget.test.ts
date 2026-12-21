@@ -73,14 +73,17 @@ function staticallyLoadedOutputs(
 }
 
 function expectDesktopIpcOrder(main: string): void {
+  const connect = main.indexOf('await import("./main/desktop-connections.js")');
   const load = main.indexOf('await import("./ipc-bridge.js")');
   const register = main.indexOf("registerIpcHandlers(");
   for (const anchor of ["createWindow({", "await runExecTurn("]) {
     const position = main.indexOf(anchor);
     expect(position, anchor).toBeGreaterThanOrEqual(0);
-    expect(load).toBeGreaterThan(position);
+    expect(connect).toBeGreaterThan(position);
   }
+  expect(load).toBeGreaterThan(connect);
   expect(register).toBeGreaterThan(load);
+  expect(main.indexOf("setRendererReloadReady(true)")).toBeGreaterThan(register);
   expect(main.slice(load, register)).toContain("if (isAppQuitRequested()) return;");
   expect(main.indexOf("await loadInitialMainInterface(")).toBeGreaterThan(register);
 }
@@ -137,7 +140,14 @@ describe("main bundle budget", () => {
       write: false, metafile: true, external: [...MAIN_BUNDLE_EXTERNALS],
     });
     const { outputs, initial } = staticallyLoadedOutputs(result, MAIN_ENTRY_POINTS.main);
-    const deferred = ["src/ipc/index.ts", "src/ipc/domains/git-marketplace.ts", "src/marketplace/app/service.ts"];
+    const deferred = [
+      "src/ipc/index.ts", "src/ipc/domains/git-marketplace.ts", "src/marketplace/app/service.ts",
+      "src/ipc/domains/chat.ts", "src/ipc/domains/settings.ts", "src/ipc/domains/plugins.ts",
+      "src/ipc/domains/workspace.ts", "src/ipc/domains/memory-retrieval-embeddings.ts",
+      "src/main/local-api-server.ts", "src/main/tailnet-surface-server.ts",
+      "src/main/telegram-bridge-server.ts", "src/main/a2a-remote-receiver-server.ts",
+      "src/memory/skill-memory-service.ts",
+    ];
     const emitted = new Set<string>();
     const eager = new Set<string>();
     for (const [path, output] of outputs) {

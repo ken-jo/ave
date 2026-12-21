@@ -98,8 +98,19 @@ async function pendingDesktopStartup(recovery = false) {
     memoryManager: { setMemoryEmbeddings: vi.fn(), startMemoryEmbeddingBackfill: vi.fn() },
     startRoutinesScheduler,
   };
+  const connections = {
+    createConversationSurfaceRuntime: () => ({}), createConversationCommandPort: vi.fn(),
+    loadTailnetObserverConfig: () => ({}), telegramConversationDigest: vi.fn(),
+    createTelegramConnectionStore: () => ({ open: vi.fn() }), createNetworkOnlineSource: vi.fn(),
+    createTelegramConnectionService: () => ({ dispose: vi.fn(), resumeStoredConnection: vi.fn() }),
+    createTailnetObserverConfigService: vi.fn(), localMemoryEmbeddings: vi.fn(),
+    applySettingsPatchFromMain: vi.fn(), broadcastSettingsFromMain: vi.fn(),
+    maybeStartLocalApiServer: vi.fn(), maybeStartTailnetObserverServer: vi.fn(), maybeStartRemoteA2AReceiverServer: vi.fn(),
+    stopLocalApiServer: vi.fn(), stopTailnetObserverServer: vi.fn(), stopTelegramBridgeServer: vi.fn(), stopRemoteA2AReceiverServer: vi.fn(),
+  };
   const loadModule = vi.fn(async (path: string) => {
     if (path === "./desktop-boot.js") return { bootstrap: () => services };
+    if (path === "./main/desktop-connections.js") return connections;
     if (path !== "./ipc-bridge.js") throw new Error(`Unexpected startup dependency ${path}`);
     const failure = await pending.promise;
     if (failure) throw failure;
@@ -116,15 +127,9 @@ async function pendingDesktopStartup(recovery = false) {
     openNewMainWindow: vi.fn(), onLocaleChange: vi.fn(), readStartupLaunchState: () => ({}),
     createWindow: () => win, getMainWindow: () => win, getAppWindows: () => [win], showStartupSplash: vi.fn(),
     updateSplashStatus: vi.fn(), ensureCorporateCaInjected: vi.fn(), readPersistedCorpCaConfigSync: vi.fn(),
-    registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
-    createConversationSurfaceRuntime: () => ({}), installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(),
-    createConversationCommandPort: vi.fn(), loadTailnetObserverConfig: () => ({}), telegramConversationDigest: vi.fn(),
-    createTelegramConnectionStore: () => ({ open: vi.fn() }), createNetworkOnlineSource: vi.fn(),
-    createTelegramConnectionService: () => ({ dispose: vi.fn(), resumeStoredConnection: vi.fn() }),
-    installSecuritySettingsGestureTracking: vi.fn(), createTailnetObserverConfigService: vi.fn(),
-    localMemoryEmbeddings: vi.fn(), maybeStartLocalApiServer: vi.fn(), applySettingsPatchFromMain: vi.fn(),
-    broadcastSettingsFromMain: vi.fn(), maybeStartTailnetObserverServer: vi.fn(), desktopSecretEncryption: {},
-    maybeStartRemoteA2AReceiverServer: vi.fn(), refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
+    registerTransportShutdown: vi.fn(), registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
+    installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(), installSecuritySettingsGestureTracking: vi.fn(),
+    desktopSecretEncryption: {}, refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
     setRendererReloadReady, reconcileOsIntegrationOnBoot: vi.fn(), isPendingRendererReload: () => recovery,
     waitForMinimumBootstrapSplash: vi.fn(), activateWindowsDesktopPathFacts: vi.fn(), loadInitialMainInterface,
     getPendingAveUri: vi.fn(),
@@ -138,7 +143,7 @@ async function pendingDesktopStartup(recovery = false) {
   expect(startRoutinesScheduler).not.toHaveBeenCalled();
   expect(loadInitialMainInterface).not.toHaveBeenCalled();
   return {
-    ...boot, win, registerIpcHandlers, loadInitialMainInterface, startRoutinesScheduler, setRendererReloadReady,
+    ...boot, connections, registerTransportShutdown: context.registerTransportShutdown, win, registerIpcHandlers, loadInitialMainInterface, startRoutinesScheduler, setRendererReloadReady,
     settle(failure?: Error) {
       pending.resolve(failure);
       return startup;
@@ -152,6 +157,12 @@ describe("deferred desktop IPC startup", () => {
     await boot.settle();
     expect(boot.context.log.error).not.toHaveBeenCalled();
     expect(boot.registerIpcHandlers).toHaveBeenCalledOnce();
+    const { stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer } = boot.connections;
+    expect(boot.registerTransportShutdown).toHaveBeenCalledExactlyOnceWith({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
+    expect(boot.registerTransportShutdown).toHaveBeenCalledBefore(boot.connections.maybeStartLocalApiServer);
+    expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.connections.maybeStartLocalApiServer);
     expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.startRoutinesScheduler);
     expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.setRendererReloadReady);
     expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.loadInitialMainInterface);
@@ -159,6 +170,18 @@ describe("deferred desktop IPC startup", () => {
       boot.win, recovery ? "bootstrap-recovery" : "bootstrap-complete",
     );
     expect(boot.quit).not.toHaveBeenCalled();
+  });
+
+  it("stops desktop startup when quit arrives during listener startup", async () => {
+    const boot = await pendingDesktopStartup();
+    boot.connections.maybeStartLocalApiServer.mockImplementation(() => {
+      boot.context.isAppQuitRequested = () => true;
+    });
+    await boot.settle();
+    expect(boot.connections.maybeStartLocalApiServer).toHaveBeenCalledOnce();
+    expect(boot.connections.maybeStartTailnetObserverServer).not.toHaveBeenCalled();
+    expect(boot.setRendererReloadReady).not.toHaveBeenCalled();
+    expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
   });
 
   it.each([

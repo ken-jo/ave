@@ -7,11 +7,6 @@ import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 import { onLocaleChange, t } from "./i18n/index.js";
-import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
-import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
-import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
-import { setPluginEnabledState, uninstallPluginAndBroadcast } from "./ipc/domains/plugins.js";
-import { previewWorkspaceRootRemoval, removeWorkspaceRoot } from "./ipc/domains/workspace.js";
 import { installHtmlPreviewPartitionBlock } from "./main/html-preview-partition.js";
 import { isAuthOwned } from "./main/auth-window-registry.js";
 import { syncNativeThemeSource } from "./main/window-chrome.js";
@@ -43,7 +38,7 @@ import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
 import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
-import { createAppBeforeQuitHandler, registerShutdownHook } from "./main/app-shutdown.js";
+import { createAppBeforeQuitHandler, registerShutdownHook, registerTransportShutdown } from "./main/app-shutdown.js";
 import type { AppServices } from "./boot/types.js";
 import {
   createWindow,
@@ -58,27 +53,6 @@ import { configureNativeWindowCoordinator } from "./main/native-window-coordinat
 import { readStartupLaunchState } from "./main/startup-launch.js";
 import { HIDDEN_LAUNCH_ARG } from "./shared/startup-launch-args.js";
 import { reconcileOsIntegrationOnBoot } from "./main/reconcile-os-integration.js";
-import { maybeStartLocalApiServer } from "./main/local-api-server.js";
-import { createConversationSurfaceRuntime } from "./engine/conversation-surface-runtime.js";
-import { createConversationCommandPort } from "./main/conversation-command-port.js";
-import { createA2ALoopbackRuntime } from "./main/a2a-loopback-runtime.js";
-import { maybeStartRemoteA2AReceiverServer } from "./main/a2a-remote-receiver-server.js";
-import {
-  maybeStartTailnetObserverServer,
-  loadTailnetObserverConfig,
-} from "./main/tailnet-surface-server.js";
-import { createTailnetObserverConfigService } from "./main/tailnet-observer-config-service.js";
-import { createTailnetPairedSharingRuntime } from "./main/tailnet-paired-sharing-runtime.js";
-import { nudgeTelegramBridgeServer, stopTelegramBridgeServer } from "./main/telegram-bridge-server.js";
-import { createTelegramConnectionStore } from "./main/telegram-connection-store.js";
-import { createNetworkOnlineSource, createTelegramConnectionService } from "./main/telegram-connection-service.js";
-import {
-  reconcileTelegramActorKey,
-  startTelegramConnectionActivation,
-  telegramConversationDigest,
-  telegramConversationDigestFor,
-} from "./main/telegram-connection-activation.js";
-import { createTailnetSharingOwnerService } from "./main/tailnet-sharing-owner-service.js";
 import { getAveAppVersion } from "./shared/app-version.js";
 import { installNativeEditContextMenu } from "./main/native-edit-context-menu.js";
 import { handleAveUri, aveDevLog } from "./main/ave-deep-link.js";
@@ -93,7 +67,6 @@ import {
   runExecTurn,
   waitForExecRelease,
 } from "./main/exec-mode.js";
-import { runWithSkillMemoryOwnerInput } from "./memory/skill-memory-service.js";
 import { isAuthorizedWorkspaceProjectRoot } from "./main/project-root-authorization.js";
 import {
   initializeWorkloadBroker,
@@ -245,7 +218,11 @@ async function main() {
   }
   if (!initializedServices || isAppQuitRequested()) return;
   const services = initializedServices;
-  configureAppZoom(() => broadcastSettingsSnapshot({ settingsService: services.settingsService, getAppWindows, getMainWindow }));
+  configureAppZoom(async () => {
+    const { broadcastSettingsSnapshot } = await import("./ipc/domains/settings.js");
+    if (isAppQuitRequested()) return;
+    await broadcastSettingsSnapshot({ settingsService: services.settingsService, getAppWindows, getMainWindow });
+  });
   // Electron's native theme (window frames and material, native menus, `prefers-color-scheme` in every web contents) follows
   // the app's appearance mode; `createWindow` set it
   // from the saved mode, this keeps it with every later change. The app-lifetime subscription is never undone.
@@ -293,6 +270,8 @@ async function main() {
   // is what flushes the session transcript and the audit log, and a hard exit
   // would drop exactly the record a benchmark run came to produce.
   if (execRequest !== null) {
+    const { runWithSkillMemoryOwnerInput } = await import("./memory/skill-memory-service.js");
+    if (isAppQuitRequested()) return;
     process.exitCode = await runExecTurn(
       {
         conversationLoop: services.conversationLoop,
@@ -309,9 +288,28 @@ async function main() {
       },
       execRequest,
     );
+    if (isAppQuitRequested()) return;
     app.quit();
     return;
   }
+
+  const {
+    localMemoryEmbeddings, applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot,
+    deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
+    previewWorkspaceRootRemoval, removeWorkspaceRoot, createConversationSurfaceRuntime, createConversationCommandPort,
+    createA2ALoopbackRuntime, maybeStartLocalApiServer, stopLocalApiServer,
+    maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, maybeStartTailnetObserverServer,
+    stopTailnetObserverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
+    createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
+    reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
+  } = await import("./main/desktop-connections.js").catch((cause: unknown) => {
+    throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
+  });
+  if (isAppQuitRequested()) return;
+  registerTransportShutdown({
+    stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+  });
 
   // One host-owned source for every main-conversation surface. It outlives the
   // opt-in Local API transport so Electron remains the canonical producer.
@@ -349,11 +347,13 @@ async function main() {
     | undefined;
   try {
     const { config: tailnetConfig } = await loadTailnetObserverConfig();
+    if (isAppQuitRequested()) return;
     if (tailnetConfig?.pairedSharingEnabled) {
       tailnetPairedSharingRuntime = await createTailnetPairedSharingRuntime({
         encryption: desktopSecretEncryption,
         getCurrentConversationId,
       });
+      if (isAppQuitRequested()) return;
       tailnetSharingOwnerService = createTailnetSharingOwnerService({
         runtime: tailnetPairedSharingRuntime,
         getCurrentConversationId,
@@ -366,8 +366,7 @@ async function main() {
       "tailnet paired sharing failed to initialize; owner controls and listener stay unavailable",
     );
   }
-
-
+  if (isAppQuitRequested()) return;
 
   let telegramConnectionService:
     | ReturnType<typeof createTelegramConnectionService>
@@ -377,6 +376,7 @@ async function main() {
       conversationDigestFor: telegramConversationDigest,
     });
     await telegramStore.open();
+    if (isAppQuitRequested()) return;
     telegramConnectionService = createTelegramConnectionService({
       store: telegramStore,
       settingsService: services.settingsService,
@@ -437,6 +437,7 @@ async function main() {
   } catch (err) {
     log.error({ err }, "telegram connection service failed to initialize (continuing boot)");
   }
+  if (isAppQuitRequested()) return;
 
   // Load the desktop registrars only when needed, before the renderer can send its first request.
   const { registerIpcHandlers } = await import("./ipc-bridge.js").catch((cause: unknown) => {
@@ -521,6 +522,7 @@ async function main() {
   } catch (err) {
     log.error({ err }, "local API server failed to start (continuing boot)");
   }
+  if (isAppQuitRequested()) return;
 
   // Tailnet is a separate, default-OFF ingress. Its observer is always
   // read-only unless the boot environment explicitly enables the narrow
@@ -545,6 +547,7 @@ async function main() {
   } catch (err) {
     log.error({ err }, "tailnet observer failed to start (continuing boot)");
   }
+  if (isAppQuitRequested()) return;
 
   // Telegram is a separately configured external-platform adapter. It remains
   // OFF until the owner connects a bot from the desktop; it never registers a
@@ -558,6 +561,7 @@ async function main() {
   } catch (err) {
     log.error({ err }, "telegram bridge failed to start (continuing boot)");
   }
+  if (isAppQuitRequested()) return;
 
   // The remote A2A receiver ingress has an independent immutable gate and
   // listener; it never widens or reuses the local API route family. The app
@@ -574,6 +578,7 @@ async function main() {
   } catch (err) {
     log.error({ err }, "remote A2A receiver failed to start (continuing boot)");
   }
+  if (isAppQuitRequested()) return;
 
   // Start the routines scheduler AFTER IPC handlers are wired so a
   // routine past-due at boot fires into a renderer that already has a
@@ -605,8 +610,10 @@ async function main() {
   const mainWindow = getMainWindow();
   if (mainWindow) {
     if (!isPendingRendererReload()) await waitForMinimumBootstrapSplash(mainWindow);
-    if (!isAppQuitRequested() && !mainWindow.isDestroyed()) activateWindowsDesktopPathFacts();
+    if (isAppQuitRequested()) return;
+    if (!mainWindow.isDestroyed()) activateWindowsDesktopPathFacts();
     await loadInitialMainInterface(mainWindow, isPendingRendererReload() ? "bootstrap-recovery" : "bootstrap-complete");
+    if (isAppQuitRequested()) return;
   }
 
   // Process any ave:// URI that arrived before services were ready.
