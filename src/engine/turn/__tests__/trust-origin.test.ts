@@ -121,6 +121,19 @@ describe("run trust", () => {
     }
   });
 
+  it("ignores a failed read when only an external call remains at the drain deadline", async () => {
+    const cell = new RunTrustCell(base.trustOrigin);
+    const web = { ...list, name: "web_fetch" };
+    const response = deferred<ToolResult>();
+    const pending = cell.replay(web, options, () => response.promise);
+    await cell.replay(read, options, async () => ({ ...success(read), is_error: true }));
+    await cell.finish({ handlerPending: false });
+    expect(cell.current).toBe(base.trustOrigin);
+    response.resolve(success(web));
+    await pending;
+    expect(cell.current).toBe(base.trustOrigin);
+  });
+
   it("binds host evidence to the original invocation even when another call repeats its id", () => {
     const cell = new RunTrustCell("file-content");
     const marked = cell.markResult(success(outer), outer);

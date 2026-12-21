@@ -120,7 +120,7 @@ type ReplayOptions = ExecuteOptions & { permissionContext: ToolPermissionContext
 /** One per script. Each call sees only the results already delivered when it starts. */
 export class RunTrustCell {
   #current: ToolTrustOrigin;
-  readonly #pending = new Set<Promise<ToolResult>>();
+  readonly #pending = new Set<{ name: string; result: Promise<ToolResult> }>();
 
   constructor(origin: ToolTrustOrigin) {
     this.#current = origin;
@@ -150,14 +150,15 @@ export class RunTrustCell {
         }),
       },
     });
-    this.#pending.add(pending);
+    const call = { name: use.name, result: pending };
+    this.#pending.add(call);
     try {
       const result = await pending;
       // A sibling may have advanced while this call was in flight. Merge before the child can see the result.
       this.#current = nextToolTrustOrigin(this.#current, [use], [result]);
       return result;
     } finally {
-      this.#pending.delete(pending);
+      this.#pending.delete(call);
     }
   }
 
@@ -167,14 +168,17 @@ export class RunTrustCell {
     if (handlerPending) {
       const deadline = new Error("Run evidence drain expired");
       try {
-        await raceWithTimeout(Promise.allSettled(this.#pending), containerHolderStopMs(), () => deadline);
+        const results = Array.from(this.#pending, call => call.result);
+        await raceWithTimeout(Promise.allSettled(results), containerHolderStopMs(), () => deadline);
         return;
       } catch (error) {
         if (error !== deadline) throw error;
       }
     }
-    // An unfinished call may already have read untrusted content.
-    if (this.#current !== "agent-message") this.#current = "file-content";
+    // Only a file source still pending at the deadline may have read local content without reporting it.
+    if (this.#current !== "agent-message" && [...this.#pending].some(call => FILE_CONTENT_RESULT_TOOLS.has(call.name))) {
+      this.#current = "file-content";
+    }
   }
 
   markResult(result: ToolResult, use: ToolUseBlock): ToolResult {

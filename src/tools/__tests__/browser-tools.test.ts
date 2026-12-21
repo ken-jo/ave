@@ -9,7 +9,7 @@ import {
 import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
 import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import * as invocationRunner from "../invocation-runner.js";
-import { nextToolTrustOrigin, RunTrustCell } from "../../engine/turn/trust-origin.js";
+import { nextToolTrustOrigin, otherPrincipalOf, RunTrustCell } from "../../engine/turn/trust-origin.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -3486,13 +3486,13 @@ describe("browser tools", () => {
 
   const latePayload = "late-inner-read-payload";
 
-  function holdInnerRead() {
+  function holdInnerDispatch(fileSource?: "read_file" | "grep_files") {
     const entered = deferred<AbortSignal>();
     const release = deferred<void>();
     const replay = RunTrustCell.prototype.replay;
-    // Only the inner reader is synthetic. The child, cancellation and outer executor are real.
+    // Browser calls keep their actual name. Only file sources need a substitute at the replay boundary.
     const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options) {
-      return replay.call(this, { ...use, name: "read_file" }, options, async call => {
+      return replay.call(this, fileSource ? { ...use, name: fileSource } : use, options, async call => {
         if (!options.abortSignal) throw new Error("Missing inner abort signal");
         entered.resolve(options.abortSignal);
         await release.promise;
@@ -3515,7 +3515,7 @@ describe("browser tools", () => {
     const h = harness({ mode: "allow" });
     await h.agentTab("https://app.example/");
     const stop = new AbortController();
-    const { entered, release } = holdInnerRead();
+    const { entered, release } = holdInnerDispatch("read_file");
     // Copy after hook decoration, immediately before the executor formats cancellation.
     const invoke = invocationRunner.runToolInvocation;
     const boundary = vi.spyOn(invocationRunner, "runToolInvocation").mockImplementationOnce(async (...args) => {
@@ -3540,16 +3540,25 @@ describe("browser tools", () => {
     expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
   });
 
-  it.each(["stop", "ceiling", "script error"] as const)("bounds a stalled inner dispatch after %s and assumes untrusted content", async reason => {
-    const h = harness({ mode: "allow" });
-    await h.agentTab("https://app.example/");
+  it.each(["stop", "ceiling", "script error"].flatMap(reason => [
+    { reason, tool: "read_file", cards: 1 },
+    { reason, tool: "grep_files", cards: 1 },
+    { reason, tool: BROWSER_TOOL.tabs, cards: 0 },
+    { reason, tool: BROWSER_TOOL.fetch, cards: 0 },
+  ] as const))("bounds a stalled inner dispatch of $tool after $reason and checks next-round cards", async ({ reason, tool, cards }) => {
+    const permissionContext = userPermissionContext();
+    const h = harness({ mode: "allow", permissionContext });
+    const tab = await h.agentTab("https://app.example/");
     const stop = new AbortController();
-    const { entered, release } = holdInnerRead();
+    const { entered, release } = holdInnerDispatch(tool === "read_file" || tool === "grep_files" ? tool : undefined);
     const ceiling = h.modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.resolveHostCeilingMs?.();
     if (ceiling === undefined) throw new Error("Missing browser execution ceiling");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => { vi.useRealTimers(); });
-    const code = reason === "script error" ? 'browser.tabs({}); throw new Error("script stopped");' : "return await browser.tabs({});";
+    const action = tool === BROWSER_TOOL.fetch
+      ? `browser.fetch({ tabId: ${JSON.stringify(tab.handle)}, url: "https://app.example/data" })`
+      : "browser.tabs({})";
+    const code = reason === "script error" ? `${action}; throw new Error("script stopped");` : `return await ${action};`;
     const pending = h.run(BROWSER_TOOL.execute, { code }, HOST_SESSION, stop.signal);
     const completed = vi.fn();
     void pending.then(completed);
@@ -3563,13 +3572,42 @@ describe("browser tools", () => {
     vi.useRealTimers();
     await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
     const run = await pending;
-    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe("file-content");
+    const origin = nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult]);
+    expect(h.cards).toHaveLength(0);
+    permissionContext.trustOrigin = origin;
+    permissionContext.otherPrincipal = otherPrincipalOf(origin);
+    expect((await h.run(BROWSER_TOOL.tabs, {})).isError).toBe(false);
+    expect(h.cards.map(card => card.reasonCode)).toEqual(cards ? ["other-principal"] : []);
+    expect(origin).toBe(cards ? "file-content" : "user-keyboard");
     // Leave the stopped call pending forever and release the others after publication.
     if (reason !== "stop") {
       release.resolve();
       await afterQueuedCallbacks();
     }
     expectInterruptedRun(run);
+  });
+
+  it("ignores a late page result after the dialog watcher stops", async () => {
+    const h = harness({ mode: "allow" });
+    const { handle, guest } = await h.agentTab("https://app.example/");
+    const watcher = watchRunStop(1);
+    onTestFinished(() => dismissedPageDialogs.forget(guest.id));
+    watcher.watch(h.tabs.liveTabInWindow(handle, 1));
+    const pending = h.run(BROWSER_TOOL.snapshot, { tabId: handle });
+    watcher.stop();
+    const page = await pending;
+    expect(page.isError).toBe(false);
+    const { tabId } = browserHeader(page.output);
+    if (typeof tabId !== "string") throw new Error("Missing page handle");
+    const reported = h.tabs.liveTabInWindow(tabId, 1);
+    watcher.watch(reported);
+    const active = watchRunStop(1);
+    onTestFinished(() => active.stop());
+    active.watch(reported);
+    dismissedPageDialogs.note(guest.id, "alert", "Later dialog");
+    expect(active.opened()?.message).toBe("Later dialog");
+    expect(watcher.opened()).toBeUndefined();
+    expect(watcher.signal.aborted).toBe(false);
   });
 
   it.each(["genuine", "failed", "copied"] as const)("decorates a %s host result with hook context and preserves only genuine evidence", async kind => {
