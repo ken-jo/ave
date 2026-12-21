@@ -10,7 +10,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rm, statfs, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rm, rmdir, statfs, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
@@ -194,8 +194,10 @@ export class PluginDependencyStore {
       const id = directory.name;
       if (!directory.isDirectory() || !PLUGIN_ID.test(id) || installed.has(id)) continue;
       try {
+        // A previous boot may have cleared its receipt before retiring all roots.
         const receipt = await this.readReceipt(id);
         if (receipt.pending.length || receipt.pendingManifestSha256) await this.abandon(id);
+        else await this.retireRoots(id, new Set());
       } catch {
         unresolved.push(id);
       }
@@ -300,11 +302,21 @@ export class PluginDependencyStore {
     await this.retire(pluginId);
   }
 
-  /** A failed or rolled-back install or update: the announcement ends; committed roots stay. */
+  /** Cancel promotion immediately, but keep the keys as retry markers until retirement succeeds. */
   async abandon(pluginId: string): Promise<void> {
-    await this.updateReceipt(pluginId, (receipt) => ({ schemaVersion: 1, pluginId, committed: receipt.committed, pending: [] }));
+    const abandoned = await this.updateReceipt(pluginId, (receipt) => ({
+      schemaVersion: 1, pluginId, committed: receipt.committed,
+      pending: receipt.pending.map(({ dependencyId, sealKey }) => ({ dependencyId, sealKey })),
+    }));
     this.deferred.delete(pluginId);
-    await this.retire(pluginId);
+    const keys = new Set(abandoned.pending.map((row) => this.rootKey(pluginId, row.dependencyId, row.sealKey)));
+    await this.retireRoots(pluginId, keys);
+    if (keys.size) {
+      await this.updateReceipt(pluginId, (receipt) => ({
+        ...receipt,
+        pending: receipt.pending.filter((row) => row.record || !keys.has(this.rootKey(pluginId, row.dependencyId, row.sealKey))),
+      }));
+    }
   }
 
   /** Uninstall: drops every reference, then removes the roots that no receipt names. The plugin's data/ is elsewhere and untouched. */
@@ -321,20 +333,30 @@ export class PluginDependencyStore {
 
   /** Deletes each root whose seal key no receipt row names, checked again under that root's own lock. */
   async retire(pluginId: string): Promise<string[]> {
+    return this.retireRoots(pluginId);
+  }
+
+  private async retireRoots(pluginId: string, abandoned?: ReadonlySet<string>): Promise<string[]> {
     const pluginDir = join(this.dependencyRoot, pluginId);
     assertPluginId(pluginId);
     const removed: string[] = [];
-    const dependencyDirs = await readdir(pluginDir, { withFileTypes: true }).catch(() => []);
+    const list = (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (abandoned && error.code !== "ENOENT") throw error;
+      return [];
+    });
+    const dependencyDirs = await list(pluginDir);
     for (const dependencyDir of dependencyDirs) {
       if (!dependencyDir.isDirectory()) continue;
-      const roots = await readdir(join(pluginDir, dependencyDir.name), { withFileTypes: true }).catch(() => []);
+      const roots = await list(join(pluginDir, dependencyDir.name));
       for (const root of roots) {
         const dependencyId = dependencyDir.name;
         const sealKey = root.name;
-        await this.mutex.run([this.rootKey(pluginId, dependencyId, sealKey)], async () => {
+        const key = this.rootKey(pluginId, dependencyId, sealKey);
+        await this.mutex.run([key, this.receiptKey(pluginId)], async () => {
           const receipt = await this.readReceipt(pluginId);
           const live = receipt.committed.some((row) => row.dependencyId === dependencyId && row.sealKey === sealKey)
-            || receipt.pending.some((row) => row.dependencyId === dependencyId && row.sealKey === sealKey);
+            || receipt.pending.some((row) => row.dependencyId === dependencyId && row.sealKey === sealKey
+              && (row.record || !abandoned?.has(key)));
           if (live) return;
           const path = join(pluginDir, dependencyId, sealKey);
           try {
@@ -343,6 +365,7 @@ export class PluginDependencyStore {
           } catch (error) {
             // A file still open (Windows) keeps the root until the next retirement; nothing references it.
             this.options.onRetireFailure?.(path, error);
+            if (abandoned) throw error;
             return;
           }
           this.verifiedThisBoot.delete(path);
@@ -351,7 +374,7 @@ export class PluginDependencyStore {
         });
       }
       const left = await readdir(join(pluginDir, dependencyDir.name)).catch(() => null);
-      if (left !== null && left.length === 0) await rm(join(pluginDir, dependencyDir.name), { recursive: true, force: true });
+      if (left !== null && left.length === 0) await rmdir(join(pluginDir, dependencyDir.name)).catch(() => undefined);
     }
     return removed;
   }

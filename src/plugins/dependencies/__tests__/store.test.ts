@@ -204,6 +204,33 @@ describe("PluginDependencyStore", () => {
     expect(await store.hasRoot("demo", "tool", v2.sealKey)).toBe(true);
   });
 
+  it("keeps a retry marker through a failed root deletion and finishes on the next boot", async () => {
+    const pin = selected(bytes);
+    const row = { dependencyId: "tool", sealKey: pin.sealKey };
+    await store.announce("demo", [row]);
+    const record = await store.seal("demo", pin, async () => bytes);
+    await store.prepareGeneration("demo", "a".repeat(64), [record]);
+    const writable = vi.spyOn(store as unknown as { makeWritable(path: string): Promise<void> }, "makeWritable");
+    writable.mockRejectedValueOnce(new Error("busy"));
+    expect(await store.abandonOrphanedPending(new Set())).toEqual(["demo"]);
+    expect(await store.readReceipt("demo")).toEqual({ schemaVersion: 1, pluginId: "demo", committed: [], pending: [row] });
+    expect(await store.hasRoot("demo", "tool", pin.sealKey)).toBe(true);
+    const restarted = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS });
+    expect(await restarted.abandonOrphanedPending(new Set())).toEqual([]);
+    expect(await restarted.hasRoot("demo", "tool", pin.sealKey)).toBe(false);
+    expect((await restarted.readReceipt("demo")).pending).toEqual([]);
+  });
+
+  it.each([false, true])("retires orphaned roots after cleared announcements (committed root present: %s)", async (committed) => {
+    const pin = selected(bytes);
+    if (committed) await store.commit("demo", [await store.seal("demo", pin, async () => bytes)]);
+    const extra = zipOf({ "bin/tool": "unused" });
+    const orphan = await store.seal("demo", selected(extra), async () => extra);
+    expect(await store.abandonOrphanedPending(new Set())).toEqual([]);
+    expect(await store.hasRoot("demo", "tool", orphan.sealKey)).toBe(false);
+    expect(await store.hasRoot("demo", "tool", pin.sealKey)).toBe(committed);
+  });
+
   it("removes interrupted staging at boot", async () => {
     await mkdir(join(store.stagingRoot, "interrupted", "bin"), { recursive: true });
     await writeFile(join(store.stagingRoot, "interrupted", "bin", "tool"), "partial");
