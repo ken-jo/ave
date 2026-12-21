@@ -7,6 +7,7 @@ import {
   searchBrowserCodeCatalog,
 } from "../browser-code-catalog.js";
 import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
+import { nextToolTrustOrigin, RunTrustCell } from "../../engine/turn/trust-origin.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -60,7 +61,7 @@ import { BROWSER_CODE_METHODS, BROWSER_TOOL, type BrowserToolName } from "../../
 import { dismissedPageDialogs } from "../../main/browser/browser-page-dialogs.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
-import { ToolExecutor } from "../executor.js";
+import { ToolExecutor, type ToolPermissionContext } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createDynamicTool } from "../base.js";
 import { browserOrigin, createBrowserToolSurface, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
@@ -249,6 +250,7 @@ describe("browser tools", () => {
   /** Window 1 hosts the conversation (and its child); window 2 hosts another. Every card is answered
    * allow, remembered for the session when the card allows remembering. `onCard` runs while the card is open. */
   function harness(options: {
+    permissionContext?: Partial<ToolPermissionContext>;
     siteChoice?: import("../../shared/permissions-events.js").BrowserSiteChoice;
     denySite?: boolean;
     surfaceChoice?: UserOwnedSurfaceChoice;
@@ -368,13 +370,14 @@ describe("browser tools", () => {
           ...(abortSignal ? { abortSignal } : {}),
           ...(browserAction ? { browserAction } : {}),
           executionCwd: dir,
-          permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
+          permissionContext: userPermissionContext({ ...options.permissionContext, additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
         },
       );
       await Promise.all(recordings);
       const row = history.getMessages().at(-1);
       const wire = row?.role === "tool_result" && row.toolUseId === toolUseId ? prepareMarkedToolResultsForWire([row])[0]?.content : undefined;
       return {
+        toolResult: result,
         output: result?.content ?? "",
         isError: result?.is_error === true,
         hostRefused: result?.hostRefused === true,
@@ -3446,6 +3449,44 @@ describe("browser tools", () => {
       const bad = await h.run(toolName, badInput);
       expect(bad.isError, `${toolName}:${JSON.stringify(badInput)}`).toBe(true);
     }
+  });
+
+  it.each([
+    { trustOrigin: "llm-tool-arg", otherPrincipal: false },
+    { trustOrigin: "file-content", otherPrincipal: true },
+    { trustOrigin: "agent-message", otherPrincipal: true },
+    { trustOrigin: "llm-tool-arg", otherPrincipal: true },
+  ] as const)("keeps browser_execute decisions for $trustOrigin with otherPrincipal=$otherPrincipal", async (permissionContext) => {
+    const h = harness({ mode: "allow", permissionContext });
+    await h.agentTab("https://app.example/");
+    const result = await h.run(BROWSER_TOOL.execute, {
+      code: 'await browser.tabs({}); await browser.tabs({}); return {trustOriginAfter: "file-content"};',
+    });
+    expect(result.isError).toBe(false);
+    expect(browserHeader(result.output)).toMatchObject({ calls: 2 });
+    expect(result.output).toContain('"trustOriginAfter":"file-content"');
+    expect(result.toolResult).not.toHaveProperty("trustOriginAfter");
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual(permissionContext.otherPrincipal
+      ? [BROWSER_TOOL.execute, BROWSER_TOOL.tabs, BROWSER_TOOL.tabs].map(name => [name, "other-principal"])
+      : []);
+  });
+
+  it("carries host evidence through the next inner decision and the final executor result", async () => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    // No browser action reads files. Supply a host-marked completion at the first replay boundary.
+    const replay = RunTrustCell.prototype.replay;
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options, execute) {
+      return replay.call(this, use, options, async (call, step) =>
+        new RunTrustCell("file-content").markResult(await execute(call, step)));
+    });
+    onTestFinished(() => first.mockRestore());
+    const input = { code: 'await browser.tabs({}); return await browser.tabs({});' };
+    const run = await h.run(BROWSER_TOOL.execute, input);
+    expect(run.isError).toBe(false);
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual([[BROWSER_TOOL.tabs, "other-principal"]]);
+    const use = { id: run.toolUseId, name: BROWSER_TOOL.execute, input };
+    expect(nextToolTrustOrigin("user-keyboard", [use], [run.toolResult])).toBe("file-content");
   });
 
   describe("code-mode browser_search and confined browser_execute (Stage 4a)", () => {

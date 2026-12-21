@@ -1,3 +1,4 @@
+import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
@@ -265,7 +266,7 @@ export interface ExecutionStageContext {
   hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin?: string | null;
-  stepBasePermissionContext?: ToolPermissionContext;
+  stepBasePermissionContext: ToolPermissionContext;
   parentEffectLedger: EffectLedger | undefined;
   effectLedger: EffectLedger;
   targetFilePath: string | undefined;
@@ -498,6 +499,10 @@ export async function executeAuthorizedToolInvocation(
       durationMs,
     });
   }
+  const canonicalBrowser = isCanonicalBrowserTool(tool);
+  const runTrust = canonicalBrowser && tool.name === BROWSER_TOOL.execute
+    ? new RunTrustCell(invocationPermissionContext.trustOrigin)
+    : undefined;
   let content: string;
   let isError = false;
   let handlerRefused = false;
@@ -830,7 +835,7 @@ export async function executeAuthorizedToolInvocation(
   };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
-    ...(isCanonicalBrowserTool(tool) ? {
+    ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
         const openedCards: ApprovalRequestInput[] = [];
         try {
@@ -911,7 +916,7 @@ export async function executeAuthorizedToolInvocation(
           if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
         });
       },
-      ...(tool.name === BROWSER_TOOL.execute ? (() => {
+      ...(runTrust ? (() => {
         let stepIndex = 0;
         const stepCallbacks = callbacks
           ? {
@@ -933,7 +938,7 @@ export async function executeAuthorizedToolInvocation(
             ...(abortSignal ? [abortSignal] : []),
             ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
           ]);
-          const stepResult = await services.executeReplay(
+          const stepResult = await runTrust.replay(
             { id, name: stepToolName, input: stepInput },
             {
               ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
@@ -958,8 +963,9 @@ export async function executeAuthorizedToolInvocation(
               toolResultTokenCap: resultTokenCap,
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
               executionCwd,
-              ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
+              permissionContext: stepBasePermissionContext,
             },
+            services.executeReplay,
           );
           return {
             content: stepResult.content,
@@ -2136,7 +2142,9 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return completedResult;
+  return runTrust && runTrust.current !== invocationPermissionContext.trustOrigin
+    ? runTrust.markResult(completedResult)
+    : completedResult;
   } catch (error) {
     completePluginAuthFailure(error);
     if (operationExecutionDomain && resolvedPluginOperation) {

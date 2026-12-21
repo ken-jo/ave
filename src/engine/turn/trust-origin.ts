@@ -4,7 +4,7 @@ import { stagedOriginForInput } from "../../shared/staged-origins.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
-import type { ToolResult, ToolUseBlock } from "../../tools/executor.js";
+import type { ExecuteOptions, ToolPermissionContext, ToolResult, ToolUseBlock } from "../../tools/executor-contract.js";
 import type { Tool } from "../../tools/base.js";
 import { isTurnStartMessage, toolResultRowsWithId, type GenericMessage } from "../llm/types.js";
 
@@ -74,20 +74,75 @@ export function summarizePermissionUserIntent(
   return cleaned.length > 500 ? `${cleaned.slice(0, 499)}…` : cleaned;
 }
 
+export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?: string): boolean {
+  return origin === "file-content" || origin === "agent-message" || approvalReasonPrefix !== undefined;
+}
+
+const hostRunResults = new WeakSet<ToolResult>();
+
 export function nextToolTrustOrigin(
   current: ToolTrustOrigin,
   toolUses: readonly ToolUseBlock[],
   toolResults: readonly ToolResult[],
 ): ToolTrustOrigin {
-  if (current === "file-content" || current === "agent-message") return current;
-  const successful = new Set(
-    toolResults
-      .filter((result) => !result.is_error)
-      .map((result) => result.tool_use_id),
-  );
-  return toolUses.some((toolUse) => successful.has(toolUse.id) && FILE_CONTENT_RESULT_TOOLS.has(toolUse.name))
+  if (current === "agent-message") return current;
+  const successful = new Set<string>();
+  let next = current;
+  for (const result of toolResults) {
+    if (result.is_error) continue;
+    successful.add(result.tool_use_id);
+    if (!hostRunResults.has(result) || !toolUses.some(use => use.id === result.tool_use_id)) continue;
+    // Agent messages never qualify for the file-only project read exemption.
+    if (result.trustOriginAfter === "agent-message") return "agent-message";
+    if (result.trustOriginAfter === "file-content") next = "file-content";
+  }
+  return toolUses.some(use => successful.has(use.id) && FILE_CONTENT_RESULT_TOOLS.has(use.name))
     ? "file-content"
-    : current;
+    : next;
+}
+
+type ReplayOptions = ExecuteOptions & { permissionContext: ToolPermissionContext };
+
+/** One per script. Each call sees only the results already delivered when it starts. */
+export class RunTrustCell {
+  #current: ToolTrustOrigin;
+
+  constructor(origin: ToolTrustOrigin) {
+    this.#current = origin;
+  }
+
+  get current(): ToolTrustOrigin {
+    return this.#current;
+  }
+
+  async replay(
+    use: ToolUseBlock,
+    options: ReplayOptions,
+    executeReplay: (use: ToolUseBlock, options: ReplayOptions) => Promise<ToolResult>,
+  ): Promise<ToolResult> {
+    const base = options.permissionContext;
+    const trustOrigin = this.#current;
+    const result = await executeReplay(use, {
+      ...options,
+      permissionContext: {
+        ...base,
+        trustOrigin,
+        otherPrincipal: base.otherPrincipal === true || otherPrincipalOf(trustOrigin, options.approvalReasonPrefix),
+        ...(base.rationaleProvenance && {
+          rationaleProvenance: rationaleProvenanceFor(base.rationaleProvenance.startedFromUserKeyboard, trustOrigin),
+        }),
+      },
+    });
+    // A sibling may have advanced while this call was in flight. Merge before the child can see the result.
+    this.#current = nextToolTrustOrigin(this.#current, [use], [result]);
+    return result;
+  }
+
+  markResult(result: ToolResult): ToolResult {
+    const marked = { ...result, trustOriginAfter: this.#current };
+    hostRunResults.add(marked);
+    return marked;
+  }
 }
 
 /**

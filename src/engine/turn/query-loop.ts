@@ -51,7 +51,7 @@ import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { nextToolTrustOrigin, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
+import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -498,7 +498,7 @@ export async function queryLoop(
     if (activeA2ACausalContext) toolTrustOrigin = "agent-message";
     const refreshExtensionPolicy = (): void => {
       const inherited = turnExtensionPolicyContext.getStore();
-      const otherPrincipal = toolTrustOrigin === "file-content" || toolTrustOrigin === "agent-message" || activeApprovalReasonPrefix !== undefined || isStagedTurnSource(stagedOrigin);
+      const otherPrincipal = otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix) || isStagedTurnSource(stagedOrigin);
       turnExtensionPolicyContext.enterWith(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
@@ -1957,7 +1957,7 @@ export async function queryLoop(
             additionalDirectories: self.getTurnAdditionalDirectories(),
             getAdditionalDirectories: () => self.getTurnAdditionalDirectories(),
             trustOrigin: toolTrustOrigin,
-            otherPrincipal: toolTrustOrigin === "file-content" || toolTrustOrigin === "agent-message" || activeApprovalReasonPrefix !== undefined,
+            otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }
               : {}),

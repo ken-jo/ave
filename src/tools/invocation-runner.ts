@@ -429,7 +429,12 @@ export async function runToolInvocation(
           { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
           hostTerminalReapproval === undefined && rationaleResumeContext === undefined
             ? onHostTerminalReapproval : undefined);
-        if ("content" in result) return { ...result, content: appendContext(result.content) };
+        if ("content" in result) {
+          // Preserve the host mark on a run result across hook output decoration.
+          if (result.trustOriginAfter === undefined) return { ...result, content: appendContext(result.content) };
+          result.content = appendContext(result.content);
+          return result;
+        }
         attachHookControlContext(result.control.control, context);
         for (const text of context) {
           if (parentInfluence && !parentInfluence.context.includes(text)) {
@@ -3380,7 +3385,7 @@ async function runToolInvocationAttempt(
       finalInput,
       sessionId,
       invocationPermissionContext,
-      stepBasePermissionContext: providedPermissionContext,
+      stepBasePermissionContext: permissionContext,
       rationaleResumeContext,
       returnRationaleResumeBlock,
       startTime,
