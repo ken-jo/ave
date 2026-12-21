@@ -43,10 +43,10 @@ const long = lines.join("");
 const short = lines.slice(0, 200).join("");
 
 class MeasuredStore extends SessionRepository {
-  loads = 0;
-  override loadSession(id: string) {
-    this.loads++;
-    return super.loadSession(id);
+  derivations = 0;
+  protected override deriveSessionSummary(id: string, messages: unknown[] | null) {
+    this.derivations++;
+    return super.deriveSessionSummary(id, messages);
   }
 }
 
@@ -66,8 +66,8 @@ async function measure(longCount: number) {
     writeFileSync(join(home, "sessions", `${sessionId(i)}.meta.json`), JSON.stringify({ sessionKind: "main", title: `Test ${i}` }));
   }
   const query = { families: [...SESSION_FAMILIES], limit: 100, sidebar: { rootLimit: 10, expandedParentIds: [] } };
-  const warm = { ms: [] as number[], loads: [] as number[] };
-  const changed = { ms: [] as number[], loads: [] as number[] };
+  const warm = { ms: [] as number[], derivations: [] as number[] };
+  const changed = { ms: [] as number[], derivations: [] as number[] };
   try {
     for (let i = -1; i < iterations; i++) {
       for (const sample of [warm, changed]) {
@@ -75,7 +75,7 @@ async function measure(longCount: number) {
           const row = { role: "assistant", content: `update ${i}`, meta: { messageId: `update-${i}` } };
           appendFileSync(transcript(0), `${JSON.stringify(row)}\n`);
         }
-        sessions.loads = 0;
+        sessions.derivations = 0;
         const start = performance.now();
         const page = structuredClone(await handleChatSessions(deps, query));
         const elapsed = performance.now() - start;
@@ -86,14 +86,14 @@ async function measure(longCount: number) {
         }
         if (i >= 0) {
           sample.ms.push(elapsed);
-          sample.loads.push(sessions.loads);
+          sample.derivations.push(sessions.derivations);
         }
       }
     }
     return {
       longCount, shortCount: 100 - longCount,
-      warm: { ms: stats(warm.ms), loads: stats(warm.loads) },
-      changed: { ms: stats(changed.ms), loads: stats(changed.loads) },
+      warm: { ms: stats(warm.ms), derivations: stats(warm.derivations) },
+      changed: { ms: stats(changed.ms), derivations: stats(changed.derivations) },
     };
   } finally {
     sessions.closeSearchIndex();

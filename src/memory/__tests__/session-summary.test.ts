@@ -5,10 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
 import { handleChatSessions } from "../../ipc/handlers/chat.js";
-import { SessionRepository } from "../session-repository.js";
+import * as jsonl from "../../lib/jsonl-record-file.js";
+import { type Checkpoint, SessionRepository } from "../session-repository.js";
+import * as journal from "../session-turn-journal.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
+const CHECKPOINT: Checkpoint = {
+  id: "checkpoint", triggeredAt: "2026-01-01T00:00:00Z", trigger: "auto-compact",
+  ctxUsageAtTrigger: 0.9, summary: null, messageCountAtTrigger: 1, compactNum: 1,
+};
 let home: string;
 let sessions: SessionRepository;
 const path = (id: string) => join(home, "sessions", `${id}.jsonl`);
@@ -21,6 +27,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   sessions.closeSearchIndex();
   await cleanupTmpDir(home);
 });
@@ -34,10 +41,13 @@ async function sidebar(store: SessionRepository) {
 }
 
 // A new repository reads the same files without any prior summaries.
-async function expectParity() {
+async function expectParity(expectedTranscripts?: string[]) {
   const fresh = new SessionRepository({ aveDir: home });
   try {
+    const parse = vi.spyOn(jsonl, "parseJsonlLines");
     const actual = await sidebar(sessions);
+    if (expectedTranscripts) expect(parse.mock.calls.map(([raw]) => raw)).toEqual(expectedTranscripts);
+    parse.mockRestore();
     expect(JSON.stringify(actual)).toBe(JSON.stringify(await sidebar(fresh)));
     return actual.sessions[0];
   } finally {
@@ -53,19 +63,13 @@ function cachedIds() {
 
 it("reads only changed transcripts across appends, title edits, replacements and deletes", async () => {
   writeFileSync(path(OTHER), line("Stable"));
-  const load = vi.spyOn(sessions, "loadSession");
   await expectParity();
-  load.mockClear();
-  await expectParity();
-  expect(load).not.toHaveBeenCalled();
+  await expectParity([]);
 
   appendFileSync(path(ID), line("Next"));
-  await expectParity();
-  expect(load).toHaveBeenCalledExactlyOnceWith(ID);
+  await expectParity([line("First") + line("Next")]);
   await sessions.updateSessionRowFields(ID, { title: "Renamed" });
-  load.mockClear();
-  await expectParity();
-  expect(load).not.toHaveBeenCalled();
+  await expectParity([]);
   expect(sessions.listSessionsPage().find((entry) => entry.id === ID)).toMatchObject({ title: "Renamed", preview: "Next" });
 
   const stamp = new Date("2026-01-01T00:00:00Z");
@@ -95,14 +99,54 @@ it("reconciles external renames and deletions even when the cursor excludes ever
   expect((await expectParity())?.title).toBe("New");
 });
 
+// Publish a prepared file after the list has checked eligibility but before recovery reads it.
+function publishDuringTranscriptRead(file: string) {
+  const staged = `${file}.pending`;
+  renameSync(file, staged);
+  const parse = jsonl.parseJsonlLines;
+  vi.spyOn(jsonl, "parseJsonlLines").mockImplementationOnce((raw) => {
+    renameSync(staged, file);
+    return parse(raw);
+  });
+}
+
+it("forgets checkpoint metadata published and retired during the transcript read", async () => {
+  writeFileSync(path(ID), "");
+  await sessions.saveCheckpointSnapshot(ID, 1, [{ role: "user", content: "Recovered" }]);
+  await sessions.saveSessionMetadata(ID, { checkpoints: [CHECKPOINT] });
+  const metadata = join(home, "sessions", `${ID}.meta.json`);
+  publishDuringTranscriptRead(metadata);
+  const load = sessions.loadCheckpointSnapshot.bind(sessions);
+  vi.spyOn(sessions, "loadCheckpointSnapshot").mockImplementationOnce((id, compactNum) => {
+    unlinkSync(metadata);
+    return load(id, compactNum);
+  });
+  expect(sessions.listSessionsPage()[0]?.preview).toBe("Recovered");
+  const fresh = sessions.getSessionListEntry(ID);
+  expect(fresh?.preview).not.toBe("Recovered");
+  expect(sessions.listSessionsPage()[0]).toEqual(fresh);
+});
+
+it("forgets an orphan journal published and retired during the transcript read", async () => {
+  await sessions.writeTurnPartial(ID, 1, { messageId: "partial", content: "Pending", updatedAt: 2 });
+  publishDuringTranscriptRead(journal.turnInflightPath(join(home, "sessions"), ID));
+  const parse = journal.parseTurnInflightRecord;
+  vi.spyOn(journal, "parseTurnInflightRecord").mockImplementationOnce((raw) => {
+    sessions.clearTurnJournal(ID);
+    return parse(raw);
+  });
+  expect(sessions.listSessionsPage()[0]?.preview).toBe("Pending");
+  const fresh = sessions.getSessionListEntry(ID);
+  expect(fresh?.preview).toBe("First");
+  expect(sessions.listSessionsPage()[0]).toEqual(fresh);
+});
+
 it("reads live and orphaned journals on every refresh and forgets retired partials", async () => {
   await expectParity();
-  const load = vi.spyOn(sessions, "loadSession");
   await sessions.beginTurnJournal(ID, 1);
   try {
     await sessions.writeTurnPartial(ID, 1, { messageId: "partial", content: "Pending", updatedAt: 2 });
-    expect((await expectParity())?.preview).toBe("First");
-    expect(load).toHaveBeenCalledExactlyOnceWith(ID);
+    expect((await expectParity([line("First")]))?.preview).toBe("First");
   } finally {
     sessions.endTurnJournal(ID);
   }
@@ -122,10 +166,7 @@ it("tracks checkpoint recovery and localized empty summaries without transcript 
     await loadLocaleMessages("ko");
     setLocale("ko");
     expect((await expectParity())?.preview).not.toBe(english?.preview);
-    await sessions.saveSessionMetadata(ID, { checkpoints: [{
-      id: "checkpoint", triggeredAt: "2026-01-01T00:00:00Z", trigger: "auto-compact",
-      ctxUsageAtTrigger: 0.9, summary: null, messageCountAtTrigger: 1, compactNum: 1,
-    }] });
+    await sessions.saveSessionMetadata(ID, { checkpoints: [CHECKPOINT] });
     await expectParity();
     for (const content of ["Recovered", "Replaced"]) {
       await sessions.saveCheckpointSnapshot(ID, 1, [{ role: "user", content }]);

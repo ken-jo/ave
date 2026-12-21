@@ -1147,14 +1147,14 @@ export class SessionRepository {
   }
 
   // Fold only orphaned sidecars into recovered history; live local turns keep their sidecars untouched.
-  private withRecoveredInterruptedTurn(sessionId: string, messages: unknown[]): unknown[] {
-    if (this.isTurnJournalLive(sessionId)) return messages;
+  private recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
+    if (this.isTurnJournalLive(sessionId)) return null;
     const raw = readUtf8FileIfPresent(turnInflightPath(this.sessionsDir, sessionId));
-    if (raw === null) return messages;
+    if (raw === null) return null;
     const record = parseTurnInflightRecord(raw);
     if (!record) {
       log.warn({ sessionId }, "ignoring unreadable turn in-flight record");
-      return messages;
+      return null;
     }
     const recovered = recoverInterruptedTurn(
       messages,
@@ -1383,6 +1383,10 @@ export class SessionRepository {
   }
 
   loadSession(sessionId: string): unknown[] | null {
+    return this.loadSessionWithSource(sessionId)?.messages ?? null;
+  }
+
+  private loadSessionWithSource(sessionId: string): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     const raw = readUtf8FileIfPresent(path);
@@ -1396,21 +1400,22 @@ export class SessionRepository {
         log.warn({ sessionId }, "skipping malformed session line");
       }
     }
-    const recovered = this.recoverLatestCheckpointUserIfMissing(
-      sessionId,
-      this.withRecoveredInterruptedTurn(sessionId, messages),
-    );
-    return stampLegacyRowIds(sessionId, orderToolResultRows(recovered)
-      .map((message) => this.normalizeStoredOutputCapture(sessionId, message)));
+    const journal = this.recoverOrphanedTurn(sessionId, messages);
+    const checkpoint = this.recoverLatestCheckpointUserIfMissing(sessionId, journal ?? messages);
+    return {
+      messages: stampLegacyRowIds(sessionId, orderToolResultRows(checkpoint ?? journal ?? messages)
+        .map((message) => this.normalizeStoredOutputCapture(sessionId, message))),
+      transcriptOnly: journal === null && checkpoint === null,
+    };
   }
 
-  private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[]): unknown[] {
-    if (messages.some(isRenderableUserRecord)) return messages;
+  private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[]): unknown[] | null {
+    if (messages.some(isRenderableUserRecord)) return null;
     let metadata: SessionMetadata | null = null;
     try {
       metadata = this.loadSessionMetadata(sessionId);
     } catch {
-      return messages;
+      return null;
     }
     const checkpoints = metadata?.checkpoints ?? [];
     const latestCompactNum = checkpoints
@@ -1419,12 +1424,12 @@ export class SessionRepository {
         typeof compactNum === "number" && Number.isInteger(compactNum) && compactNum >= 0,
       )
       .sort((a, b) => b - a)[0];
-    if (latestCompactNum === undefined) return messages;
+    if (latestCompactNum === undefined) return null;
 
     const snapshot = this.loadCheckpointSnapshot(sessionId, latestCompactNum);
-    if (!snapshot) return messages;
+    if (!snapshot) return null;
     const latestUser = findLatestRenderableUserRecord(snapshot);
-    if (!latestUser) return messages;
+    if (!latestUser) return null;
 
     const firstNonBoundaryIndex = messages.findIndex((message) => !isCompactBoundaryRecord(message));
     const insertAt = firstNonBoundaryIndex < 0 ? messages.length : firstNonBoundaryIndex;
@@ -2073,7 +2078,7 @@ export class SessionRepository {
         }
       : session.cacheSummary
         ? this.readSessionSummary(session.id)
-        : this.loadSessionSummary(session.id);
+        : this.deriveSessionSummary(session.id, this.loadSession(session.id));
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -2613,15 +2618,9 @@ export class SessionRepository {
     };
   }
 
-  private loadSessionSummary(sessionId: string): SessionSummary {
-    return this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
-  }
-
-  // A live journal can precede its file. An orphan can change without a transcript write.
   private summaryVersion(sessionId: string): string | undefined {
     const locale = getLocale();
-    if (!isLocaleMessagesLoaded(locale) || this.isTurnJournalLive(sessionId)
-      || fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return undefined;
+    if (!isLocaleMessagesLoaded(locale)) return undefined;
     const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (version) return `${locale}:${version}`;
   }
@@ -2629,10 +2628,14 @@ export class SessionRepository {
   private readSessionSummary(sessionId: string): SessionSummary {
     const version = this.summaryVersion(sessionId);
     const cached = this.sessionSummaries.get(sessionId);
-    if (cached && cached.version === version) return cached;
+    // A live journal can precede its file. An orphan can change without a transcript write.
+    if (cached && cached.version === version && !this.isTurnJournalLive(sessionId)
+      && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return cached;
     this.sessionSummaries.delete(sessionId);
-    const summary = this.loadSessionSummary(sessionId);
-    if (version && version === this.summaryVersion(sessionId)) {
+    const loaded = this.loadSessionWithSource(sessionId);
+    const summary = this.deriveSessionSummary(sessionId, loaded?.messages ?? null);
+    // Recovery inputs can appear and disappear entirely within a single load.
+    if (loaded?.transcriptOnly && version && version === this.summaryVersion(sessionId)) {
       this.sessionSummaries.set(sessionId, { version, ...summary });
     }
     return summary;
