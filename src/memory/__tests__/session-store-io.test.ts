@@ -121,17 +121,20 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
   expect(sessions.getSessionListEntry(ID)?.title).toBe("Renamed");
 });
 
-it.each([
-  ...(process.platform === "win32" ? [["ordinary", SessionRepository] as const] : []),
-  ["policy-aware", WindowsSessionRepository] as const,
-])("restores a missing search row after the index is replaced between renames in %s", async (_kind, Repository) => {
+async function restoreMissingSearchRow(Repository: typeof SessionRepository) {
   sessions = new Repository({ aveDir: dir });
   await sessions.saveSession(ID, ROWS);
   await sessions.updateSessionRowFields(ID, { title: "First" });
   unlinkSync(join(dir, "search", "index.db"));
   await sessions.updateSessionRowFields(ID, { title: "Renamed" });
   expect(sessions.searchSessions("searchable")).toHaveLength(1);
-});
+}
+
+it.runIf(process.platform === "win32")("restores a missing search row after index replacement in the ordinary store", () =>
+  restoreMissingSearchRow(SessionRepository));
+
+it("restores a missing search row after index replacement in the policy-aware store", () =>
+  restoreMissingSearchRow(WindowsSessionRepository));
 
 it("reuses capture ownership until a transcript or checkpoint changes", async () => {
   const capture = sessions.startToolOutputCapture(ID, "first");
