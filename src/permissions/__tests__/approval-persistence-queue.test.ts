@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { setImmediate } from "node:timers/promises";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,7 +44,7 @@ it.each(["exact approval", "user rule", "project rule"] as const)("refuses a des
   }, sessionId);
   const authority = invocationApprovalPersistenceGuard(binding, sessionId);
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const decision = requestBoundShellCard(gate, {
     id: "queued-approval", category: "tool", toolName: "bash", toolCategory: "shell",
     source: "builtin", sessionId, createdAt: Date.now(), args: { command: "printf queued" }, reason: "Needs approval",
@@ -51,9 +52,9 @@ it.each(["exact approval", "user rule", "project rule"] as const)("refuses a des
   }, home);
   await vi.waitFor(() => expect(sentApprovalCards(wc)).toHaveLength(1));
   const [card] = sentApprovalCards<ApprovalRequest>(wc);
-  await gate.resolveFromDesktopRendererWithFreshIdentity(card.id, {
+  await gate.resolveWithFreshIdentity(card.id, {
     requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
-  }, wc as never);
+  }, { surface: testSurface(wc), frame: "main" });
   expect((await decision).choice).toBe("allow-once");
 
   const entered = deferred<void>();

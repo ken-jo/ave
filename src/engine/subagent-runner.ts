@@ -35,12 +35,12 @@ import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { projectBasename, projectRootEquals } from "../shared/project-identity.js";
 import type {
-  ApprovalGate,
+  ApprovalPort,
   ApprovalDecision,
   ApprovalRequestInput,
   PendingApprovalSummary,
 } from "../permissions/approval-gate.js";
-import { forwardPendingAnswerRequest } from "../permissions/pending-answer-policy.js";
+import { forwardPendingAnswerRequest, type PendingAnswerBinding } from "../permissions/pending-answer-policy.js";
 import {
   isModelComplexityLevel,
   resolveModelForComplexity,
@@ -959,14 +959,14 @@ export const buildSubAgentApprovalProvenanceForTest =
 
 /** Label child approvals and attach host-only run identity and eligibility from tracked state.
  * Eligibility is necessary, never sufficient; the gate rechecks its own conditions and retains integrity and permission checks. */
-export function makeSubAgentApprovalAdapter(
-  base: ApprovalGate,
+export function makeSubAgentApprovalAdapter<T extends ApprovalPort & PendingAnswerBinding["gate"]>(
+  base: T,
   title: string,
   provenance: SubAgentApprovalProvenance | null,
-): ApprovalGate {
+): T {
   // We expose the same interface ConversationLoop / ToolExecutor uses via duck-typing; only `requestAndWait` is actually called from
   // the tool executor, plus `policy` / `setPolicy` from IPC bridge. The wrapper forwards everything else to the original instance.
-  const wrapper = Object.create(base) as ApprovalGate;
+  const wrapper = Object.create(base) as T;
   wrapper.requestAndWait = function wrappedRequestAndWait(
     req: ApprovalRequestInput,
   ): Promise<ApprovalDecision> {

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, expect, it, vi } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { extensionStartApprovalRows, type ExtensionStartApprovalRow } from "../../shared/permissions-events.js";
@@ -24,11 +25,11 @@ function asker(answer: Answer, { outsideAllowedChoices = false, recordless = fal
     if (outsideAllowedChoices) return answeredApprovalDecision(decision, "desk", request.toolName);
 
     const surface = { isDestroyed: () => false, send: vi.fn() };
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const pending = gate.requestAndWait(request);
-    const [card] = gate.listPendingRendererRequests(surface as never);
+    const [card] = gate.listPendingRendererRequests(testSurface(surface));
     if (!card?.nonce || !card.hmac) throw new Error("No sealed extension start card");
-    gate.resolveFromDesktopRenderer(card.id, { ...decision, nonce: card.nonce, hmac: card.hmac }, surface as never);
+    gate.resolveFromDesktopRenderer(card.id, { ...decision, nonce: card.nonce, hmac: card.hmac }, testSurface(surface));
     return pending;
   });
   const notify = vi.fn();

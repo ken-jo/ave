@@ -5,8 +5,7 @@ import {
   admitApprovalAnswer,
   approvalFailureKind,
   type ApprovalFailureKind,
-  type ApprovalDecision,
-  type ApprovalRequestInput,
+  type ApprovalPort,
 } from "../permissions/approval-gate.js";
 import type { McpInputRequestResolver } from "./mcp-client.js";
 import {
@@ -23,9 +22,7 @@ export interface ElicitResult {
 
 const ELICITATION_METHOD = "elicitation/create";
 
-export interface ElicitationApprovalGate {
-  requestAndWait(req: ApprovalRequestInput): Promise<ApprovalDecision>;
-}
+export type ElicitationApprovalGate = Pick<ApprovalPort, "requestAndWait">;
 
 function isElicitation(request: Record<string, unknown>): boolean {
   if (request.method === ELICITATION_METHOD) return true;

@@ -5,7 +5,7 @@ import type { TailnetOutputSnapshot, TailnetWorkDecisionHandler } from "../api/t
 import type { WorkBoardEngine } from "../core/work-board-engine.js";
 import type { SettingsService } from "../data/settings-store.js";
 import { createToolEffectResolver } from "../permissions/tool-effect-evidence.js";
-import type { ApprovalGate } from "../permissions/approval-gate.js";
+import type { ApprovalGate, ApprovalPort } from "../permissions/approval-gate.js";
 import type { RequestedOutputPage } from "../permissions/requested-output-approval.js";
 import { isExactApprovalText } from "../shared/approval-args-display.js";
 import type { TailnetRequestedOutputDecision, TailnetRequestedOutputReview, TailnetWorkDecisionRequest, TailnetWorkDecisionResponse, TailnetWorkReview, TailnetWorkReviewSnapshot } from "../shared/tailnet-work-decisions.js";
@@ -33,7 +33,8 @@ interface TailnetWorkDecisionServices {
   routinesStore: RoutinesStore;
   settingsService: Pick<SettingsService, "get">;
   toolRegistry: Pick<ToolRegistry, "findByName">;
-  approvalGate: ApprovalGate;
+  approvalGate: Pick<ApprovalPort, "resolveWithFreshIdentity"> & Pick<ApprovalGate,
+    "hasRequestedOutputPage" | "canReceiveRequestedOutputs" | "listRequestedOutputCards" | "filterCurrentRequestedOutputCards">;
 }
 
 type RequestedOutputDecision = { ok: true } | { ok: false; error: string };
@@ -277,7 +278,7 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
     if (request.kind === "output-execution-card") {
       const page = outputPage(evidence);
       if (!gate || !page) return refused("requested-output-card-unavailable");
-      const result = await gate.answerRequestedOutputCard(request.input.handle, request.input.choice, page);
+      const result = await gate.resolveWithFreshIdentity(request.input.handle, request.input.choice, page);
       return result === "accepted" ? { ok: true, kind: request.kind } : refused(result);
     }
     if (request.kind === "template-confirmation") {

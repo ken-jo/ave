@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -120,10 +121,10 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           cards.push(request);
           gate.resolveFromDesktopRenderer(request.id, {
             requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-          }, webContents as never);
+          }, testSurface(webContents));
         },
       };
-      const gate = new ApprovalGate(webContents as never);
+      const gate = new ApprovalGate(testSurface(webContents));
       const permissionLog = collectPermissionEvents();
       try {
         const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);

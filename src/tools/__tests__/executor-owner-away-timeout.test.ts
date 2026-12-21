@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -36,7 +37,7 @@ async function fixture() {
   surface.send.mockImplementation((channel: string, request: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) shown.resolve(request);
   });
-  const gate = new ApprovalGate(surface as never);
+  const gate = new ApprovalGate(testSurface(surface));
   gates.push(gate);
   const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
   const run = (headless = false) => executor.executeAll([
@@ -60,7 +61,7 @@ describe("owner-away executor feedback", () => {
     expect(completed).toBe(false);
     expect(current.gate.pendingCount).toBe(1);
     expect(current.execute).not.toHaveBeenCalled();
-    current.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, current.surface as never);
+    current.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(current.surface));
     const [result] = await running;
     expect(result.content).toBe("effect completed");
     expect(result.is_error).toBeUndefined();

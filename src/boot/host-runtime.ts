@@ -1,3 +1,5 @@
+import { surfaceForContents } from "../main/approval-surfaces.js";
+import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { MainWindow } from "../main/main-window-host.js";
 import type { BaseWindow, Session, WebContents } from "electron";
 import type { SecretEncryption } from "../data/secret-document-store.js";
@@ -70,10 +72,9 @@ export function requireDesktopHost(host: Pick<BootHost, "desktop">): DesktopHost
 export function promptSurfaceResolver(
   host: Pick<BootHost, "desktop">,
   getMainWindow: () => Pick<MainWindow, "webContents"> | null,
-): (sessionId: string | undefined) => WebContents | null {
+): (sessionId: string | undefined) => SurfaceRef | null {
   return (sessionId) => {
     const holder = host.desktop?.findSessionSurface(sessionId) ?? null;
-    if (holder) return holder;
-    return getMainWindow()?.webContents ?? null;
+    return surfaceForContents(holder ?? getMainWindow()?.webContents);
   };
 }

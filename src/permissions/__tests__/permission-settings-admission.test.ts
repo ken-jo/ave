@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 
 useConfigurationOwner();
@@ -133,10 +134,10 @@ describe("production permission configuration admission", () => {
     const contents = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
       if (channel === IPC_APPROVAL_REQUEST) {
         issuedCards.push(card);
-        queueMicrotask(() => gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), contents as never));
+        queueMicrotask(() => gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), testSurface(contents)));
       }
     } };
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     gates.push(gate);
     const executor = new ToolExecutor(current.registry, undefined, manager, undefined, gate);
     const onToolStart = vi.fn(() => writeFileSync(policyPath, "{policy changed after approval"));

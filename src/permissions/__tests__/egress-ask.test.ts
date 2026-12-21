@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
@@ -172,7 +173,7 @@ describe("egress ask callback — refused home folder", () => {
     const surface = { isDestroyed: () => false, send(channel: string, card: ApprovalRequest) {
       if (channel === IPC_APPROVAL_REQUEST) opened.resolve(card);
     } };
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     answer = createApprovalGateEgressRequester(gate, manager);
     const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
     const destination = { host: "packages.example", port: 443 };
@@ -187,7 +188,7 @@ describe("egress ask callback — refused home folder", () => {
       // This is the answer sent by Allow once and by either durable allow when the renderer sees the flag.
       gate.resolveFromDesktopRenderer(card.id, {
         requestId: card.id, choice: "allow-once", egressScope: "once", nonce: card.nonce, hmac: card.hmac,
-      }, surface as never);
+      }, testSurface(surface));
       await expect(pending).resolves.toBe(true);
       expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "prompt", scope: "once" });
 
@@ -604,7 +605,7 @@ describe("egress ask callback — shell calls", () => {
     const surface = { isDestroyed: () => false, send(channel: string, card: ApprovalRequest) {
       if (channel === IPC_APPROVAL_REQUEST) opened.resolve(card);
     } };
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const persist = vi.spyOn(grants, "grant");
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode("strict");
@@ -617,7 +618,7 @@ describe("egress ask callback — shell calls", () => {
       if (order === "stop-first") controller.abort();
       const refused = gate.resolveFromDesktopRenderer(card.id, {
         requestId: card.id, choice: "allow-once", egressScope: "once", nonce: "invalid", hmac: card.hmac,
-      }, surface as never);
+      }, testSurface(surface));
       if (order === "refusal-first") {
         expect(refused?.choice).toBe("deny-once");
         controller.abort();

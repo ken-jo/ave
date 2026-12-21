@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { RULE_PROVENANCE } from "../decision-provenance.js";
 import { withShellPolicyMutation } from "../shell-policy-handoff.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -123,7 +124,7 @@ function requestHostApproval(gate: ApprovalGate, directory: ReturnType<typeof cr
 
 async function issueHostApprovedDecision(binding: HostShellExecutionPermitBinding): Promise<ApprovalDecision> {
   const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const directory = createShellApprovalDirectory(binding);
   try {
     const { id, pending } = requestHostApproval(gate, directory);
@@ -132,14 +133,14 @@ async function issueHostApprovedDecision(binding: HostShellExecutionPermitBindin
       throw new Error("ApprovalGate did not publish an HMAC-sealed request");
     }
     if (binding.executionMode === "host") {
-      expect(gate.hasConversationInputHold(wc as never, id => id === "conversation")).toBe(true);
+      expect(gate.hasConversationInputHold(testSurface(wc), id => id === "conversation")).toBe(true);
     }
     gate.resolveFromDesktopRenderer(id, {
       requestId: id,
       choice: "allow-once",
       nonce: request.nonce,
       hmac: request.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     return await pending;
   } finally {
     gate.disposeAll();
@@ -204,7 +205,7 @@ describe("host shell working directory freshness", () => {
 
   async function expectCardRefused(binding: HostShellExecutionPermitBinding) {
     const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const directory = createShellApprovalDirectory(binding);
     try {
       const { pending } = requestHostApproval(gate, directory);

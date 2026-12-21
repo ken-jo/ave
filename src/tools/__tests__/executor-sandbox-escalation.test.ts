@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { lstat, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -140,9 +141,9 @@ it("re-enters normal permission policy before one exact host retry and retains t
     cards.push(request); trace.push("approval-card");
     expect(execute).toHaveBeenCalledTimes(1);
     expect(request.allowedChoices).toBeUndefined();
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, contents as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(contents));
   } };
-  gate = new ApprovalGate(contents as never);
+  gate = new ApprovalGate(testSurface(contents));
   const executor = new ToolExecutor(registry, undefined, permission, undefined, gate, undefined);
   const [result] = await invoke(executor, "original-sandbox-call");
   expect(result).toMatchObject({ tool_use_id: "original-sandbox-call", content: "host completed" });
@@ -235,9 +236,9 @@ it("requires a normal card before expanding sandbox filesystem scope", async () 
     cards.push(request);
     expect(execute).not.toHaveBeenCalled();
     expect(request.allowedChoices).toBeUndefined();
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac }, contents as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac }, testSurface(contents));
   } };
-  gate = new ApprovalGate(contents as never);
+  gate = new ApprovalGate(testSurface(contents));
   const executor = new ToolExecutor(registry, undefined, manager(), undefined, gate, undefined);
   const [result] = await invoke(executor, "outside-sandbox-scope", "bash", { command });
   expect(result?.is_error).toBe(true);

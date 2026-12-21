@@ -14,6 +14,7 @@ import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/co
 import { makeConversationLoopLongHistory, makeConversationLoopMemoryManager } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../../engine/structured-compact.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../engine/llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -338,11 +339,11 @@ describe("browser tools", () => {
             ...(!options.denySurface && request.userOwnedSurface && !request.userOwnedSurfaceReviewFallback ? { userOwnedSurfaceChoice: options.surfaceChoice ?? "ask" } : {}),
             nonce: request.nonce,
             hmac: request.hmac,
-          }, nativeWebContents as never);
+          }, testSurface(nativeWebContents));
         })());
       },
     };
-    const gate = new ApprovalGate(nativeWebContents as never, undefined, options.approvalWaitMs);
+    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, options.approvalWaitMs);
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const history = new ConversationHistory();
     let seq = 0;
@@ -3964,7 +3965,7 @@ describe("browser tools", () => {
         onCard: (card) => {
           h.gate.resolveFromDesktopRenderer(card.id, {
             requestId: card.id, choice: "allow-once", userOwnedSurfaceChoice: "ask", nonce: card.nonce, hmac: card.hmac,
-          }, h.rendererWebContents as never);
+          }, testSurface(h.rendererWebContents));
           if (openerGuest !== undefined) dismissedPageDialogs.note(openerGuest, "confirm", "Submit transfer?");
           releaseClick();
         },

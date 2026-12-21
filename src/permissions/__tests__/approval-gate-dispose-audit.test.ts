@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { expect, it } from "vitest";
@@ -17,7 +18,7 @@ it("audits every parked request cancelled by shutdown before it resolves", async
   const capture = watchPermissionEvents((entry) => {
     if (entry.event === "approval_cancelled") order.push(`cancelled:${entry.requestId}`);
   });
-  const gate = new ApprovalGate(webContents as never);
+  const gate = new ApprovalGate(testSurface(webContents));
   const decisions = ["first", "second"].map(async (id) => {
     const decision = await gate.requestAndWait({
       id, category: "tool", toolName: "write_probe", toolCategory: "write", args: {},

@@ -2341,7 +2341,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
         supervise: work => detach(() => work().catch(error => log.warn("Requested output retry could not finish (id=%d): %s", itemId, errorMessage(error)))),
       });
     }
-    const surface = securitySettingsGestures.redeemAttestation(decider, {
+    const surface = securitySettingsGestures.redeemSurface(decider, {
       channel: WORK_BOARD.retryOutput, payload: workBoardDecisionKey(WORK_BOARD.retryOutput, itemId, input),
     });
     return surface ? outputEffects.retry(itemId, input, { desktop: surface }) : { ok: false, reason: "user-gesture-required" };
@@ -2349,7 +2349,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
 
   async function decideGate(itemId: number, i: StageGateDecideInput, decider?: StageGateDecider): Promise<StageGateDecideResult> {
     const event: RunEvent = { type: "gate_decided", stageId: i.stageId, attempt: i.attempt, decision: i.decision, ...(i.note !== undefined && i.note.length > 0 ? { note: i.note } : {}) };
-    const surface = decider?.kind === "local-desktop" && i.decision === "approve" && i.outputHash !== undefined ? securitySettingsGestures.redeemAttestation(decider.receipt, {
+    const surface = decider?.kind === "local-desktop" && i.decision === "approve" && i.outputHash !== undefined ? securitySettingsGestures.redeemSurface(decider.receipt, {
       channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, itemId, i),
     }) : null;
     let outputSurfaces: Map<string, import("./requested-outputs.js").OutputApprovalSurface> | undefined;
