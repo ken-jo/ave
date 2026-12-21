@@ -1,3 +1,4 @@
+import { desktopApprovalCardPresenters } from "../desktop-approval-presentation.js";
 import { surfaceForContents } from "../approval-surfaces.js";
 import { EventEmitter } from "node:events";
 import type { BrowserWindow, WebContents } from "electron";
@@ -32,9 +33,15 @@ const gates: ApprovalGate[] = [];
 beforeEach(() => resetMainWindowsForTests());
 afterEach(() => { for (const gate of gates.splice(0)) gate.disposeAll(); resetMainWindowsForTests(); });
 
-function fixture() {
+function fixture(trace?: string[]) {
   const first = mainWindow(101);
   const second = mainWindow(102);
+  if (trace) for (const { window, contents } of [first, second]) {
+    vi.mocked(contents.send).mockImplementation((channel, payload) => {
+      if (channel === IPC_APPROVAL_REQUEST) trace.push(`present ${window.id} ${payload.id}`);
+      if (channel === IPC_APPROVAL_SETTLED) trace.push(`retire ${window.id} ${payload.requestId}`);
+    });
+  }
   registerMainWindow(first.window, "primary");
   registerMainWindow(second.window, "secondary");
   markMainWindowFocused(first.window);
@@ -53,6 +60,28 @@ function fixture() {
 }
 
 describe("main-window lifecycle for unattributed approvals", () => {
+  it("uses published process state across renderer loss and recovery", () => {
+    const { window, contents } = mainWindow(103);
+    const processId = vi.fn(() => 0);
+    Object.assign(contents, { getOSProcessId: processId });
+    registerMainWindow(window, "primary");
+    const gate = new ApprovalGate(approvalSurfaceResolver());
+    gates.push(gate);
+    expect(gate.hasToolApprovalRecipient(undefined)).toBe(false);
+    processId.mockReturnValue(42);
+    contents.emit("did-navigate");
+    processId.mockClear();
+    expect(gate.hasToolApprovalRecipient(undefined)).toBe(true);
+    expect(processId).not.toHaveBeenCalled();
+    contents.emit("render-process-gone");
+    expect(gate.hasToolApprovalRecipient(undefined)).toBe(false);
+    contents.emit("dom-ready");
+    expect(gate.hasToolApprovalRecipient(undefined)).toBe(true);
+    unregisterMainWindow(window);
+    expect(contents.listenerCount("render-process-gone")).toBe(0);
+    expect(contents.listenerCount("dom-ready")).toBe(0);
+  });
+
   it("refuses an unresponsive registered recipient and delivers the next request after recovery", async () => {
     const { window, contents, cards } = mainWindow(101);
     registerMainWindow(window, "primary");
@@ -217,26 +246,30 @@ describe("main-window lifecycle for unattributed approvals", () => {
 });
 
 describe("approval lifecycle replay", () => {
-  it("keeps focus, hand-off, refusal and recovery verdicts in order", async () => {
-    const h = fixture();
-    const trace: unknown[] = [];
+  it("retires before re-presenting and settles only the current recipient's answer", async () => {
+    const trace: string[] = [];
+    const h = fixture(trace);
     markMainWindowFocused(h.second.window);
-    trace.push(h.answer(h.second.contents), h.second.cards().length);
-    h.first.state.destroyed = true;
-    h.first.contents.emit("destroyed");
-    trace.push(h.second.cards().length, h.answer(h.first.contents));
+    expect(h.answer(h.second.contents)).toBeNull();
+    unregisterMainWindow(h.first.window);
+    expect(h.answer(h.first.contents)).toBeNull();
     h.answer(h.second.contents);
-    trace.push((await h.pending).choice);
+    const settled = await h.pending;
+    expect(settled.choice).toBe("allow-once");
     h.second.contents.emit("unresponsive");
-    trace.push((await h.gate.requestAndWait({ ...h.request, id: "hung" })).reasonCode);
+    const hung = await h.gate.requestAndWait({ ...h.request, id: "hung" });
+    expect(hung.reasonCode).toBe("approval-recipient-unresponsive");
     h.second.contents.emit("responsive");
     const last = h.gate.requestAndWait({ ...h.request, id: "recovered" });
-    trace.push(h.second.cards().map(card => card.id));
-    h.second.state.destroyed = true;
-    h.second.contents.emit("destroyed");
-    trace.push((await last).choice, h.gate.pendingCount);
-    expect(trace).toEqual([null, 0, 1, null, "allow-once", "approval-recipient-unresponsive",
-      ["panel-request", "recovered"], "deny-once", 0]);
+    unregisterMainWindow(h.second.window);
+    const closed = await last;
+    expect(closed.choice).toBe("deny-once");
+    expect(h.gate.pendingCount).toBe(0);
+    expect(trace).toEqual([
+      "present 101 panel-request", "retire 101 panel-request",
+      "present 102 panel-request", "retire 102 panel-request",
+      "present 102 recovered", "retire 102 recovered",
+    ]);
   });
 
   it("denies a destroyed surface without a successor", async () => {
@@ -293,6 +326,10 @@ describe("approval lifecycle replay", () => {
     updateApprovalSurface({ kind: "surface/detached", surface: stale });
     const pending = h.gate.requestAndWait({ ...h.request, id: "replacement" });
     const card = replacement.cards()[0];
+    expect(() => desktopApprovalCardPresenters.presentApprovalCard(stale, card)).toThrow("no approval surface");
+    desktopApprovalCardPresenters.retireApproval(stale, card.id);
+    expect(replacement.cards()).toEqual([card]);
+    expect(replacement.settled()).toEqual([]);
     const answer = { requestId: card.id, choice: "allow-once" as const, nonce: card.nonce, hmac: card.hmac };
     expect(await h.gate.resolveWithFreshIdentity(card.id, answer, { frame: "main", surface: stale })).toBeNull();
     await h.gate.resolveWithFreshIdentity(card.id, answer, { frame: "main", surface: current });

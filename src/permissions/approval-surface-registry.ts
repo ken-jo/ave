@@ -8,7 +8,7 @@ export function sameSurface(a: SurfaceRef | null | undefined, b: SurfaceRef | nu
 
 interface Attachment {
   readonly surface: SurfaceRef;
-  readonly available: (checkProcess: boolean) => boolean;
+  state: "destroyed" | "offline" | "running";
   unresponsive: boolean;
 }
 
@@ -27,7 +27,7 @@ export function isSurfaceAttached(surface: SurfaceRef | null | undefined): surfa
 /** Intern copies by both fields so a renderer receives a single retirement per card. */
 export function registeredSurface(surface: SurfaceRef | null | undefined, checkProcess = false): SurfaceRef | null {
   const current = attachment(surface);
-  return current?.available(checkProcess) ? current.surface : null;
+  return current && current.state !== "destroyed" && (!checkProcess || current.state === "running") ? current.surface : null;
 }
 
 export function isApprovalRendererUnresponsive(surface: SurfaceRef): boolean {
@@ -166,7 +166,7 @@ export class ApprovalSurfaceRegistry {
 }
 
 export type ApprovalSurfaceUpdate =
-  | { kind: "surface/attached"; surface: SurfaceRef; available: Attachment["available"] }
+  | { kind: "surface/attached" | "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
   | { kind: "surface/detached" | "surface/unresponsive" | "surface/responsive"; surface: SurfaceRef }
   | { kind: "surface/focused"; surface: SurfaceRef | null }
   | { kind: "attach"; sessionId: string; surface: SurfaceRef | null }
@@ -216,7 +216,12 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
     case "surface/attached": {
       requireSurface(update.surface);
       if (attachments.has(update.surface.surfaceId)) throw new Error("approval-surface: duplicate attachment");
-      attachments.set(update.surface.surfaceId, { surface: update.surface, available: update.available, unresponsive: false });
+      attachments.set(update.surface.surfaceId, { surface: update.surface, state: update.state, unresponsive: false });
+      return;
+    }
+    case "surface/process": {
+      const current = attachment(update.surface);
+      if (current) current.state = update.state;
       return;
     }
     case "surface/detached":

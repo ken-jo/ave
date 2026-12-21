@@ -17,8 +17,12 @@ function surfaceFixture() {
   const contents = Object.assign(new EventEmitter(), {
     isDestroyed: () => state.destroyed, send: vi.fn(), mainFrame: {},
   }) as unknown as WebContents;
-  testSurface(contents);
-  return { state, contents };
+  const surface = testSurface(contents);
+  const destroy = () => {
+    state.destroyed = true;
+    updateApprovalSurface({ kind: "surface/detached", surface });
+  };
+  return { state, contents, destroy };
 }
 
 function gateFixture(registry: ApprovalSurfaceRegistry) {
@@ -46,7 +50,7 @@ describe("registered approval surface resolution", () => {
     expect(resolve(undefined)).toBe(testSurface(second.contents));
     registry.register("board-root", testSurface(second.contents));
     expect(resolve("board-root")).toBe(testSurface(second.contents));
-    second.state.destroyed = true;
+    second.destroy();
     expect(resolve("board-root")).toBeNull();
   });
 
@@ -252,7 +256,7 @@ describe("registered approval surface resolution", () => {
     const [card] = gate.listPendingRendererRequests(testSurface(owner.contents));
     expect(card).toBeDefined();
     registry.releaseOwner(testSurface(owner.contents));
-    owner.state.destroyed = true;
+    owner.destroy();
     expect(gate.listPendingRendererRequests(testSurface(foreign.contents))).toEqual([]);
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,

@@ -75,6 +75,12 @@ function rendererContents(senderId = 1) {
   return contents;
 }
 
+function departureWatches(contents: EventEmitter) {
+  return contents.listenerCount("did-start-navigation") + contents.listenerCount("did-navigate")
+    + contents.listenerCount("did-fail-provisional-load") + contents.listenerCount("render-process-gone")
+    + contents.listenerCount("destroyed");
+}
+
 function ev(url?: string, senderId = 1, sender = rendererContents(senderId)): IpcMainInvokeEvent {
   return (url ? { senderFrame: url === sender.mainFrame.url ? sender.mainFrame : { url }, sender } : { sender }) as unknown as IpcMainInvokeEvent;
 }
@@ -485,6 +491,7 @@ describe("side-chat IPC domain", () => {
     register(side, makeMainLoop());
     const owner = rendererContents(1);
     const peer = rendererContents(2);
+    const initialWatches = departureWatches(owner);
     const pending = handlers.get(CHANNELS.sidechat.send)!(ev("file:///index.html", 1, owner), {
       input: "Own request", sendRequestId: "own-request",
     });
@@ -506,9 +513,7 @@ describe("side-chat IPC domain", () => {
       owner.emit(eventName, ...args);
       expect(side.abortCurrentTurn).toHaveBeenCalledOnce();
       await pending;
-      expect(owner.listenerCount("did-start-navigation") + owner.listenerCount("did-navigate")
-        + owner.listenerCount("did-fail-provisional-load") + owner.listenerCount("render-process-gone")
-        + owner.listenerCount("destroyed")).toBe(0);
+      expect(departureWatches(owner)).toBe(initialWatches);
     } finally {
       turn.resolve({ route: "chat" });
       await pending;
@@ -521,21 +526,21 @@ describe("side-chat IPC domain", () => {
     const owner = rendererContents(1);
     const peer = rendererContents(2);
     const send = handlers.get(CHANNELS.sidechat.send)!;
-    const watches = (contents: EventEmitter) => contents.listenerCount("did-navigate")
-      + contents.listenerCount("did-fail-provisional-load") + contents.listenerCount("render-process-gone") + contents.listenerCount("destroyed");
+    const ownerWatches = departureWatches(owner);
+    const peerWatches = departureWatches(peer);
 
     side.runTurn.mockRejectedValueOnce(new Error("provider failed"));
     await expect(send(ev("file:///index.html", 1, owner), { input: "fails", sendRequestId: "failed-request" }))
       .resolves.toMatchObject({ ok: false });
-    expect(watches(owner)).toBe(0);
+    expect(departureWatches(owner)).toBe(ownerWatches);
     await send(ev("file:///index.html", 1, owner), { input: "first", sendRequestId: "first-request" });
-    expect(watches(owner)).toBe(0);
+    expect(departureWatches(owner)).toBe(ownerWatches);
 
     const turn = deferred<{ route: string }>();
     side.runTurn.mockReturnValueOnce(turn.promise);
     const pending = send(ev("file:///index.html", 2, peer), { input: "peer", sendRequestId: "peer-request" });
     try {
-      expect(watches(peer)).toBe(4);
+      expect(departureWatches(peer)).toBe(peerWatches + 4);
       owner.emit("did-navigate");
       owner.emit("destroyed");
       expect(side.abortCurrentTurn).not.toHaveBeenCalled();
@@ -543,7 +548,7 @@ describe("side-chat IPC domain", () => {
       turn.resolve({ route: "chat" });
       await pending;
     }
-    expect(watches(peer)).toBe(0);
+    expect(departureWatches(peer)).toBe(peerWatches);
   });
 
   it.each([undefined, null, 17, [], {}, { sendRequestId: "" }, { sendRequestId: " " }, { sendRequestId: 17 }, { sendRequestId: "x".repeat(257) }])(
