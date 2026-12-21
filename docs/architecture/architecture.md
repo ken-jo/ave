@@ -1841,6 +1841,46 @@ without a managed id are not recorded. Only builders on the user's memory store
 record injection; isolated sub-agent builders, including work-board runs, read
 the sub-agent store, so their use appears only as `searched` or `read`.
 
+Per-turn memory selection (`selectRelevantMemories`) is judged from the current
+message plus the conversation's two turns before it. Ranking uses a derived
+index at `search/memory-index.db` in the Ave home
+(`src/memory/retrieval/`): SQLite FTS5 BM25 over terms from a pluggable text
+normalizer (default: `Intl.Segmenter` words, NFKC and case folding, light
+Korean particle and English inflection folding; adapters register by id). The
+current message and the three-turn text are ranked separately and fused by
+reciprocal rank. Semantic recall is optional (`features.memoryRetrievalEmbeddings`,
+default off): when on, the memory map's local model (multilingual-e5-small)
+embeds notes and the query through the memory-map runtime, so the same
+inference route admission, model verification and inference child apply and
+main never loads the model. The verified model folder is re-hashed only on
+first use or when its files' identity (inode, size, modify and change times)
+changes, and the hash stops on abort. On macOS and Linux retrieval keeps one
+warm confined child (`InferenceSession`): the model files are streamed and
+loaded once, later requests carry only a task, admission is checked before each
+request and before each result, a turn's query goes before queued backfill,
+and the child stops on idle, a model change, a stuck request, the setting
+switched off, or quit. On Windows each request keeps its own child, because a
+result is committed only after that child's exit is confirmed. Note vectors are
+float32 BLOBs in the index, filled in the background (aborted when the setting
+is switched off or the app quits); a turn waits at most 3 s for its query vector, and
+notes join the cosine ranking only above the model's calibrated similarity
+floor. A missing model, a refused route, a failure or the deadline makes that
+turn rank by BM25 alone, with a log line. `memory_search` adds, after the
+ranked hits, every note the earlier substring matcher would have found. The
+note files stay the source of truth: before every query the index is
+reconciled against the directory listing (names, sizes, mtimes, no opens), Ave's
+own memory writes update it directly (`memoryNoteChanged`), and a missing,
+corrupt, or differently built index is rebuilt from the files with a log line.
+Note provenance is checked in the one note read the index and the re-checks
+share, so a held-out note is never indexed, embedded or injected; when the
+provenance manifest changes (or after the one-shot re-admission) the next
+query re-reads every note, and a ranked note whose re-read fails is dropped
+from the index at once. The index decides nothing about scope: it filters with
+the same prompt-visibility rule as before, and each selected note is re-read
+and re-checked on disk, so only selected notes are opened. If the index cannot be
+opened at all, selection injects nothing and logs an error; note writes never
+fail because of it.
+
 Managed memories are either global or scoped to one project, and the default
 project (identified by its path) is an ordinary project scope: its memories are
 not global and do not feed the global long-term overview. Global memories apply
@@ -2664,9 +2704,20 @@ those of the single action; no registry name resolves an action, so a model call
 naming one is an unknown tool. A sub-agent tool scope that names action names
 limits browser_execute's calls to those actions and refuses any other; a scope
 that names browser_execute alone reaches every action. A refused call or a page
-dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
+dialog stops the whole script. Every call that has not started its first page action is
+stopped, including one still waiting on a card or on a site card inside its handler, and that card is withdrawn; a
+call whose page action has started finishes it. A refusal stops the other calls when the host fixes it, before the
+refused call's own bookkeeping, post hooks and audit run, so a call approved in between does not act. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result, transcript and log disclose it.
+Each child runs one script. On macOS and Linux, a conversation's next script may start
+in a child launched while the previous script ran, with the same launch, flags and
+confinement. Before that child gets the script, the confinement decision is checked when
+the run takes it and again once its launch has finished; if either differs from the
+decision it was launched under, it is released and the run launches its own child. It is
+also released on any sandbox status change, when the session ends, at app quit or after
+30 idle seconds. A run that is stopping, or whose session has ended, starts no such child.
+Windows launches a child per script.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and

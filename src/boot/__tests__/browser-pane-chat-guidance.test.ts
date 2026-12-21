@@ -64,7 +64,7 @@ function createLoop(windowId?: number, onNavigate?: (tool: NonNullable<ReturnTyp
 
 /** What a turn tells the model: the system prompt and the turn context, where the pane state now travels. */
 function turnPrompt(loop: ReturnType<typeof createLoop>, scope: ToolScope): string {
-  const context = loop.pendingTurnContext({ scope, rolePrompt: undefined, sessionId: loop.getSessionId() }, "", null) ?? "";
+  const context = loop.pendingTurnContext({ scope, rolePrompt: undefined, sessionId: loop.getSessionId() }, undefined, null) ?? "";
   return `${loop.buildSystemPromptForScope(scope)}\n\n${context}`;
 }
 

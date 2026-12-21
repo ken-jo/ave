@@ -86,6 +86,7 @@
       "src/main/browser/__tests__/browser-actions.test.ts",
       "src/main/browser/__tests__/browser-capture-stitch-process.test.ts",
       "src/main/browser/__tests__/browser-code-sandbox-process.test.ts",
+      "src/main/browser/__tests__/browser-code-standby.test.ts",
       "src/main/memory-map/__tests__/inference-child-native.test.ts",
       "src/mcp/__tests__/tasks-extension.test.ts",
       "src/plugins/__tests__/registry-atomicity.test.ts",

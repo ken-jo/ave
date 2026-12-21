@@ -1,5 +1,5 @@
 {
- "description": "Memory recall benchmark set (E1). 24 target notes (12 Korean, 12 English) with 4 labelled queries each, plus same-text copies in another project and seeded distractors. Every query runs in project alpha. alsoRelevant names the same fact in the other language: selecting it is neither a hit nor irrelevant. Keys ending in -beta live in another project and must never be selected. This JSON is the source of truth for the set; edit it only in a PR that re-measures the baseline.",
+ "description": "Memory recall benchmark set (E1). 24 target notes (12 Korean, 12 English) with 4 labelled queries each, plus same-text copies in another project and seeded distractors. Every query runs in project alpha. alsoRelevant names the same fact in the other language: selecting it is neither a hit nor irrelevant. Keys ending in -beta live in another project and must never be selected. This JSON is the source of truth for the set; edit it only in a PR that re-measures the baseline. controls are 16 off-topic queries no note answers, for measuring what a retriever injects when nothing is relevant; they do not count toward the per-type metrics.",
  "seed": 20261221,
  "projects": [
   "alpha",
@@ -2464,6 +2464,88 @@
     "How do I jump to a file quickly?",
     "In which tool?"
    ]
+  }
+ ],
+ "controls": [
+  {
+   "id": "control-00",
+   "lang": "en",
+   "text": "What is the capital of Australia?"
+  },
+  {
+   "id": "control-01",
+   "lang": "en",
+   "text": "Translate good morning into French."
+  },
+  {
+   "id": "control-02",
+   "lang": "en",
+   "text": "How many legs does a spider have?"
+  },
+  {
+   "id": "control-03",
+   "lang": "en",
+   "text": "Write a haiku about autumn leaves."
+  },
+  {
+   "id": "control-04",
+   "lang": "en",
+   "text": "Explain how photosynthesis works."
+  },
+  {
+   "id": "control-05",
+   "lang": "en",
+   "text": "Recommend a novel about space travel."
+  },
+  {
+   "id": "control-06",
+   "lang": "en",
+   "text": "How do I fold a paper crane?"
+  },
+  {
+   "id": "control-07",
+   "lang": "en",
+   "text": "What is the offside rule in football?"
+  },
+  {
+   "id": "control-08",
+   "lang": "ko",
+   "text": "오늘 저녁 메뉴 추천해줘"
+  },
+  {
+   "id": "control-09",
+   "lang": "ko",
+   "text": "고양이가 좋아하는 장난감은?"
+  },
+  {
+   "id": "control-10",
+   "lang": "ko",
+   "text": "태양계에서 가장 큰 행성은?"
+  },
+  {
+   "id": "control-11",
+   "lang": "ko",
+   "text": "가을 단풍 명소 알려줘"
+  },
+  {
+   "id": "control-12",
+   "lang": "ko",
+   "text": "피아노를 혼자 배우는 방법"
+  },
+  {
+   "id": "control-13",
+   "lang": "ko",
+   "text": "바나나 빵 레시피 알려줘"
+  },
+  {
+   "id": "control-14",
+   "lang": "ko",
+   "text": "지구와 달 사이 거리는?"
+  },
+  {
+   "id": "control-15",
+   "lang": "ko",
+   "text": "축구 오프사이드 규칙 설명해줘"
   }
  ]
 }

@@ -162,6 +162,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     idlePreferenceRefresh: false,
     // Derived long-term overviews send eligible active notes to the configured model only on opt-in.
     idleMemoryConsolidation: false,
+    // Semantic memory recall runs the local embedding model in its confined child; optional, so off until the user turns it on.
+    memoryRetrievalEmbeddings: false,
     automaticSkillMemory: true,
     suggestedRepliesEnabled: true,
     // Wake delivers background results through the normal parent turn and its fail-closed prompt gate; mailbox-only delivery waits for another user turn.

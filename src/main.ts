@@ -8,6 +8,7 @@ import { writeSync } from "node:fs";
 import { join } from "node:path";
 import { onLocaleChange } from "./i18n/index.js";
 import { registerIpcHandlers } from "./ipc-bridge.js";
+import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
 import { setPluginEnabledState, uninstallPluginAndBroadcast } from "./ipc/domains/plugins.js";
@@ -451,6 +452,17 @@ async function main() {
   );
   // Host model-list probes also write settings directly, without passing through settings IPC.
   const settingsService = services.settingsService;
+  // Optional semantic memory recall over the memory map's local model, default off; turning it on backfills note vectors in the background.
+  services.memoryManager.setMemoryEmbeddings(localMemoryEmbeddings(settingsService, ipcRegistration.memoryRetrievalEmbedder));
+  void services.memoryManager.startMemoryEmbeddingBackfill();
+  const stopMemoryRetrievalSettingWatch = settingsService.onChanged("features", () => {
+    if (settingsService.get("features")?.memoryRetrievalEmbeddings === true) void services.memoryManager.startMemoryEmbeddingBackfill();
+    else services.memoryManager.stopMemoryEmbeddings();
+  });
+  registerShutdownHook("memory-retrieval-embeddings", () => {
+    stopMemoryRetrievalSettingWatch();
+    services.memoryManager.stopMemoryEmbeddings();
+  });
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);

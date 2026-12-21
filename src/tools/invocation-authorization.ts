@@ -153,6 +153,8 @@ export interface AuthorizationStageContext {
   auditCancelledToolCall: AuditToolCall;
   /** True once this attempt claimed its terminal row. */
   terminalClaimed?: () => boolean;
+  /** A browser_execute inner call's refusal, heard by its run as the host fixes it. */
+  onBrowserActionRefused?: () => void;
   auditCurrentPermissionAsk: AuditPermissionAsk;
   withHostShellExecutionPlan: (result: ToolResult) => ToolResult;
   abortDeps: (input: Record<string, unknown>) => UserAbortDeps;
@@ -1328,6 +1330,8 @@ export async function authorizeToolInvocation(
           if (hostFailure === null && !cancelled && !isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") {
             noteDeniedInTurn(deniedCall);
           }
+          // The deny is fixed: a browser_execute run stops its other calls before the deny-always save below awaits.
+          if (!cancelled) context.onBrowserActionRefused?.();
           // deny-always: 영구 거부 규칙 추가
           if (
             decision.choice === "deny-always" &&

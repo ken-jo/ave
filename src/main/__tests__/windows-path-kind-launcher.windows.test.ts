@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,14 @@ import {
   queryWindowsSystemDirectorySync,
   windowsPathKindHelperIn,
   windowsSystemDirectorySpawnOptions,
+  withWindowsPathKindHelper,
 } from "../windows-path-kind-launcher.js";
+
+const digests = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../../../scripts/lib/windows-path-kind-image-digest.mjs", async original => {
+  const actual = await original<typeof import("../../../scripts/lib/windows-path-kind-image-digest.mjs")>();
+  return { ...actual, windowsPeImageDigest: (bytes: Buffer) => { digests.count += 1; return actual.windowsPeImageDigest(bytes); } };
+});
 
 vi.mock("node:child_process", async original => {
   const actual = await original<typeof import("node:child_process")>();
@@ -117,3 +124,37 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath)))(
+  "every launch verifies the helper image hash against the pin",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "ave-helper-image-hash-"));
+    const resources = join(root, "resources");
+    const candidate = windowsPathKindHelperIn(resources);
+    const bytes = readFileSync(windowsPathKindHelperIn(resourcePath));
+    const altered = Buffer.from(bytes);
+    // A byte inside the image body, outside the checksum and certificate fields the digest skips.
+    altered[Math.floor(altered.length / 2)] ^= 0xff;
+    const hold = () => withWindowsPathKindHelper(helper => helper, resources);
+    try {
+      mkdirSync(dirname(candidate), { recursive: true });
+      copyFileSync(windowsPathKindHelperIn(resourcePath), candidate);
+      vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(bytes));
+      // The boundary: each launch hashes the image it holds. A cache keyed on file identity or times would weaken it.
+      digests.count = 0;
+      hold();
+      hold();
+      expect(digests.count).toBe(2);
+      // Same file ID and size, rewritten in place with the times put back: only the hash can tell.
+      const { atime, mtime } = statSync(candidate);
+      writeFileSync(candidate, altered);
+      utimesSync(candidate, atime, mtime);
+      expect(hold).toThrow(/does not match this build of Ave/u);
+      expect(digests.count).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+      configureHostResources({ resourcePath, isPackaged: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

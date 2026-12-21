@@ -135,6 +135,21 @@ describe("ChatTab idle long-term-memory consolidation", () => {
   });
 });
 
+describe("ChatTab semantic memory recall", () => {
+  it("defaults off and saves the switch", () => {
+    const setMemoryRetrievalEmbeddings = vi.fn();
+    renderChatTab({ setMemoryRetrievalEmbeddings });
+    const toggle = screen.getByTestId("memory-retrieval-embeddings-toggle");
+
+    expect(toggle.getAttribute("data-state")).toBe("unchecked");
+    expect(toggle).toHaveAccessibleName("의미로 기억 불러오기");
+    expect(screen.getByText(/모델이 없으면 단어 일치만 사용합니다/)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(setMemoryRetrievalEmbeddings).toHaveBeenCalledWith(true);
+  });
+});
+
 describe("ChatTab memory capture", () => {
   it("offers no capture mode: saving is always on", () => {
     renderChatTab();

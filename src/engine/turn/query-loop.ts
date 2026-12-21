@@ -90,6 +90,7 @@ import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
 import { toolResultCaps } from "../../shared/tool-result-trim.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
+import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
 import {
   authorizationRequiredStateOf,
   issueAuthorizationRequiredControl,
@@ -153,7 +154,7 @@ export async function queryLoop(
       rolePrompt?: ActiveRolePrompt;
       onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
       onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
-      memoryQuery?: string;
+      memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
@@ -738,7 +739,7 @@ export async function queryLoop(
               systemPrompt,
               toolSchemas,
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.pendingTurnContext(turnContextView, bounds.memoryQuery ?? "", stagedOrigin),
+                turnContext: self.pendingTurnContext(turnContextView, bounds.memoryQuery, stagedOrigin),
                 systemPrompt: self.buildSystemPromptForScope(scope, effectiveSessionId),
                 toolSchemas,
               }),
@@ -845,7 +846,7 @@ export async function queryLoop(
         guidanceInjectedThisRound = false;
         if (lastRow?.role === "user" && carriesInput) {
           const rendered = renderTurnContext(
-            self.turnContextItems(turnContextView, bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse),
+            self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin, turnMemoryUse),
             turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
@@ -939,7 +940,7 @@ export async function queryLoop(
               if (lastRow) {
                 const baseline = hostContextBaseline(rows);
                 const rendered = renderTurnContext(
-                  self.turnContextItems(turnContextView, bounds.memoryQuery ?? "", stagedOrigin),
+                  self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin),
                   turnContextBaseline(baseline),
                 );
                 const texts = rendered.text === undefined ? [] : [rendered.text];

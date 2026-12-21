@@ -1,6 +1,6 @@
 import { hostname, platform, userInfo } from "node:os";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
-import type { NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
+import type { MemoryTurnQuery, NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
 import { memoryUseStoreForSessionId, type MemoryUsageRecorder } from "../memory/memory-usage-log.js";
 import {
   MAX_SKILL_TRIGGERS,
@@ -188,7 +188,12 @@ export class SystemPromptBuilder {
    * Sections that can change between turns live here, keyed, so a turn writes only the ones that changed and the system
    * prompt keeps the same bytes for the whole conversation. Untrusted sections keep their own fences and labels.
    */
-  turnContextItems(view: TurnContextView, memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+  /** Async work this turn's memory selection can use, done once before the turn's first request. */
+  prepareMemoryQuery(memoryQuery: MemoryTurnQuery, signal?: AbortSignal): Promise<void> {
+    return this.deps.memoryManager.prepareMemoryQuery(memoryQuery.text, { previousTurns: memoryQuery.previousTurns }, signal);
+  }
+
+  turnContextItems(view: TurnContextView, memoryQuery: MemoryTurnQuery | undefined, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
     const previous = { toolScope: this.toolScope, sessionId: this.activeSessionId, rolePrompt: this.activeRolePrompt };
     this.setToolScope(view.toolScope);
     this.setActiveSessionId(view.sessionId);
@@ -202,7 +207,7 @@ export class SystemPromptBuilder {
     }
   }
 
-  private renderTurnContextItems(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+  private renderTurnContextItems(memoryQuery: MemoryTurnQuery | undefined, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
     // The date, not the minute: the block is written into history once and only resent when an item changes,
     // so a clock that ticks every minute would add a block to every turn. The offset comes from the same instant (DST-safe).
     const localIso = formatLocalIsoWithOffset(new Date());
@@ -242,7 +247,7 @@ export class SystemPromptBuilder {
           includeUnscoped: this.projectContext.isDefault === true,
         }
       : undefined;
-    const selection = this.deps.memoryManager.selectRelevantMemories(memoryQuery, memoryScope);
+    const selection = this.deps.memoryManager.selectRelevantMemories(memoryQuery?.text ?? "", { ...memoryScope, previousTurns: memoryQuery?.previousTurns ?? [] });
     const notes = selection.context;
     if (notes) {
       items.push({ key: "memory", text: [

@@ -78,7 +78,13 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
     }
     return { ...facts(path), ancestors };
   };
-  return { ...actual,
+  const simulated: typeof PathFacts = { ...actual,
+    readWindowsDaclSnapshot: async (path, deadlineMs) => {
+      if (process.platform !== "win32") return actual.readWindowsDaclSnapshot(path, deadlineMs);
+      const [row] = simulated.readWindowsDacls([path], { parent: true, content: true });
+      if (row === undefined) throw new Error("simulated DACL snapshot returned no row");
+      return row;
+    },
     holdWindowsDirectory: async (path, forSupervisor, signal) => process.platform !== "win32"
       ? actual.holdWindowsDirectory(path, forSupervisor, signal) : { facts: facts(path), launcherArgs: [], command: (executable, args) => ({ executable, args: [...args] }), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
           // No launcher runs here: the stand-in's verdict is the child's own end.
@@ -100,6 +106,7 @@ export async function simulatedWindowsPathFacts(actual: typeof PathFacts, native
           ...(options?.content ? { contentHex: row.exists && !row.directory ? readFileSync(path).toString("hex") : null } : {}) };
       }),
   };
+  return simulated;
 }
 
 /** A Windows profile joined onto a POSIX temp root is one relative name to this kernel, which the real HOME would create in the working directory. While win32 is simulated, the HOME is a host temp directory and carries no Windows profile variables. */

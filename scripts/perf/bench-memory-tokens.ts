@@ -87,7 +87,7 @@ async function session(variant: { consolidation: boolean; saveMidSession: boolea
   // The resident memory sections (preferences, index, overview) travel as turn-context items, not a system prompt source.
   const view = { toolScope: null, sessionId: null, rolePrompt: null };
   const residentKeys = new Set(["preferences", "memoryIndex", "memoryOverview"]);
-  const memorySourceChars = () => builder.turnContextItems(view, "", null)
+  const memorySourceChars = () => builder.turnContextItems(view, undefined, null)
     .filter((item) => residentKeys.has(item.key))
     .reduce((chars, item) => chars + item.text.length, 0);
 
@@ -120,7 +120,7 @@ async function session(variant: { consolidation: boolean; saveMidSession: boolea
     const row: GenericMessage = { role: "user", content: input };
     rows.push(row);
     const start = performance.now();
-    const items = builder.turnContextItems(view, input, null);
+    const items = builder.turnContextItems(view, { text: input, previousTurns: [] }, null);
     const rendered = renderTurnContext(items, turnContextBaseline(hostContextBaseline(rows)));
     assemblyMs.push(performance.now() - start);
     const selection = manager.selectRelevantMemories(input, { ...project, includeUnscoped: false });

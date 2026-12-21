@@ -168,6 +168,23 @@ describe("read_file binds its text to the judged path", () => {
     expect(lookupFileRead("read-binding", hook.receiptAlternate)).toBeUndefined();
   });
 
+  it.runIf(process.platform === "win32")("checks the seal after each wait of a sealed read and not again before its receipt", async () => {
+    const fileTargetSeal = { verify: vi.fn(), pathFor: (path: string) => path === file ? file : undefined };
+    const context = { cwd: join(base, "project"), extraAllowedDirectories: [], metadata: { sessionId: "read-binding-checks" }, fileTargetSeal };
+    const result = await new ReadFileTool().execute({ path: file }, context);
+    expect(result.isError, result.output).toBe(false);
+    // Path resolution, then after the stat lookup, in the judged decision, and after the open, stat, binary probe, window, hash and close.
+    expect(fileTargetSeal.verify).toHaveBeenCalledTimes(9);
+    expect(lookupFileRead("read-binding-checks", file)).toBeDefined();
+
+    // The check after the close is the last one, and it still guards the receipt.
+    let checks = 0;
+    const changed = { ...fileTargetSeal, verify: vi.fn(() => { if (++checks === 9) throw new Error("Target identity changed"); }) };
+    await expect(new ReadFileTool().execute({ path: file },
+      { ...context, metadata: { sessionId: "read-binding-changed" }, fileTargetSeal: changed })).rejects.toThrow("Target identity changed");
+    expect(lookupFileRead("read-binding-changed", file)).toBeUndefined();
+  });
+
   it("reads the file when nothing changes, through a linked folder too", async () => {
     symlinkSync(folder, join(base, "project", "alias"), "junction");
     const direct = await readTodo();
