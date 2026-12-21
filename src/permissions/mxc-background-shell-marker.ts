@@ -10,7 +10,7 @@ import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/s
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { removeLinuxLauncherStateDir } from "./mxc-linux-raw-ip.js";
-import { currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRetainedRuntimeRoots, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
+import { currentMxcRuntimeHost, darwinRunnerStart, establishMxcRuntimeRoot, mxcRetainedRuntimeRoots, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
 
 const log = createLogger("mxc-background-shell-marker");
 const MARKER_NAME = "background-owner.json";
@@ -24,16 +24,23 @@ const Marker = z.object({
   exitVerified: z.literal(true).optional(),
 });
 
-export function recordMxcBackgroundShell(staging: string, pid: number, executable: string, handle?: BackgroundShellHandle): void {
+export function recordMxcBackgroundShell(
+  staging: string, pid: number, executable: string, handle?: BackgroundShellHandle, signal?: AbortSignal,
+): void | Promise<void> {
   const host = currentMxcRuntimeHost();
   const ownerStart = host.processStart(host.pid);
-  const runnerStart = host.processStart(pid);
-  if (!ownerStart || !runnerStart || !STAGING_NAME.test(basename(staging)) || dirname(staging) !== requireMxcContainerStartRoot(host)) {
-    throw new Error("Container background owner could not be proved");
-  }
-  const marker = Marker.parse({ owner: { pid: host.pid, start: ownerStart }, runner: { pid, start: runnerStart },
-    executable: realpathSync.native(executable), handle });
-  writeUtf8FileAtomicSync(join(staging, MARKER_NAME), JSON.stringify(marker), 0o600);
+  const record = (runnerStart: string | null): void => {
+    // Revocation may already have removed staging while the supervisor was being identified.
+    signal?.throwIfAborted();
+    if (!ownerStart || !runnerStart || !STAGING_NAME.test(basename(staging)) || dirname(staging) !== requireMxcContainerStartRoot(host)) {
+      throw new Error("Container background owner could not be proved");
+    }
+    const marker = Marker.parse({ owner: { pid: host.pid, start: ownerStart }, runner: { pid, start: runnerStart },
+      executable: realpathSync.native(executable), handle });
+    writeUtf8FileAtomicSync(join(staging, MARKER_NAME), JSON.stringify(marker), 0o600);
+  };
+  if (host.platform === "darwin") return darwinRunnerStart(pid).then(record);
+  record(host.processStart(pid));
 }
 
 function privateOwned(path: string, type: "directory" | "file", host: MxcRuntimeHost): boolean {

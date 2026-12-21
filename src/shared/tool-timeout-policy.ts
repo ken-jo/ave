@@ -67,6 +67,8 @@ export const TOOL_TIMEOUT_POLICY = {
   verifiedReadInspectionMs: 5_000,
   // Bound policy delivery even when the container launcher never connects.
   mxcRequestTransportMs: 15_000,
+  // Process start identity for shell ownership markers.
+  mxcProcessStartMs: 5_000,
   // The canary uses a short native request deadline before the shell watchdog.
   mxcMacShellProbeMs: 5_000,
   // The canary's raw-IP measurement: three seconds per target inside this whole-probe budget, added to the canary's deadline.

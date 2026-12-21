@@ -215,7 +215,7 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
   it("declines the workload grant when its background owner cannot be recorded", async () => {
     const launch = await prepare({ backgroundable: true });
     const grant = vi.fn(() => true);
-    harness.recordOwner.mockImplementation(() => { throw new Error("Could not record the background shell"); });
+    harness.recordOwner.mockRejectedValue(new Error("Could not record the background shell"));
     harness.startSupervisor.mockImplementation((_request, _timeout, _signal, _revoke, _label, _metadata, authorizeRun) => ({
       child: { pid: 42 },
       completion: Promise.resolve().then(() => authorizeRun(grant)),
