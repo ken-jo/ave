@@ -1536,7 +1536,10 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   async planInstall(request: InstallPlanRequest): Promise<InstallPlanView> {
-    return this.operation(() => this.plan(request, false));
+    return this.operation(async () => {
+      const plan = await this.plan(request, false);
+      return plan.key.kind === "plugin" && plan.action.action === "switch" ? this.reviewReplacement(plan) : plan;
+    });
   }
 
   private async plan(request: InstallPlanRequest, adopt: boolean): Promise<InstallPlanView> {
@@ -1644,16 +1647,22 @@ export class MarketplaceService implements RetirementEntryLookup {
     if (!installed || installed.sourceId !== source.id) {
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is not installed from ${source.id}`);
     }
-    const state = await this.registry.readState(source.id);
-    const historyRewritten =
-      state.pendingRewrite && (source.origin === "custom" || source.origin === "direct")
-        ? { pinned: state.pinnedCommit, candidate: state.pendingRewrite.candidate }
-        : null;
-    const plan = await this.planInstall(key);
+    return this.reviewReplacement(await this.plan(key, false));
+  }
+
+  private async reviewReplacement(plan: InstallPlanView): Promise<UpdatePlanView> {
+    const { key } = plan;
     try {
-      const baseline = await this.baselineOf(key.kind, key.name);
-      if (!baseline) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is no longer installed`);
       const held = this.plans.peek(plan.planId);
+      const installed = "installed" in held ? held.installed : null;
+      const source = this.source(key.sourceId);
+      const state = await this.registry.readState(source.id);
+      const historyRewritten =
+        state.pendingRewrite && (source.origin === "custom" || source.origin === "direct")
+          ? { pinned: state.pinnedCommit, candidate: state.pendingRewrite.candidate }
+          : null;
+      const baseline = await this.baselineOf(key.kind, key.name);
+      if (!installed || !baseline) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is no longer installed`);
       const capture = held.folder;
       const recordDescriptor = capture?.kind === "agent-plugin" ? capture.record.descriptor() : null;
       const version = recordDescriptor && capture?.kind === "agent-plugin"
@@ -2434,7 +2443,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       requiredSources: await this.requiredSourceStates(),
       installed: (kind, name) => this.installed(kind, name, "selected"),
       install: async (row, options) => {
-        const plan = await this.planInstall({ sourceId: row.sourceId, kind: row.kind, name: row.name, ...(options.switchSource ? { switchSource: true } : {}) });
+        const plan = await this.plan({ sourceId: row.sourceId, kind: row.kind, name: row.name, ...(options.switchSource ? { switchSource: true } : {}) }, false);
         await this.executeInstallWithReview(plan.planId, [], { reviewedAppVersion: options.required ? getAveAppVersion() : null });
       },
       applied,

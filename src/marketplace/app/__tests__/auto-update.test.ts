@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as appVersion from "../../../shared/app-version.js";
-import { currentDependencyPlatform } from "../../../plugins/dependencies/declaration.js";
+import { currentDependencyPlatform, dependencyReviewDigest } from "../../../plugins/dependencies/declaration.js";
 import { getAveAppVersion } from "../../../shared/app-version.js";
 import { FakeVolume, nodeFolders, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
@@ -145,7 +145,7 @@ describe("checkpoint two (§18.7.3)", () => {
 });
 
 describe("the update review (§18.7.3)", () => {
-  it("shows both download hosts and passes the reviewed staged dependency plan to the installer", async () => {
+  it.each(["update", "switch"])("shows both download hosts and binds the staged dependency plan on %s", async (action) => {
     const version = vi.spyOn(appVersion, "getAveAppVersion").mockReturnValue("0.17.0");
     onTestFinished(() => { version.mockRestore(); });
     const platform = currentDependencyPlatform();
@@ -154,7 +154,7 @@ describe("the update review (§18.7.3)", () => {
       capabilities: ["notes:read"], requires: { minAppVersion: "0.17.0", hostProtocol: "5" },
       runtimeDependencies: [{
         id: "tool", license: "MIT", sourceUrl: "https://example.com/tool",
-        artifacts: { [platform]: { url: `https://${host}/tool`, sha256: sha("tool"), size: 4, archive: "file", executables: { tool: "tool" } } },
+        artifacts: { [platform]: { url: `https://${host}/tool`, sha256: sha("tool"), size: 4, archive: "file" as const, executables: { tool: "tool" } } },
       }],
     });
     harness.installers.plugin.installedAuthority = async () => withTool("old.example.com");
@@ -165,12 +165,24 @@ describe("the update review (§18.7.3)", () => {
     const manifest = JSON.parse(files["plugins/alpha/plugin.json"]);
     Object.assign(manifest.extensions["ai.agent-connector.ave"], descriptor.payload.authority);
     await edit({ "plugins/alpha/ave-package.json": JSON.stringify(descriptor), "plugins/alpha/plugin.json": JSON.stringify(manifest) });
-    const review = await harness.service.planUpdate(KEY);
-    expect(review.consentDelta).toContainEqual({ field: "dependencyOrigin:tool", checkpoint: "staged", before: "old.example.com", after: "new.example.com" });
-    expect(review.needsConfirmation).toBe(true);
+    if (action === "switch") {
+      const current = harness.installed.get("alpha");
+      if (!current) throw new Error("missing installed fixture");
+      harness.installed.set("alpha", { ...current, sourceId: "other-tools" });
+    }
+    const review = action === "switch"
+      ? await harness.service.planInstall({ ...KEY, switchSource: true })
+      : await harness.service.planUpdate(KEY);
+    expect(review).toMatchObject({
+      needsConfirmation: true,
+      consentDelta: expect.arrayContaining([{ field: "dependencyOrigin:tool", checkpoint: "staged", before: "old.example.com", after: "new.example.com" }]),
+    });
     const install = vi.spyOn(harness.installers.plugin, "install");
     await harness.service.executeInstall(review.planId, [], true);
-    expect(install.mock.calls[0][1].reviewedDependencies).toMatch(/^[a-f0-9]{64}$/u);
+    expect(install.mock.calls[0][1]).toMatchObject({
+      switchSource: action === "switch",
+      reviewedDependencies: dependencyReviewDigest({ tool: "old.example.com" }, withTool("new.example.com").runtimeDependencies),
+    });
   });
 
   it("stages before approval and shows a catalog-visible capability and a bundled hook together; executing installs the staged bytes once", async () => {
