@@ -451,6 +451,7 @@ export async function commitStagedFile(
   staged: string,
   handle: fsp.FileHandle,
   select?: (staged: string) => void,
+  attempts?: number,
 ): Promise<void> {
   try {
     try {
@@ -460,7 +461,7 @@ export async function commitStagedFile(
       await handle.close();
     }
     if (select) select(staged);
-    else await retryOnFileLock(() => guardAtomicWritePhase(filePath, () => fsp.rename(staged, filePath)));
+    else await retryOnFileLock(() => guardAtomicWritePhase(filePath, () => fsp.rename(staged, filePath)), attempts);
   } catch (error) {
     await fsp.rm(staged, { force: true }).catch(() => undefined);
     throw error;
@@ -478,16 +479,17 @@ export async function writeFileAtomic(
   prepare: (path: string) => Promise<unknown>,
   select?: (staged: string) => void,
   mode = PRIVATE_FILE_MODE,
+  attempts?: number,
 ): Promise<void> {
   return guardAtomicWrite(filePath, content, async () => {
     await prepare(filePath);
     const staged = join(dirname(filePath), `.${basename(filePath)}.${pid}.${randomUUID()}.tmp`);
     const handle = await guardAtomicWritePhase(filePath, () => fsp.open(staged, "wx", mode));
-    return commitStagedFile(filePath, content, staged, handle, select);
+    return commitStagedFile(filePath, content, staged, handle, select, attempts);
   });
 }
 
-export function writeUtf8FileAtomic(filePath: string, content: string, mode = PRIVATE_FILE_MODE): Promise<void> {
+export function writeUtf8FileAtomic(filePath: string, content: string, mode = PRIVATE_FILE_MODE, attempts?: number): Promise<void> {
   return writeFileAtomic(filePath, content, (path) => guardAtomicWritePhase(path, () =>
-    fsp.mkdir(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE })), undefined, mode);
+    fsp.mkdir(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE })), undefined, mode, attempts);
 }

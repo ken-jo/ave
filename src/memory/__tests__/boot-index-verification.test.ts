@@ -46,7 +46,7 @@ describe("MemoryManager boot index verification", () => {
     await expect(manager.sessions.verifyOrRebuildSearchIndex()).resolves.toBeUndefined();
 
     expect(listSessionJsonlFiles).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(process.platform === "win32" ? 2 : 1);
   });
 });
 

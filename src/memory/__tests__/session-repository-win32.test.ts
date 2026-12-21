@@ -1,4 +1,6 @@
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { rename } from "node:fs/promises";
+import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,10 +14,15 @@ import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journ
 withSourceHostResources();
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
+vi.mock("../../shared/abortable-deadline.js", async (original) => {
+  const actual = await original<typeof import("../../shared/abortable-deadline.js")>();
+  return { ...actual, sleep: vi.fn(actual.sleep) };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rename: vi.fn(actual.rename),
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       if (appendFault.datasync && args[1] === "a+") {
@@ -41,6 +48,8 @@ describe("SessionRepository", () => {
   });
 
   afterEach(async () => {
+    vi.mocked(rename).mockReset();
+    vi.mocked(sleep).mockReset();
     appendFault.datasync = false;
     vi.mocked(syncExistingFile).mockReset();
     vi.mocked(writeUtf8FileAtomic).mockReset();
@@ -49,6 +58,23 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it.runIf(process.platform === "win32").each([6, 7])("bounds transcript publication after %i transient rename failures", async (failures) => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const previous = [{ role: "user", content: "previous" }];
+    const next = [{ role: "user", content: "next" }];
+    await repository.saveSession(id, previous);
+    vi.mocked(rename).mockClear();
+    vi.mocked(sleep).mockClear().mockResolvedValue(undefined);
+    const locked = Object.assign(new Error("busy"), { code: "EBUSY" });
+    for (let i = 0; i < failures; i++) vi.mocked(rename).mockRejectedValueOnce(locked);
+    const publication = repository.saveSession(id, next);
+    if (failures === 7) await expect(publication).rejects.toBe(locked);
+    else await publication;
+    expect(rename).toHaveBeenCalledTimes(7);
+    expect(vi.mocked(sleep).mock.calls.map(([delay]) => delay)).toEqual([50, 100, 150, 200, 250, 250]);
+    expect(repository.loadSession(id)).toMatchObject(failures === 7 ? previous : next);
   });
 
   it("pauses session indexing, keeps transcripts, and rebuilds the projection on re-enable", async () => {
@@ -158,7 +184,7 @@ describe("SessionRepository", () => {
     }
     expect(syncExistingFile).toHaveBeenCalledExactlyOnceWith(path);
     if (outcome === "success") expect(writeUtf8FileAtomic).not.toHaveBeenCalled();
-    else expect(writeUtf8FileAtomic).toHaveBeenCalledExactlyOnceWith(path, content);
+    else expect(writeUtf8FileAtomic).toHaveBeenCalledExactlyOnceWith(path, content, undefined, 7);
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 

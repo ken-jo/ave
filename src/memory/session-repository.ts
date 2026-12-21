@@ -12,6 +12,7 @@ import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normaliz
 import { isValidSessionId } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
+import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
@@ -908,6 +909,17 @@ export class SessionRepository {
   }
 
   protected lastProjection?: string;
+  // An open database prevents removing or replacing the store on Windows.
+  protected readonly reuseIndex = process.platform !== "win32";
+
+  protected withOpenIndex<T>(work: (index: SessionSearchIndex) => T): T | undefined {
+    if (!this.searchIndex.open()) return;
+    try {
+      return work(this.searchIndex);
+    } finally {
+      if (!this.reuseIndex) this.searchIndex.close();
+    }
+  }
 
   closeSearchIndex(): void {
     this.lastProjection = undefined;
@@ -917,18 +929,17 @@ export class SessionRepository {
   searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
-    if (!this.searchIndex.open()) return [];
     // Display unwrapped titles and snippets while keeping the raw source tags searchable.
-    return this.searchIndex.query(query, {
+    return this.withOpenIndex(index => index.query(query, {
       kind: options.kind,
       routineId: options.routineId,
       projectRoot: options.projectRoot,
       includeUnscoped: options.includeUnscoped,
-    }).map((hit) => ({
+    }))?.map((hit) => ({
       ...hit,
       ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
       matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
-    }));
+    })) ?? [];
   }
 
   listSessionEntries(limit = 50, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
@@ -998,14 +1009,16 @@ export class SessionRepository {
     }
     const records = this.readScheduleRunRecords(bytes?.toString("utf8") ?? null);
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
+    // Replacement still holds the transcript lock, so retain its one-second contention budget.
+    const replace = () => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS);
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
       try {
         await syncExistingFile(targetPath);
       } catch {
         // Retry through the atomic writer when in-place durability cannot be confirmed.
-        await writeUtf8FileAtomic(targetPath, lines);
+        await replace();
       }
-    } else await writeUtf8FileAtomic(targetPath, lines);
+    } else await replace();
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
       captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,
@@ -1182,14 +1195,14 @@ export class SessionRepository {
     return this.loadSessionMetadata(sessionId);
   }
 
-  // The index title comes from the transcript. A display rename need not tokenize that transcript again.
+  // Only persisted rows can be reused on rename. Live tool output may have been stripped on disk.
   protected writeSessionSearchRow(sessionId: string, messages?: unknown[]): boolean {
     const metadata = this.readSessionMetadataForSearch(sessionId);
-    const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+    const version = messages ? undefined : fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
     const projection = version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
       ? JSON.stringify([sessionId, version, metadata?.sessionKind ?? "main", metadata?.routineId, metadata?.projectRoot])
       : undefined;
-    if (!messages && projection && this.lastProjection === projection) return true;
+    if (projection && this.lastProjection === projection) return true;
     this.lastProjection = undefined;
     const rows = messages ?? this.loadSession(sessionId);
     const input = rows && this.buildIndexInput(sessionId, rows, metadata);
@@ -1200,7 +1213,18 @@ export class SessionRepository {
   }
 
   protected indexSessionForSearch(sessionId: string, messages?: unknown[]): void {
-    if (this.searchIndex.open()) this.writeSessionSearchRow(sessionId, messages);
+    this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
+  }
+
+  protected *sessionSearchInputs(): Iterable<IndexedSessionInput> {
+    for (const file of this.listSessionJsonlFiles().sort()) {
+      const sessionId = file.slice(0, -".jsonl".length);
+      if (!isValidSessionId(sessionId)) continue;
+      const messages = this.loadSession(sessionId);
+      if (!Array.isArray(messages)) continue;
+      const input = this.buildIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
+      if (input) yield input;
+    }
   }
 
   // Rebuild the complete search projection after detach so retries repair partial metadata/index updates.
@@ -1220,16 +1244,7 @@ export class SessionRepository {
       }
 
       let expectedRows = 0;
-      const sessionFiles = readdirIfPresent(this.sessionsDir)
-        .filter((file) => file.endsWith(".jsonl"))
-        .sort();
-      for (const file of sessionFiles) {
-        const sessionId = file.slice(0, -".jsonl".length);
-        if (!isValidSessionId(sessionId)) continue;
-        const messages = this.loadSession(sessionId);
-        if (!Array.isArray(messages)) continue;
-        const input = this.buildIndexInput(sessionId, messages);
-        if (!input) continue;
+      for (const input of this.sessionSearchInputs()) {
         this.searchIndex.upsertSession(input);
         expectedRows += 1;
       }
@@ -1252,19 +1267,13 @@ export class SessionRepository {
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
     this.closeSearchIndex();
-    const opened = this.searchIndex.open();
+    const rows = this.withOpenIndex(index => index.rowCount());
     // Skip transcript enumeration for healthy populated indexes.
-    if (opened && this.searchIndex.rowCount() > 0) return;
+    if (rows) return;
     const sessionFiles = this.listSessionJsonlFiles();
-    const needsRebuild = !opened || sessionFiles.length > 0;
-    if (!needsRebuild) {
-      this.searchIndex.close();
-      return;
-    }
+    if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
+    if (rows === 0 && !sessionFiles.length) return;
     log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    if (opened) {
-      this.searchIndex.close();
-    }
     await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
     if (!this.searchIndex.open()) {
       log.warn("search index rebuild failed: could not reopen index after reset");
@@ -2266,7 +2275,7 @@ export class SessionRepository {
   protected deleteSessionSearchSource(sessionId: string, remove: () => void): void {
     remove();
     this.lastProjection = undefined;
-    if (this.searchIndex.open()) this.searchIndex.deleteSession(sessionId);
+    this.withOpenIndex(index => index.deleteSession(sessionId));
   }
 
   private toolResultArtifactsDir(sessionId: string): string {

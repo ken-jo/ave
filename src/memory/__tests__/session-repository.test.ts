@@ -162,7 +162,7 @@ describe("SessionRepository", () => {
     }
     expect(syncExistingFile).toHaveBeenCalledExactlyOnceWith(path);
     if (outcome === "success") expect(writeUtf8FileAtomic).not.toHaveBeenCalled();
-    else expect(writeUtf8FileAtomic).toHaveBeenCalledExactlyOnceWith(path, content);
+    else expect(writeUtf8FileAtomic).toHaveBeenCalledExactlyOnceWith(path, content, undefined, 7);
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 

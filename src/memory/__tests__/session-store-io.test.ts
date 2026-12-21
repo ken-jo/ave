@@ -61,7 +61,7 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
   await Promise.race([entered.promise, first]);
   const second = sessions.appendSessionProgress(ID, []);
   try {
-    expect(writer).toHaveBeenCalledWith(path, expect.any(String));
+    expect(writer).toHaveBeenCalledWith(path, expect.any(String), undefined, 7);
     expect(statSync(`${path}.lock`).isDirectory()).toBe(true);
   } finally {
     release.resolve();
@@ -70,17 +70,54 @@ it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionReposit
   expect(sessions.loadSession(ID)).toEqual([]);
 });
 
-it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionRepository]] as const)("reuses the search handle and avoids reloading unchanged content for a rename in %s", async (_kind, Repository) => {
+it.each(["direct", "refreshed"] as const)("leaves the index unchanged at shutdown after %s admission is withdrawn", async (mode) => {
+  let enabled = true;
+  const policy = () => enabled ? "enabled" as const : "inactive" as const;
+  const repository = new WindowsSessionRepository({
+    aveDir: dir,
+    ...(mode === "direct" ? { getSearchIndexPolicy: policy } : { refreshSearchIndexPolicy: async () => policy }),
+  });
+  sessions = repository;
+  await repository.saveSession(ID, ROWS);
+  expect(await repository.searchSessionsWithCurrentPolicy("searchable")).toHaveLength(1);
+  const index = join(dir, "search", "index.db");
+  const before = readFileSync(index);
+  enabled = false;
+  expect(await repository.searchSessionsWithCurrentPolicy("searchable")).toEqual([]);
+  repository.closeSearchIndex();
+  expect(readFileSync(index).equals(before)).toBe(true);
+});
+
+it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionRepository]] as const)("reindexes cleared tool output from persisted rows on rename in %s", async (_kind, Repository) => {
   sessions = new Repository({ aveDir: dir });
+  await sessions.saveSession(ID, [...ROWS, {
+    role: "tool_result", toolUseId: "result", toolName: "read_file", content: "ephemeralneedle",
+    meta: { compactedAt: "2026-01-01T00:00:00.000Z" },
+  }]);
+  expect(sessions.searchSessions("ephemeralneedle")).toHaveLength(1);
+  await sessions.updateSessionRowFields(ID, { title: "Updated" });
+  expect(sessions.searchSessions("ephemeralneedle")).toEqual([]);
+  expect(sessions.searchSessions("searchable")).toHaveLength(1);
+});
+
+it("releases ordinary handles between operations on locking hosts and otherwise reuses them until shutdown", async () => {
   const close = vi.spyOn(SessionSearchIndex.prototype, "close");
   await sessions.saveSession(ID, ROWS);
+  expect(sessions.searchSessions("searchable")).toHaveLength(1);
+  expect(close).toHaveBeenCalledTimes(process.platform === "win32" ? 2 : 0);
+  close.mockClear();
+  sessions.closeSearchIndex();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it.each([["ordinary", SessionRepository], ["policy-aware", WindowsSessionRepository]] as const)("reuses persisted search content on a repeated rename in %s", async (_kind, Repository) => {
+  sessions = new Repository({ aveDir: dir });
+  await sessions.saveSession(ID, ROWS);
+  await sessions.updateSessionRowFields(ID, { title: "First" });
   const read = vi.spyOn(sessions, "loadSession");
   await sessions.updateSessionRowFields(ID, { title: "Renamed" });
   expect(sessions.searchSessions("searchable")).toHaveLength(1);
-  expect.soft(read).not.toHaveBeenCalled();
-  expect.soft(close).not.toHaveBeenCalled();
-  sessions.closeSearchIndex();
-  expect(close).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
   expect(sessions.getSessionListEntry(ID)?.title).toBe("Renamed");
 });
 
@@ -131,6 +168,7 @@ it("extends cached ownership when progress appends a tool result", async () => {
   const outputArtifact = await capture.finish();
   const result = { role: "tool_result", toolUseId: "progress", content: "log", meta: { outputArtifact, messageId: "row" } };
   expect(await sessions.appendSessionProgress(ID, [result])).toBe("appended");
+  capture.abandon?.();
   vi.mocked(readFileSync).mockClear();
   const next = sessions.startToolOutputCapture(ID, "later");
   await next.finish();

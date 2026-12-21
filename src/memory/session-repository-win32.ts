@@ -5,7 +5,7 @@ import { withFileLock } from "../lib/with-file-lock.js";
 import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { projectRootKey } from "../shared/project-identity.js";
-import type { IndexedSessionInput, SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
+import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
 import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
@@ -44,6 +44,7 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
 
 export class WindowsSessionRepository extends SessionRepository {
+  protected override readonly reuseIndex = false;
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
   private readonly refreshSearchIndexPolicy: (() => Promise<() => SessionSearchIndexPolicy>) | undefined;
   private readonly searchIndexQueue: Array<(admit: () => SessionSearchIndexPolicy) => void> = [];
@@ -65,25 +66,30 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override closeSearchIndex(): void {
-    // Work still waiting for its policy runs as refused: writes leave a repair intent, reads answer nothing.
-    for (const work of [...this.searchIndexBatch.splice(0), ...this.searchIndexQueue.splice(0)]) {
+    // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
+    this.runSearchBatch([...this.searchIndexBatch.splice(0), ...this.searchIndexQueue.splice(0)], () => "inactive");
+    this.pendingSearchWrites.clear();
+    this.lastProjection = undefined;
+  }
+
+  private runSearchBatch(batch: typeof this.searchIndexQueue, admit: () => SessionSearchIndexPolicy): void {
+    for (const work of batch) {
       try {
-        work(() => "inactive");
+        work(admit);
       } catch (error) {
         log.warn({ error }, "session search index work failed");
       }
     }
-    this.pendingSearchWrites.clear();
-    super.closeSearchIndex();
   }
 
   private withSearchIndexPolicy(work: (admit: () => SessionSearchIndexPolicy) => void): void {
-    if (this.refreshSearchIndexPolicy === undefined) {
+    const refresh = this.refreshSearchIndexPolicy;
+    if (refresh === undefined) {
       work(this.getSearchIndexPolicy);
       return;
     }
     this.searchIndexQueue.push(work);
-    this.searchIndexDrain ??= this.drainSearchIndexQueue(this.refreshSearchIndexPolicy);
+    this.searchIndexDrain ??= this.drainSearchIndexQueue(refresh);
   }
 
   private async drainSearchIndexQueue(refresh: () => Promise<() => SessionSearchIndexPolicy>): Promise<void> {
@@ -94,13 +100,7 @@ export class WindowsSessionRepository extends SessionRepository {
         const readPolicy = await refresh().catch((): (() => SessionSearchIndexPolicy) => () => "inactive");
         const admit = (): SessionSearchIndexPolicy => revision === this.searchSourceRevision && this.searchSourceWrites === 0
           ? readPolicy() : "inactive";
-        for (const work of this.searchIndexBatch.splice(0)) {
-          try {
-            work(admit);
-          } catch (error) {
-            log.warn({ error }, "session search index work failed");
-          }
-        }
+        this.runSearchBatch(this.searchIndexBatch.splice(0), admit);
       }
     } finally {
       this.searchIndexDrain = undefined;
@@ -270,9 +270,9 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override indexSessionForSearch(sessionId: string, messages: unknown[] | undefined): void {
-    if (!this.canUseSearchIndex("write", this.getSearchIndexPolicy) || !this.searchIndex.open()) return;
+    if (!this.canUseSearchIndex("write", this.getSearchIndexPolicy)) return;
     try {
-      if (!this.writeSessionSearchRow(sessionId, messages)) this.recordSearchRepairIntent();
+      if (this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages)) === false) this.recordSearchRepairIntent();
     } catch (error) {
       this.recordSearchRepairIntent();
       log.warn({ error }, "could not update session search row");
@@ -280,12 +280,13 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private flushSearchWrites(admit: () => SessionSearchIndexPolicy): void {
-    if (this.pendingSearchWrites.size === 0) return;
+    const pending = this.pendingSearchWrites;
+    if (pending.size === 0) return;
     // Recovery may have already projected every pending source change.
-    if (!this.canUseSearchIndex("write", admit) || this.pendingSearchWrites.size === 0) return;
+    if (!this.canUseSearchIndex("write", admit) || pending.size === 0) return;
     try {
       if (!this.searchIndex.open()) throw new Error("could not open session search index for writing");
-      for (const sessionId of this.pendingSearchWrites) {
+      for (const sessionId of pending) {
         if (!this.writeSessionSearchRow(sessionId)) {
           throw new Error("could not commit session search row");
         }
@@ -295,7 +296,8 @@ export class WindowsSessionRepository extends SessionRepository {
       this.searchIndexState = "stale";
       log.warn({ error }, "could not project queued session search changes");
     } finally {
-      this.pendingSearchWrites.clear();
+      this.searchIndex.close();
+      pending.clear();
     }
   }
 
@@ -344,7 +346,6 @@ export class WindowsSessionRepository extends SessionRepository {
       if (this.searchSourceWrites > 0) return false;
       const policy = admit();
       if (policy === "inactive") {
-        // Leave the handle idle. Closing the last connection can checkpoint the log into the protected index.
         this.lastProjection = undefined;
         if (operation === "write") this.recordSearchRepairIntent();
         return false;
@@ -357,7 +358,9 @@ export class WindowsSessionRepository extends SessionRepository {
         this.rebuildSessionSearchRows();
       }
       if (policy === "enabled-with-recovery" && !this.searchIndexChecked) {
-        if (!this.hasPopulatedSearchIndex()) this.rebuildSessionSearchRows();
+        if (statPathIfPresent(this.searchIndex.getDbPath()) === null || !this.hasUsableIndex("recovery")) {
+          this.rebuildSessionSearchRows();
+        }
         this.searchIndexChecked = true;
       }
       return true;
@@ -367,25 +370,8 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private hasPopulatedSearchIndex(): boolean {
-    if (statPathIfPresent(this.searchIndex.getDbPath()) === null || !this.searchIndex.open()) return false;
-    try {
-      return this.searchIndex.rowCount() > 0;
-    } finally {
-      this.searchIndex.close();
-    }
-  }
-
-  private *sessionSearchInputs(): Iterable<IndexedSessionInput> {
-    const sessionFiles = this.listSessionJsonlFiles().sort();
-    for (const file of sessionFiles) {
-      const sessionId = file.slice(0, -".jsonl".length);
-      if (!isValidSessionId(sessionId)) continue;
-      const messages = this.loadSession(sessionId);
-      if (!Array.isArray(messages)) continue;
-      const input = this.buildIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
-      if (input) yield input;
-    }
+  private hasUsableIndex(check: "boot" | "recovery"): boolean {
+    return this.withOpenIndex(index => index.rowCount() > 0 || (check === "boot" && this.listSessionJsonlFiles().length === 0)) ?? false;
   }
 
   private rebuildSessionSearchRows(): void {
@@ -422,21 +408,9 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override verifyOrRebuildSearchIndex(): Promise<void> {
-    return this.answerFromSearchIndex((admit) => this.verifyOrRebuildSearchIndexUnder(admit));
-  }
-
-  private verifyOrRebuildSearchIndexUnder(admit: () => SessionSearchIndexPolicy): void {
-    if (!this.canUseSearchIndex("read", admit)) return;
-    const opened = this.searchIndex.open();
-    if (opened) {
-      try {
-        // Skip transcript enumeration for healthy populated indexes.
-        if (this.searchIndex.rowCount() > 0 || this.listSessionJsonlFiles().length === 0) return;
-      } finally {
-        this.searchIndex.close();
-      }
-    }
-    this.rebuildSessionSearchRows();
+    return this.answerFromSearchIndex((admit) => {
+      if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
+    });
   }
 
   protected override writeCheckpointSnapshotLocked(targetPath: string, lines: string): void {
