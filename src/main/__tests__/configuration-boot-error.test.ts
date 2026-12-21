@@ -85,7 +85,13 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
   return { handle, quit, showProviderError, context, controller, retireWindowsDesktopPathFacts, main: main.getText() };
 }
 
-async function pendingDesktopStartup(recovery = false) {
+const DESKTOP_CONNECTIONS = "./main/desktop-connections.js";
+const IPC_BRIDGE = "./ipc-bridge.js";
+
+async function pendingDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE }: {
+  recovery?: boolean;
+  pendingImport?: typeof DESKTOP_CONNECTIONS | typeof IPC_BRIDGE;
+} = {}) {
   const boot = bootstrapFailureHandler();
   const pending = deferred<Error | undefined>();
   const win = { isDestroyed: () => false };
@@ -110,11 +116,13 @@ async function pendingDesktopStartup(recovery = false) {
   };
   const loadModule = vi.fn(async (path: string) => {
     if (path === "./desktop-boot.js") return { bootstrap: () => services };
-    if (path === "./main/desktop-connections.js") return connections;
-    if (path !== "./ipc-bridge.js") throw new Error(`Unexpected startup dependency ${path}`);
-    const failure = await pending.promise;
-    if (failure) throw failure;
-    return { registerIpcHandlers };
+    if (path === pendingImport) {
+      const failure = await pending.promise;
+      if (failure) throw failure;
+    }
+    if (path === DESKTOP_CONNECTIONS) return connections;
+    if (path === IPC_BRIDGE) return { registerIpcHandlers };
+    throw new Error(`Unexpected startup dependency ${path}`);
   });
   // Run the whole startup function so an earlier renderer handoff is observable.
   const script = transformSync(`(${boot.main.replaceAll("import(", "loadModule(")})()`, {
@@ -137,7 +145,7 @@ async function pendingDesktopStartup(recovery = false) {
   const startup = (runInNewContext(script, context) as Promise<void>).catch(boot.handle);
   await afterQueuedCallbacks();
   expect(context.log.error).not.toHaveBeenCalled();
-  expect(loadModule).toHaveBeenLastCalledWith("./ipc-bridge.js");
+  expect(loadModule).toHaveBeenLastCalledWith(pendingImport);
   expect(registerIpcHandlers).not.toHaveBeenCalled();
   expect(setRendererReloadReady).not.toHaveBeenCalled();
   expect(startRoutinesScheduler).not.toHaveBeenCalled();
@@ -153,7 +161,7 @@ async function pendingDesktopStartup(recovery = false) {
 
 describe("deferred desktop IPC startup", () => {
   it.each([false, true])("registers before opening the renderer (recovery: %s)", async (recovery) => {
-    const boot = await pendingDesktopStartup(recovery);
+    const boot = await pendingDesktopStartup({ recovery });
     await boot.settle();
     expect(boot.context.log.error).not.toHaveBeenCalled();
     expect(boot.registerIpcHandlers).toHaveBeenCalledOnce();
@@ -204,18 +212,24 @@ describe("deferred desktop IPC startup", () => {
     expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
   });
 
-  it.each(["resolve", "reject"])("leaves shutdown in charge when quit precedes import %s", async (outcome) => {
-    const boot = await pendingDesktopStartup();
-    boot.context.isAppQuitRequested = () => true;
-    await boot.settle(outcome === "reject" ? new Error("late load failure") : undefined);
-    expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
-    expect(boot.setRendererReloadReady).not.toHaveBeenCalled();
-    expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
-    expect(boot.context.log.error).not.toHaveBeenCalled();
-    expect(dialog.showErrorBox).not.toHaveBeenCalled();
-    expect(boot.quit).not.toHaveBeenCalled();
-    expect(boot.context.guiBootstrapFailed).toBe(false);
-    expect(boot.context.process.exitCode).toBeUndefined();
+  describe.each([DESKTOP_CONNECTIONS, IPC_BRIDGE] as const)("quit during %s import", (pendingImport) => {
+    it.each(["resolve", "reject"])("leaves shutdown in charge on late %s", async (outcome) => {
+      const boot = await pendingDesktopStartup({ pendingImport });
+      boot.context.isAppQuitRequested = () => true;
+      await boot.settle(outcome === "reject" ? new Error("late load failure") : undefined);
+      expect(boot.registerTransportShutdown).toHaveBeenCalledTimes(pendingImport === DESKTOP_CONNECTIONS ? 0 : 1);
+      expect(boot.connections.maybeStartLocalApiServer).not.toHaveBeenCalled();
+      expect(boot.connections.maybeStartTailnetObserverServer).not.toHaveBeenCalled();
+      expect(boot.connections.maybeStartRemoteA2AReceiverServer).not.toHaveBeenCalled();
+      expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
+      expect(boot.setRendererReloadReady).not.toHaveBeenCalled();
+      expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
+      expect(boot.context.log.error).not.toHaveBeenCalled();
+      expect(dialog.showErrorBox).not.toHaveBeenCalled();
+      expect(boot.quit).not.toHaveBeenCalled();
+      expect(boot.context.guiBootstrapFailed).toBe(false);
+      expect(boot.context.process.exitCode).toBeUndefined();
+    });
   });
 });
 
