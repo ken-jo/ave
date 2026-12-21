@@ -3400,6 +3400,7 @@ async function runToolInvocationAttempt(
       approvedInvocation: opts.approvedInvocation,
       refreshApprovedInvocation: opts.refreshApprovedInvocation,
       onBrowserActionActing: opts.onBrowserActionActing,
+      browserCallerAbortSignal: opts.browserCallerAbortSignal,
       onBrowserActionRefused: opts.onBrowserActionRefused,
       fileTargetSeal,
       imageTargetPath: isWindows && tool.name === "view_image" ? canonicalTargets[0]?.runtimePath : undefined,

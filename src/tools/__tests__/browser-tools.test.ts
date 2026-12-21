@@ -195,6 +195,9 @@ function codeCall(tool: BrowserToolName, input: Record<string, unknown>): { code
   return { code: `const r = await browser.${method}(${JSON.stringify(input)}); if (!r.ok) throw new Error(r.raw); return { header: r.header, body: r.body };` };
 }
 
+/** Lets a handler that outlived its settled call write anything it still would. */
+const settleLateRows = () => new Promise((resolve) => setTimeout(resolve, 100));
+
 describe("browser tools", () => {
   // Model-side browser work runs as browser_execute scripts; without the holder fixture they run unconfined.
   let sandboxBundleRoot: string;
@@ -334,7 +337,7 @@ describe("browser tools", () => {
     const history = new ConversationHistory();
     let seq = 0;
     /** Runs a model tool by name, or a browser action through the same binding browser_execute's inner calls use. */
-    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION) => {
+    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION, abortSignal?: AbortSignal) => {
       seq += 1;
       const browserAction = surface.actionTools.get(name as BrowserToolName);
       const toolUseId = `call-${seq}`;
@@ -352,6 +355,7 @@ describe("browser tools", () => {
             browserPreview = meta.browserPreview;
           } },
           ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(abortSignal ? { abortSignal } : {}),
           ...(browserAction ? { browserAction } : {}),
           executionCwd: dir,
           permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
@@ -1892,6 +1896,149 @@ describe("browser tools", () => {
       .toMatchObject({ isError: true, output: expect.stringContaining("browser pane is no longer empty") });
     expect(h.cards).toHaveLength(1);
     expect(sendTabOp).not.toHaveBeenCalled();
+  });
+
+  // Stop ends the call at its open card: the call's one row is the cancellation, never the admission's bare allow.
+  it.each([
+    ["site", "direct"], ["site", "scripted"], ["destination", "direct"], ["destination", "scripted"],
+  ] as const)("records Stop during a pending %s card as the call's cancellation (%s)", async (card, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    // The destination rule also asks at admission; that card is answered, and Stop lands on the in-call destination card.
+    const h = harness({ onCard: (pending) => {
+      if (card === "site" ? pending.browserSite !== undefined : pending.reasonCode === "destination-rule-ask") stop.abort();
+    } });
+    const agent = await h.agentTab("https://a.example/");
+    if (card === "destination") await h.manager.addRulePersist({ pattern: "WebFetch(domain:b.example)", action: "ask" }, { kind: "user" });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = () => capture.events.slice(before);
+    // The admission's ask is not a terminal row; every other decision row of the call is.
+    const rows = (tool: string) => events().filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
+    await vi.waitFor(() => expect(rows(BROWSER_TOOL.navigate)).toHaveLength(1));
+    // The handler keeps running after the Stop settled the call; a late second row would land by now.
+    await settleLateRows();
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    if (card === "destination") expect(h.cards.filter((pending) => pending.reasonCode === "destination-rule-ask")).toHaveLength(1);
+    expect(rows(BROWSER_TOOL.navigate)).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", terminationReason: "user-abort" })]);
+    // The dispatcher itself was admitted and running; a Stop mid-execution keeps its allow.
+    if (kind === "scripted") expect(rows(BROWSER_TOOL.execute)).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+    expect(h.manager.browserSites.allows(HOST_SESSION, "https://b.example/next")).toBe(false);
+  });
+
+  // A card the person answered is closed: a Stop while the page loads keeps the admission's allow as the call's row.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop lands after the site card was answered (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const navigate = h.page.actions.navigate;
+    h.page.actions.navigate = async (target, url, origin) => {
+      await target.authorizeSite?.(url);
+      stop.abort();
+      return navigate(target, url, origin);
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+  });
+
+  // A card wait that throws never reaches its admission. The site gate keeps that failure for its request and the click
+  // goes on; the card is closed, so a Stop while the click settles keeps the click's allow.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop follows a site card wait that threw (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const wait = vi.spyOn(h.gate, "requestAndWait").mockRejectedValueOnce(new Error("card integrity failure"));
+    let event: Parameters<CdpSession["onEvent"]>[0] = () => {};
+    const cdp: CdpSession = { send: async () => {}, onEvent: (listener) => { event = listener; return () => {}; } };
+    h.page.actions.click = async (target) => {
+      if (!target.authorizeSite) throw new Error("Missing site authorization");
+      const gate = await gateBrowserSiteNavigation(cdp, "main", { active: () => !target.signal.aborted, signal: target.signal, authorize: target.authorizeSite });
+      event("Fetch.requestPaused", { requestId: "original", frameId: "main", resourceType: "Document", request: { url: "https://b.example/" } });
+      try {
+        await vi.waitFor(() => expect(gate.waiting()).toBe(false));
+      } finally { gate(); }
+      stop.abort();
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, ref: "e1" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.click, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.click);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+  });
+
+  // A script failure that ends only the step (here the script throws with the navigation in flight) is not the user's
+  // Stop: the step keeps its row.
+  it("does not record a script failure during a pending site card as the user's Stop", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    let cardShown!: () => void;
+    const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+    const h = harness({ leaveCardUnanswered: true, onCard: (card) => { if (card.browserSite !== undefined) cardShown(); } });
+    const agent = await h.agentTab("https://a.example/");
+    // The script's read returns only once the site card is open, so its throw lands while the card is pending.
+    const snapshot = h.page.actions.snapshot;
+    h.page.actions.snapshot = async (...args) => { await shown; return snapshot(...args); };
+    const before = capture.events.length;
+    const code = `const nav = browser.navigate(${JSON.stringify({ tabId: agent.handle, url: "https://b.example/next" })}); nav.catch(() => {});
+      await browser.snapshot(${JSON.stringify({ tabId: agent.handle })});
+      throw new Error("script failed");`;
+    const result = await h.run(BROWSER_TOOL.execute, { code });
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("script failed") });
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
+  });
+
+  // A Stop that lands before the site card opens settles the call; no card opens afterwards to be cancelled.
+  it.each(["direct", "scripted"] as const)("opens no site card after Stop lands before it (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    // The navigation's first destination check runs inside its site authorization, right before the site card.
+    let armed = true;
+    const check = h.manager.checkNetworkRules.bind(h.manager);
+    vi.spyOn(h.manager, "checkNetworkRules").mockImplementation(async (...args) => {
+      const rules = await check(...args);
+      if (armed) { armed = false; stop.abort(); }
+      return rules;
+    });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(stop.signal.aborted).toBe(true);
+    expect(events().filter((event) => event.event === "approval_requested" || event.event === "approval_cancelled")).toEqual([]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
   });
 
   it("defaults to an owned background tab when none is shown", async () => {

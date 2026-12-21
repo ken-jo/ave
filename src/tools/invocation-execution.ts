@@ -18,7 +18,7 @@ import type { PermissionEvaluationContext } from "../permissions/evaluation-cont
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
-import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
+import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import { disposableContainerCapability, resolveReviewerSandboxCapability } from "../permissions/sandbox-capability.js";
 import type { ToolOutputArtifactInfo, ToolOutputCapture } from "../shared/tool-output-artifact.js";
@@ -218,6 +218,7 @@ export interface ExecutionStageContext {
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
   onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
+  browserCallerAbortSignal?: ExecuteOptions["browserCallerAbortSignal"];
   onBrowserActionRefused?: ExecuteOptions["onBrowserActionRefused"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
@@ -794,7 +795,25 @@ export async function executeAuthorizedToolInvocation(
       refusal("approval rejected by host", HOST_PROVENANCE),
     );
   };
+  // Set when the user's Stop lands while a site or destination card is open (from its request until its answer is
+  // admitted): the call ends at that card, so its row is the Stop's cancellation, not the admission's allow. For a
+  // browser_execute step the Stop is its dispatcher's signal; a script failure that ends only the step keeps the allow.
+  let browserCardAborted = false;
+  const openBrowserCards = new Set<ApprovalRequestInput>();
+  const userStopSignal = context.browserCallerAbortSignal ?? abortSignal;
+  const markBrowserCardAbort = (): void => { if (userStopSignal?.aborted) browserCardAborted = true; };
+  const openBrowserCard = (opened: ApprovalRequestInput[], request: ApprovalRequestInput): void => {
+    // A call already stopped opens no card: its row is settled, and the card would only log a stray cancellation.
+    abortSignal?.throwIfAborted();
+    if (openBrowserCards.size === 0) abortSignal?.addEventListener("abort", markBrowserCardAbort, { once: true });
+    openBrowserCards.add(request);
+    opened.push(request);
+  };
+  const closeBrowserCard = (request: ApprovalRequestInput): void => {
+    if (openBrowserCards.delete(request) && openBrowserCards.size === 0) abortSignal?.removeEventListener("abort", markBrowserCardAbort);
+  };
   const admitBrowserApproval = (decision: ApprovalDecision, request: ApprovalRequestInput): void => {
+    closeBrowserCard(request);
     try {
       admitApprovalAnswer(decision, { requestId: request.id, toolName: request.toolName, toolUseId: request.invocationToolUseId });
     } catch (error) {
@@ -813,66 +832,74 @@ export async function executeAuthorizedToolInvocation(
     cwd: executionCwd,
     ...(isCanonicalBrowserTool(tool) ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
-        const unattended = unattendedApprovalDenial();
-        if (unattended) throw markHostRefusal(new Error(unattended));
-        const siteSignal = AbortSignal.any([...(abortSignal ? [abortSignal] : []), ...(lifecycleSignal ? [lifecycleSignal] : [])]);
-        const manager = services.permissionManager;
-        const gate = services.approvalGate;
-        const origin = browserOrigin(url);
-        if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error(NO_APPROVER_MESSAGE);
-        if (!manager || !gate || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
-          throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
-        }
-        siteSignal.throwIfAborted();
-        if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
-        const rules = await manager.checkNetworkRules(url, executionCwd, false);
-        if (rules.admissionDenial || rules.decision === "deny") throw new Error(rules.admissionDenial ?? "Browser destination denied");
-        let destinationEpochs = rules.answerEpochs;
-        const recheckDestination = async () => {
-          const now = await manager.checkNetworkRules(url, executionCwd, false);
-          const eligible = !now.admissionDenial && now.decision !== "deny"
-            && (now.decision !== "ask" || rules.decision === "ask") && (!now.exfiltration || Boolean(rules.exfiltration));
-          if (!eligible) return { decision: "deny" } as const;
-          destinationEpochs = now.answerEpochs;
-          return { decision: "allow" } as const;
-        };
-        const screened = screenEgressRequest({ url, allowPrivateNetwork: false });
-        if (rules.decision === "ask" || (rules.exfiltration || screened.outcome === "screened") && !(humanApproved && url === finalInput.url)) {
-          const actionOpened = destinationEpochs;
-          const actionRequest = {
-            id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network", args: { url },
-            reason: rules.decision === "ask" ? "A destination rule requires approval for this navigation." : "This navigation carries an exfiltration signal and requires human consent.",
-            reasonCode: rules.decision === "ask" ? "destination-rule-ask" : "exfiltration-guardrail", createdAt: Date.now(), sessionId, abortSignal: siteSignal,
-            remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, forceExplicit: true,
-            durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
+        const openedCards: ApprovalRequestInput[] = [];
+        try {
+          const unattended = unattendedApprovalDenial();
+          if (unattended) throw markHostRefusal(new Error(unattended));
+          const siteSignal = AbortSignal.any([...(abortSignal ? [abortSignal] : []), ...(lifecycleSignal ? [lifecycleSignal] : [])]);
+          const manager = services.permissionManager;
+          const gate = services.approvalGate;
+          const origin = browserOrigin(url);
+          if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error(NO_APPROVER_MESSAGE);
+          if (!manager || !gate || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
+            throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
+          }
+          siteSignal.throwIfAborted();
+          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
+          const rules = await manager.checkNetworkRules(url, executionCwd, false);
+          if (rules.admissionDenial || rules.decision === "deny") throw new Error(rules.admissionDenial ?? "Browser destination denied");
+          let destinationEpochs = rules.answerEpochs;
+          const recheckDestination = async () => {
+            const now = await manager.checkNetworkRules(url, executionCwd, false);
+            const eligible = !now.admissionDenial && now.decision !== "deny"
+              && (now.decision !== "ask" || rules.decision === "ask") && (!now.exfiltration || Boolean(rules.exfiltration));
+            if (!eligible) return { decision: "deny" } as const;
+            destinationEpochs = now.answerEpochs;
+            return { decision: "allow" } as const;
+          };
+          const screened = screenEgressRequest({ url, allowPrivateNetwork: false });
+          if (rules.decision === "ask" || (rules.exfiltration || screened.outcome === "screened") && !(humanApproved && url === finalInput.url)) {
+            const actionOpened = destinationEpochs;
+            const actionRequest = {
+              id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network", args: { url },
+              reason: rules.decision === "ask" ? "A destination rule requires approval for this navigation." : "This navigation carries an exfiltration signal and requires human consent.",
+              reasonCode: rules.decision === "ask" ? "destination-rule-ask" : "exfiltration-guardrail", createdAt: Date.now(), sessionId, abortSignal: siteSignal,
+              remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, forceExplicit: true,
+              durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
+            } satisfies ApprovalRequestInput;
+            if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, gate);
+            openBrowserCard(openedCards, actionRequest);
+            const actionDecision = await gate.requestAndWait(actionRequest);
+            admitBrowserApproval(actionDecision, actionRequest);
+            siteSignal.throwIfAborted();
+            if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, actionOpened, true, recheckDestination)) throw new Error("Browser navigation authority changed");
+          }
+          if (manager.browserSites.allows(sessionId, url)) {
+            siteSignal.throwIfAborted();
+            if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, destinationEpochs, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Browser navigation authority changed");
+            return;
+          }
+          const siteOpened = destinationEpochs;
+          const siteRequest = {
+            id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network",
+            browserSite: origin, toolUseId: toolUse.id, invocationToolUseId: toolUse.id, args: { url }, reason: "Opening this site requires session consent.", createdAt: Date.now(),
+            sessionId, abortSignal: siteSignal, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority,
+            forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"],
           } satisfies ApprovalRequestInput;
-          if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, gate);
-          const actionDecision = await gate.requestAndWait(actionRequest);
-          admitBrowserApproval(actionDecision, actionRequest);
+          openBrowserCard(openedCards, siteRequest);
+          const siteDecision = await gate.requestAndWait(siteRequest);
+          admitBrowserApproval(siteDecision, siteRequest);
           siteSignal.throwIfAborted();
-          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, actionOpened, true, recheckDestination)) throw new Error("Browser navigation authority changed");
-        }
-        if (manager.browserSites.allows(sessionId, url)) {
+          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
+          if (!await personAnswerStands(manager, siteOpened, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Permission policy changed during site approval");
+          const choice = gate.consumeBrowserSiteChoice(siteDecision, sessionId, origin);
+          if (choice === undefined) throw browserApprovalRejected();
           siteSignal.throwIfAborted();
-          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, destinationEpochs, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Browser navigation authority changed");
-          return;
+          manager.browserSites.allow(sessionId, url, choice);
+        } finally {
+          // A card whose wait threw never reached its admission; it is not open any more.
+          for (const card of openedCards) closeBrowserCard(card);
         }
-        const siteOpened = destinationEpochs;
-        const siteRequest = {
-          id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network",
-          browserSite: origin, toolUseId: toolUse.id, invocationToolUseId: toolUse.id, args: { url }, reason: "Opening this site requires session consent.", createdAt: Date.now(),
-          sessionId, abortSignal: siteSignal, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority,
-          forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"],
-        } satisfies ApprovalRequestInput;
-        const siteDecision = await gate.requestAndWait(siteRequest);
-        admitBrowserApproval(siteDecision, siteRequest);
-        siteSignal.throwIfAborted();
-        if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
-        if (!await personAnswerStands(manager, siteOpened, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Permission policy changed during site approval");
-        const choice = gate.consumeBrowserSiteChoice(siteDecision, sessionId, origin);
-        if (choice === undefined) throw browserApprovalRejected();
-        siteSignal.throwIfAborted();
-        manager.browserSites.allow(sessionId, url, choice);
       },
       hasExactBrowserSiteGrant: (url: string) => Boolean(sessionId && services.permissionManager?.browserSites.hasExactOriginGrant(sessionId, url)),
       onBrowserSiteRevoked: (targetUrl: string, listener: () => void) => {
@@ -923,6 +950,7 @@ export async function executeAuthorizedToolInvocation(
               abortSignal: stepSignal,
               browserAction,
               ...(onActing ? { onBrowserActionActing: onActing } : {}),
+              ...(abortSignal ? { browserCallerAbortSignal: abortSignal } : {}),
               // Several stages may each see the same refusal; the run hears it once.
               ...(onRefused ? { onBrowserActionRefused: () => { if (refusalHeard) return; refusalHeard = true; onRefused(); } } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
@@ -1544,6 +1572,7 @@ export async function executeAuthorizedToolInvocation(
   const executeAdmittedHandler = async (): Promise<ToolCeilingOutcome<Awaited<ReturnType<Tool["execute"]>>>> => {
     while (true) {
       const attempt = await runWithCeiling(attemptHandler, effectiveCeilingMs, abortSignal, toolUse.name);
+      if (!attempt.ok && attempt.reason === "user-abort" && browserCardAborted) permissionResult = userAbortRefusal();
       if (attempt.ok || attempt.reason !== "error") return attempt;
       const browserFailure = browserApprovalErrorOf(attempt.error);
       if (browserFailure) {

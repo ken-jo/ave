@@ -172,6 +172,8 @@ export interface ExecuteOptions {
   browserAction?: import("./base.js").Tool;
   /** Called once, right before the bound browser action executes (after its approval), unless it was aborted first. */
   onBrowserActionActing?: () => void;
+  /** The dispatching browser_execute call's own signal; set only by its dispatcher. Its abort is the user's Stop. */
+  browserCallerAbortSignal?: AbortSignal;
   /** Called at most once per bound browser action, when the host fixes its refusal: before the refusal's bookkeeping,
    * post hooks or audit await, so browser_execute stops its other calls before one approved meanwhile acts. The
    * refused result still follows and carries the refusal's text. */
