@@ -457,9 +457,25 @@ const ADMISSION_PATH_PATTERNS = new Set([
     && !USER_SECRET_FILE_PATTERNS.includes(pattern)),
 ]);
 
+type PathMatcher = (path: string) => string | null;
+
+// Share the matcher, never the verdict. Each canonicalizer owns its own resolution of the policy roots.
+function matchInDecision(path: string, owner: object, key: string, create: () => PathMatcher): string | null {
+  if (!path) return null;
+  return withLocalityDecision(() => {
+    const matchers = decisionMemo<PathMatcher>(owner);
+    let match = matchers.get(key);
+    if (!match) {
+      match = create();
+      matchers.set(key, match);
+    }
+    return match(path);
+  });
+}
+
 /** Match host credential admission patterns against an already normalized absolute spelling. */
-export function isAdmissionDeniedPath(absPath: string, effect: PathEffect = "write", canonicalize?: (path: string) => string): string | null {
-  return absPath ? createAdmissionDeniedPathMatcher(effect, undefined, canonicalize)(absPath) : null;
+export function isAdmissionDeniedPath(absPath: string, effect: PathEffect = "write", canonicalize: (path: string) => string = canonicalizePathForMatch): string | null {
+  return matchInDecision(absPath, canonicalize, `admission:${effect}`, () => createAdmissionDeniedPathMatcher(effect, undefined, canonicalize));
 }
 
 export function createAdmissionDeniedPathMatcher(effect: PathEffect = "write", spend?: () => void, canonicalize: (path: string) => string = canonicalizePathForMatch): (absPath: string) => string | null {
@@ -1005,7 +1021,8 @@ export type KeyMaterialAudience = "agent" | "person";
 
 /** Match ordinary secret evidence, including host stores, against a normalized absolute spelling. */
 export function isSensitivePath(absPath: string, effect: PathEffect = "write", audience: KeyMaterialAudience = "agent"): string | null {
-  return absPath ? createPathSensitivityMatcher(effect, undefined, canonicalizePathForMatch, false, audience)(absPath) : null;
+  return matchInDecision(absPath, canonicalizePathForMatch, `sensitive:${effect}:${audience}`,
+    () => createPathSensitivityMatcher(effect, undefined, canonicalizePathForMatch, false, audience));
 }
 
 /**

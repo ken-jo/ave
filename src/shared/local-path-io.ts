@@ -107,6 +107,8 @@ export function withLocalityDecision<T>(fn: () => T, decision?: LocalityDecision
       return result;
     } finally {
       active = previous;
+      // An explicit POSIX handle may be entered again after an await. Its synchronous facts cannot follow it.
+      if (decision !== undefined) chosen.memos.clear();
     }
   }
   if (!(chosen instanceof Decision) || chosen.detached || !chosen.open || (active !== undefined && chosen !== active)) {
