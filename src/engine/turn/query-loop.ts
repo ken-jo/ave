@@ -427,6 +427,41 @@ export async function queryLoop(
     };
     let pluginExpansions = 0;
     const promotedToolNamesForTurn: string[] = [];
+    let pendingBuiltinNotice = "";
+    const searchTools = (uses: ToolUseBlock[]) => {
+      const loadedToolNames = new Set(toolSchemas.map((tool) => tool.name));
+      const outcome = handleToolSearch(uses, {
+        turnSearches: toolSearches,
+        sessionSearches: self.sessionToolSearches,
+        activeToolNames: scope.activeToolNames,
+        loadedToolNames,
+        loadedTools: toolSchemas.map(({ name, description }) => ({ name, description })),
+        catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
+      });
+      toolSearches = outcome.nextTurnSearches;
+      self.sessionToolSearches = outcome.nextSessionSearches;
+      promotedToolNamesForTurn.push(...outcome.promotedToolNames);
+      if (!outcome.promotedToolNames.length) return { ...outcome, addedSchemas: 0 };
+
+      const previousCount = toolSchemas.length;
+      toolSchemas = rebuildTurnToolSchemas();
+      const addedSchemas = Math.max(0, toolSchemas.length - previousCount);
+      // Only announce schemas actually sent, excluding earlier loads and explicit matches.
+      const automatic = toolSchemas.map((tool) => tool.name).filter((name) =>
+        scope.deferredBuiltinNames?.has(name) && !loadedToolNames.has(name) && !outcome.promotedToolNames.includes(name),
+      );
+      const notice = automatic.length ? t("be_conversationLoop.builtinsLoaded", { names: automatic.join(", ") }) : "";
+      if (notice) pendingBuiltinNotice = notice;
+      for (const result of outcome.results) {
+        if (result.is_error) continue;
+        result.content = t("be_conversationLoop.searchToolLoaded", {
+          content: notice ? `${result.content} ${notice}` : result.content,
+          loadedCount: toolSchemas.length,
+          added: addedSchemas,
+        });
+      }
+      return { ...outcome, addedSchemas };
+    };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
     const turnMemoryUse: TurnMemoryUse = {
@@ -866,6 +901,12 @@ export async function queryLoop(
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
           emitted = rendered.emitted;
+        }
+        // Correct the earlier catalog on the new row without rewriting the cached request prefix.
+        if (pendingBuiltinNotice) {
+          const update = renderTurnContext([{ key: "loadedBuiltins", text: pendingBuiltinNotice, perTurn: true }]);
+          if (update.text) texts.push(update.text);
+          pendingBuiltinNotice = "";
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
@@ -1746,38 +1787,17 @@ export async function queryLoop(
 
       // Search promotion rebuilds schemas and synthesizes paired results before remaining execution.
       let toolUsesForExecutor: ToolUseBlock[];
-      let searchPromotedThisRound = false;
-      const prevToolCountForSearch = toolSchemas.length;
       const toolSearchesBefore = toolSearches;
       const sessionToolSearchesBefore = self.sessionToolSearches;
       const requestedToolSearches = pluginOutcome.remaining
         .filter((toolUse) => toolUse.name === TOOL_SEARCH_TOOL).length;
-      const searchOutcome = handleToolSearch(pluginOutcome.remaining, {
-        turnSearches: toolSearches,
-        sessionSearches: self.sessionToolSearches,
-        activeToolNames: scope.activeToolNames,
-        loadedToolNames: new Set(toolSchemas.map((tool) => tool.name)),
-        loadedTools: toolSchemas.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-        })),
-        catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
-      });
-      toolSearches = searchOutcome.nextTurnSearches;
-      self.sessionToolSearches = searchOutcome.nextSessionSearches;
+      const searchOutcome = searchTools(pluginOutcome.remaining);
       toolUsesForExecutor = [...searchOutcome.remaining, ...deferredOrderedToolUses, ...unadvertisedToolUses];
-      searchPromotedThisRound = searchOutcome.promotedToolNames.length > 0;
-      promotedToolNamesForTurn.push(...searchOutcome.promotedToolNames);
-
-      const rebuiltAfterSearch = searchOutcome.promotedToolNames.length > 0;
-      if (rebuiltAfterSearch) {
-        toolSchemas = rebuildTurnToolSchemas();
-      }
-      const addedBySearch = Math.max(0, toolSchemas.length - prevToolCountForSearch);
+      const searchPromotedThisRound = searchOutcome.promotedToolNames.length > 0;
       if (requestedToolSearches > 0) {
         decide({
           kind: "tool_search",
-          branch: searchOutcome.promotedToolNames.length > 0
+          branch: searchPromotedThisRound
             ? "promoted"
             : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ||
               sessionToolSearchesBefore >= MAX_TOOL_SEARCH_PER_SESSION
@@ -1786,7 +1806,7 @@ export async function queryLoop(
           data: {
             requested: requestedToolSearches,
             promoted: searchOutcome.promotedToolNames.length,
-            addedSchemas: addedBySearch,
+            addedSchemas: searchOutcome.addedSchemas,
             turnSearches: toolSearches,
             cap: MAX_TOOL_SEARCH_PER_TURN,
           },
@@ -1794,14 +1814,11 @@ export async function queryLoop(
       }
       for (const rr of searchOutcome.results) {
         if (rr.hostRefused) refusedToolCalls += 1;
-        const finalContent = !rr.is_error && rebuiltAfterSearch
-          ? t("be_conversationLoop.searchToolLoaded", { content: rr.content, loadedCount: toolSchemas.length, added: addedBySearch })
-          : rr.content;
         self.history.append({
           role: "tool_result",
           toolUseId: rr.tool_use_id,
           toolName: TOOL_SEARCH_TOOL,
-          content: finalContent,
+          content: rr.content,
           ...(rr.is_error && { isError: true }),
         });
       }
@@ -2031,38 +2048,11 @@ export async function queryLoop(
               }
 
               if (toolUse.name === TOOL_SEARCH_TOOL) {
-                const previousToolCount = toolSchemas.length;
-                const outcome = handleToolSearch([toolUse], {
-                  turnSearches: toolSearches,
-                  sessionSearches: self.sessionToolSearches,
-                  activeToolNames: scope.activeToolNames,
-                  loadedToolNames: new Set(toolSchemas.map((tool) => tool.name)),
-                  loadedTools: toolSchemas.map((tool) => ({
-                    name: tool.name,
-                    description: tool.description,
-                  })),
-                  catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
-                });
-                toolSearches = outcome.nextTurnSearches;
-                self.sessionToolSearches = outcome.nextSessionSearches;
-                promotedToolNamesForTurn.push(...outcome.promotedToolNames);
-                const rebuilt = outcome.promotedToolNames.length > 0;
-                if (rebuilt) toolSchemas = rebuildTurnToolSchemas();
-                const result = outcome.results[0];
+                const result = searchTools([toolUse]).results[0];
                 if (!result) return null;
-                const addedToolCount = Math.max(
-                  0,
-                  toolSchemas.length - previousToolCount,
-                );
                 return {
                   tool_use_id: toolUse.id,
-                  content: !result.is_error && rebuilt
-                    ? t("be_conversationLoop.searchToolLoaded", {
-                        content: result.content,
-                        loadedCount: toolSchemas.length,
-                        added: addedToolCount,
-                      })
-                    : result.content,
+                  content: result.content,
                   is_error: result.is_error,
                   ...(result.hostRefused && { hostRefused: true }),
                   durationMs: 0,

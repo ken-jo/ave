@@ -914,6 +914,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.suspectTruncationError": "응답이 {reason} 로 조기 종료됐습니다 (round {round}). 추가 응답 필요 시 후속 메시지로 요청하세요.",
   "be_conversationLoop.pluginToolsDeferred": "{content} 익스텐션 도구는 카탈로그에서 검색 가능 ({catalogCount}개 후보, 현재 {loadedCount}개 로드됨). 필요한 도구는 tool_search 로 로드하세요.",
   "be_conversationLoop.pluginToolsEager": "{content} 익스텐션 도구가 모두 로드됨 (현재 {loadedCount}개 사용 가능). 바로 호출하세요.",
+  "be_conversationLoop.builtinsLoaded": "내장 도구가 자동으로 로드되었습니다. {names} 도구는 tool_search 없이 바로 호출할 수 있습니다.",
   "be_conversationLoop.searchToolLoaded": "{content} (현재 {loadedCount}개 사용 가능, +{added}).",
   "be_conversationLoop.toolRoundLimitExceeded": "(도구 실행 라운드 한도 초과)",
   "be_conversationLoop.toolCallInvalidArguments": "이 호출의 인자가 올바른 JSON 객체가 아니어서 실행하지 않았습니다. 인자 객체 전체를 한 번에 담아 다시 호출하세요. 전달된 내용은 다음과 같습니다: {excerpt}",

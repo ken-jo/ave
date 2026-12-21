@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
 import { MAX_TOOL_SEARCH_PER_SESSION, MAX_TOOL_SEARCH_PER_TURN } from "../turn/query-loop.js";
@@ -6,6 +6,10 @@ import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js
 import { ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { getLocale, setLocale } from "../../i18n/index.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
+import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -16,6 +20,7 @@ class RecordingProvider implements LLMProvider {
   readonly vendor = "openai" as const;
   private index = 0;
   readonly requests: Array<{ names: string[]; bytes: string }> = [];
+  readonly messages: StreamTurnParams["messages"][] = [];
 
   constructor(private readonly turns: StreamEvent[][], private readonly beforeRequest?: (index: number) => void) {}
 
@@ -27,6 +32,7 @@ class RecordingProvider implements LLMProvider {
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     const tools = input.tools ?? [];
+    this.messages.push(input.messages);
     this.requests.push({
       names: tools.map((tool) => tool.name),
       bytes: JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))),
@@ -76,7 +82,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
       get: (key: string) => (key === "experimental" ? {} : fakeLlmSettings()),
       getSecret: () => "test-key",
     },
-    systemPromptBuilder: { build: () => "system", setToolScope: () => {} },
+    systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource() }),
     toolRegistry,
     permissionManager: new PermissionManager(),
     memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
@@ -168,6 +174,37 @@ describe("surface-gated builtin deferral", () => {
     expect(provider.request(count - 1).names).not.toContain("surface_act");
     expect(provider.request(count).names).toEqual([...provider.request(0).names, ...names, "surface_act"]);
     expect(loop.sessionToolSearches).toBe(limit === "session" ? MAX_TOOL_SEARCH_PER_SESSION : count);
+  });
+
+  it.each(["en", "ko"] as const)("names automatically loaded builtins and corrects discovery guidance after the final extension search (%s)", async (locale) => {
+    const previous = getLocale();
+    onTestFinished(() => { setLocale(previous); });
+    setLocale(locale);
+    const provider = new RecordingProvider([
+      toolRound("search", TOOL_SEARCH_TOOL_NAME, { query: "almanac" }),
+      ...endTurnScript("ok"),
+    ]);
+    const loop = makeLoop(provider, { open: false, executed: 0 });
+    loop.deps.toolRegistry.register(readTool("browser_execute", { deferredInSession: () => true }));
+    for (let i = 0; i < EAGER_TOOL_EXPOSURE_CEILING; i++) {
+      loop.deps.toolRegistry.register(readTool(i === 0 ? "almanac" : `lookup_${i}`, { source: "mcp", mcpServerId: "lookup" }));
+    }
+    loop.sessionToolSearches = MAX_TOOL_SEARCH_PER_SESSION - 1;
+    await loop.runTurn("load lookup", undefined, undefined, userKeyboardTurn());
+
+    expect(JSON.stringify(provider.messages[0])).toContain("**browser_execute**");
+    expect(provider.request(1).names).toEqual([...provider.request(0).names, "almanac", "surface_act", "browser_execute"]);
+    const next = provider.messages[1] ?? [];
+    const result = next.find((row) => row.role === "tool_result" && row.toolUseId === "search");
+    expect.soft(result?.content).toContain("almanac");
+    expect.soft(result?.content).toContain("surface_act, browser_execute");
+    expect.soft(result?.content).toContain("+3");
+    expect(next.at(-1)).toMatchObject({
+      role: "user",
+      content: expect.stringMatching(locale === "en"
+        ? /<turn-context>[\s\S]*call surface_act, browser_execute directly without tool_search/i
+        : /<turn-context>[\s\S]*surface_act, browser_execute.*tool_search 없이 바로 호출/),
+    });
   });
 
   it.each(["interactive", "unavailable"] as const)("needs no discovery approval on a cross-agent turn with an %s surface", async (approvalSurface) => {

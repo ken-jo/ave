@@ -912,6 +912,7 @@ export const en = {
   "be_conversationLoop.suspectTruncationError": "The response ended early due to {reason} (round {round}). Send a follow-up message if you need more.",
   "be_conversationLoop.pluginToolsDeferred": "{content} Extension tools are searchable in the catalog ({catalogCount} candidates, {loadedCount} currently loaded). Use tool_search to load the tools you need.",
   "be_conversationLoop.pluginToolsEager": "{content} All extension tools are loaded ({loadedCount} available). You may call them directly.",
+  "be_conversationLoop.builtinsLoaded": "Builtins loaded automatically. Call {names} directly without tool_search.",
   "be_conversationLoop.searchToolLoaded": "{content} ({loadedCount} available, +{added}).",
   "be_conversationLoop.toolRoundLimitExceeded": "(Tool execution round limit exceeded)",
   "be_conversationLoop.toolCallInvalidArguments": "The arguments for this call were not a valid JSON object, so it was not executed. Send the call again with the whole argument object in one piece. What arrived was: {excerpt}",
