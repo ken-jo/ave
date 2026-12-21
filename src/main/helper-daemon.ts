@@ -20,7 +20,7 @@ function frame(key: Buffer, id: number, payload: object, method?: string): Buffe
 }
 
 export async function launchHelperDaemon(image: string, digest: string, verifyLocation?: () => void): Promise<HelperSession & { pid: number }> {
-  let held: ReturnType<typeof lockWindowsExecutable>;
+  let held: ReturnType<typeof lockWindowsExecutable> & { bytes: Buffer };
   try {
     held = lockWindowsExecutable(image);
   } catch (cause) {
