@@ -7,8 +7,7 @@
  * - list_files header: `root[\ttruncated][\tskippedUnreadable=<json>]`. Entry: `relativePath\tsize` for a
  *   file, `relativePath/` for a directory, `relativePath\tsymlink` or `relativePath\tother`. With mtime
  *   requested, every entry gains a final mtime field (ISO-8601 UTC) and a directory shows `-` for size.
- * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tlaterUnreadableDirectories=<json>][\tskippedUnreadable=<json>]`.
- *   Entry: `relativePath`.
+ * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath`.
  *   A partial local walk reports its scope even when the unreadable count is zero.
  *
  * A path or pattern that contains a tab, a line break or another control character (C0, DEL, C1, U+2028,
@@ -44,18 +43,18 @@ function needsQuoting(value: string): boolean {
   return false;
 }
 
-/** JSON.stringify leaves C1 and U+2028/U+2029 raw, so escape them in names and path summaries too. */
-function listingJson(value: string | SkippedUnreadableSummary): string {
+/**
+ * A field as written: verbatim, or a JSON string when it could be read as another field or line, or when an
+ * edge space would be invisible. JSON.stringify leaves C1 and U+2028/U+2029 raw, so those are escaped too.
+ */
+function listingField(value: string): string {
+  if (!needsQuoting(value)) return value;
   let quoted = "";
   for (const character of JSON.stringify(value)) {
     const code = character.charCodeAt(0);
     quoted += code >= 0x7f && isUnsafeCharacter(code) ? `\\u${code.toString(16).padStart(4, "0")}` : character;
   }
   return quoted;
-}
-
-function listingField(value: string): string {
-  return needsQuoting(value) ? listingJson(value) : value;
 }
 
 function readField(field: string): string {
@@ -65,24 +64,10 @@ function readField(field: string): string {
   return parsed;
 }
 
-export interface LaterUnreadableDirectories {
-  count: number;
-  paths: string[];
-  /** Present only if the entry budget prevented the directory walk from finishing. */
-  entryCap?: number;
-}
-
-function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined, later?: LaterUnreadableDirectories): string {
+function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined): string {
   const report = skipped && (skipped.count > 0 || skipped.scope !== undefined);
-  let flags = truncated ? "\ttruncated" : "";
-  if (later) {
-    flags += "\tPage stopped early.";
-    if (later.entryCap) flags += ` Directory scan stopped at the ${later.entryCap}-entry cap.`;
-    flags += `\tlaterUnreadableDirectories=${listingJson({ count: later.count, paths: later.paths })}`;
-  } else if (truncated && skipped?.scope) {
-    flags += "\tFile scan stopped early at the scan cap.";
-  }
-  return report ? `${flags}\tskippedUnreadable=${JSON.stringify(skipped)}` : flags;
+  const notice = truncated && skipped?.scope ? "\tResults cover the scanned portion only. Later directories were not checked." : "";
+  return `${truncated ? "\ttruncated" : ""}${notice}${report ? `\tskippedUnreadable=${JSON.stringify(skipped)}` : ""}`;
 }
 
 function mtimeField(mtimeMs: number | undefined): string {
@@ -114,10 +99,9 @@ export function renderGlobFilesText(input: {
   relativePaths: readonly string[];
   truncated: boolean;
   skippedUnreadable?: SkippedUnreadableSummary;
-  laterUnreadableDirectories?: LaterUnreadableDirectories;
 }): string {
   return [
-    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable, input.laterUnreadableDirectories)}`,
+    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable)}`,
     ...input.relativePaths.map(listingField),
   ].join("\n");
 }

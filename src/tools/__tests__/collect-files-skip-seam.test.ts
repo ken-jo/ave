@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { unprovenLookup } from "../../shared/local-path-io.js";
 import * as fileAccess from "../file-access-policy.js";
 
 const { refuse } = vi.hoisted(() => ({ refuse: new Map<string, { op: "readdir" | "stat"; code: string }>() }));
@@ -115,45 +114,16 @@ describe("collectFiles skip path", () => {
     }
   });
 
-  it.each(["EIO", "EACCES"])("names a later directory with %s and keeps the confirmed page", async code => {
-    refuse.set(join(base, "src"), { op: "readdir", code });
+  it("reports a partial glob without reading a directory that would raise EIO after the extra match", async () => {
+    refuse.set(join(base, "src"), { op: "readdir", code: "EIO" });
     calls.readdir = 0;
     const result = await new GlobFilesTool().execute({ pattern: "**/*", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
     expect(result.isError).toBe(false);
-    expect(calls.readdir).toBe(4);
+    expect(calls.readdir).toBe(3);
     const [header, ...paths] = result.output.split("\n");
     expect(paths).toEqual(["gone/old.txt"]);
     expect(header.split("\t")).toContain("truncated");
-    expect(header).toContain("Page stopped early.");
-    expect(header).toContain('laterUnreadableDirectories={"count":1,"paths":["src"]}');
-    expect(header).not.toContain("Later directories were not checked");
-    expect(result.metadata?.matchCount).toBe(1);
-  });
-
-  it.each(["admission", "sensitive", "stage", "locality"])("never reads or names a later directory refused by %s", async reason => {
-    const hidden = join(base, "src");
-    const policy = fileAccess.createFilePathPolicy();
-    const skip = fileAccess.createStageWorkspacesSkip(base);
-    const policySpy = vi.spyOn(fileAccess, "createFilePathPolicy").mockReturnValue({
-      admissionDenied(path) {
-        if (path === hidden && reason === "locality") throw unprovenLookup(path, [], new Error("No route"));
-        return path === hidden && reason === "admission" ? "denied" : policy.admissionDenied(path);
-      },
-      sensitive: path => path === hidden && reason === "sensitive" ? "secret" : policy.sensitive(path),
-    });
-    const stageSpy = vi.spyOn(fileAccess, "createStageWorkspacesSkip").mockReturnValue(path =>
-      (path === hidden && reason === "stage") || skip(path));
-    try {
-      calls.readdir = 0;
-      const result = await new GlobFilesTool().execute({ pattern: "**/*", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
-      expect(result.isError).toBe(false);
-      expect(calls.readdir).toBe(3);
-      expect(result.output.slice(base.length)).not.toContain("src");
-      expect(result.output).toContain(`laterUnreadableDirectories={"count":${reason === "locality" ? 1 : 0},"paths":[]}`);
-    } finally {
-      policySpy.mockRestore();
-      stageSpy.mockRestore();
-    }
+    expect(header).toContain("Results cover the scanned portion only. Later directories were not checked.");
   });
 
   it("names the skipped paths in list_files output, and leaves the field out when nothing was skipped", async () => {
@@ -178,7 +148,7 @@ describe("collectFiles skip path", () => {
     const result = await new GlobFilesTool().execute({ path: base, pattern: "**/*", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
     const skipped = { count: 1, paths: ["gone"], scope: "scanned portion only" };
     expect(result.output.split("\n")).toEqual([
-      `${base}\t**/*\ttruncated\tPage stopped early.\tlaterUnreadableDirectories={"count":0,"paths":[]}\tskippedUnreadable=${JSON.stringify(skipped)}`,
+      `${base}\t**/*\ttruncated\tResults cover the scanned portion only. Later directories were not checked.\tskippedUnreadable=${JSON.stringify(skipped)}`,
       "locked/secret.txt",
     ]);
   });
@@ -215,102 +185,23 @@ describe("collectFiles skip path", () => {
   });
 });
 
-function directory(name: string) {
-  return { name, isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
-}
-
 function sparseEntries(cap: number, files: boolean) {
   // Only the last three names match, at cap - 1, cap and cap + 1.
   return Array.from({ length: cap + 1 }, (_, index) => {
     const match = index >= cap - 2;
     return {
       name: match ? `hit-${index + 1}.ts` : `filler-${index}.txt`,
-      isDirectory: (): boolean => false,
+      isDirectory: () => false,
       isFile: () => files || match,
       isSymbolicLink: () => !files && !match,
     };
   });
 }
 
-describe("glob_files synthetic walks", () => {
-  beforeEach(() => {
-    // Synthetic descendants have no on-disk identities. Exercise the walk with fixed path verdicts.
-    vi.spyOn(fileAccess, "createFilePathPolicy").mockReturnValue({ admissionDenied: () => null, sensitive: () => null });
-    vi.spyOn(fileAccess, "createStageWorkspacesSkip").mockReturnValue(() => false);
-  });
-
+describe("glob_files sparse matches", () => {
   afterEach(() => {
     flatTree.clear();
     vi.restoreAllMocks();
-  });
-
-  it("reads all 200 directories but stats only the root and 21 matches among 10,000 files", async () => {
-    const dirs = Array.from({ length: 200 }, (_, i) => directory(`dir-${i}`));
-    flatTree.set(base, dirs);
-    const files = sparseEntries(49, true);
-    for (const dir of dirs) flatTree.set(join(base, dir.name), files);
-    calls.readdir = calls.stat = 0;
-    const result = await new GlobFilesTool().execute({ pattern: "**/*", limit: 20 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
-    expect(result.isError).toBe(false);
-    expect(result.metadata?.matchCount).toBe(20);
-    expect(calls).toEqual({ readdir: 201, stat: 22 });
-  });
-
-  it("counts every later failure and names the first five in depth-first order", async () => {
-    const dirs = ["z", "y", "x", "w", "v", "u"].map(directory);
-    flatTree.set(base, [...sparseEntries(1, true), ...dirs, directory("node_modules")]);
-    flatTree.set(join(base, "u"), [directory("nested")]);
-    for (const name of ["u/nested", "v", "w", "x", "y", "z"]) refuse.set(join(base, name), { op: "readdir", code: "EIO" });
-    calls.readdir = 0;
-    const result = await new GlobFilesTool().execute({ pattern: "*.ts", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
-    expect(result.isError).toBe(false);
-    expect(calls.readdir).toBe(8);
-    expect(result.output).toContain('laterUnreadableDirectories={"count":6,"paths":["u/nested","v","w","x","y"]}');
-  });
-
-  it("shares the entry cap across the page and later directory walk, including skipped files", async () => {
-    flatTree.set(base, [...sparseEntries(1, true), directory("tail"), directory("z")]);
-    flatTree.set(join(base, "tail"), [...sparseEntries(74_995, true), directory("last")]);
-    refuse.set(join(base, "tail", "last"), { op: "readdir", code: "EIO" });
-    refuse.set(join(base, "z"), { op: "readdir", code: "EACCES" });
-    calls.readdir = calls.stat = 0;
-    const result = await new GlobFilesTool().execute({ pattern: "*.ts", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
-    expect(result.isError).toBe(false);
-    expect(calls).toEqual({ readdir: 3, stat: 3 });
-    expect(result.output).toContain("Directory scan stopped at the 75000-entry cap.");
-    expect(result.output).toContain('laterUnreadableDirectories={"count":1,"paths":["tail/last"]}');
-  });
-
-  it("continues directory checks when the last allowed file confirms the page", async () => {
-    flatTree.set(base, [...sparseEntries(50_000, true), directory("tail")]);
-    refuse.set(join(base, "tail"), { op: "readdir", code: "EIO" });
-    const result = await new GlobFilesTool().execute({ pattern: "*.ts", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
-    expect(result.isError).toBe(false);
-    expect(result.output.split("\n").slice(1)).toEqual(["hit-49999.ts"]);
-    expect(result.output).toContain('laterUnreadableDirectories={"count":1,"paths":["tail"]}');
-  });
-
-  it("fails the whole page if the root seal changes before a later directory read", async () => {
-    flatTree.set(base, [...sparseEntries(1, true), directory("tail")]);
-    let judgments = 0;
-    vi.mocked(fileAccess.createFilePathPolicy).mockReturnValue({
-      admissionDenied(path) {
-        if (path === join(base, "tail")) judgments++;
-        return null;
-      },
-      sensitive: () => null,
-    });
-    const fileTargetSeal = {
-      verify() {
-        if (judgments === 2) {
-          judgments++;
-          throw new Error("Target identity changed");
-        }
-      },
-    };
-    const result = await new GlobFilesTool().execute({ pattern: "*.ts", limit: 1 }, { cwd: base, extraAllowedDirectories: [], metadata: {}, fileTargetSeal });
-    expect(result.isError).toBe(true);
-    expect(result.output).toContain("Target identity changed");
   });
 
   it.each([
@@ -318,13 +209,15 @@ describe("glob_files synthetic walks", () => {
     ["visited entries including symlinks", 75_000, false],
   ] as const)("counts %s through position %i and excludes the next match", async (_kind, cap, files) => {
     flatTree.set(base, sparseEntries(cap, files));
+    // Synthetic descendants have no on-disk identities. Exercise the walk with fixed path verdicts.
+    vi.spyOn(fileAccess, "createFilePathPolicy").mockReturnValue({ admissionDenied: () => null, sensitive: () => null });
+    vi.spyOn(fileAccess, "createStageWorkspacesSkip").mockReturnValue(() => false);
     const result = await new GlobFilesTool().execute({ pattern: "*.ts", limit: 10 }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
     expect(result.isError).toBe(false);
     const [header, ...paths] = result.output.split("\n");
     expect(paths).toEqual([`hit-${cap - 1}.ts`, `hit-${cap}.ts`]);
     expect(header.split("\t")).toContain("truncated");
-    expect(header).toContain("File scan stopped early at the scan cap.");
-    expect(header).not.toContain("laterUnreadableDirectories");
+    expect(header).toContain("Results cover the scanned portion only. Later directories were not checked.");
   });
 });
 
@@ -349,7 +242,7 @@ describe("glob_files across directories", () => {
     await cleanupTmpDir(root);
   });
 
-  it.each([20, 200])("returns the full walk's first %i matches and stops file stats after one more", async limit => {
+  it.each([20, 200])("returns the full walk's first %i matches and stops after one more", async limit => {
     calls.readdir = calls.stat = 0;
     const result = await new GlobFilesTool().execute({ pattern: "**/*.ts", limit }, { cwd: root, extraAllowedDirectories: [], metadata: {} });
     expect(result.isError).toBe(false);
@@ -357,7 +250,7 @@ describe("glob_files across directories", () => {
     expect(paths).toEqual(full.slice(0, limit));
     expect(result.metadata?.matchCount).toBe(limit);
     expect(header.split("\t")).toContain("truncated");
-    expect(calls.readdir).toBe(7);
+    expect(calls.readdir).toBe(1 + Math.ceil((limit + 1) / 50));
     expect(calls.stat).toBe(1 + limit + 1);
     expect(header).toContain('skippedUnreadable={"count":0,"paths":[],"scope":"scanned portion only"}');
   });
