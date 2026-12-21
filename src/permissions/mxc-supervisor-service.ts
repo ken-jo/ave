@@ -145,7 +145,9 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             releaseImage = () => { original?.release(); image.release(); };
             if (wrapped !== undefined) {
               try {
-                original = frame.managedPythonImage === undefined
+                original = frame.sealedDependency !== undefined
+                  ? runtime.holdExecutable(wrapped.originalLine, undefined, undefined, frame.sealedDependency)
+                  : frame.managedPythonImage === undefined
                   ? runtime.holdExecutable(wrapped.originalLine)
                   : runtime.holdExecutable(wrapped.originalLine, frame.managedPythonImage, frame.managedPythonImageSha256);
                 if (!original || original.chain.at(-1)?.identity !== wrapped.imageIdentity) {
@@ -264,7 +266,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               return null;
             }
             releaseDirectory?.(); releaseDirectory = undefined;
-            releaseImage?.(); releaseImage = undefined;
+            // A worker can load a sibling library at any point until termination.
+            if (frame.sealedDependency === undefined) {
+              releaseImage?.(); releaseImage = undefined;
+            }
             await channel.send({ type: "ready", id: owned.id, nodeVersion: process.versions.node, ...mxcModuleDiagnostics(nativeModules), ownerHandle: runtime.ownerHandle,
               requestDigest, startEvidence: {
                 installedPayloadVerified: Array.isArray(nativeModules),

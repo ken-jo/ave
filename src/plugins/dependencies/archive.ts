@@ -7,6 +7,7 @@ import { zipEntries } from "./zip-directory.js";
 import { entries } from "tar";
 import { bindAveHomeFiles, openReadOnlyFile, streamReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { FileRange } from "./file-range.js";
+import { stagingBlocks } from "./staging-blocks.js";
 import { withDecodedXz } from "./xz.js";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
 import type { PluginDependencyArtifact } from "../public-contract.js";
@@ -72,15 +73,13 @@ class TreeBuilder {
     const digest = createHash("sha256");
     const output = await files.createExclusive(target, 0o600);
     try {
-      let actual = 0;
-      for await (const chunk of chunks) {
-        actual += chunk.byteLength;
-        if (actual > size) throw invalid(this.dependencyId, `entry ${name} exceeds its declared size`);
+      const mismatch = (actual: number) => invalid(this.dependencyId,
+        actual > size ? `entry ${name} exceeds its declared size` : `entry ${name} is truncated`);
+      for await (const chunk of stagingBlocks(chunks, size, mismatch)) {
         await this.requireSpace(chunk.byteLength);
         digest.update(chunk);
         await output.write(chunk);
       }
-      if (actual !== size) throw invalid(this.dependencyId, `entry ${name} is truncated`);
     } finally {
       await output.close();
     }

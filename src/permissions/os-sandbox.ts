@@ -40,6 +40,7 @@ import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs,
 import { admitObligations, consumeObligations, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
 import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
+import type { WindowsDependencyWorker } from "./sealed-dependency-worker.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
@@ -528,7 +529,7 @@ export function admitMxcExtensionFilesystem(
 }
 
 function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemRequest, ownership?: MxcExtensionFilesystemOwnership,
-  stagingRoot?: string): {
+  stagingRoot?: string, dependency?: WindowsDependencyWorker): {
   /** The holder's admitted policy as rows, every path literal. */
   readonly model: PolicyModel;
   readonly configuredWriteDenies: readonly string[];
@@ -604,7 +605,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   const explicitReadFloor = literalDenies(admitted.denyRead).filter(path => !reallowableMasks.some(mask => samePath(path, mask)));
   const protectedFloor = [...new Set([...literalDenies(floor), ...explicitReadFloor])];
   // The user's denies are stated as their own rows below; the container rank refuses a pierce they cover and withholds what they deny.
-  const allowRead = readGrantsOutsideReadDenies(admitted.allowRead, protectedFloor, pierces, []);
+  const allowRead = readGrantsOutsideReadDenies(admitted.allowRead, protectedFloor, pierces, [], dependency);
   const readDenies = literalDenies([
     ...getDefaultSensitiveReadDenyPaths(), ...admitted.denyRead,
     ...aveHomeReadBoundaryRoots(), ...namespaceRoots, ...(pinnedOwnership?.hostStorageRoots ?? []),
@@ -919,19 +920,22 @@ export function aveHomeReadBoundaryCovering(path: string): string | undefined {
   return withLocalityDecision(() => aveHomeReadBoundaryMatcher()(canonicalizePathForMatch(path), path));
 }
 
-function aveHomeReadBoundaryMatcher(): (canonicalPath: string, path: string) => string | undefined {
+function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (canonicalPath: string, path: string) => string | undefined {
   // The deepest root decides: an Ave home relocated beneath another spelling is judged by its own re-allowed children.
   const roots = aveHomeReadBoundaryRoots()
     .map((root) => ({ root, key: caseFoldForMatch(canonicalizePathForMatch(root)).replace(/\/+$/, "") }))
     .sort((left, right) => right.key.length - left.key.length);
   const sessionId = currentAveHomeBoundarySnapshot()?.sessionId;
+  const selectedRoot = dependency && foldPath(dependency.pin.root);
   return (canonicalPath, path) => {
     const folded = caseFoldForMatch(canonicalPath);
     const owner = roots.find(({ key }) => folded === key || folded.startsWith(`${key}/`));
     if (owner === undefined) return undefined;
     if (folded === owner.key) return owner.root;
     const segments = folded.slice(owner.key.length + 1).split("/");
-    if (!isAveHomeReadReallowed(segments)) return owner.root;
+    // Match both spellings against the pin before NFC folding can conflate distinct Windows paths.
+    const bound = selectedRoot && foldPath(path) === selectedRoot && foldPath(resolvePathForPolicy(path)) === selectedRoot ? dependency : undefined;
+    if (!isAveHomeReadReallowed(segments, process.platform, bound)) return owner.root;
     // Beneath `worktrees` the ceiling row is open only to the session this composition is for, and only for the stage workspace it is bound to.
     return segments[0] === "worktrees" && !isBoundStageWorkspacePath(sessionId, resolvePathForPolicy(path)) ? owner.root : undefined;
   };
@@ -1243,6 +1247,7 @@ function readGrantsOutsideReadDenies(
   floor: readonly string[],
   floorPierces: readonly string[],
   userDenies: readonly string[] = getUserReadDenies(),
+  dependency?: WindowsDependencyWorker,
 ): string[] {
   const ceiling = floorPierceCeiling();
   for (const pierce of floorPierces) {
@@ -1256,7 +1261,7 @@ function readGrantsOutsideReadDenies(
     const cover = userCovering(canonicalizePathForMatch(pierce));
     if (cover !== undefined) throw (cover.certain ? userDenyCoversPierce : userDenyMayCoverPierce)(cover.rule, pierce);
   }
-  return withholdUnder(grants, floor, floorPierces, "read grant", (path) => userCovering(path)?.rule);
+  return withholdUnder(grants, floor, floorPierces, "read grant", (path) => userCovering(path)?.rule, dependency);
 }
 
 // The user's read denies judged as the package reads them: home references expanded, and on Windows only the home variables, as
@@ -1296,11 +1301,12 @@ function withholdUnder(
   pierces: readonly string[],
   kind: string,
   userCovering: (canonicalPath: string) => string | undefined = () => undefined,
+  dependency?: WindowsDependencyWorker,
 ): string[] {
   const canonicalPierces = pierces.map((pierce) => canonicalizePathForMatch(pierce));
   const floorCovering = paths.length === 0 ? () => undefined : readDenyCovering(floor);
   // The Ave home boundary is a ceiling over every wrap: a grant there re-opens the root deny unless it is a re-allowed child.
-  const boundaryCovering = paths.length === 0 ? () => undefined : aveHomeReadBoundaryMatcher();
+  const boundaryCovering = paths.length === 0 ? () => undefined : aveHomeReadBoundaryMatcher(dependency);
   return paths.filter((path) => {
     const resolved = canonicalizePathForMatch(path);
     const user = userCovering(resolved);

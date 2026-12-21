@@ -124,6 +124,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
   readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
   readonly assertDirectoryReadAuthorityCurrent?: () => void;
+  readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
@@ -344,6 +345,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     for (const grant of approvedDirectoryReads) holdVerifiedPluginDirectoryReadRoot(grant).release();
   }
   const managedPython = spec.managedPython;
+  const dependency = spec.dependency;
+  if (dependency) {
+    if (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent || managedPython
+      || approvedDirectoryReads.length > 0) throw new MxcImagePathUnverifiedError();
+    dependency.assertBound(spec.egressOwner.pluginId, spec.command);
+  }
   if (managedPython && (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent
     || spec.command !== managedPython.image)) throw new ManagedPythonUnverifiedError();
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
@@ -536,7 +543,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot);
+      }, spec.filesystemOwnership, spec.stagingRoot, dependency);
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
         ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
@@ -832,7 +839,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         let pinsRetired = false;
         const checkHolder = () => withLocalityDecision(assertHolder);
         try {
-          const portLease = await openMxcEgressLease(egress.token, () => pinsRetired ? checkHolder() : leasePins.run(checkHolder),
+          const portLease = await openMxcEgressLease(egress.token,
+            () => pinsRetired ? withWindowsRuntimePathFacts(checkHolder) : leasePins.run(checkHolder),
             darwin ? { holdPortAfterRelease: true } : { beforePublish: async () => {
               await leasePins.close();
               pinsRetired = true;
@@ -947,11 +955,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
           }
           if (spec.beforeCreate) {
-            withLocalityDecision(() => {
+            withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
               recheck("before native creation");
               assertPreparation();
               assertMxcExtensionAdmission(admission, currentIdentity());
-            });
+            }));
             startSignal.throwIfAborted();
             await spec.beforeCreate();
           }
@@ -959,6 +967,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           owned = await spawnMxcExtensionProcess(request, {
             cwdHold: hold,
             ...windowsLaunch?.managedPythonPin,
+            ...(dependency === undefined ? {} : { sealedDependency: dependency.pin }),
             ...(dataHold === undefined ? {} : { dataHold }),
             ...(approvedReadHolds.length === 0 ? {} : {
               approvedReadHolds,

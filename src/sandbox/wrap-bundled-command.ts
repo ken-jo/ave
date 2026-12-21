@@ -642,6 +642,7 @@ function sweepHolderStaging(parent: string, probe: ProcessRunStateProbe = readWi
 export interface MxcBundledHolderInput {
   readonly approvedDirectoryReads?: MxcConfinedChildSpec["approvedDirectoryReads"];
   readonly assertDirectoryReadAuthorityCurrent?: MxcConfinedChildSpec["assertDirectoryReadAuthorityCurrent"];
+  readonly dependency?: import("../permissions/sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("../permissions/managed-python-worker.js").ManagedPythonBinding;
   readonly label: string;
   /** As configured; resolved to a canonical `.exe` through the caller's PATH. */
@@ -728,7 +729,8 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   input.managedPython?.assertCurrent();
   // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
-  const executable = input.managedPython?.image ?? posixLaunch?.command
+  input.dependency?.assertBound(input.egressOwner.pluginId, input.command);
+  const executable = input.dependency?.pin.image ?? input.managedPython?.image ?? posixLaunch?.command
     ?? mxcHolderWorkloadCommand(withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv)));
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
@@ -751,8 +753,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   }
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
-  const runtimeReads = input.managedPython === undefined ? [] : hostRuntimeReads(executable);
-  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
+  const runtimeReads = input.dependency ? [input.dependency.pin.root] : input.managedPython === undefined ? [] : hostRuntimeReads(executable);
+  // The verified generation already covers the image and its libraries. Only that exact root can reopen the home boundary.
+  const executableReads = input.dependency ? [] : posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)];
+  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...executableReads])];
   const cwd = requestedCwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
@@ -781,6 +785,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
         assertDirectoryReadAuthorityCurrent: input.assertDirectoryReadAuthorityCurrent,
       }),
       ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
+      ...(input.dependency === undefined ? {} : { dependency: input.dependency }),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {

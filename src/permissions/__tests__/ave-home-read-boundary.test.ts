@@ -119,6 +119,10 @@ const withheld = (): string[] => [
   join(aveHome(), "packages", "ledger.json"),
   join(aveHome(), "runtime"),
   join(aveHome(), "runtime", "example-tool"),
+  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool"),
+  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "a".repeat(64)),
+  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "a".repeat(64), "bin"),
+  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "unsealed"),
   join(aveHome(), "future-child", "alice.txt"),
   ...(process.platform === "win32" ? [] : [devHolderCopy()]),
 ];

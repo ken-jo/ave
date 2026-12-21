@@ -9,7 +9,7 @@ import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../wind
 import { bootstrap } from "../../desktop-boot.js";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { serveWindowsBootPathFacts } from "../../main/windows-boot-path-facts-worker.js";
-import { createWindowsPinScope, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
+import { _retireWindowsRuntimePathFactsForTest, createWindowsPinScope, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts, type WindowsBootPathFactsWorkerData } from "../windows-boot-path-facts.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
 import { isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
@@ -330,6 +330,35 @@ describe("Windows path facts transport", () => {
     const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
     child.chunks.push(Buffer.from(`${id}${status}${output}\r\n`));
   }
+
+  it("admits a new runtime fixture after an abnormal worker exit and failed retirement", async () => {
+    const path = resolve("holder path");
+    const read = () => withWindowsRuntimePathFacts(() => pinWindowsPaths([path]), import.meta.filename);
+    const retire = () => _retireWindowsRuntimePathFactsForTest(new AbortController().signal);
+    const failed = new BootChild();
+    const replacement = new BootChild();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      startChild(failed);
+      expect(read()).toHaveLength(1);
+      // An unconfirmed stop prevents automatic replacement of the failed session.
+      failed.signalStop.mockImplementationOnce(() => { throw new Error("Stop failed"); });
+      const [worker] = workers;
+      if (!worker) throw new Error("Expected a runtime worker");
+      worker.emit("exit", 1);
+      await expect(retire()).rejects.toThrow("teardown could not be confirmed");
+
+      startChild(replacement);
+      expect(read()).toHaveLength(1);
+      expect(replacement.write).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+      await retire();
+    } finally {
+      warning.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it.each([
     { fault: "spawn", replay: true },

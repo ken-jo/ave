@@ -8,9 +8,11 @@ export function createBenchmarkRoot(tempDir: string) {
 }
 
 // Wait for the writer to close before deleting its fixture or checkout.
-export async function runChild(signal: AbortSignal, cwd: string, command: string, args: string[], env = process.env) {
+export async function runChild(
+  signal: AbortSignal, cwd: string, command: string, args: string[], env = process.env, stdout: "ignore" | "inherit" = "ignore",
+) {
   signal.throwIfAborted();
-  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "ignore", "inherit"] });
+  const child = spawn(command, args, { cwd, env, stdio: ["ignore", stdout, "inherit"] });
   const stop = () => child.kill("SIGTERM");
   signal.addEventListener("abort", stop, { once: true });
   try {

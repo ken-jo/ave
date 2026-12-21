@@ -7,6 +7,9 @@ const driveFixture = vi.hoisted(() => ({
   toNative: (path: string): string => path,
 }));
 
+const resolveDependency = vi.hoisted(() => vi.fn());
+vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ resolveExecutable: resolveDependency }) }));
+
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   spawn: () => { throw new Error("The admission fixture must never launch a process"); },
@@ -167,6 +170,7 @@ import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import type { MxcConfinedChildSpawn, MxcConfinedChildSpec } from "../confined-child.js";
 import { admitMxcExtensionFilesystem, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
+import { createSealedWorkerParentIntent } from "../../__tests__/support/sealed-worker-parent.js";
 import { MxcImagePathUnverifiedError } from "../mxc-extension-errors.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "../mxc-extension-request.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
@@ -185,6 +189,9 @@ import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-
 import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker } from "../worker-spawn.js";
 import { selectManagedPythonWorker } from "../managed-python-worker.js";
+import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
+import { currentDependencyPlatform, dependencySealKey } from "../../plugins/dependencies/declaration.js";
+import { encodeMxcFrame } from "../mxc-extension-protocol.js";
 import { buildHostShellExecutionPlan, type HostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";
 import type { ScriptHookStdin } from "../../hooks/script-hook-types.js";
@@ -236,7 +243,7 @@ function admitAtLaunchBoundary(spec: MxcConfinedChildSpec): never {
         }),
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [win32.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot);
+      }, spec.filesystemOwnership, spec.stagingRoot, spec.dependency);
       return rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" ? () => {} : undefined);
     });
@@ -420,6 +427,14 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted();
   });
 
+  it("admits the sealed worker parent with only its generation and runtime read roots", async () => {
+    const intent = createSealedWorkerParentIntent("sample", IMAGE, PLUGIN, BASE_ENV);
+    const launch = await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: PLUGIN_DATA });
+    await expect(spawnMxcPluginChild(launch, intent)).rejects.toBe(STOP_AT_REQUEST);
+    expectAdmitted();
+    expect(captured[0]?.allowRead).toEqual([PLUGIN, INSTALL]);
+  });
+
   it.each(["bundled", "managed Python", "System32"] as const)("checks admission for the %s HostApi worker", async variant => {
     const managed = variant === "managed Python";
     const worker = {
@@ -449,6 +464,56 @@ describe("Windows extension holder request admission", () => {
     if (managed) expect(outcome).toMatchObject({
       filesystem: { readonlyPaths: expect.arrayContaining([win32.dirname(binding.image), win32.dirname(win32.dirname(binding.launcher))]) },
     });
+  });
+
+  it.each([AVE_HOME, win32.join(PROFILE, ".ave\u0301")])("grants only the selected seal to its delegated worker under %s", async home => {
+    vi.stubEnv("AVE_HOME", home);
+    const platform = currentDependencyPlatform();
+    if (!platform) throw new Error("Expected a worker platform");
+    const artifact = { archive: "zip" as const, url: "https://example.org/media.zip", size: 100,
+      sha256: "b".repeat(64), executables: { media: "bin/media.exe" } };
+    const sealKey = dependencySealKey(artifact);
+    const root = win32.join(home, "runtime", "plugin-deps", "sample", "media", sealKey);
+    const path = win32.join(root, "bin", "media.exe");
+    writeFixture(path);
+    writeFixture(win32.join(root, "bin", "codec.dll"));
+    resolveDependency.mockResolvedValueOnce({ root, path, record: {
+      dependencyId: "media", sealKey, platform, archiveSha256: artifact.sha256, treeDigest: "c".repeat(64), executables: artifact.executables,
+    } });
+    const dependency = await WindowsDependencyWorker.resolve("sample", {
+      id: "media", sourceUrl: artifact.url, license: "MIT", artifacts: { [platform]: artifact },
+    }, "media");
+    const parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
+    driveFixture.parent = parent;
+    const spec = { pluginId: "sample", workerId: "media", command: path, allowReadPaths: [PLUGIN], control: "output-only-v1" as const };
+    await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker({ ...spec, pluginId: "other" }),
+      undefined, undefined, dependency)).rejects.toBeInstanceOf(MxcImagePathUnverifiedError);
+    await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker(spec), undefined, undefined, dependency)).rejects.toBe(STOP_AT_REQUEST);
+    expectAdmitted(PLUGIN_MATCH);
+    assertMxcExtensionRequest(outcome);
+    expect(captured[0]?.dependency).toBe(dependency);
+    const dependencies = win32.join(home, "runtime", "plugin-deps");
+    const underDependencies = (path: string) => isWindowsPathAtOrUnder(path, dependencies);
+    expect(outcome.filesystem.readonlyPaths.filter(underDependencies)).toEqual([root]);
+    expect(outcome.filesystem.readwritePaths.filter(underDependencies)).toEqual([]);
+    expect(captured[0]?.allowRead?.filter(underDependencies)).toEqual([root]);
+    const start = { version: 1, generation: "a".repeat(64), sequence: 0, type: "start", request: outcome, sealedDependency: dependency.pin } as const;
+    expect(encodeMxcFrame(start, Buffer.alloc(32), "host", "windows-extension")).toBeInstanceOf(Buffer);
+    expect(() => encodeMxcFrame({ ...start, sealedDependency: { ...dependency.pin, root: win32.dirname(root) } },
+      Buffer.alloc(32), "host", "windows-extension")).toThrow();
+    expect(() => encodeMxcFrame({ ...start, managedPythonImage: path, managedPythonImageSha256: "a".repeat(64) },
+      Buffer.alloc(32), "host", "windows-extension")).toThrow();
+
+    const other = win32.join(dependencies, "other", "media", sealKey);
+    const sibling = win32.join(win32.dirname(root), "e".repeat(64));
+    for (const dir of [other, sibling]) mkdirSync(dir, { recursive: true });
+    const candidates = [dependencies, win32.dirname(win32.dirname(root)), win32.dirname(root), other, sibling, root, win32.dirname(path)];
+    const admittedReads = (binding?: WindowsDependencyWorker) => withLocalityDecision(() => {
+      const { model } = admitMxcExtensionFilesystem({ allowRead: candidates, allowWrite: [] }, undefined, undefined, binding);
+      return rankMxcFilesystem(model).readonly.filter(underDependencies);
+    });
+    expect(admittedReads()).toEqual([]);
+    expect(admittedReads(dependency)).toEqual([root]);
   });
 
   it.each([undefined, WORKSPACE, SYSTEM32])("checks stdio server admission with fixture root %s", async root => {
@@ -517,7 +582,7 @@ describe("Windows extension holder request admission", () => {
 });
 
 describe("Windows shell request admission", () => {
-  it.each(["command", "parser", "oversized workspace"] as const)("ranks the production PowerShell filesystem for %s", mode => {
+  it.each(["command", "parser", "oversized workspace", "sealed read", "sealed write"] as const)("ranks the production PowerShell filesystem for %s", mode => {
     const parser = mode === "parser";
     const runtimeRoot = mxcRuntimeRootFloorPath();
     const home = win32.join(runtimeRoot, "homes", "ave-shell-fixture");
@@ -534,6 +599,23 @@ describe("Windows shell request admission", () => {
         cwd: WORKSPACE, sandboxHome: home, filesystem,
         ...(parser ? { rowScope: [WORKSPACE, home] } : {}),
       });
+      if (mode === "sealed read" || mode === "sealed write") {
+        const cwd = win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", "a".repeat(64));
+        mkdirSync(cwd, { recursive: true });
+        const { observation: { grants } } = observeMxcShellFilesystem({
+          cwd, sandboxHome: home, filesystem: {
+            ...filesystem, allowRead: [...filesystem.allowRead, cwd],
+            allowWrite: mode === "sealed write" ? [...filesystem.allowWrite, cwd] : filesystem.allowWrite,
+          },
+        });
+        expect(grants.readonly).not.toContain(cwd);
+        expect(grants.readwrite).not.toContain(cwd);
+        expect(() => buildMxcShellRequest({
+          commandLine: powerShellMxcCommandLine(WINDOWS, "Write-Output fixture", cwd), cwd,
+          grants, env: { SYSTEMROOT: WINDOWS, LOCALAPPDATA: home }, proxyUrl: PROXY, timeoutMs: 1_000,
+        })).toThrow("MXC working directory must lie inside a granted path");
+        return;
+      }
       if (mode === "oversized workspace") {
         oversizedRoot = WORKSPACE;
         expect(rank).toThrow(budgetMessage(WORKSPACE));

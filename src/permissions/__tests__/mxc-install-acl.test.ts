@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assertSealedWorkerHomeAncestors } from "../../__tests__/support/sealed-worker-home.js";
 import { readWindowsDacls, type WindowsDacl, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { MxcInstallAclWeakError } from "../mxc-extension-errors.js";
 import { assertMxcInstallAcl } from "../mxc-install-acl.js";
@@ -34,6 +35,27 @@ function facts(path: string, directory: boolean): WindowsDaclFacts {
 }
 
 const read = vi.mocked(readWindowsDacls);
+
+describe("sealed worker fixture location", () => {
+  const home = "D:\\scratch\\run\\home";
+
+  it("reports the first parent granting inherited modify access above the private home", () => {
+    const parent = facts("D:\\scratch", true);
+    const modify = { type: 0, flags: INHERITED, mask: 0x1301bf, sid: "S-1-5-11" };
+    read.mockReturnValueOnce([{ ...parent, dacl: { ...TRUSTED, aces: [modify] } }, facts("D:\\scratch\\run", true)]);
+    expect(() => assertSealedWorkerHomeAncestors(home)).toThrow(/D:\\scratch\. Set AVE_TEST_TMP_ROOT/);
+  });
+
+  it("accepts user-owned parents with only trusted writers", () => {
+    read.mockImplementationOnce(paths => paths.map(path => {
+      const row = facts(path, true);
+      const grant = { type: 0, flags: INHERITED, mask: 0x1f01ff, sid: row.currentUserSid };
+      return { ...row, dacl: { ...TRUSTED, owner: row.currentUserSid, aces: [grant] } };
+    }));
+    expect(() => assertSealedWorkerHomeAncestors(home)).not.toThrow();
+    expect(read).toHaveBeenLastCalledWith(["D:\\scratch", "D:\\scratch\\run"], { batch: true });
+  });
+});
 
 describe("protected holder installation ACL", () => {
   beforeEach(() => { read.mockReset(); });

@@ -216,6 +216,7 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
 export function watchRunStop(windowId: number) {
   const abort = new AbortController();
   const stops = new Map<number, () => void>();
+  let stopped = false;
   let opened: { type: string; message: string } | undefined;
   const run = new RunStop("Browser action refused by host", () => {
     if (opened && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
@@ -223,6 +224,7 @@ export function watchRunStop(windowId: number) {
   return {
     signal: abort.signal,
     watch(tab: BrowserTabRecord<BrowserGuest> | undefined) {
+      if (stopped) return;
       const guestId = tab?.windowId === windowId ? tab.guest?.id : undefined;
       if (guestId === undefined || stops.has(guestId) || abort.signal.aborted) return;
       stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
@@ -236,6 +238,7 @@ export function watchRunStop(windowId: number) {
     stopped: () => run.stopped(),
     opened: () => opened,
     stop() {
+      stopped = true;
       for (const stop of stops.values()) stop();
       stops.clear();
     },

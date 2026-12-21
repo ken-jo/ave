@@ -1,3 +1,4 @@
+import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
@@ -426,11 +427,13 @@ export async function runToolInvocation(
     let mutations = 0;
     while (true) {
       try {
-        const result = await runToolInvocationAttempt(services, current, groupId, displayOrder,
+        const result = await runToolInvocationAttempt(services, toolUse, current, groupId, displayOrder,
           { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
           hostTerminalReapproval === undefined && rationaleResumeContext === undefined
             ? onHostTerminalReapproval : undefined);
-        if ("content" in result) return { ...result, content: appendContext(result.content) };
+        if ("content" in result) {
+          return decorateToolResult(result, { content: appendContext(result.content) });
+        }
         attachHookControlContext(result.control.control, context);
         for (const text of context) {
           if (parentInfluence && !parentInfluence.context.includes(text)) {
@@ -478,6 +481,7 @@ export async function runToolInvocation(
 
 async function runToolInvocationAttempt(
   services: InvocationRunnerServices,
+    originalToolUse: ToolUseBlock,
     toolUse: ToolUseBlock,
     groupId: string,
     displayOrder: number,
@@ -3360,6 +3364,7 @@ async function runToolInvocationAttempt(
     const terminalScope = approvalMemory.kind === "key" && approvalMemory.scope.kind === "terminal-command" ? approvalMemory.scope : undefined;
     const terminalBackend = hostTerminalRoute?.decidedBackend;
     const executeAuthorized = () => executeAuthorizedToolInvocation({
+      originalToolUse,
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       services,
       tool,
@@ -3382,7 +3387,7 @@ async function runToolInvocationAttempt(
       finalInput,
       sessionId,
       invocationPermissionContext,
-      stepBasePermissionContext: providedPermissionContext,
+      stepBasePermissionContext: permissionContext,
       rationaleResumeContext,
       returnRationaleResumeBlock,
       startTime,
