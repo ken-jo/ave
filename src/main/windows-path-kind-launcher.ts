@@ -122,12 +122,14 @@ export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T
 type HelperPin = Pick<ReturnType<typeof lockWindowsExecutable>, "path" | "identity" | "close"> & {
   binary: string;
   digest: string | null;
+  idle?: boolean;
   systemDirectory?: string;
 };
 let pathKindPin: HelperPin | undefined;
 
 function retirePathKindPin(): void {
-  pathKindPin?.close();
+  // A nested acquisition may displace an active pin. Its dispatch still owns the entire chain.
+  if (pathKindPin?.idle) pathKindPin.close();
   pathKindPin = undefined;
 }
 
@@ -155,8 +157,10 @@ function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launc
     return launch(path, identity);
   } finally {
     // Holding a directory without write sharing blocks unrelated atomic renames inside it.
-    if (pathKindPin?.close === executable.close) executable.releaseParents();
-    else executable.close();
+    if (pathKindPin?.close === executable.close) {
+      executable.releaseParents();
+      pathKindPin.idle = true;
+    } else executable.close();
   }
 }
 

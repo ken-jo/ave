@@ -189,7 +189,7 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
 });
 
 it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath)))(
-  "reuses a locked image and verifies bytes anew after releasing the pin",
+  "keeps the outer dispatch locked across nested checks and rehashes after pin release",
   () => {
     const root = mkdtempSync(join(tmpdir(), "ave-helper-image-hash-"));
     const resources = join(root, "resources");
@@ -204,12 +204,20 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
       copyFileSync(windowsPathKindHelperIn(resourcePath), candidate);
       vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(bytes));
       digests.count = 0;
-      hold();
-      // A classifier parent can also be a workspace. Atomic publication there must remain possible.
       const sibling = join(resources, "settings.json");
       writeFileSync(sibling, "one");
       writeFileSync(`${sibling}.tmp`, "two");
-      renameSync(`${sibling}.tmp`, sibling);
+      const replaceSibling = () => renameSync(`${sibling}.tmp`, sibling);
+      withWindowsPathKindHelper((helper, identify) => {
+        const identity = identify?.();
+        expect(identity).toBeDefined();
+        // A pre-spawn admission check can dispatch the same classifier again.
+        expect(hold()).toBe(helper);
+        expect(replaceSibling).toThrow();
+        expect(identify?.()).toBe(identity);
+      }, resources);
+      // A classifier parent can also be a workspace. Atomic publication must resume after dispatch.
+      replaceSibling();
       expect(readFileSync(sibling, "utf8")).toBe("two");
       hold();
       expect(digests.count).toBe(1);
