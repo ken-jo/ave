@@ -29,7 +29,7 @@ vi.mock("node:child_process", async original => {
 });
 
 const resourcePath = fileURLToPath(new URL("../../../resources/", import.meta.url));
-it.runIf(process.platform === "win32")("retries a failed system directory probe and reuses only its verified answer", () => {
+it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath)))("retries a failed system directory probe and reuses only its verified answer", () => {
   configureHostResources({ resourcePath, isPackaged: true });
   vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(windowsPathKindHelperIn(resourcePath))));
   try {
