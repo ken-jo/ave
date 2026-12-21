@@ -67,6 +67,7 @@ interface PendingRequest {
   readonly resolve: (line: string) => void;
   readonly reject: (error: unknown) => void;
   timer?: NodeJS.Timeout;
+  expiresAt?: number;
   readonly timeoutMs: number;
   readonly line: string;
   readonly maxBytes: number;
@@ -314,19 +315,25 @@ export class WindowsAclHost implements WindowsAclTransport {
     const id = ++this.factsRequestId;
     const data = Buffer.from(operand, "utf16le").toString("hex");
     const readFact = async () => {
-      const read = !facts.claimRequested && windowsHelper?.available ? windowsHelper.read(pending.timeoutMs) : undefined;
-      if (read) {
-        const native = await launch.spawnFacts?.(() => read.exec([`--${operation}`, operand], MAX_DESCRIPTOR_REPLY_BYTES));
+      const remaining = () => {
+        const ms = Math.floor((pending.expiresAt ?? 0) - performance.now());
+        if (this.pending !== pending || ms <= 0) throw new WindowsAclHostError("Windows ACL request expired");
+        return ms;
+      };
+      const helper = windowsHelper;
+      let timeoutMs = pending.timeoutMs;
+      if (!facts.claimRequested && helper?.available) {
+        const native = await launch.spawnFacts?.(() => helper.read(remaining()).exec([`--${operation}`, operand], MAX_DESCRIPTOR_REPLY_BYTES));
+        timeoutMs = remaining();
         if (native) {
           const line = decodeWindowsNativeReply(native.stdout);
           if (native.status !== 0 || native.stderr.length || !/^[^\r\n]+\r\n$/u.test(line)) throw new WindowsAclHostError("Invalid Windows ACL fact");
           return line.slice(0, -2);
         }
-        if (this.pending !== pending) throw new WindowsAclHostError("Windows ACL request expired");
       }
       return host.requestLine(id, `${id} ${operation} ${data}`, {
         command: "", args: [], options: launch.options,
-      }, { timeoutMs: read?.remaining() ?? pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES });
+      }, { timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES });
     };
     void readFact().then(
       (reply) => {
@@ -360,6 +367,7 @@ export class WindowsAclHost implements WindowsAclTransport {
   private writeRequest(child: ChildProcess): void {
     const pending = this.pending!;
     try {
+      pending.expiresAt = performance.now() + pending.timeoutMs;
       child.stdin!.write(pending.line, (error) => {
         if (error) this.fail(child, error);
       });

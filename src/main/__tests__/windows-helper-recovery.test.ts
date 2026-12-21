@@ -1,7 +1,10 @@
+import type { ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
@@ -11,6 +14,8 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { heldFileOperations } from "../browser/browser-download-files.js";
 import { helperRequests } from "../helper-requests.js";
 import { configureHostResources } from "../host-resources.js";
+import { WindowsAclHost } from "../windows-acl-host.js";
+import * as launcher from "../windows-path-kind-launcher.js";
 import {
   holdWindowsFolderSelection, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectorySync,
 } from "../windows-path-kind-launcher.js";
@@ -33,6 +38,13 @@ function connect(poll: () => Buffer<ArrayBuffer> | undefined, push = (bytes: Buf
   return child;
 }
 
+function helperPipes() {
+  return Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    kill: vi.fn(), unref: vi.fn(), exitCode: null, signalCode: null,
+  });
+}
+
 function refusal() {
   const header = { jsonrpc: "2.0", id: 2 };
   const result = { seq: 1, kind: "exit", data: "01" };
@@ -43,6 +55,7 @@ function refusal() {
 describe.runIf(process.platform === "win32")("read recovery after dispatch", () => {
   beforeEach(() => configureHostResources({ resourcePath: resources, isPackaged: false }));
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -63,6 +76,58 @@ describe.runIf(process.platform === "win32")("read recovery after dispatch", () 
     });
     expect(queryDriveIdentity(drive)).toEqual({ local: true });
     expect(child.abort).toHaveBeenCalledOnce();
+  });
+
+  it("reserves snapshot retry time after slow image verification", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const child = connect(() => undefined);
+    vi.spyOn(launcher, "withWindowsPathKindHelperAsync").mockImplementation(async launch => {
+      vi.advanceTimersByTime(budget * 0.6);
+      return launcher.withWindowsPathKindHelper(launch);
+    });
+    const snapshot = readWindowsDaclSnapshot(file);
+    await vi.advanceTimersByTimeAsync(budget * 0.2);
+    expect.soft(child.abort).toHaveBeenCalledOnce();
+    if (!child.abort.mock.calls.length) child.abort();
+    await expect(snapshot).resolves.toBeDefined();
+  });
+
+  it("reserves time for a verified descriptor retry late in an ACL request", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const child = connect(() => undefined);
+    const probe = helperPipes();
+    const facts = helperPipes();
+    const host = new WindowsAclHost(command => {
+      if (command === "probe") return probe as unknown as ChildProcess;
+      setTimeout(() => {
+        facts.stdout.write("READY\n");
+        facts.stdout.write("descriptor\nEND 1\n");
+      }, budget * 0.05);
+      return facts as unknown as ChildProcess;
+    });
+    const options = { windowsHide: true, env: {} } as const;
+    const request = host.request({ id: 1, paths: [file], capSids: [], skipPackage: true, setOwner: false }, {
+      command: "probe", args: [], options,
+      spawnFacts: start => launcher.withWindowsPathKindHelper(helper => {
+        vi.advanceTimersByTime(budget * 0.1);
+        return start(helper, ["--executable-acl-facts"], options);
+      }),
+    }, { timeoutMs: budget, maxBytes: 4096 });
+    try {
+      probe.stdin.on("data", line => {
+        if (String(line) === "descriptor\n") probe.stdout.write("observed\nEND 1\n");
+      });
+      probe.stdout.write("READY\n");
+      vi.advanceTimersByTime(budget * 0.5);
+      probe.stdout.write("FACT 1 descriptor\n");
+      await Promise.all([vi.advanceTimersByTimeAsync(budget * 0.4), expect(request).resolves.toBe("observed")]);
+      expect(child.abort).toHaveBeenCalledOnce();
+    } finally {
+      child.abort();
+      host.discard();
+    }
   });
 
   it.each(["sync", "async"])("honors an authenticated %s refusal", async mode => {

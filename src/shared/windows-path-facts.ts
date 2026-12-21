@@ -665,8 +665,16 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
   const flags = ["--parent", "--content"];
   const args = ["--dacl", ...flags, path];
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(windowsPathKindHelperUnavailable(
-    `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT")), deadlineMs);
+  const expiresAt = performance.now() + deadlineMs;
+  const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
+    `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
+  const timer = setTimeout(expireSnapshot, deadlineMs);
+  const remaining = () => {
+    const ms = Math.floor(expiresAt - performance.now());
+    if (ms <= 0) expireSnapshot();
+    deadline.signal.throwIfAborted();
+    return ms;
+  };
   try {
     const decode = (status: number | null, bytes: Buffer) => {
       if (status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
@@ -713,8 +721,8 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
       }
       if (windowsHelper) {
-        const reply = await windowsHelper.read(deadlineMs, deadline.signal).exec(args, MAX_PATH_FACTS_OUTPUT_BYTES);
-        deadline.signal.throwIfAborted();
+        const reply = await windowsHelper.read(remaining(), deadline.signal).exec(args, MAX_PATH_FACTS_OUTPUT_BYTES);
+        remaining();
         if (reply) return decode(reply.status, reply.stdout);
       }
       return oneShot(helper);
