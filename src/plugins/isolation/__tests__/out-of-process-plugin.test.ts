@@ -1900,13 +1900,13 @@ it.each(["explicit stop", "clean EOF", "PGID reuse"])("stops a confined POSIX gr
     expect(kill).toHaveBeenCalledWith(-child.pid, "SIGTERM");
     if (mode === "PGID reuse") {
       originalGroupGone = true;
-      vi.advanceTimersByTime(TOOL_TIMEOUT_POLICY.processGroupPollMs);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processGroupPollMs);
       expect(getManagedChildProcessCount()).toBe(before);
       originalGroupGone = false;
-      vi.advanceTimersByTime(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs - TOOL_TIMEOUT_POLICY.processGroupPollMs);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs - TOOL_TIMEOUT_POLICY.processGroupPollMs);
       expect(kill).not.toHaveBeenCalledWith(-child.pid, "SIGKILL");
     } else {
-      vi.advanceTimersByTime(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
       expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
         [-child.pid, "SIGTERM"], [-child.pid, "SIGKILL"],
       ]);

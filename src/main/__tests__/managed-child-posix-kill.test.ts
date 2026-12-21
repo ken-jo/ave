@@ -1,6 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import {
   __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcess,
@@ -8,8 +10,8 @@ import {
 } from "../managed-child-processes.js";
 
 const probes = vi.hoisted(() => ({
-  lookup: vi.fn(() => "/usr/bin/pgrep"),
-  sync: vi.fn(() => ({ status: 1, stdout: "" })),
+  lookup: vi.fn((): string | null => "/usr/bin/pgrep"),
+  sync: vi.fn((_file: string, _args: string[]) => ({ status: 1, stdout: "" })),
   run: vi.fn((_command: string, _args: string[], _options: unknown, done: (error: Error | null, stdout: string) => void) => {
     queueMicrotask(() => done(null, ""));
   }),
@@ -27,17 +29,26 @@ function track(pid: number, group = false) {
   return child as unknown as ChildProcess;
 }
 
+const host = process.platform;
+beforeEach(() => {
+  setProcessPlatform("darwin");
+  vi.spyOn(process, "kill").mockReturnValue(true);
+});
+
 afterEach(() => {
   __resetManagedChildProcessesForTest();
+  setProcessPlatform(host);
   vi.useRealTimers();
   vi.restoreAllMocks();
   probes.run.mockReset();
+  probes.sync.mockReset();
+  probes.lookup.mockReset();
   vi.clearAllMocks();
 });
 
-describe.skipIf(process.platform === "win32")("POSIX process termination", () => {
+describe("POSIX process termination", () => {
   it("joins concurrent cancels, probes each pid once and kills descendants in reverse discovery order before the root", async () => {
-    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    const signal = vi.mocked(process.kill);
     const child = track(4100);
     const order: number[] = [];
     signal.mockImplementation(pid => { order.push(pid); return true; });
@@ -64,7 +75,7 @@ describe.skipIf(process.platform === "win32")("POSIX process termination", () =>
     probes.run.mockImplementation((_file, _args, _options, done) => {
       queueMicrotask(() => done(new Error("probe failed"), "9999"));
     });
-    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    const signal = vi.mocked(process.kill);
     vi.mocked(second.kill).mockImplementation(() => { second.emit("exit", 137); return true; });
     const drain = forceKillAndDrainManagedChildProcesses("stop", 20);
     expect(second.kill).not.toHaveBeenCalled();
@@ -76,21 +87,68 @@ describe.skipIf(process.platform === "win32")("POSIX process termination", () =>
     expect(signal).not.toHaveBeenCalled();
   });
 
-  it("keeps emergency shutdown synchronous even with a pending cancel", async () => {
+  it("synchronously kills known descendants after the root exits mid-walk, ignoring late results", async () => {
+    const child = track(4250);
+    const pendingProbe = deferred<(error: Error | null, stdout: string) => void>();
+    probes.run.mockImplementation((_file, args, _options, done) => {
+      if (args[1] === "4250") done(null, "4251 4252");
+      else pendingProbe.resolve(done);
+    });
+    const pending = forceKillManagedChildProcess(child, "cancel");
+    const finish = await pendingProbe.promise;
+    Object.assign(child, { exitCode: 0 });
+    child.emit("exit", 0);
+    forceKillManagedChildProcesses("emergency");
+    const expected = [[4252, "SIGKILL"], [4251, "SIGKILL"]];
+    expect(vi.mocked(process.kill).mock.calls).toEqual(expected);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(probes.sync).not.toHaveBeenCalled();
+    finish(null, "4253");
+    await pending;
+    expect(vi.mocked(process.kill).mock.calls).toEqual(expected);
+    expect(getManagedChildProcessCount()).toBe(0);
+  });
+
+  it.each(["cancel", "emergency"])("retries a missing helper on the same path for %s", async mode => {
+    probes.lookup.mockReturnValueOnce(null);
+    const first = track(4260);
+    await forceKillManagedChildProcess(first, "stop");
+    expect(first.kill).toHaveBeenCalledOnce();
+    const second = track(4261);
+    if (mode === "cancel") {
+      probes.run.mockImplementationOnce((_file, _args, _options, done) => done(null, "4262"));
+      await forceKillManagedChildProcess(second, "stop");
+    } else {
+      probes.sync.mockReturnValueOnce({ status: 0, stdout: "4262" });
+      forceKillManagedChildProcesses("emergency");
+    }
+    expect(process.kill).toHaveBeenCalledExactlyOnceWith(4262, "SIGKILL");
+    expect(second.kill).toHaveBeenCalledOnce();
+    await forceKillManagedChildProcess(track(4263), "stop");
+    expect(probes.lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it("signals only valid descendants in reverse order before the live root during emergency shutdown", async () => {
     const child = track(4300);
     probes.run.mockImplementation((_file, _args, _options, done) => { queueMicrotask(() => done(null, "4301")); });
-    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    const children: Record<string, string> = {
+      "4300": `4311 4312 4311 0 1 -2 4e3 2147483648 ${process.pid}`, "4312": "4313 4300",
+    };
+    probes.sync.mockImplementation((_file, args) => ({ status: 0, stdout: children[args[1]] ?? "" }));
     const pending = forceKillManagedChildProcess(child, "cancel");
     expect(forceKillManagedChildProcesses("emergency")).toBe(1);
+    const expected = [[4313, "SIGKILL"], [4312, "SIGKILL"], [4311, "SIGKILL"]];
+    expect(vi.mocked(process.kill).mock.calls).toEqual(expected);
+    expect(vi.mocked(process.kill).mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(child.kill).mock.invocationCallOrder[0]);
     expect(child.kill).toHaveBeenCalledOnce();
     await pending;
-    expect(signal).not.toHaveBeenCalled();
+    expect(vi.mocked(process.kill).mock.calls).toEqual(expected);
     expect(child.kill).toHaveBeenCalledOnce();
-    expect(probes.sync).toHaveBeenCalledOnce();
+    expect(probes.sync).toHaveBeenCalledTimes(4);
   });
 
   it("does not dispatch a queued group signal after the handle was released", async () => {
-    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    const signal = vi.mocked(process.kill);
     const child = track(4302, true);
     const pending = forceKillManagedChildProcess(child, "stop");
     signal.mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
@@ -103,7 +161,7 @@ describe.skipIf(process.platform === "win32")("POSIX process termination", () =>
 
   it("returns group completion without walking descendants and preserves the exact escalation delay", async () => {
     vi.useFakeTimers();
-    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    const signal = vi.mocked(process.kill);
     const child = track(4400, true);
     terminateManagedProcessGroup(child, 75);
     await vi.advanceTimersByTimeAsync(74);
