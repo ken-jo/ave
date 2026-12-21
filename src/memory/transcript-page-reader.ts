@@ -208,17 +208,27 @@ function dependencies(reader: RangeReader, limit: number) {
     if (found) return found;
     const result: Dependency = { toolUseId, group: 0, order: 0, revision: 0, hasRow: false };
     let visited = 0;
+    let call: { ordinal: number; ids: string[] } | undefined;
     for (const link of reader.dir.range("tools", fingerprint(toolUseId))) {
       const ordinal = get(link, 8);
       if (ordinal >= limit) continue;
       const b = reader.dir.at("rows", ordinal);
       if (++visited > 1024) return;
+      // A recovered cancellation spans the entire tool batch. Its verified
+      // assistant and call slot identify the result without reading that tail.
+      const flags = b.readUInt16LE(64);
+      if (flags & ROW_FLAGS.journal && flags & ROW_FLAGS.result && !link[28]) {
+        if (call?.ordinal === get(b, 48) - 1 && call.ids[get(b, 56)] === toolUseId) result.revision = ordinal;
+        continue;
+      }
       const projection = resultProjection(reader, b);
       const cost = projection?.bytes ?? get(b, 16) - get(b, 8);
       remaining -= cost;
       if (remaining < 0 || cost > MAX_ROW || (projection && !projection.raw.toolUseId)) return;
       const raw = projection?.raw ?? reader.message(b);
-      if (!toolIds(raw).includes(toolUseId)) continue;
+      const ids = toolIds(raw);
+      if (!ids.includes(toolUseId)) continue;
+      if (link[29]) call = { ordinal, ids };
       result.hasRow = true;
       result.revision = ordinal;
       if (!link[28]) continue;

@@ -221,6 +221,31 @@ it("keeps a small start and its masked verdict across an oversized result body",
   expect(JSON.stringify([start, result])).not.toContain(secret);
 });
 
+it.each([false, true])("keeps both calls on an orphaned start beside an oversized result (prior verdict: %s)", async prior => {
+  const { dir, write } = fixture();
+  const folder = join(dir, "sessions", SESSION_ID);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "turn-inflight.json"), JSON.stringify({ v: 1, startedAt: 42 }));
+  const earlier = prior ? [{ role: "tool_result", toolUseId: "pending", content: "",
+    meta: { messageId: "review", permissionReview: { status: "needs_approval" } } }] : [];
+  write([question("q"), ...earlier, { role: "assistant", content: "", meta: { messageId: "start" },
+    toolCalls: ["finished", "pending"].map(id => ({ id, name: "read", input: {} })) },
+    { role: "tool_result", toolUseId: "finished", content: "x".repeat(PAGE_BYTES),
+      meta: { messageId: "result", permissionReview: { status: "failed" } } }]);
+  const view = client(), binding = await view.open();
+  const position = await view.invoke("locate", { ...binding, requestId: randomId(), target: { kind: "message", messageId: "start" } });
+  if (!("cursor" in position)) throw new Error("Missing start");
+  const page = decode(await view.invoke("read", { ...binding, requestId: randomId(),
+    range: { direction: "around", cursor: position.cursor } }));
+  expect(page.entries[position.ordinal - page.start]).toMatchObject({
+    kind: "message", message: { messageId: "start" }, dependencies: [
+      { toolUseId: "finished", hasRow: true, revision: position.ordinal + 1, verdict: { status: "failed" } },
+      { toolUseId: "pending", hasRow: true, revision: position.ordinal + 2,
+        ...(prior ? { firstReview: 1, lastReview: 1, verdict: { status: "needs_approval" } } : {}) },
+    ],
+  });
+});
+
 it("masks whole secrets across source blocks, round-trips Unicode and describes oversized metadata", async () => {
   initPiiRedactionPolicy(() => true);
   const secret = "abcdef0123456789";
