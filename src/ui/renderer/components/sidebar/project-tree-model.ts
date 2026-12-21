@@ -1,4 +1,5 @@
 import { projectRootEquals } from "../../../../shared/project-identity.js";
+import { SESSION_LIST_MAX_LIMIT } from "../../../../shared/session-lookup.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 
@@ -160,6 +161,24 @@ export function entryHoldsActive(
   below: (entry: TreeEntry) => readonly TreeEntry[] = sessionChildren,
 ): boolean {
   return isActive(entry) || below(entry).some((child) => entryHoldsActive(child, isActive, below));
+}
+
+/** The conversation branches the person opened or closed, oldest choice first. */
+export type SessionBranches = Readonly<Record<string, boolean>>;
+/** How many branch choices the sidebar keeps, newest first; an older choice, a deleted conversation's included, ages out. Main
+ * reads children for at most SESSION_LIST_MAX_LIMIT parents. */
+export const SESSION_BRANCH_MEMORY = 50;
+
+/** Records a choice as the newest one; past the bound the oldest choices go. */
+export function rememberSessionBranch(current: SessionBranches, id: string, open: boolean): SessionBranches {
+  const ids = [...Object.keys(current).filter((each) => each !== id), id].slice(-SESSION_BRANCH_MEMORY);
+  return Object.fromEntries(ids.map((each) => [each, each === id ? open : current[each] === true]));
+}
+
+/** The parents main reads children for: the selection first, then open branches, newest first, within main's bound. */
+export function expandedParentIds(branches: SessionBranches, selectedId: string | undefined): string[] {
+  const open = Object.keys(branches).filter((id) => branches[id]).reverse();
+  return [...new Set([...(selectedId ? [selectedId] : []), ...open])].slice(0, SESSION_LIST_MAX_LIMIT);
 }
 
 /** A selected or running descendant, or a page or terminal below that is shown now, must remain visible through every ancestor. */

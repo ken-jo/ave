@@ -11,6 +11,7 @@ import { type Locale } from "../../../../i18n/locale.js";
 import { endAnimation } from "../../../../../test/renderer/helpers.js";
 import { getLocale, setLocale as setRuntimeLocale } from "../../../../i18n/runtime.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../../shared/suggestions-session.js";
+import { SESSION_LIST_MAX_LIMIT } from "../../../../shared/session-lookup.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
@@ -2912,6 +2913,38 @@ it.each([false, true])("keeps a selected conversation's branch open when a view 
     expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(view.getByTestId(`sidebar-session-toggle-${parent.id}`));
     expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "false");
+  } finally { cleanup(); view.restore(); }
+});
+
+it("records a conversation selected on the rail, so its branch is open after a view opens and the list unfolds", () => {
+  const first = sessionRow({ id: "rail-first", title: "First", modifiedAt: "2026-12-01T00:00:00Z" });
+  const parent = sessionRow({ id: "rail-parent", title: "Parent", modifiedAt: new Date().toISOString() });
+  const child = sessionRow({ id: "rail-child", title: "Child", modifiedAt: new Date().toISOString(), family: "subagent", sessionKind: "subagent", originSessionId: parent.id });
+  const view = renderSidebar({ sessions: [first, parent, child], currentSessionId: first.id });
+  try {
+    view.rerenderSidebar({ collapsed: true });
+    view.rerenderSidebar({ currentSessionId: parent.id });
+    view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+    view.rerenderSidebar({ collapsed: false });
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
+  } finally { cleanup(); view.restore(); }
+});
+
+it("sends main a bounded list of branches, the newest selection first, after more than 100 conversations were visited", () => {
+  const onSessionListOptionsChange = vi.fn();
+  const visited = Array.from({ length: 105 }, (_, index) => sessionRow({ id: `visited-${index}`, title: `Visited ${index}`,
+    modifiedAt: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString(), hasChildren: index % 2 === 0 }));
+  const latest = sessionRow({ id: "visited-latest", title: "Latest", modifiedAt: new Date().toISOString(), hasChildren: true });
+  const view = renderSidebar({ sessions: [...visited, latest], currentSessionId: visited[0]?.id, onSessionListOptionsChange });
+  try {
+    for (const row of visited) view.rerenderSidebar({ currentSessionId: row.id });
+    view.rerenderSidebar({ currentSessionId: latest.id });
+    view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+    const sent: string[] = onSessionListOptionsChange.mock.calls.at(-1)?.[0].expandedParentIds;
+    expect(sent[0]).toBe(latest.id);
+    expect(sent.length).toBeLessThanOrEqual(SESSION_LIST_MAX_LIMIT);
+    expect(sent.filter((id) => Number(id.slice("visited-".length)) % 2 === 1)).toEqual([]);
+    expect(view.getByTestId(`sidebar-row-session-${latest.id}`)).toHaveAttribute("aria-expanded", "true");
   } finally { cleanup(); view.restore(); }
 });
 

@@ -33,7 +33,9 @@ import { orderedProjects, ProjectMark } from "./ProjectMenu.js";
 import {
   bucketEntries,
   entryHoldsActive,
+  expandedParentIds,
   nestSessionEntries,
+  rememberSessionBranch,
   sessionBranchExpanded,
   GROUP_PAGE_SIZE,
   sessionEntryKey,
@@ -41,6 +43,7 @@ import {
   TREE_PAGE_SIZE,
   TREE_RECENT_LIMIT,
   treeEntries,
+  type SessionBranches,
   type TreeBucket,
   type TreeEntry,
 } from "./project-tree-model.js";
@@ -479,8 +482,9 @@ export interface ProjectTreeProps {
   projectName: (project: ProjectIdentity) => string;
   isProjectExpanded: (root: string) => boolean;
   onSetProjectExpanded: (root: string, expanded: boolean) => void;
-  /** Which conversation branches the person opened or closed, kept by the sidebar so the rail does not reset them. */
-  sessionBranches?: readonly [Readonly<Record<string, boolean>>, Dispatch<SetStateAction<Readonly<Record<string, boolean>>>>];
+  /** Which conversation branches the person opened or closed, kept by the sidebar so the rail does not reset them. The sidebar
+   * also records the selected conversation's branch there. Without it the tree keeps only the person's own choices, as before. */
+  sessionBranches?: readonly [SessionBranches, Dispatch<SetStateAction<SessionBranches>>];
   addFlow: SidebarAddFlow;
   sessions: SessionSummary[];
   /** Main answered the first session query: the rows before it are a loading list, the first ones after it restored. */
@@ -608,7 +612,7 @@ export function ProjectTree({
   const [showArchived, setShowArchived] = useState(false);
   // How many rows each list shows; a list not listed shows its first page.
   const [shownByScope, setShownByScope] = useState<Readonly<Record<string, number>>>({});
-  const localBranches = useState<Readonly<Record<string, boolean>>>({});
+  const localBranches = useState<SessionBranches>({});
   const [expandedSessions, setExpandedSessions] = sessionBranches ?? localBranches;
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
@@ -661,10 +665,6 @@ export function ProjectTree({
   const shownRecent = shownByScope.project ?? TREE_RECENT_LIMIT;
 
   const selectedId = activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
-  // A branch shown open for the selected conversation stays open once another view takes the selection; only the person closes it.
-  useEffect(() => {
-    if (selectedId !== undefined) setExpandedSessions((current) => selectedId in current ? current : { ...current, [selectedId]: true });
-  }, [selectedId, setExpandedSessions]);
   // Main projects at least a full page for a project's list even while the tree shows fewer rows: the rest of the window reads
   // the same list (a pane's title, the project chats view, search).
   const rootLimits = Object.fromEntries(Object.entries(shownByScope).map(([scope, count]) => [
@@ -673,7 +673,7 @@ export function ProjectTree({
   const sessionListOptions = JSON.stringify({
     rootLimit: selectedProject ? TREE_PAGE_SIZE : GROUP_PAGE_SIZE,
     rootLimits,
-    expandedParentIds: [...new Set([...Object.keys(expandedSessions).filter((id) => expandedSessions[id]), ...(selectedId ? [selectedId] : [])])],
+    expandedParentIds: expandedParentIds(expandedSessions, selectedId),
     selectedSessionId: selectedId,
     // The rows the recent cap keeps (keepsRow below) must also survive main's page.
     // Main retains running sub-agents itself, but not a conversation whose own turn is responding.
@@ -954,7 +954,7 @@ export function ProjectTree({
   const renderSessionRow = (entry: Extract<TreeEntry, { kind: "session" }>, key: string, level: number) => {
     const listed = entry.session;
     const expanded = branchExpanded(entry);
-    const branch = listed.hasChildren || entry.children?.length ? { expanded, onToggleExpanded: () => setExpandedSessions((current) => ({ ...current, [listed.id]: !expanded })) } : {};
+    const branch = listed.hasChildren || entry.children?.length ? { expanded, onToggleExpanded: () => setExpandedSessions((current) => rememberSessionBranch(current, listed.id, !expanded)) } : {};
     if (listed.family !== "main") return renderFamilyRow(listed, key, level, branch);
     // The dedicated Suggestions conversation is named from the catalog by its id and carries the number of suggestions
     // waiting in it.

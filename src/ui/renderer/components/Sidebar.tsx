@@ -42,6 +42,7 @@ import { ProjectMark, ProjectMenu, type ProjectMenuModel } from "./sidebar/Proje
 import { ProjectPicker } from "./sidebar/ProjectPicker.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { ProjectTree, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
+import { rememberSessionBranch, type SessionBranches } from "./sidebar/project-tree-model.js";
 import type { InlineViewKey } from "../../../shared/view-key.js";
 import type { PluginCardSummary, PluginUiExtension } from "../types.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
@@ -795,7 +796,17 @@ export function Sidebar({
   // stays mounted, inert, only for that exit.
   const cardMotion = useEnterExit(!collapsed, { still: restoring });
   // The tree unmounts with the card on the rail; the branches the person opened or closed outlive it.
-  const sessionBranches = useState<Readonly<Record<string, boolean>>>({});
+  const sessionBranches = useState<SessionBranches>({});
+  const [, setSessionBranches] = sessionBranches;
+  // A selected conversation's branch stays open once a view takes the selection, until the person closes it. It is recorded here,
+  // not in the tree, so a selection made on the rail counts too; only a conversation with rows below it is recorded.
+  const selectedSessionId = activeSubAgentSessionId ?? (activeView === "home" ? currentSessionId : undefined);
+  const selectedHasChildren = selectedSessionId !== undefined && sessions.some((session) => session.originSessionId === selectedSessionId
+    || session.id === selectedSessionId && session.hasChildren === true);
+  useEffect(() => {
+    if (selectedSessionId === undefined || !selectedHasChildren) return;
+    setSessionBranches((current) => selectedSessionId in current ? current : rememberSessionBranch(current, selectedSessionId, true));
+  }, [selectedSessionId, selectedHasChildren]);
   const attachCard = useCallback((node: HTMLDivElement | null) => {
     cardRef.current = node;
     cardMotion.ref(node);

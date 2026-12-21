@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../../hooks/use-sidebar-items.js";
-import { bucketEntries, nestSessionEntries, sessionBranchExpanded, TREE_RECENT_LIMIT, treeEntries, type TreeEntry } from "../project-tree-model.js";
+import { bucketEntries, expandedParentIds, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -134,5 +134,20 @@ describe("surfaces under the conversation that created them", () => {
     const sub = branch.children?.find((entry) => entry.key === "session:sub");
     if (sub?.kind !== "session") throw new Error("missing-sub");
     expect(sessionBranchExpanded(sub, "other", () => false, undefined, (tabId) => tabId === "browser:7")).toBe(true);
+  });
+});
+
+describe("session branch memory", () => {
+  it("keeps the newest choices within its bound and sends the selection, then open branches newest first", () => {
+    let branches: SessionBranches = {};
+    for (let index = 0; index < 150; index += 1) branches = rememberSessionBranch(branches, `parent-${index}`, index % 3 !== 0);
+    expect(Object.keys(branches)).toHaveLength(SESSION_BRANCH_MEMORY);
+    expect(branches["parent-99"]).toBeUndefined();
+    branches = rememberSessionBranch(branches, "parent-100", true);
+    expect(Object.keys(branches).at(-1)).toBe("parent-100");
+    const sent = expandedParentIds(branches, "selected");
+    expect(sent.slice(0, 3)).toEqual(["selected", "parent-100", "parent-149"]);
+    expect(sent).not.toContain("parent-147");
+    expect(sent.length).toBeLessThanOrEqual(SESSION_BRANCH_MEMORY + 1);
   });
 });
