@@ -1143,6 +1143,27 @@ it("a click approves a stage with requested outputs and shows the full request",
     const retry = { runId: binding.runId, stageId: binding.stageId, attempt: binding.attempt,
       outputHash: binding.outputHash, outputId: stage.requestedOutputs?.[0].id };
     await expect(handler(WORK_BOARD.retryOutput)(event, id, retry)).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+    const stale = await captureWorkBoardTestGesture(handler, event, WORK_BOARD.retryOutput, id, retry);
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const recover = h.board.recoverRuns.bind(h.board);
+    const recovery = vi.spyOn(h.board, "recoverRuns").mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return recover(...args);
+    });
+    try {
+      const pending = handler(WORK_BOARD.retryOutput)(event, id, retry, stale);
+      await started.promise;
+      expect(execute).toHaveBeenCalledTimes(1);
+      event.sender.emit("blur");
+      resume.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      resume.resolve();
+      recovery.mockRestore();
+    }
     const retryToken = "c".repeat(36);
     event.sender.emit("before-mouse-event", {}, { type: "mouseUp" });
     await expect(handler(WORK_BOARD.captureDecisionIntent)(event, retryToken, workBoardDecisionKey(WORK_BOARD.retryOutput, id, retry))).resolves.toBe(true);
