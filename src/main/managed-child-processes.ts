@@ -60,13 +60,16 @@ export interface TrackManagedChildProcessOptions {
 
 const PROCESS_GROUP_LAUNCH_GATE = [
   'IFS= read -r release <&3 && [ -z "$release" ] || exit 0',
-  // Only a member can address this exact group after host death. The watcher keeps the group pinned,
-  // reads no workload streams and inherits no holder channels. In a subshell $$ is the launch leader.
+  // Wait for the watcher's parent to exit before exec. The watcher stays in the pinned group
+  // without becoming a child of the outer bwrap, whose only child must be the inner bwrap.
+  // In both subshells $$ still names the launch leader.
   "(",
-  "  trap '' HUP INT TERM",
-  "  IFS= read -r disarm <&3 && exit 0",
-  '  kill -0 "$$" && kill -s KILL 0',
-  ") </dev/null >/dev/null 2>&1 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &",
+  "  (",
+  "    trap '' HUP INT TERM",
+  "    IFS= read -r disarm <&3 && exit 0",
+  '    kill -0 "$$" && kill -s KILL 0',
+  "  ) </dev/null >/dev/null 2>&1 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &",
+  ") || exit 1",
   "exec 3<&-",
   'exec "$@"',
 ].join("\n");

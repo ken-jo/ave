@@ -3181,8 +3181,11 @@ the mandatory sandbox command. EOF before the release byte makes the wrapper
 exit without executing the command, including when the host dies during
 registration or immediately after acknowledgment.
 
-On release, a watcher inside the launch group keeps the read end of the
-release pipe. The command itself closes that descriptor. The host disarms
+On release, a short-lived subshell starts a watcher inside the launch group.
+The wrapper waits for the subshell to exit before exec, so the watcher stays
+in the group without joining the outer sandbox process's child list.
+The watcher keeps the read end of the release pipe. The command itself
+closes that descriptor. The host disarms
 the watcher on leader exit. On host EOF the watcher checks the leader and
 can signal only its own group, whose identity its membership pins. The
 registration process acknowledges launches but never signals stored group
