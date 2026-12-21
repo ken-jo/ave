@@ -24,7 +24,6 @@ vi.mock("../../shared/windows-drive-locality.js", () => ({
 vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 
 import { EventEmitter } from "node:events";
-import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
@@ -1150,8 +1149,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(cards).toHaveLength(2);
       }
       if (headless && pattern === "GitBash(sort -r)") {
-        const window = { id: 1, isDestroyed: () => false, webContents } as never;
-        registerMainWindow(window, "primary");
         try {
           webContents.emit("unresponsive");
           const cardCount = cards.length;
@@ -1163,7 +1160,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           expect(cards).toHaveLength(cardCount);
           expect(execute).toHaveBeenCalledTimes(executionCount);
         } finally {
-          unregisterMainWindow(window);
+          webContents.emit("responsive");
         }
       }
       if (headless && pattern.startsWith("GitBashPrefix")) {
