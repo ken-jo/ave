@@ -1,3 +1,5 @@
+export class DesktopIpcLoadError extends Error {}
+
 export async function loadMainStartupDependencies<TBootModule>(
   loadBootModule: () => Promise<TBootModule>,
   prepareCorporateCa: () => Promise<void>,
