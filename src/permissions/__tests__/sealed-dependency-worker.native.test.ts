@@ -92,7 +92,11 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
       return;
     }
     assertSealedWorkerHomeAncestors(aveHome());
-    const opened = await openMxcMachineFixture("Ave-Sealed-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+    const opened = await openMxcMachineFixture(
+      "Ave-Sealed-",
+      process.env.AVE_TEST_NODE_EXEC_PATH ?? executable,
+      { retirementOwner: "caller" },
+    );
     if (tornDown) return opened.dispose();
     fixture = opened;
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-worker-")));
@@ -124,7 +128,7 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
           _resetAveHomePrivacyForTest();
           if (root) rmSync(root, { recursive: true, force: true });
         } finally {
-          fixture?.dispose();
+          await fixture?.dispose();
           mark("teardown finished");
         }
       }
