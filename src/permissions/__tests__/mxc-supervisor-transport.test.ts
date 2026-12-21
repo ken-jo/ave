@@ -26,7 +26,7 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallA
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-boundary.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
-import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+import { holdMxcSealedDependencyImage, holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -657,8 +657,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     try {
       mkdirSync(root, { recursive: true });
       for (const file of files) writeFileSync(join(root, file.path), file.data);
-      const held = holdMxcSupervisorImage(kernel, `"${image}"`, home, () => ({ owner: "user", nullDacl: false, aces: [] }),
-        win32.parse(home).root, undefined, undefined, undefined, {
+      const held = holdMxcSealedDependencyImage(kernel, `"${image}"`, home, () => ({ owner: "user", nullDacl: false, aces: [] }),
+        win32.parse(home).root, {
           root, image, treeDigest: treeDigest(files), executables: ["tool.exe"], trustedWriters: new Set(["user"]),
         });
       try {

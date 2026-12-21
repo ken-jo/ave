@@ -183,11 +183,43 @@ export function holdMxcSupervisorImage(
   managedPythonImage?: string,
   managedPythonImageSha256?: string,
   expectedImageIdentity?: string,
-  runtime?: ({ readonly imageSha256: string } | MxcSealedDependencyPin) & { readonly trustedWriters: ReadonlySet<string> },
+  /** A development build's staged copy: the anchor is the staged root, its chain may also be written by the user who
+   * staged it, and the held image must have the pinned digest. Its only caller is `mxc-dev-staged-image.ts`. */
+  devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> },
 ): MxcHeldSupervisorImage {
-  if (runtime !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
-  const dependency = runtime && "treeDigest" in runtime ? runtime : undefined;
-  const devStaged = runtime && "imageSha256" in runtime ? runtime : undefined;
+  return holdImage(kernel, command, installRoot, readDacl, bootDrive,
+    { managedPythonImage, managedPythonImageSha256, expectedImageIdentity, devStaged });
+}
+
+type SealedDependency = MxcSealedDependencyPin & { readonly trustedWriters: ReadonlySet<string> };
+
+export function holdMxcSealedDependencyImage(
+  kernel: Ffi.LibraryHandle,
+  command: string,
+  installRoot: string,
+  readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
+  bootDrive: string,
+  dependency: SealedDependency,
+): MxcHeldSupervisorImage {
+  return holdImage(kernel, command, installRoot, readDacl, bootDrive, { dependency });
+}
+
+function holdImage(
+  kernel: Ffi.LibraryHandle,
+  command: string,
+  installRoot: string,
+  readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
+  bootDrive: string,
+  options: {
+    managedPythonImage?: string;
+    managedPythonImageSha256?: string;
+    expectedImageIdentity?: string;
+    devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> };
+    dependency?: SealedDependency;
+  },
+): MxcHeldSupervisorImage {
+  const { managedPythonImage, managedPythonImageSha256, expectedImageIdentity, devStaged, dependency } = options;
+  if (devStaged !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
   if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
