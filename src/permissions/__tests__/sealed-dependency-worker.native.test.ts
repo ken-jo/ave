@@ -77,6 +77,8 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
   let child: Awaited<ReturnType<typeof spawnMxcPluginChild>> | undefined;
   let worker: OutputOnlyWorker | undefined;
   let relay = false;
+  // A timed-out beforeAll keeps running; anything it acquires after teardown is released here.
+  let tornDown = false;
 
   beforeAll(async () => {
     started = performance.now();
@@ -90,9 +92,10 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
       return;
     }
     assertSealedWorkerHomeAncestors(aveHome());
-    fixture = await openMxcMachineFixture("Ave-Sealed-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
-    root = mkdtempSync(join(tmpdir(), "sealed-worker-"));
-    root = realpathSync.native(root);
+    const opened = await openMxcMachineFixture("Ave-Sealed-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+    if (tornDown) return opened.dispose();
+    fixture = opened;
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-worker-")));
     protectAveHomeFixture(aveHome());
     await initializeAveHomeFixture(aveHome());
     mark("fixture ready");
@@ -101,6 +104,7 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
   }, 60_000);
 
   afterAll(async () => {
+    tornDown = true;
     mark("teardown started");
     try {
       worker?.stop();
