@@ -55,33 +55,50 @@ describe("Windows OS input coordinates", () => {
   const content = { x: 100, y: 50, width: 1360, height: 800 };
 
   it("keeps DIPs as physical pixels at 100%", () => {
-    expect(windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1360, height: 800 }, dpi: 96 }))
+    expect(windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1360, height: 800 }, dpi: 96 }, 1))
       .toEqual({ x: 780, y: 450 });
   });
 
-  it("scales the offset from the content origin by the window DPI and adds the physical client origin", () => {
-    expect(windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 150, y: 75, width: 2040, height: 1200 }, dpi: 144 }))
+  it("scales the offset from the content origin by the display scale and adds the physical client origin", () => {
+    expect(windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 150, y: 75, width: 2040, height: 1200 }, dpi: 144 }, 1.5))
       .toEqual({ x: 150 + 1020, y: 75 + 600 });
-    expect(windowsPhysicalPoint({ x: 101, y: 51 }, content, { client: { x: 200, y: 100, width: 2720, height: 1600 }, dpi: 192 }))
+    expect(windowsPhysicalPoint({ x: 101, y: 51 }, content, { client: { x: 200, y: 100, width: 2720, height: 1600 }, dpi: 192 }, 2))
       .toEqual({ x: 202, y: 102 });
     // A window on a monitor left of the primary: DIP and physical origins differ, and only the offset is scaled.
     expect(windowsPhysicalPoint({ x: -1500, y: 300 }, { x: -1700, y: 200, width: 900, height: 800 },
-      { client: { x: -3000, y: 300, width: 1125, height: 1000 }, dpi: 120 })).toEqual({ x: -3000 + 250, y: 300 + 125 });
+      { client: { x: -3000, y: 300, width: 1125, height: 1000 }, dpi: 120 }, 1.25)).toEqual({ x: -3000 + 250, y: 300 + 125 });
   });
 
-  it("refuses a client area that does not match the content bounds at the window scale", () => {
-    expect(() => windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1360, height: 800 }, dpi: 144 }))
+  it.each([[1361, 1510], [900, 999], [1200, 1332]])("maps %i DIPs at 111% text scale even at 96 DPI", (width, physicalWidth) => {
+    const bounds = { ...content, width };
+    const window = { client: { x: -1500, y: 80, width: physicalWidth, height: 888 }, dpi: 96 };
+    const point = { x: 780, y: 450 };
+    expect(windowsPhysicalPoint(point, bounds, window, 1.11)).toEqual({ x: -1500 + 755, y: 80 + 444 });
+    expect(() => windowsPhysicalPoint(point, bounds, window, 1)).toThrow(/does not match content bounds/);
+  });
+
+  it("rejects drift beyond one physical pixel before rounding the scaled size", () => {
+    const window = { client: { x: 0, y: 0, width: 1512, height: 888 }, dpi: 96 };
+    expect(() => windowsPhysicalPoint(content, { ...content, width: 1361 }, window, 1.11)).toThrow(/does not match content bounds/);
+  });
+
+  it("refuses a client area that does not match the content bounds at the display scale", () => {
+    expect(() => windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1360, height: 800 }, dpi: 144 }, 1.5))
       .toThrow(/does not match content bounds/);
-    expect(windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1361, height: 800 }, dpi: 96 }))
+    expect(windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1361, height: 800 }, dpi: 96 }, 1))
       .toEqual({ x: 780, y: 450 });
-    expect(() => windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1360, height: 800 }, dpi: 0 }))
+    expect(() => windowsPhysicalPoint({ x: 780, y: 450 }, content, { client: { x: 100, y: 50, width: 1360, height: 800 }, dpi: 0 }, 1))
       .toThrow(/Invalid window DPI/);
+  });
+
+  it.each([0, Number.NaN, Number.POSITIVE_INFINITY])("refuses an invalid display scale of %s", scale => {
+    expect(() => windowsPhysicalPoint(content, content, { client: content, dpi: 96 }, scale)).toThrow(/Invalid display scale/);
   });
 
   it("refuses a point outside the client area", () => {
     const window = { client: { x: 150, y: 75, width: 2040, height: 1200 }, dpi: 144 };
-    expect(() => windowsPhysicalPoint({ x: 99, y: 450 }, content, window)).toThrow(/outside the client area/);
-    expect(() => windowsPhysicalPoint({ x: 780, y: 850 }, content, window)).toThrow(/outside the client area/);
+    expect(() => windowsPhysicalPoint({ x: 99, y: 450 }, content, window, 1.5)).toThrow(/outside the client area/);
+    expect(() => windowsPhysicalPoint({ x: 780, y: 850 }, content, window, 1.5)).toThrow(/outside the client area/);
   });
 });
 

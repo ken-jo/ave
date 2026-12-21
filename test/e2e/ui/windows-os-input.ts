@@ -58,12 +58,15 @@ export async function windowsOsInput(app: ElectronApplication, windowId: number)
       }
       case "mousemove": {
         const window = JSON.parse(await call(["query", owner.hwnd, String(owner.pid)])) as WindowsClientArea;
-        const content = await app.evaluate(({ BaseWindow }, id) => {
+        const { content, pixelsPerDip } = await app.evaluate(({ BaseWindow, screen }, id) => {
           const target = BaseWindow.fromId(id);
           if (!target) throw new Error("OS input owner window unavailable");
-          return target.getContentBounds();
+          return {
+            content: target.getContentBounds(),
+            pixelsPerDip: screen.getDisplayMatching(target.getBounds()).scaleFactor,
+          };
         }, windowId);
-        await call(windowsOsInputArgv(command, owner, windowsPhysicalPoint(command, content, window)));
+        await call(windowsOsInputArgv(command, owner, windowsPhysicalPoint(command, content, window, pixelsPerDip)));
         return "";
       }
       case "click":

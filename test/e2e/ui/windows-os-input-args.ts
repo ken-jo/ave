@@ -54,13 +54,12 @@ export function parseOsInputArgs(args: readonly string[]): OsInputCommand {
 }
 
 /**
- * Maps a screen point in DIPs inside the owner's content area to physical screen pixels: its offset from the content
- * origin, scaled by the window's DPI, from the client area's physical origin. Electron's content area is the window's
- * client area, so their sizes must agree at that scale.
+ * Scale the DIP offset from the content origin and add the physical client origin. The display scale includes
+ * accessibility text scaling, which the window DPI alone cannot account for.
  */
-export function windowsPhysicalPoint(point: { x: number; y: number }, content: ScreenRect, window: WindowsClientArea): { x: number; y: number } {
-  const scale = window.dpi / 96;
-  if (!(scale > 0)) throw new Error(`Invalid window DPI ${window.dpi}`);
+export function windowsPhysicalPoint(point: { x: number; y: number }, content: ScreenRect, window: WindowsClientArea, scale: number): { x: number; y: number } {
+  if (!(window.dpi > 0)) throw new Error(`Invalid window DPI ${window.dpi}`);
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error(`Invalid display scale ${scale}`);
   if (Math.abs(window.client.width - content.width * scale) > 1 || Math.abs(window.client.height - content.height * scale) > 1) {
     throw new Error(`Client area ${JSON.stringify(window.client)} does not match content bounds ${JSON.stringify(content)} at scale ${scale}`);
   }
