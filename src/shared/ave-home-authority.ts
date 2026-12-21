@@ -134,9 +134,17 @@ export function bindAveHomeFiles(destination: string, home?: string) {
       admit();
       const handle = await open(path, "wx", mode);
       return {
-        write: (bytes: Uint8Array) => {
-          admit();
-          return handle.writeFile(bytes);
+        write: async (bytes: Uint8Array) => {
+          // writeFile can split a batch internally. Admit each submission, including short-write retries.
+          const size = bytes.byteLength;
+          if (size === 0) return admit();
+          let offset = 0;
+          while (offset < size) {
+            admit();
+            const { bytesWritten } = await handle.write(bytes, offset, size - offset);
+            if (bytesWritten === 0) throw new Error("File write made no progress");
+            offset += bytesWritten;
+          }
         },
         close: () => handle.close(),
       };
