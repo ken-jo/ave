@@ -233,17 +233,22 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     return true;
   });
 
-  function takeDecisionIntent(e: IpcMainInvokeEvent, channel: WorkBoardDecisionChannel, id: unknown, input: unknown, token: unknown): SecuritySettingsDecision | null {
+  function spendDecisionIntent(
+    e: IpcMainInvokeEvent, channel: WorkBoardDecisionChannel, id: unknown, input: unknown, token: unknown,
+    onProof?: (proof: SecuritySettingsDecision) => void,
+  ): boolean {
     const captured = decisionTokens.get(e.sender);
-    if (!captured || captured.token !== token) return null;
+    if (!captured || captured.token !== token) return false;
     decisionTokens.delete(e.sender);
-    if (captured.frame !== e.senderFrame) return null;
-    return securitySettingsGestures.attest({ surface: e.sender, proof: captured.proof }, {
-      channel, payload: workBoardDecisionKey(channel, id, input),
-    }) ?? null;
+    if (captured.frame !== e.senderFrame) return false;
+    const decision = { surface: e.sender, proof: captured.proof };
+    const operation = { channel, payload: workBoardDecisionKey(channel, id, input) };
+    if (!onProof) return securitySettingsGestures.redeem(decision, operation) !== null;
+    const proof = securitySettingsGestures.attest(decision, operation);
+    if (!proof) return false;
+    onProof(proof);
+    return true;
   }
-
-  const spendDecisionIntent = (...args: Parameters<typeof takeDecisionIntent>): boolean => takeDecisionIntent(...args) !== null;
 
   registerWorkflowTemplateHandlers(deps, isBoardOwnerFrame, spendDecisionIntent);
 
@@ -665,13 +670,11 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     }
     const stage = channel === WORK_BOARD.decideStage ? parseDecideStageInput(input) : null;
     const decidesOutput = channel === WORK_BOARD.retryOutput || (stage?.decision === "approve" && stage.outputHash !== undefined);
-    const proof = takeDecisionIntent(e, channel, id, input, intent);
-    if (!proof) return { ok: false as const, reason: "user-gesture-required" as const };
+    if (!spendDecisionIntent(e, channel, id, input, intent, onProof)) return { ok: false as const, reason: "user-gesture-required" as const };
     if (typeof id !== "number" || !Number.isInteger(id)) return { ok: false as const, reason: "invalid-input" as const };
     const existing = await loadAuthorizedItem(id);
     if (existing.status !== "found") return { ok: false as const, reason: "not_found" as const };
     if (decidesOutput && !canReadItem(e, existing.item)) return { ok: false as const, reason: "not_found" as const };
-    onProof?.(proof);
     return null;
   };
 

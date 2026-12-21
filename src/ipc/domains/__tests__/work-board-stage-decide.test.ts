@@ -717,6 +717,20 @@ it("shows stored delegation edges only for the parent session of this legacy ite
   expect(listPersistedSpawnsForOrigin).toHaveBeenCalledExactlyOnceWith("parent-run");
 });
 
+it("redeems a plan decision locally and reserves attestations for workflow handoffs", async () => {
+  const { event, engine } = setup();
+  const attest = vi.spyOn(securitySettingsGestures, "attest");
+  try {
+    const plan = { runId: RUN, planHash: HASH, decision: "approve" };
+    await expect(decide(WORK_BOARD.decidePlan, event, 7, plan)).resolves.toMatchObject({ ok: true });
+    expect(engine.decidePlan).toHaveBeenCalledOnce();
+    await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
+    expect(attest).not.toHaveBeenCalled();
+    await expect(decide(WORK_BOARD.decideStage, event, 7, gateInput)).resolves.toMatchObject({ ok: true });
+    expect(attest).toHaveBeenCalledOnce();
+  } finally { attest.mockRestore(); }
+});
+
 it("spends the app-wide receipt on the actual decision channel and binding", async () => {
   const { event } = setup();
   const consume = vi.spyOn(securitySettingsGestures, "consume");
