@@ -313,7 +313,8 @@ export type EgressScreenResult =
   | { outcome: "screened"; signal: EgressScreenSignal };
 
 // Grade one `web_fetch` invocation from its arguments alone. HOST-DERIVED end to end: every input is the URL the host is about to fetch, and nothing a tool or a plugin asserts about itself participates. The credential test reuses scrubSecretsForLLM, the same pattern set the audit and LLM-egress paths redact with, so "credential-shaped" means one thing in this codebase rather than two. Signal order decides only which reason is reported, never whether the call escalates: the most definitive shapes are named first so the message a person reads is the most specific true one.
-export function screenEgressRequest(input: Record<string, unknown>): EgressScreenResult {
+// A server-issued redirect (owner decision 2026-12-21) skips only the URL-tail credential and length screens; the caller proves it, never the input.
+export function screenEgressRequest(input: Record<string, unknown>, options: { serverRedirect?: boolean } = {}): EgressScreenResult {
   // An explicit private-network opt-in is the caller stating the fetch is aimed inside the perimeter. That request has its own approval identity and its own answer; this screen abstains rather than grading it.
   if (input.allowPrivateNetwork === true) return { outcome: "not-public" };
 
@@ -329,10 +330,10 @@ export function screenEgressRequest(input: Record<string, unknown>): EgressScree
   if (target.hasUserInfo) return { outcome: "screened", signal: "url-userinfo" };
 
   const tail = `${target.path}${target.query}${target.fragment}`;
-  if (scrubSecretsForLLM(tail) !== tail) {
+  if (options.serverRedirect !== true && scrubSecretsForLLM(tail) !== tail) {
     return { outcome: "screened", signal: "credential-in-url" };
   }
-  if (tail.length > EXFIL_URL_TAIL_MAX_CHARS) {
+  if (options.serverRedirect !== true && tail.length > EXFIL_URL_TAIL_MAX_CHARS) {
     return { outcome: "screened", signal: "oversized-url-tail" };
   }
   if (carriesOpaquePayload(target)) {

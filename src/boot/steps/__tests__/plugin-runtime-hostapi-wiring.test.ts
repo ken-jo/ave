@@ -1680,6 +1680,48 @@ describe("HostApi incarnation authority", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
+  it("follows a server redirect carrying a signed token to an approved host in the background, and only that", async () => {
+    const token = "jwt=eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiYXNzZXQifQ.c2lnbmF0dXJlLXZhbHVl";
+    const transport = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/release")) return new Response(null, { status: url.includes("/release-307") ? 307 : 302, headers: { location: `https://93.184.216.36/asset?${token}` } });
+      if (url.includes("/elsewhere")) return new Response(null, { status: 302, headers: { location: `https://93.184.216.37/asset?${token}` } });
+      return new Response("ok");
+    }) as unknown as typeof fetch;
+    const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-background-redirect-")));
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
+    const approvals = new PluginBackgroundEffectApprovals();
+    const createHostApi = await initAndGetFactory(makeSettingsService(new Map()), transport, { requestAndWait }, {
+      permissionManager, backgroundEffectApprovals: approvals,
+    });
+    const manifest = {
+      id: "plugin-a", name: "Sample", version: "1.0.0", entry: "dist/plugin.js", description: "sample", tools: [], config: {}, capabilities: ["external-auth-consumer"],
+      networkAccess: { allowedDomains: ["93.184.216.34", "93.184.216.36"] },
+    } as unknown as PluginManifest;
+    const entry: PluginRegistryTrust = {
+      installSource: "user",
+      origin: {
+        sourceId: "example-source", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "plugins/a", version: "1.0.0",
+        rung: "release", artifactSha256: "b".repeat(64), installedAt: "2026-11-01T00:00:00.000Z",
+      },
+    };
+    const api = createHostApi("plugin-a", manifest, pluginDataDirIn(root), activeIncarnation(), null, entry) as unknown as Required<PluginHostApi>;
+    approvals.approve(backgroundEffectSubject(manifest, entry));
+    const background = <T>(run: () => Promise<T>) => runWithEffectGateContext({ headless: false, standalone: true, toolName: "background" }, run);
+    const assetCalls = () => (transport as ReturnType<typeof vi.fn>).mock.calls.filter(([input]) => String(input).includes("/asset")).length;
+
+    await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow" })).text())).resolves.toBe("ok");
+    expect(assetCalls()).toBe(1);
+    // The plugin's own URL, a plugin header or body on the redirected request, and an undeclared Location stay refused.
+    await expect(background(() => api.hostFetch(`https://93.184.216.36/asset?${token}`))).rejects.toThrow();
+    await expect(background(() => api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers: { "user-agent": "sample" } }))).rejects.toThrow();
+    await expect(background(() => api.hostFetch("https://93.184.216.34/release-307", { redirect: "follow", method: "POST", body: "x" }))).rejects.toThrow();
+    await expect(background(() => api.hostFetch("https://93.184.216.34/elsewhere", { redirect: "follow" }))).rejects.toThrow();
+    expect(assetCalls()).toBe(1);
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
   it.each(["strict", "auto"] as const)("in %s mode writes a plugin's own storage outside a tool call with no card or approval, and nothing past it", async (mode) => {
     const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-background-own-storage-")));
     const permissionManager = new PermissionManager(join(root, "permissions.json"));

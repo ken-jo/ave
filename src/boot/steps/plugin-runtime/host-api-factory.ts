@@ -904,6 +904,7 @@ export function createHostApiFactory(
           injectSessionCookie = (target: URL) =>
             partitionCookieHeaderForUrl(partitionSession, target);
         }
+        const pluginSentHeaders = [...callerHeaders.keys()].length > 0;
         return await runHostFetchHops({
           pluginId,
           first: decision,
@@ -928,6 +929,7 @@ export function createHostApiFactory(
                 method: hop.method, headers: Array.from(reviewHeaders.entries()), credentialAttached: true, body: "[host authorization material]",
               }] } : {}),
               capabilityBound, approvalGate, permissionManager, standaloneScope,
+              serverRedirect: hop.serverRedirect && !capabilityBound && !pluginSentHeaders && (hop.body === null || hop.body === undefined),
             });
             assertActiveHostApi(pluginId, hostIncarnation, "hostApi.hostFetch");
           },
