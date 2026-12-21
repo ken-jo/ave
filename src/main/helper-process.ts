@@ -96,6 +96,7 @@ export function startHelperProcess(image: string, _inspectForTest?: (process: bi
   if (!job) throw new Error("Helper launch job unavailable");
   const temporary: Handle[] = [];
   const retained = new Set<Handle>([job]);
+  const pending = new Set<bigint>();
   const pipe = (hostWrites: boolean) => {
     const { parent, child } = createHelperPipe(hostWrites);
     retained.add(parent);
@@ -114,6 +115,7 @@ export function startHelperProcess(image: string, _inspectForTest?: (process: bi
     // Never expose inheritable handles in main, even to a concurrent spawn.
     // Only a suspended copy of the locked image holds inheritable duplicates.
     const staging = createSuspended(image, job);
+    pending.add(staging.process);
     const clients = temporary.slice();
     temporary.push(staging.process, staging.thread);
     const streams = clients.map(handle => {
@@ -122,14 +124,28 @@ export function startHelperProcess(image: string, _inspectForTest?: (process: bi
       return copy[0];
     });
     const child = createSuspended(image, job, { parent: staging.process, streams });
+    pending.add(child.process);
     retained.add(child.process);
     temporary.push(child.thread);
-    if (!api.terminate(staging.process, 1)) throw new Error("Helper staging teardown failed");
+    // Termination is asynchronous. Staging must release its pipe copies before the daemon runs.
+    if (!api.terminate(staging.process, 1) || api.wait(staging.process, TOOL_TIMEOUT_POLICY.processTreeKillMs) !== 0) {
+      throw new Error("Helper staging teardown failed");
+    }
+    pending.delete(staging.process);
     _inspectForTest?.(child.process);
     if (api.resume(child.thread) !== 1) throw new Error("Helper daemon resume failed");
     return control(child, retained, { job, input, output, owner });
   } catch (error) {
+    for (const process of pending) api.terminate(process, 1);
+    if (api.close(job)) retained.delete(job);
+    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.processTreeKillMs;
+    let exited = true;
+    for (const process of pending) {
+      const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
+      if (api.wait(process, remaining) !== 0) exited = false;
+    }
     for (const handle of retained) api.close(handle);
+    if (!exited) throw new Error("Helper launch cleanup failed", { cause: error });
     throw error;
   } finally {
     for (const handle of temporary) api.close(handle);

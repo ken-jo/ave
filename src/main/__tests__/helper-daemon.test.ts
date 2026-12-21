@@ -61,6 +61,13 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
 
   it("refuses launch when the handle list cannot be installed", () => {
     const api = helperProcessApi();
+    const duplicate = api.duplicate;
+    const staging = [0];
+    const copies = vi.spyOn(api, "duplicate").mockImplementationOnce((source, handle, target, ...args) => {
+      expect(duplicate(-1, target, -1, staging, 0x100000, 0, 0)).toBe(1);
+      return duplicate(source, handle, target, ...args);
+    });
+    const wait = vi.spyOn(api, "wait");
     const update = api.update;
     const attributes = vi.spyOn(api, "update").mockImplementation((list, flags, kind, ...args) =>
       kind === 0x20002 ? 0 : update(list, flags, kind, ...args));
@@ -68,9 +75,35 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
     try {
       expect(() => connect()).toThrow("Helper process attribute rejected");
       expect(resume).not.toHaveBeenCalled();
+      expect(wait).toHaveReturnedWith(0);
+      expect(api.wait(staging[0], 0)).toBe(0);
     } finally {
+      wait.mockRestore();
+      copies.mockRestore();
+      if (staging[0]) api.close(staging[0]);
       attributes.mockRestore();
       resume.mockRestore();
+    }
+  });
+
+  it("terminates the suspended daemon if staging exit times out", () => {
+    const api = helperProcessApi();
+    const wait = vi.spyOn(api, "wait").mockReturnValueOnce(258);
+    const resume = vi.spyOn(api, "resume");
+    const terminate = vi.spyOn(api, "terminate");
+    try {
+      expect(() => connect()).toThrow("Helper staging teardown failed");
+      expect(resume).not.toHaveBeenCalled();
+      const [staging, timeout] = wait.mock.calls[0];
+      expect(timeout).toBeGreaterThan(0);
+      expect(timeout).toBeLessThan(0xffffffff);
+      const daemon = terminate.mock.calls.find(([process]) => process !== staging)?.[0];
+      expect(daemon).toBeTruthy();
+      expect(wait).toHaveBeenCalledWith(daemon, expect.any(Number));
+    } finally {
+      wait.mockRestore();
+      resume.mockRestore();
+      terminate.mockRestore();
     }
   });
 
@@ -107,17 +140,34 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
     }
   });
 
-  it("exits within the deadline when its authenticated launcher is forcibly terminated", async () => {
+  it.each(["staging", "authenticated"])("exits when its launcher is killed during %s operation", async phase => {
     const bundle = buildSync({
-      entryPoints: ["src/main/helper-daemon.ts"], platform: "node", format: "cjs",
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `
+          import { launchHelperDaemon } from "./src/main/helper-daemon.ts";
+          import { helperProcessApi } from "./src/main/helper-process.ts";
+          if (process.argv[4] === "staging") {
+            const api = helperProcessApi();
+            const pid = api.kernel.func("uint32_t __stdcall GetProcessId(intptr_t)");
+            // Hold both processes suspended until the test kills the launcher.
+            api.terminate = handle => {
+              process.send(pid(handle));
+              api.wait(handle, 10000);
+              return 0;
+            };
+          }
+          launchHelperDaemon(process.argv[2], process.argv[3]).then(session => process.send(session.pid));
+        `,
+      },
+      platform: "node", format: "cjs",
       bundle: true, write: false, external: ["koffi"], logLevel: "silent",
     }).outputFiles[0].text;
-    const launcher = spawn(process.execPath, ["-", image, windowsPeImageDigest(readFileSync(image))],
+    const launcher = spawn(process.execPath, ["-", image, windowsPeImageDigest(readFileSync(image)), phase],
       { windowsHide: true, stdio: ["pipe", "ignore", "inherit", "ipc"] });
     cleanup.push(() => launcher.kill());
     if (!launcher.stdin) throw new Error("Launcher input unavailable");
-    launcher.stdin.end(bundle +
-      "\nmodule.exports.launchHelperDaemon(process.argv[2], process.argv[3]).then(session => process.send(session.pid));");
+    launcher.stdin.end(bundle);
     const [pid] = await Promise.race([once(launcher, "message"), once(launcher, "exit").then(() => {
       throw new Error("Launcher exited before ready");
     })]);
