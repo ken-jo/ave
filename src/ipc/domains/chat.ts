@@ -794,6 +794,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     // Only the host's registered app window may own this group's approvals.
     const window = contents && mainWindowForContents(contents);
     updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
+    askUserQuestionGate?.refreshRecipients();
   };
   setSessionContentsLookup((sessionId) => {
     const holder = activeGroupHolding(sessionId);
@@ -859,6 +860,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         activity.abortActiveTurn(cancellation);
         loop.abortCurrentTurn(cancellation);
         updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+        askUserQuestionGate?.refreshRecipients();
       };
       let disposed = false;
       record.cleanup = async () => {

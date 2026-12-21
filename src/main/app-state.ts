@@ -33,6 +33,7 @@ function recordFocus({ id, attachment }: MainWindowRegistration): void {
     kind: "surface/focused",
     surface: attachment.surface,
   });
+  getServices()?.askUserQuestionGate?.refreshRecipients();
 }
 
 function liveMainWindows(): MainWindow[] {
@@ -89,6 +90,7 @@ export function unregisterMainWindow(win: MainWindow): void {
   if (primaryMainWindowId === id) primaryMainWindowId = null;
   // Publish the successor before releasing the old owner so parked cards can hand off atomically.
   updateApprovalSurface({ kind: "surface/focused", surface: surfaceForContents(getMainWindow()?.webContents) });
+  getServices()?.askUserQuestionGate?.refreshRecipients();
   attachment.detach();
 }
 
@@ -114,6 +116,7 @@ type SessionContentsLookup = (sessionId: string) => WebContents | null;
 let sessionContentsLookup: SessionContentsLookup | null = null;
 export function setSessionContentsLookup(value: SessionContentsLookup | null): void {
   sessionContentsLookup = value;
+  getServices()?.askUserQuestionGate?.refreshRecipients();
 }
 
 // How a connected schedule's turn entered its chat. Installed by the chat IPC domain, which owns the chat groups: "not-open" when no chat

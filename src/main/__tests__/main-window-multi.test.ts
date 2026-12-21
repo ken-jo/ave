@@ -791,6 +791,38 @@ describe("main windows", () => {
     await decision.catch(() => undefined);
   });
 
+  it.each(["focus", "close"])("hands a background question to an already open window on %s", async (change) => {
+    const { AskUserQuestionGate } = await import("../ask-user-question-gate.js");
+    const next = open();
+    const current = open();
+    const gate = new AskUserQuestionGate(promptSurface(), 60_000);
+    appState.setServices({ askUserQuestionGate: gate, settingsService: { getAll: () => ({}) } } as never);
+    const a = testSurface(current.webContents);
+    const b = testSurface(next.webContents);
+    const pending = gate.ask({ questions: [{ question: "which?", choices: ["a", "b"] }], sessionId: "routine" });
+    try {
+      const [card] = gate.listPending(a);
+      expect(gate.listPending(b)).toEqual([]);
+      current.webContents.send.mockClear();
+      next.webContents.send.mockClear();
+      if (change === "close") expect(current.close()).toBe(true);
+      else next.emit("focus");
+      next.emit("focus");
+      const answer = { requestId: card.id, answers: [{ choice: "b" }] };
+      expect(gate.resolve(answer, a)).toBe(false);
+      expect(next.webContents.send).toHaveBeenCalledWith("ave:ask-user-question:request", card);
+      expect(next.webContents.send.mock.calls.filter(([channel]) => channel === "ave:ask-user-question:request")).toHaveLength(1);
+      if (change === "focus") {
+        expect(current.webContents.send).toHaveBeenCalledWith("ave:ask-user-question:timeout", { requestId: card.id });
+        expect(current.webContents.send).toHaveBeenCalledBefore(next.webContents.send);
+      }
+      expect(gate.resolve(answer, b)).toBe(true);
+      await expect(pending).resolves.toEqual(answer);
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
   it("sends an ask-user question to the window showing the session, not the focused one", async () => {
     const { AskUserQuestionGate } = await import("../ask-user-question-gate.js");
     const first = open();

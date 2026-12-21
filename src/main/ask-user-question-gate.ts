@@ -69,12 +69,21 @@ export const IPC_ASK_USER_QUESTION_RESPOND = ASK_USER_QUESTION_RESPOND_CHANNEL;
 
 interface PendingEntry {
   request: AskUserQuestionRequest;
-  // Every renderer the card reached: the one it was sent to, plus each one that read it back through {@link AskUserQuestionGate.listPending}. When the
-  // question ends — answered in any of them, cancelled or timed out — all of them are told, so no copy is left on screen as a dead card.
-  deliveredTo: Set<SurfaceRef>;
+  recipient: SurfaceRef | null;
   resolve: (response: AskUserQuestionResponse) => void;
   // Every terminal path clears timer, abort listener, and pending state to prevent leaks on reused controllers.
   cleanup: () => void;
+}
+
+function retireQuestion(entry: PendingEntry): void {
+  const previous = entry.recipient;
+  if (!previous) return;
+  entry.recipient = null;
+  try {
+    approvalCardDelivery().retireQuestion(previous, entry.request.id);
+  } catch {
+    // A closing window must not block delivery to its successor or settlement.
+  }
 }
 
 function normalizeQuestion(value: unknown): AskUserQuestionItem | null {
@@ -272,25 +281,6 @@ export class AskUserQuestionGate {
       // notification failure must never block the gate
     }
     return new Promise<AskUserQuestionResponse>((resolve) => {
-      const deliveredTo = new Set<SurfaceRef>([recipient]);
-      // Tell every renderer the card reached — and whichever renderer shows the session by now — that it is no longer answerable, so each drops its copy.
-      // Best-effort: a renderer may be tearing down.
-      const announceStale = () => {
-        // Nothing here may throw: the caller resolves the gate right after, and a throw would leave the asking turn waiting forever.
-        const targets = new Set<SurfaceRef | null>(deliveredTo);
-        try {
-          targets.add(this.recipientFor(req));
-        } catch {
-          // resolver failed — the renderers it reached are still told
-        }
-        for (const target of targets) {
-          try {
-            if (target) approvalCardDelivery().retireQuestion(target, req.id);
-          } catch {
-            // renderer may be tearing down — best-effort
-          }
-        }
-      };
       const timer = setTimeout(() => {
         cleanup();
         // ignore send failures — the resolve below clears the gate either way
@@ -310,12 +300,13 @@ export class AskUserQuestionGate {
         if (abortListener) input.abortSignal?.removeEventListener("abort", abortListener);
         if (settled) return;
         settled = true;
-        announceStale();
+        retireQuestion(entry);
       };
       if (abortListener) {
         input.abortSignal?.addEventListener("abort", abortListener, { once: true });
       }
-      this.pending.set(req.id, { request: req, deliveredTo, resolve, cleanup });
+      const entry = { request: req, recipient, resolve, cleanup };
+      this.pending.set(req.id, entry);
       try {
         requireApprovalCardPresenters().presentQuestionCard(recipient, req);
       } catch (err) {
@@ -352,14 +343,35 @@ export class AskUserQuestionGate {
     this.pending.clear();
   }
 
+  // A mounted renderer only requests a snapshot once. Move the live card without
+  // restarting the timeout or issuing another notification.
+  refreshRecipients(): void {
+    for (const entry of this.pending.values()) {
+      try {
+        const next = this.recipientFor(entry.request);
+        if (next === entry.recipient) continue;
+        retireQuestion(entry);
+        if (!next) continue;
+        requireApprovalCardPresenters().presentQuestionCard(next, entry.request);
+        entry.recipient = next;
+      } catch (err) {
+        // Leave the question pending for replay or the next route change.
+        log.warn("ask-user-question hand-off failed: %s", String(err));
+      }
+    }
+  }
+
   // Late-loading renderers replay pending questions for their owned sessions so window closure cannot strand the turn.
   listPending(surface: SurfaceRef): AskUserQuestionRequest[] {
     const recipient = registeredSurface(surface);
     const requests: AskUserQuestionRequest[] = [];
-    if (recipient) for (const { request, deliveredTo } of this.pending.values()) {
-      if (this.recipientFor(request) !== recipient) continue;
-      deliveredTo.add(recipient);
-      requests.push(request);
+    if (recipient) for (const entry of this.pending.values()) {
+      if (this.recipientFor(entry.request) !== recipient) continue;
+      if (entry.recipient !== recipient) {
+        retireQuestion(entry);
+        entry.recipient = recipient;
+      }
+      requests.push(entry.request);
     }
     return requests;
   }

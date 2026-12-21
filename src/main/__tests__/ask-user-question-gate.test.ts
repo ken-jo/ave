@@ -423,6 +423,31 @@ describe("AskUserQuestionGate — copies in several windows", () => {
     }
   });
 
+  it("keeps the original deadline across a gap in window ownership", async () => {
+    vi.useFakeTimers();
+    const first = makeMockWebContents();
+    const next = makeMockWebContents();
+    let owner: ReturnType<typeof testSurface> | null = testSurface(first);
+    const gate = new AskUserQuestionGate(() => owner, 1_000);
+    try {
+      const pending = gate.ask(single("continue?"));
+      const [card] = gate.listPending(owner);
+      vi.advanceTimersByTime(600);
+      owner = null;
+      gate.refreshRecipients();
+      expect(first.send).toHaveBeenCalledWith(IPC_ASK_USER_QUESTION_TIMEOUT, { requestId: card.id });
+      owner = testSurface(next);
+      gate.refreshRecipients();
+      expect(requestCall(next)?.[1]).toEqual(card);
+      vi.advanceTimersByTime(400);
+      expect(gate.pendingCount).toBe(0);
+      await expect(pending).resolves.toEqual({ requestId: card.id, dismissed: true });
+    } finally {
+      gate.disposeAll();
+      vi.useRealTimers();
+    }
+  });
+
   it("a cancelled question is taken down in every window it reached, once each", async () => {
     const windowA = makeMockWebContents();
     const windowB = makeMockWebContents();
