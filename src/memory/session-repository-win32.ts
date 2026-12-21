@@ -358,9 +358,9 @@ export class WindowsSessionRepository extends SessionRepository {
         this.rebuildSessionSearchRows();
       }
       if (policy === "enabled-with-recovery" && !this.searchIndexChecked) {
-        if (statPathIfPresent(this.searchIndex.getDbPath()) === null || !this.hasUsableIndex("recovery")) {
-          this.rebuildSessionSearchRows();
-        }
+        const state = statPathIfPresent(this.searchIndex.getDbPath()) === null ? "repair" : this.checkIndex("recovery");
+        if (state === "busy") return false;
+        if (state === "repair") this.rebuildSessionSearchRows();
         this.searchIndexChecked = true;
       }
       return true;
@@ -370,11 +370,11 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private hasUsableIndex(check: "boot" | "recovery"): boolean {
+  private checkIndex(check: "boot" | "recovery"): "usable" | "busy" | "repair" {
     return this.withOpenIndex(index => {
       const rows = index.rowCount({ onCorruption: "discard" });
-      return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0);
-    }) ?? false;
+      return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0) ? "usable" : "repair";
+    }) ?? (this.searchIndex.lastOpenBusy ? "busy" : "repair");
   }
 
   private rebuildSessionSearchRows(): void {
@@ -412,7 +412,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   override verifyOrRebuildSearchIndex(): Promise<void> {
     return this.answerFromSearchIndex((admit) => {
-      if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
+      if (this.canUseSearchIndex("read", admit) && this.checkIndex("boot") === "repair") this.rebuildSessionSearchRows();
     });
   }
 

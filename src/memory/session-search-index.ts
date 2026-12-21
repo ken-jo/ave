@@ -1,5 +1,4 @@
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
-import { createHash } from "node:crypto";
 import { promises as fsPromises, mkdirSync, chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -117,11 +116,18 @@ const INSERT_SESSION_ROW = `INSERT INTO sessions_fts
   (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
   VALUES (?, ?, ?, ?, ?, ?, ?)`;
 
-// A writer unaware of timestamp overrides can replace a row and reuse both its rowid and mtime.
-const ROW_VERSION = `session_row_version(content, timestamp, sessionKind, routineId, projectRoot, title)`;
+// Older writers omit the generation even when they reuse the rowid, text and mtime.
+const INSERT_VERSIONED_ROW = `INSERT INTO sessions_fts
+  (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title, generation)
+  VALUES (?, ?, ?, ?, ?, ?, ?, hex(randomblob(16)))`;
 
-function sessionRowVersion(content: string, timestamp: string, kind: string, routine: string, project: string, title: string): string {
-  return createHash("sha256").update(JSON.stringify([timestamp, kind, routine, project, title])).update(content).digest("hex");
+function ensureOverrideVersion(db: BetterSqlite3.Database): void {
+  const hasVersion = db.prepare("SELECT 1 FROM pragma_table_info('session_search_times') WHERE name = 'rowVersion'");
+  if (hasVersion.get()) return;
+  db.transaction(() => {
+    // Another connection may have upgraded the table while we waited for the write lock.
+    if (!hasVersion.get()) db.exec("ALTER TABLE session_search_times ADD COLUMN rowVersion TEXT");
+  }).immediate();
 }
 
 function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): void {
@@ -139,6 +145,12 @@ export class SessionSearchIndex {
   private readonly dbPath: string;
   private readonly dir: string;
   private db: BetterSqlite3.Database | null = null;
+  private versioned = false;
+  private openBlocked = false;
+
+  get lastOpenBusy(): boolean {
+    return this.openBlocked;
+  }
 
   constructor(aveDir: string) {
     this.dir = join(aveDir, "search");
@@ -151,6 +163,7 @@ export class SessionSearchIndex {
 
   // Open synchronously on demand; return false on recoverable failure and keep stored search data private.
   open(options?: { recoverCorruption?: boolean }): boolean {
+    this.openBlocked = false;
     if (this.db) return true;
     // Close handles even if setup fails after opening; leaked handles block Windows corruption recovery.
     let db: BetterSqlite3.Database | null = null;
@@ -158,7 +171,6 @@ export class SessionSearchIndex {
       ensureDirSync(this.dir);
       const Database = loadSqlite();
       db = new Database(this.dbPath);
-      db.function("session_row_version", { deterministic: true }, sessionRowVersion);
       db.exec("PRAGMA journal_mode = WAL;");
       db.exec(
         // Use trigram tokenization to preserve substring matches inside identifiers, URLs, and compound words.
@@ -170,6 +182,7 @@ export class SessionSearchIndex {
           routineId UNINDEXED,
           projectRoot UNINDEXED,
           title UNINDEXED,
+          generation UNINDEXED,
           tokenize='trigram'
         );
         CREATE TABLE IF NOT EXISTS session_search_times (
@@ -178,10 +191,9 @@ export class SessionSearchIndex {
           rowVersion TEXT
         );`,
       );
-      // Older overrides have no verifiable binding. Leave them NULL until the next refresh.
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('session_search_times') WHERE name = 'rowVersion'").get()) {
-        db.exec("ALTER TABLE session_search_times ADD COLUMN rowVersion TEXT");
-      }
+      ensureOverrideVersion(db);
+      // Virtual tables cannot add columns in place. Keep healthy older indexes on indexed timestamps.
+      this.versioned = !!db.prepare("SELECT 1 FROM pragma_table_info('sessions_fts') WHERE name = 'generation'").get();
       this.db = db;
       try {
         chmodSync(this.dbPath, PRIVATE_FILE_MODE);
@@ -196,6 +208,8 @@ export class SessionSearchIndex {
       }
       return true;
     } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      this.openBlocked = /^SQLITE_(BUSY|LOCKED)(_|$)/.test(code ?? "");
       log.warn("open failed: %s", (err as Error).message);
       if (db) {
         try {
@@ -297,12 +311,12 @@ export class SessionSearchIndex {
           params.push(options.projectRoot);
         }
       }
+      const timestamp = this.versioned
+        ? `COALESCE((SELECT modifiedAt FROM session_search_times
+                     WHERE sessionId = sessions_fts.sessionId AND rowVersion = sessions_fts.generation), timestamp)`
+        : "timestamp";
       const sql = `
-        SELECT sessionId, title, COALESCE(
-                 (SELECT modifiedAt FROM session_search_times
-                  WHERE sessionId = sessions_fts.sessionId AND rowVersion = ${ROW_VERSION}),
-                 timestamp
-               ) AS timestamp, sessionKind,
+        SELECT sessionId, title, ${timestamp} AS timestamp, sessionKind,
                ${matchedMessageExpr} as matchedMessage
         FROM sessions_fts
         WHERE ${clauses.join(" AND ")}
@@ -368,7 +382,7 @@ export class SessionSearchIndex {
     if (!db) throw new Error("search index must be open for rebuild");
     db.transaction(() => {
       db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_times");
-      const insert = db.prepare(INSERT_SESSION_ROW);
+      const insert = db.prepare(this.versioned ? INSERT_VERSIONED_ROW : INSERT_SESSION_ROW);
       let expectedRows = 0;
       for (const input of inputs) {
         insertSessionRow(insert, input);
@@ -388,9 +402,10 @@ export class SessionSearchIndex {
       db.transaction(() => {
         // Replacing a row moves it to the end of both result scans, before LIMIT. Only the last
         // row can stay in place. Even an UNINDEXED column update would retokenize the content.
-        const unchanged = db.prepare(`
-          SELECT ${ROW_VERSION} AS rowVersion FROM sessions_fts
+        const unchanged = this.versioned && db.prepare(`
+          SELECT generation FROM sessions_fts
           WHERE rowid = (SELECT rowid FROM sessions_fts ORDER BY rowid DESC LIMIT 1)
+            AND generation IS NOT NULL
             AND sessionId = ? AND sessionKind = ? AND routineId = ? AND projectRoot = ? AND title = ?
             AND content = ?
             AND NOT EXISTS (
@@ -398,14 +413,14 @@ export class SessionSearchIndex {
               WHERE older.rowid < sessions_fts.rowid AND older.sessionId = sessions_fts.sessionId
             )
         `).get(input.sessionId, input.sessionKind, input.routineId ?? "", input.projectRoot ?? "", input.title ?? "", input.content) as
-          { rowVersion: string } | undefined;
+          { generation: string } | undefined;
         if (unchanged) {
           db.prepare("INSERT OR REPLACE INTO session_search_times (sessionId, modifiedAt, rowVersion) VALUES (?, ?, ?)")
-            .run(input.sessionId, input.timestamp, unchanged.rowVersion);
+            .run(input.sessionId, input.timestamp, unchanged.generation);
           return;
         }
         deleteSessionRows(db, input.sessionId);
-        insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
+        insertSessionRow(db.prepare(this.versioned ? INSERT_VERSIONED_ROW : INSERT_SESSION_ROW), input);
       }).immediate();
       return true;
     } catch (err) {

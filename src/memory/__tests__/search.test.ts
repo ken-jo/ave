@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, statSync, utimesSync } from "node:fs";
 import Database from "better-sqlite3";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { SessionSearchIndex } from "../session-search-index.js";
@@ -422,6 +425,57 @@ describe("MemoryManager.searchSessions — timestamp sourcing", () => {
     expect(mm.sessions.searchSessions("replacement")[0].timestamp).toBe(new Date(statSync(path).mtimeMs).toISOString());
   });
 
+  it("lets two connections upgrade the same populated index without losing its rows", async () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    index.upsertSession({ sessionId: "kept", content: "original", timestamp: "2026-01-01", sessionKind: "main" });
+    index.close();
+    const db = new Database(index.getDbPath());
+    try {
+      db.exec(`DROP TABLE session_search_times;
+        CREATE TABLE session_search_times (sessionId TEXT PRIMARY KEY, modifiedAt TEXT NOT NULL)`);
+    } finally {
+      db.close();
+    }
+
+    // Start both connections together. If the schema check ran unlocked, let both readers
+    // finish it before either can alter the table. A locked migration has no such gap.
+    const barriers = new Int32Array(new SharedArrayBuffer(8));
+    const source = `
+      const { workerData: { dir, modulePath, barriers }, parentPort } = require("node:worker_threads");
+      process.env.TSX_DISABLE_CACHE = "1";
+      require("tsx/cjs");
+      const { SessionSearchIndex } = require(modulePath);
+      const Database = require("better-sqlite3");
+      function meet(slot) {
+        if (Atomics.add(barriers, slot, 1) === 0) {
+          if (Atomics.wait(barriers, slot, 1, 5000) === "timed-out") throw new Error("Migration peer missing");
+        } else Atomics.notify(barriers, slot);
+      }
+      const exec = Database.prototype.exec;
+      Database.prototype.exec = function(sql) {
+        if (!this.inTransaction && sql.includes("ALTER TABLE session_search_times")) meet(1);
+        return exec.call(this, sql);
+      };
+      const index = new SessionSearchIndex(dir);
+      meet(0);
+      const opened = index.open();
+      const hits = index.query("original").map(hit => hit.sessionId);
+      index.close();
+      parentPort.postMessage({ opened, hits });
+    `;
+    const modulePath = fileURLToPath(new URL("../session-search-index.ts", import.meta.url));
+    const workers = [0, 1].map(() => new Worker(source, { eval: true, execArgv: [], workerData: { dir, modulePath, barriers } }));
+    try {
+      const results = await Promise.all(workers.map(worker => once(worker, "message")));
+      expect(results).toEqual([[{ opened: true, hits: ["kept"] }], [{ opened: true, hits: ["kept"] }]]);
+      await mm.sessions.verifyOrRebuildSearchIndex();
+      expect(mm.sessions.searchSessions("original").map(hit => hit.sessionId)).toEqual(["kept"]);
+    } finally {
+      await Promise.all(workers.map(worker => worker.terminate()));
+    }
+  });
+
   it("ignores unbound overrides on upgrade and rebinds them on the next refresh", () => {
     const index = new SessionSearchIndex(dir);
     const row = { sessionId: "same", content: "original", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
@@ -448,12 +502,25 @@ describe("MemoryManager.searchSessions — timestamp sourcing", () => {
   });
 
   it.each([
-    ["replacement", "2026-03-01T00:00:00.000Z"],
-    ["replacement", "2026-01-01T00:00:00.000Z"],
-    ["original", "2026-03-01T00:00:00.000Z"],
+    ["replacement", "2026-03-01T00:00:00.000Z", "current"],
+    ["replacement", "2026-01-01T00:00:00.000Z", "current"],
+    ["original", "2026-03-01T00:00:00.000Z", "current"],
+    ["original", "2026-01-01T00:00:00.000Z", "current"],
+    ["original", "2026-01-01T00:00:00.000Z", "legacy"],
   ])(
-    "ignores an override when a legacy writer reinserts %s at %s", (content, timestamp) => {
+    "ignores an override when a legacy writer reinserts %s at %s into a %s index", (content, timestamp, schema) => {
       const index = new SessionSearchIndex(dir);
+      if (schema === "legacy") {
+        mkdirSync(join(dir, "search"), { recursive: true });
+        const db = new Database(index.getDbPath());
+        try {
+          db.exec(`CREATE VIRTUAL TABLE sessions_fts USING fts5(
+            sessionId UNINDEXED, content, timestamp UNINDEXED, sessionKind UNINDEXED,
+            routineId UNINDEXED, projectRoot UNINDEXED, title UNINDEXED, tokenize='trigram')`);
+        } finally {
+          db.close();
+        }
+      }
       expect(index.open()).toBe(true);
       try {
         const row = { sessionId: "same", content: "original", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;

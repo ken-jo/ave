@@ -4,6 +4,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { WebContents } from "electron";
 import type { ApprovalRequest } from "../../src/permissions/approval-gate.js";
 import type { StreamEvent } from "../../src/engine/llm/types.js";
 
@@ -106,6 +107,7 @@ async function main() {
   const { FallbackProvider } = await import("../../src/engine/llm/vercel/fallback-chain.js");
   const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
   const { ApprovalGate } = await import("../../src/permissions/approval-gate.js");
+  const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
   const { installApprovalCardPresenters } = await import("../../src/permissions/approval-presentation.js");
   installApprovalCardPresenters((await import("../../src/main/desktop-approval-presentation.js")).desktopApprovalCardPresenters);
   const { BashTool } = await import("../../src/tools/shell-tools.js");
@@ -154,18 +156,33 @@ async function main() {
   writeFileSync(join(project, "AGENTS.md"), "Keep tests local.\n");
 
   async function trial() {
+    let answers = 0;
+    const attachment = attachApprovalSurface({
+      isDestroyed: () => false,
+      send: (_channel: string, card: ApprovalRequest) => {
+        if (card?.nonce) queueMicrotask(() => {
+          const decision = gate.resolveFromDesktopRenderer(card.id, {
+            choice: "allow-once", requestId: card.id, nonce: card.nonce, hmac: card.hmac,
+          }, attachment.surface);
+          if (decision?.choice === "allow-once") answers++;
+        });
+      },
+    } as WebContents, 1);
+    const gate = new ApprovalGate(attachment.surface);
+    try {
+      const sample = await runTurn(gate);
+      if (!answers) throw new Error("No approval reached the registered surface");
+      return { ...sample, answers };
+    } finally {
+      attachment.detach();
+    }
+  }
+
+  async function runTurn(gate: InstanceType<typeof ApprovalGate>) {
     writeFileSync(file, "export const value = 0;\n");
     await save(sessionId, rows);
     const manager = new PermissionManager(permissionsFilePath());
     await manager.loadRulesFromFile();
-    const gate = new ApprovalGate({
-      isDestroyed: () => false,
-      send: (_channel: string, card: ApprovalRequest) => {
-        if (card?.nonce) queueMicrotask(() => gate.resolve(card.id, {
-          choice: "allow-once", requestId: card.id, nonce: card.nonce, hmac: card.hmac,
-        }, "desk"));
-      },
-    } as never);
     const loop = new ConversationLoop({
       approvalGate: gate, settingsService: settings, systemPromptBuilder: builder, memoryManager: memory,
       postTurnHookChain: new PostTurnHookChain({ memoryManager: memory, settingsService: settings }),

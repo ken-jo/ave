@@ -1272,6 +1272,8 @@ export class SessionRepository {
   async verifyOrRebuildSearchIndex(): Promise<void> {
     this.closeSearchIndex();
     const rows = this.withOpenIndex(index => index.rowCount());
+    // A concurrent migration can outlast the busy timeout. Leave the database for the next open.
+    if (rows === undefined && this.searchIndex.lastOpenBusy) return;
     // Skip transcript enumeration for healthy populated indexes.
     if (rows !== undefined && rows > 0) return;
     const sessionFiles = this.listSessionJsonlFiles();

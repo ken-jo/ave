@@ -23,6 +23,34 @@ describe("MemoryManager boot index verification", () => {
     await cleanupTmpDir(aveDir);
   });
 
+  it.each(["ordinary", "policy-aware", "recovery"])("preserves a populated index when the migration lock times out during %s boot", async (mode) => {
+    const index = new SessionSearchIndex(aveDir);
+    expect(index.open()).toBe(true);
+    index.upsertSession({ sessionId: "kept", content: "original", timestamp: "2026-01-01", sessionKind: "main" });
+    index.close();
+    const sessions = mode === "ordinary" ? new MemoryManager({ aveDir }).sessions : new WindowsSessionRepository({
+      aveDir, getSearchIndexPolicy: () => mode === "recovery" ? "enabled-with-recovery" : "enabled",
+    });
+    const writer = new Database(index.getDbPath());
+    const exec = Database.prototype.exec;
+    const timeout = vi.spyOn(Database.prototype, "exec").mockImplementation(function(this: Database.Database, sql: string) {
+      this.pragma("busy_timeout = 0");
+      return exec.call(this, sql);
+    });
+    try {
+      writer.exec(`DROP TABLE session_search_times;
+        CREATE TABLE session_search_times (sessionId TEXT PRIMARY KEY, modifiedAt TEXT NOT NULL);
+        BEGIN IMMEDIATE`);
+      await sessions.verifyOrRebuildSearchIndex();
+      writer.exec("COMMIT");
+      expect(sessions.searchSessions("original").map(hit => hit.sessionId)).toEqual(["kept"]);
+    } finally {
+      timeout.mockRestore();
+      writer.close();
+      sessions.closeSearchIndex();
+    }
+  });
+
   it("restores searchable transcripts when the index opens but its row count fails", async () => {
     const { sessions } = new MemoryManager({ aveDir });
     const id = "aaaaaaaa-1111-4222-8333-444444444444";
