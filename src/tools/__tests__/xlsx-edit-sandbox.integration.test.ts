@@ -6,6 +6,7 @@ import { buildSkillScripts } from "../../../scripts/build-skill-scripts.mjs";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { build } from "esbuild";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +22,8 @@ import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } fr
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, posixContainerOnlyCapability, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as runtimePaths from "../../main/runtime-paths.js";
+import { stopWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { detectHostMxcMacShellSupport } from "../../permissions/mxc-macos.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
@@ -86,6 +89,16 @@ describe("native governed XLSX command", () => {
       stagePlatformResources(hostResources.resourcePath);
       const pin = windowsPeImageDigest(readFileSync(windowsPathKindHelperIn(hostResources.resourcePath)));
       await buildSkillScripts({ directory: join(windowsBuild, "dist", "skill-scripts") });
+      // Pinning the helper also enables the runtime path-facts worker beside the main bundle.
+      const mainDir = join(windowsBuild, "dist", "src", "main");
+      await build({
+        entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"],
+        outfile: join(mainDir, "windows-boot-path-facts-worker.js"),
+        bundle: true, platform: "node", format: "esm", external: ["koffi"],
+        banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(resolve("package.json"))});` },
+      });
+      const paths = runtimePaths.getRuntimePaths();
+      vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
       vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", pin);
     }
     if (linux && hostResources.resourcePath !== resolve("resources")) stagePlatformResources(hostResources.resourcePath);
@@ -466,6 +479,7 @@ describe("native governed XLSX command", () => {
     } finally {
       setAgentObservationSink(undefined);
       await resetOsSandbox();
+      if (windowsBuild) await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
