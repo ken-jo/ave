@@ -30,12 +30,8 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   });
 
   try {
-    if (windowsHelper) {
-      const reply = runWindowsNative(() => windowsHelper?.sync([drive], budget, 1024 * 1024));
-      if (reply) return reply.status === EXIT_NO_MAPPING ? null : decodeMapping(reply.stdout, drive, reply.status);
-    }
     let oneShot: ReturnType<typeof spawnOneShot> | undefined;
-    if (entry !== undefined) {
+    if (entry !== undefined && !windowsHelper?.available) {
       const warm = runWindowsNative(() => {
         let keepSession = false;
         try {
@@ -72,7 +68,8 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
       oneShot = warm.result;
     }
 
-    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(spawnOneShot, resourcePath));
+    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(helper =>
+      windowsHelper?.sync([drive], budget, 1024 * 1024) ?? spawnOneShot(helper), resourcePath));
     if (result.error) {
       // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
       const { code } = result.error as NodeJS.ErrnoException;

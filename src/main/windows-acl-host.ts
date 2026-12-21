@@ -22,7 +22,7 @@ export interface WindowsAclHostLaunch {
   readonly args: readonly string[];
   readonly options: { readonly windowsHide: true; readonly env: Readonly<Record<string, string>> };
   // Synchronous launch callbacks hold the verified image and its parents across process creation.
-  readonly spawnFacts?: (spawn: WindowsAclHostSpawn) => ChildProcess;
+  readonly spawnFacts?: <T>(spawn: WindowsAclHostSpawn<T>) => T;
   readonly spawnClaim?: (spawn: WindowsAclHostSpawn) => ChildProcess;
   readonly packageFamily?: string;
 }
@@ -39,7 +39,7 @@ export interface WindowsAclTransport {
   discard(): void;
 }
 
-export type WindowsAclHostSpawn = (command: string, args: readonly string[], options: WindowsAclHostLaunch["options"]) => ChildProcess;
+export type WindowsAclHostSpawn<T = ChildProcess> = (command: string, args: readonly string[], options: WindowsAclHostLaunch["options"]) => T;
 
 // Fixtures install a request-level transport through the guarded setter. Product callers can only read the seam.
 let transportOverride: WindowsAclTransport | undefined;
@@ -313,7 +313,16 @@ export class WindowsAclHost implements WindowsAclTransport {
     }
     const id = ++this.factsRequestId;
     const data = Buffer.from(operand, "utf16le").toString("hex");
-    const native = facts.claimRequested ? undefined : windowsHelper?.exec([`--${operation}`, operand], pending.timeoutMs, MAX_DESCRIPTOR_REPLY_BYTES);
+    let native;
+    try {
+      if (!facts.claimRequested && windowsHelper?.available) {
+        const helper = windowsHelper;
+        native = launch.spawnFacts?.(() => helper.exec([`--${operation}`, operand], pending.timeoutMs, MAX_DESCRIPTOR_REPLY_BYTES));
+      }
+    } catch (error) {
+      this.fail(child, error);
+      return true;
+    }
     const reply = native?.then(({ status, stdout, stderr }) => {
       const line = decodeWindowsNativeReply(stdout);
       if (status !== 0 || stderr.length || !/^[^\r\n]+\r\n$/u.test(line)) throw new WindowsAclHostError("Invalid Windows ACL fact");

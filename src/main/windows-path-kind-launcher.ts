@@ -57,18 +57,18 @@ export function queryWindowsOemCodePage(): Promise<number | undefined> {
 
 async function readWindowsOemCodePage(): Promise<number> {
   runWindowsNative(() => undefined);
-  const native = windowsHelper?.exec(["--oem-code-page"], TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, 1024);
-  if (native) {
-    const { status, stdout } = await native;
-    if (status !== 0) throw new Error("Windows code page lookup failed");
-    return Number(decodeWindowsNativeReply(stdout).trim());
-  }
   const binary = windowsPathKindHelperIn(getHostResources().resourcePath);
   const signal = AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);
   const executable = pinned() ? await lockWindowsExecutableAsync(binary, () => signal.throwIfAborted()) : undefined;
   try {
     if (executable === undefined) await access(binary);
     else assertBuiltHelper(executable.bytes);
+    const native = windowsHelper?.exec(["--oem-code-page"], TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, 1024, undefined, signal);
+    if (native) {
+      const { status, stdout } = await native;
+      if (status !== 0) throw new Error("Windows code page lookup failed");
+      return Number(decodeWindowsNativeReply(stdout).trim());
+    }
     return new Promise((resolve, reject) => {
       execFile(executable?.path ?? binary, ["--oem-code-page"], {
         encoding: "utf8", windowsHide: true, signal, maxBuffer: 1024,
