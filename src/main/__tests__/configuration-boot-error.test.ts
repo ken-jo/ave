@@ -7,7 +7,7 @@ import * as ts from "typescript/unstable/ast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
-import { DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "../startup-dependencies.js";
+import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "../startup-dependencies.js";
 import { showNativeError } from "../desktop-approval-presentation.js";
 import { getLocale, setLocale, t, tryLoadLocaleMessages } from "../../i18n/index.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
@@ -69,6 +69,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
     log: { error: vi.fn() },
     bootstrapErrorForLog: (error: unknown) => error,
     showConfigurationBootError,
+    DesktopImportError,
     DesktopIpcLoadError,
     showNativeError,
     t,
@@ -85,12 +86,13 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
   return { handle, quit, showProviderError, context, controller, retireWindowsDesktopPathFacts, main: main.getText() };
 }
 
+const DESKTOP_BOOT = "./desktop-boot.js";
 const DESKTOP_CONNECTIONS = "./main/desktop-connections.js";
 const IPC_BRIDGE = "./ipc-bridge.js";
 
 function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, splash, preLockHomeUnavailable = false, hostReady, servicesReady }: {
   recovery?: boolean;
-  pendingImport?: typeof DESKTOP_CONNECTIONS | typeof IPC_BRIDGE;
+  pendingImport?: typeof DESKTOP_BOOT | typeof DESKTOP_CONNECTIONS | typeof IPC_BRIDGE;
   splash?: Promise<void>;
   preLockHomeUnavailable?: boolean;
   hostReady?: Promise<void>;
@@ -127,12 +129,12 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
   });
   const waitingForImport = vi.fn();
   const loadModule = vi.fn(async (path: string) => {
-    if (path === "./desktop-boot.js") return { bootstrap };
     if (path === pendingImport) {
       waitingForImport(path);
       const failure = await pending.promise;
       if (failure) throw failure;
     }
+    if (path === DESKTOP_BOOT) return { bootstrap };
     if (path === DESKTOP_CONNECTIONS) return connections;
     if (path === IPC_BRIDGE) return { registerIpcHandlers };
     throw new Error(`Unexpected startup dependency ${path}`);
@@ -179,17 +181,17 @@ async function pendingDesktopStartup(options: Parameters<typeof startDesktopStar
   return boot;
 }
 
-describe("deferred desktop IPC startup", () => {
+describe("deferred desktop startup", () => {
   it("loads both desktop modules during bootstrap without starting connections or IPC", async () => {
     const hostReady = deferred<void>();
     const servicesReady = deferred<void>();
     const boot = startDesktopStartup({ hostReady: hostReady.promise, servicesReady: servicesReady.promise });
     await afterQueuedCallbacks();
     expect(boot.bootstrap).toHaveBeenCalledOnce();
-    expect(boot.context.loadModule.mock.calls).toEqual([["./desktop-boot.js"]]);
+    expect(boot.context.loadModule.mock.calls).toEqual([[DESKTOP_BOOT]]);
     hostReady.resolve();
     await afterQueuedCallbacks();
-    expect(boot.context.loadModule.mock.calls).toEqual([["./desktop-boot.js"], [DESKTOP_CONNECTIONS], [IPC_BRIDGE]]);
+    expect(boot.context.loadModule.mock.calls).toEqual([[DESKTOP_BOOT], [DESKTOP_CONNECTIONS], [IPC_BRIDGE]]);
     expect(boot.registerTransportShutdown).not.toHaveBeenCalled();
     expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
     const startup = boot.settle(new Error("early import failure"));
@@ -272,12 +274,36 @@ describe("deferred desktop IPC startup", () => {
     expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
   });
 
-  describe.each([DESKTOP_CONNECTIONS, IPC_BRIDGE] as const)("quit during %s import", (pendingImport) => {
+  it.each([false, true])("reports a boot import failure before quit (quit during certificate setup: %s)", async (quitDuringSetup) => {
+    const certificates = deferred<void>();
+    const boot = startDesktopStartup({ pendingImport: DESKTOP_BOOT });
+    boot.context.ensureCorporateCaInjected.mockReturnValue(certificates.promise);
+    await afterQueuedCallbacks();
+    expect(boot.waitingForImport).toHaveBeenCalledExactlyOnceWith(DESKTOP_BOOT);
+    const failure = new Error("boot module failed");
+    const startup = boot.settle(failure);
+    await afterQueuedCallbacks();
+    expect(boot.context.log.error).not.toHaveBeenCalled();
+    if (quitDuringSetup) {
+      boot.context.isAppQuitRequested = () => true;
+      boot.controller.abort();
+    }
+    certificates.resolve();
+    await startup;
+    expect(boot.bootstrap).not.toHaveBeenCalled();
+    expect(boot.context.log.error).toHaveBeenCalledExactlyOnceWith({ err: failure }, "bootstrap failed");
+    expect(boot.context.guiBootstrapFailed).toBe(true);
+    expect(boot.context.process.exitCode).toBe(GUI_BOOT_FAILURE_EXIT_CODE);
+    expect(boot.quit).toHaveBeenCalledOnce();
+  });
+
+  describe.each([DESKTOP_BOOT, DESKTOP_CONNECTIONS, IPC_BRIDGE] as const)("quit during %s import", (pendingImport) => {
     it.each(["resolve", "reject"])("leaves shutdown in charge on late %s", async (outcome) => {
       const boot = await pendingDesktopStartup({ pendingImport });
       boot.context.isAppQuitRequested = () => true;
       await boot.settle(outcome === "reject" ? new Error("late load failure") : undefined);
-      expect(boot.registerTransportShutdown).toHaveBeenCalledTimes(pendingImport === DESKTOP_CONNECTIONS ? 0 : 1);
+      if (pendingImport === DESKTOP_BOOT) expect(boot.bootstrap).not.toHaveBeenCalled();
+      expect(boot.registerTransportShutdown).toHaveBeenCalledTimes(pendingImport === IPC_BRIDGE ? 1 : 0);
       expect(boot.connections.maybeStartLocalApiServer).not.toHaveBeenCalled();
       expect(boot.connections.maybeStartTailnetObserverServer).not.toHaveBeenCalled();
       expect(boot.connections.maybeStartRemoteA2AReceiverServer).not.toHaveBeenCalled();

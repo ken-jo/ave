@@ -32,7 +32,7 @@ import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
-import { DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
+import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
@@ -190,7 +190,11 @@ async function main() {
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
     return loadMainStartupDependencies(
-      () => import("./desktop-boot.js"),
+      () => import("./desktop-boot.js").catch((cause: unknown) => {
+        // The import can fail before quit but be consumed after certificate setup.
+        if (!isAppQuitRequested()) throw cause;
+        throw new DesktopImportError("Could not load desktop boot module", { cause });
+      }),
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.
@@ -751,9 +755,9 @@ if (!gotSingleInstanceLock) {
       retireWindowsDesktopPathFacts();
       const ipcLoadFailed = error instanceof DesktopIpcLoadError;
       if (isAppQuitRequested()) {
-        // IPC loads after service publication, when quit no longer aborts resource startup.
+        // Deferred imports can outlive resource startup and its cancellation signal.
         const { signal } = resourceStartupController;
-        if (ipcLoadFailed || (signal.aborted && error === signal.reason)) return;
+        if (error instanceof DesktopImportError || (signal.aborted && error === signal.reason)) return;
       }
       log.error({ err: bootstrapErrorForLog(error) }, "bootstrap failed");
       if (!isAppQuitRequested() && bootLaunch !== "headless" && execRequest === null) {

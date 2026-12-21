@@ -1,4 +1,5 @@
-export class DesktopIpcLoadError extends Error {}
+export class DesktopImportError extends Error {}
+export class DesktopIpcLoadError extends DesktopImportError {}
 
 // Observe rejection immediately even if an earlier startup stage fails or
 // quits. Surface the original failure when its consumer reaches the import.
