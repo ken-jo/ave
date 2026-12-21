@@ -1269,7 +1269,7 @@ export class SessionRepository {
     this.closeSearchIndex();
     const rows = this.withOpenIndex(index => index.rowCount());
     // Skip transcript enumeration for healthy populated indexes.
-    if (rows) return;
+    if (rows !== undefined && rows > 0) return;
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
     if (rows === 0 && !sessionFiles.length) return;

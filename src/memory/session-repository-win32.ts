@@ -371,7 +371,10 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private hasUsableIndex(check: "boot" | "recovery"): boolean {
-    return this.withOpenIndex(index => index.rowCount() > 0 || (check === "boot" && this.listSessionJsonlFiles().length === 0)) ?? false;
+    return this.withOpenIndex(index => {
+      const rows = index.rowCount();
+      return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0);
+    }) ?? false;
   }
 
   private rebuildSessionSearchRows(): void {

@@ -22,6 +22,37 @@ describe("MemoryManager boot index verification", () => {
     await cleanupTmpDir(aveDir);
   });
 
+  it("restores searchable transcripts when the index opens but its row count fails", async () => {
+    const { sessions } = new MemoryManager({ aveDir });
+    const id = "aaaaaaaa-1111-4222-8333-444444444444";
+    const count = vi.spyOn(SessionSearchIndex.prototype, "rowCount");
+    try {
+      await sessions.saveSession(id, [{ role: "user", content: "recoverable transcript" }]);
+      sessions.closeSearchIndex();
+      await SessionSearchIndex.deleteFile(join(aveDir, "search", "index.db"));
+      count.mockReturnValueOnce(-1);
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(sessions.searchSessions("recoverable")).toHaveLength(1);
+    } finally {
+      count.mockRestore();
+      sessions.closeSearchIndex();
+    }
+  });
+
+  it("repairs a failed count even when the policy-aware store has no transcripts", async () => {
+    const sessions = new WindowsSessionRepository({ aveDir });
+    const count = vi.spyOn(SessionSearchIndex.prototype, "rowCount").mockReturnValueOnce(-1);
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    try {
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(rebuild).toHaveBeenCalledOnce();
+    } finally {
+      rebuild.mockRestore();
+      count.mockRestore();
+      sessions.closeSearchIndex();
+    }
+  });
+
   it("does not enumerate session JSONL files when the index is healthy and populated", async () => {
     const manager = new MemoryManager({ aveDir });
     const close = vi.fn();
