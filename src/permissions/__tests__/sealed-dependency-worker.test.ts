@@ -59,6 +59,12 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
     expect(isAveHomeReadReallowed(segments.with(4, "b".repeat(64)), "win32", worker)).toBe(false);
   });
 
+  it.each([{ treeDigest: undefined }, { archiveSha256: "b".repeat(64) }])(
+    "refuses to bind a generation with an incomplete or mismatched receipt %j", async change => {
+      resolveExecutable.mockResolvedValueOnce({ root, path: image, record: { ...record, ...change } });
+      await expect(WindowsDependencyWorker.resolve("sample", declaration, "tool")).rejects.toThrow();
+    });
+
   it("refuses a redirected image chain before reading the seal", async () => {
     ordinary.mockReturnValueOnce(undefined);
     resolveExecutable.mockClear();

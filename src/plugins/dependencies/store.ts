@@ -23,6 +23,7 @@ import type { SelectedDependencyArtifact } from "./declaration.js";
 import { PluginDependencyError } from "./errors.js";
 import { assertRelocatable } from "./relocatability.js";
 import { DEPENDENCY_STAGING_DIR, sweepDependencyStaging } from "./staging.js";
+import { stagingBlocks } from "./staging-blocks.js";
 
 const PLUGIN_DEPENDENCY_ROOT_DIR = "plugin-deps";
 const RECEIPT_FILE = "receipt.json";
@@ -395,14 +396,11 @@ export class PluginDependencyStore {
     await this.ensureDir(this.stagingRoot);
     await this.requireSpace(artifact.size);
     const file = await bindAveHomeFiles(path).createExclusive(path, 0o600);
-    let size = 0;
     const hash = createHash("sha256");
-    const mismatch = () => new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${size} bytes, the manifest pins ${artifact.size}`);
+    const mismatch = (size: number) => new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${size} bytes, the manifest pins ${artifact.size}`);
     try {
       const source = await fetchArchive(selected);
-      for await (const chunk of Buffer.isBuffer(source) ? [source] : source) {
-        size += chunk.byteLength;
-        if (size > artifact.size) throw mismatch();
+      for await (const chunk of stagingBlocks(Buffer.isBuffer(source) ? [source] : source, artifact.size, mismatch)) {
         await this.requireSpace(chunk.byteLength);
         hash.update(chunk);
         await file.write(chunk);
@@ -410,7 +408,6 @@ export class PluginDependencyStore {
     } finally {
       await file.close();
     }
-    if (size !== artifact.size) throw mismatch();
     if (hash.digest("hex") !== artifact.sha256) throw new PluginDependencyError("dependency-digest-mismatch", `dependency "${declaration.id}" failed SHA-256 verification`);
     if ((await lstat(path)).size !== artifact.size || await fileDigest(path) !== artifact.sha256) {
       throw new PluginDependencyError("dependency-digest-mismatch", `staged dependency "${declaration.id}" changed`);

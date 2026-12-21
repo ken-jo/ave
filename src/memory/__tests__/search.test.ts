@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
@@ -392,6 +393,85 @@ describe("MemoryManager.searchSessions — FTS5 escape + injection safety", () =
 });
 
 describe("MemoryManager.searchSessions — timestamp sourcing", () => {
+  it.each([
+    ["replacement", "2026-03-01T00:00:00.000Z", "current"],
+    ["replacement", "2026-01-01T00:00:00.000Z", "current"],
+    ["original", "2026-03-01T00:00:00.000Z", "current"],
+    ["original", "2026-01-01T00:00:00.000Z", "current"],
+    ["original", "2026-01-01T00:00:00.000Z", "legacy"],
+  ])(
+    "reads the stored text and timestamp after reinserting %s at %s into a %s index", (content, timestamp, schema) => {
+      const index = new SessionSearchIndex(dir);
+      if (schema === "legacy") {
+        mkdirSync(join(dir, "search"), { recursive: true });
+        const db = new Database(index.getDbPath());
+        try {
+          db.exec(`CREATE VIRTUAL TABLE sessions_fts USING fts5(
+            sessionId UNINDEXED, content, timestamp UNINDEXED, sessionKind UNINDEXED,
+            routineId UNINDEXED, projectRoot UNINDEXED, title UNINDEXED, tokenize='trigram')`);
+        } finally {
+          db.close();
+        }
+      }
+      expect(index.open()).toBe(true);
+      try {
+        const row = { sessionId: "same", content: "original", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+        index.upsertSession(row);
+        index.upsertSession({ ...row, timestamp: "2026-02-01T00:00:00.000Z" });
+        expect(index.query("original")[0].timestamp).toBe("2026-02-01T00:00:00.000Z");
+        index.close();
+        const legacy = new Database(index.getDbPath());
+        try {
+          legacy.transaction(() => {
+            legacy.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(row.sessionId);
+            legacy.prepare(`INSERT INTO sessions_fts (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
+              VALUES (?, ?, ?, ?, '', '', '')`).run(row.sessionId, content, timestamp, row.sessionKind);
+          })();
+        } finally {
+          legacy.close();
+        }
+        expect(index.open()).toBe(true);
+        for (const query of [content.slice(0, 2), content]) {
+          expect.soft(index.query(query)).toEqual([expect.objectContaining({ matchedMessage: content, timestamp })]);
+        }
+      } finally {
+        index.close();
+      }
+    },
+  );
+
+  it("preserves replacement semantics when repairing duplicate rows and rebuilding timestamps", () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    try {
+      const row = { sessionId: "same", content: "needle", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+      index.writeRebuiltSessions(() => [row, row]);
+      const later = { ...row, timestamp: "2026-02-01T00:00:00.000Z" };
+      index.upsertSession(later);
+      expect(index.query("needle").map(hit => hit.timestamp)).toEqual([later.timestamp]);
+      index.upsertSession(row);
+      index.writeRebuiltSessions(() => [later]);
+      expect(index.query("needle")[0].timestamp).toBe(later.timestamp);
+    } finally {
+      index.close();
+    }
+  });
+
+  it("moves an older unchanged session to the same position as a full reinsertion before limiting hits", () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    try {
+      const row = { content: "needle", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+      for (const sessionId of ["first", "second", "first", "first"]) index.upsertSession({ ...row, sessionId });
+      for (const query of ["ne", "needle"]) {
+        expect(index.query(query).map(hit => hit.sessionId)).toEqual(["second", "first"]);
+        expect(index.query(query, { limit: 1 }).map(hit => hit.sessionId)).toEqual(["second"]);
+      }
+    } finally {
+      index.close();
+    }
+  });
+
   it("uses the session JSONL mtime, not the index-write time", async () => {
     const id = "60000000-0000-4000-8000-000000000001";
     await mm.sessions.saveSession(id, [{ role: "user", content: "timestamp keyword body" }]);

@@ -1,9 +1,7 @@
 // The Windows native capture backend without a window: how a CSS point lands on the physical-pixel image, and the
 // test-only helper build (pinned toolchain, locked and offline unless asked to fetch, staleness, other platforms).
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 import {
   buildWindowsWindowCapture, WINDOWS_WINDOW_CAPTURE_TEST_WINDOW, windowsWindowCaptureCargoArgs, windowsWindowCaptureOutput,
 } from "../../scripts/build-windows-window-capture.mjs";
@@ -11,32 +9,15 @@ import type { ElectronApplication } from "playwright";
 import { capturedColorDistance, capturedColorTolerance, pointerPositionTolerance } from "../e2e/ui/electron-display-scale.js";
 import { electronMainPid } from "../e2e/ui/electron-main-pid.js";
 import { assertWin32CaptureMatchesBounds, win32CapturePixel } from "../e2e/ui/native-window-capture-win32-geometry.js";
-import { type FakeCargoCall, fakeCargo } from "./fixtures/fake-cargo.js";
+import { type FakeCargoCall, fakeCargo, windowsCargoFixture } from "./fixtures/fake-cargo.js";
 import { writeTimedFile } from "./fixtures/timed-file.js";
 
-const roots: string[] = [];
-const OLD = new Date("2026-01-01T00:00:00Z");
 const NEW = new Date("2026-02-01T00:00:00Z");
 const SOURCES = ["rust-toolchain.toml", "scripts/build-windows-window-capture.mjs", "native/windows-window-capture/Cargo.toml",
   "native/windows-window-capture/Cargo.lock", "native/windows-window-capture/src/main.rs", "native/windows-window-capture/src/test-window.rs"];
 
-function fixtureRoot(built?: Date): string {
-  const root = mkdtempSync(join(tmpdir(), "ave-window-capture-"));
-  roots.push(root);
-  for (const source of SOURCES) writeTimedFile(root, source, OLD, source === "rust-toolchain.toml" ? '[toolchain]\nchannel = "1.92.0"\n' : source);
-  if (built) {
-    for (const executable of [undefined, WINDOWS_WINDOW_CAPTURE_TEST_WINDOW]) {
-      const output = windowsWindowCaptureOutput(root, "x64", executable);
-      mkdirSync(dirname(output), { recursive: true });
-      writeFileSync(output, "exe");
-      utimesSync(output, built, built);
-    }
-  }
-  return root;
-}
-
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+const fixtureRoot = windowsCargoFixture({
+  prefix: "ave-window-capture-", sources: SOURCES, output: windowsWindowCaptureOutput, testWindow: WINDOWS_WINDOW_CAPTURE_TEST_WINDOW,
 });
 
 describe("Windows native capture geometry", () => {

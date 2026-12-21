@@ -4,11 +4,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSy
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
+import { assertSealedWorkerHomeAncestors } from "../../__tests__/support/sealed-worker-home.js";
+import { createSealedWorkerParentIntent } from "../../__tests__/support/sealed-worker-parent.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
@@ -36,7 +38,7 @@ const PROBE = [
   'if (typeof addon.exports.config !== "function") throw Error("Library initialization failed");',
   'console.log("loaded");',
   'process.stdin.resume();',
-].join("\n");
+].join(" "); // The container requires a single-line argument for -e.
 
 async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
   const native = createRequire(import.meta.url);
@@ -61,20 +63,76 @@ async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
   return WindowsDependencyWorker.resolve(PLUGIN_ID, declaration, "probe");
 }
 
-it.runIf(process.platform === "win32")("loads a sealed sibling library inside a container and holds libraries until exit", async context => {
+class MxcUnavailableError extends Error {}
+
+describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
+  let started: number;
+  const mark = (stage: string) => console.info("Sealed worker %s at %d ms", stage, Math.round(performance.now() - started));
   const source = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
-  configureHostResources(source);
-  const mxc = await requireMxcCapability(context.skip);
   const executable = process.execPath;
-  const fixture = await openMxcMachineFixture("Ave-Sealed-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-worker-")));
+  let mxc: Awaited<ReturnType<typeof requireMxcCapability>> | MxcUnavailableError;
+  let fixture: Awaited<ReturnType<typeof openMxcMachineFixture>>;
+  let root: string;
+  let dependency: WindowsDependencyWorker;
   let child: Awaited<ReturnType<typeof spawnMxcPluginChild>> | undefined;
   let worker: OutputOnlyWorker | undefined;
   let relay = false;
-  try {
+  // A timed-out beforeAll keeps running; anything it acquires after teardown is released here.
+  let tornDown = false;
+
+  beforeAll(async () => {
+    started = performance.now();
+    configureHostResources(source);
+    // Only the test context can report a missing container API as a skip.
+    try {
+      mxc = await requireMxcCapability(reason => { throw new MxcUnavailableError(String(reason)); });
+    } catch (error) {
+      if (!(error instanceof MxcUnavailableError)) throw error;
+      mxc = error;
+      return;
+    }
+    assertSealedWorkerHomeAncestors(aveHome());
+    const opened = await openMxcMachineFixture("Ave-Sealed-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+    if (tornDown) return opened.dispose();
+    fixture = opened;
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-worker-")));
     protectAveHomeFixture(aveHome());
     await initializeAveHomeFixture(aveHome());
-    const dependency = await sealProbe(fixture.executable);
+    mark("fixture ready");
+    dependency = await sealProbe(fixture.executable);
+    mark("dependency sealed");
+  }, 60_000);
+
+  afterAll(async () => {
+    tornDown = true;
+    mark("teardown started");
+    try {
+      worker?.stop();
+      await waitForPluginWorkersStopped(PLUGIN_ID);
+      child?.link.terminate("sealed worker teardown");
+      await child?.waitForExit();
+    } finally {
+      try {
+        publishWindowsExtensionBootLauncher(undefined);
+        process.execPath = executable;
+        configureHostResources(source);
+        __resetWindowsSandboxSubstrateForTest();
+        vi.unstubAllGlobals();
+        if (relay) await stopEgressRelayService();
+      } finally {
+        try {
+          _resetAveHomePrivacyForTest();
+          if (root) rmSync(root, { recursive: true, force: true });
+        } finally {
+          fixture?.dispose();
+          mark("teardown finished");
+        }
+      }
+    }
+  });
+
+  it("loads a sealed sibling library inside a container and holds libraries until exit", async context => {
+    if (mxc instanceof MxcUnavailableError) return context.skip(mxc.message);
     establishMxcRuntimeRoot();
     process.execPath = fixture.executable;
     configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
@@ -93,16 +151,19 @@ it.runIf(process.platform === "win32")("loads a sealed sibling library inside a 
     const cwd = join(root, "generation");
     mkdirSync(cwd);
     const system = windowsSystemRoot();
-    const intent = {
-      pluginId: PLUGIN_ID, command: fixture.executable, args: ["-e", "process.stdin.resume()"], cwd,
-      baseEnv: { SYSTEMROOT: system, PATH: join(system, "System32") }, floorPierces: [], envelope: { read: [cwd], write: [] },
-    };
-    child = await spawnMxcPluginChild(await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "data") }), intent);
+    const intent = createSealedWorkerParentIntent(PLUGIN_ID, fixture.executable, cwd, {
+      SYSTEMROOT: system, PATH: join(system, "System32"),
+    });
+    const launch = await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "data") });
+    mark("parent prepared");
+    child = await spawnMxcPluginChild(launch, intent);
+    mark("parent ready");
     const parent = liveMxcPluginChildHolder(PLUGIN_ID);
     if (parent?.confinement !== "windows-mxc") throw new Error("Missing confined parent");
     worker = await runWithWindowsMxcWorkerParent(parent, () => spawnWorker({
       pluginId: PLUGIN_ID, workerId: "probe", control: "output-only-v1", command: dependency.pin.image, args: ["-e", PROBE],
     }), undefined, undefined, dependency);
+    mark("worker ready");
     const running = worker;
     await new Promise<void>((resolve, reject) => {
       let output = "";
@@ -144,22 +205,5 @@ it.runIf(process.platform === "win32")("loads a sealed sibling library inside a 
     } finally {
       for (const dll of libraries) chmodSync(dll, 0o444);
     }
-  } finally {
-    try {
-      worker?.stop();
-      await waitForPluginWorkersStopped(PLUGIN_ID);
-      child?.link.terminate("sealed worker teardown");
-      await child?.waitForExit();
-    } finally {
-      publishWindowsExtensionBootLauncher(undefined);
-      process.execPath = executable;
-      configureHostResources(source);
-      __resetWindowsSandboxSubstrateForTest();
-      vi.unstubAllGlobals();
-      if (relay) await stopEgressRelayService();
-      _resetAveHomePrivacyForTest();
-      rmSync(root, { recursive: true, force: true });
-      fixture.dispose();
-    }
-  }
+  });
 });

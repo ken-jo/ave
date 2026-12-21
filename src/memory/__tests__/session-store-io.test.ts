@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,6 +7,8 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { StarredStore } from "../../data/starred-store.js";
 import { handleChatGetHistory, handleChatSessionHistory } from "../../ipc/handlers/chat.js";
 import * as atomic from "../../lib/atomic-file.js";
+import { scheduleRunKey } from "../../shared/routines-types.js";
+import * as journal from "../session-turn-journal.js";
 import { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
@@ -28,6 +30,35 @@ afterEach(async () => {
   vi.restoreAllMocks();
   sessions.closeSearchIndex();
   await cleanupTmpDir(dir);
+});
+
+it.each(["append", "rewrite"])("sees a concurrent schedule %s after owned progress", async (operation) => {
+  const path = join(dir, "sessions", `${ID}.jsonl`);
+  const rows = ["first".repeat(100), "second"].map((content, i) => ({ role: "user", content, meta: { messageId: String(i) } }));
+  await sessions.saveSession(ID, rows.slice(0, 1));
+  expect(sessions.listScheduleRunRecords(ID)).toEqual([]);
+  const prefixBytes = statSync(path).size;
+  vi.mocked(readFileSync).mockClear();
+
+  const run = { routineId: "digest", firedAt: "2026-01-01T12:00:00.000Z", status: "done" };
+  const record = { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), title: "Digest", recordedAt: 42, run };
+  const append = journal.appendJsonlRecords;
+  vi.spyOn(journal, "appendJsonlRecords").mockImplementationOnce(async (...args) => {
+    const result = await append(...args);
+    // A writer outside the lock lands after the append but before the repository observes the new version.
+    const line = JSON.stringify(record);
+    if (operation === "rewrite") {
+      const before = statSync(path);
+      writeFileSync(path, `${line.padEnd(prefixBytes - 1)}\n`, { flag: "r+" });
+      expect(statSync(path)).toMatchObject({ size: before.size, ino: before.ino });
+    } else {
+      appendFileSync(path, `${line}\n`);
+    }
+    return result;
+  });
+  expect(await sessions.appendSessionProgress(ID, rows)).toBe("appended");
+  expect(sessions.listScheduleRunRecords(ID)).toEqual([record]);
+  expect(readFileSync).toHaveBeenCalledWith(path, "utf-8");
 });
 
 it("reads only the selected entry for live and saved history titles", async () => {

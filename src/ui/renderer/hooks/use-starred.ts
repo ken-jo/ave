@@ -116,6 +116,9 @@ export function useStarred(api: AveApi) {
   };
 }
 
+// Each immutable transcript needs one position scan, even when every answer shows its star.
+const messagePositions = new WeakMap<ChatEntry[], number[]>();
+
 /** Persisted star keys count preceding user/assistant entries; do not reinterpret them as durable messageId keys used by
  * mutating actions. */
 function starredMessageIndexOfEntry(
@@ -125,5 +128,11 @@ function starredMessageIndexOfEntry(
   if (entryIdx < 0 || entryIdx >= entries.length) return undefined;
   const target = entries[entryIdx];
   if (target.kind !== "user" && target.kind !== "assistant") return undefined;
-  return entries.slice(0, entryIdx).filter((entry) => entry.kind === "user" || entry.kind === "assistant").length;
+  let positions = messagePositions.get(entries);
+  if (!positions) {
+    let next = 0;
+    positions = entries.map(entry => entry.kind === "user" || entry.kind === "assistant" ? next++ : -1);
+    messagePositions.set(entries, positions);
+  }
+  return positions[entryIdx];
 }
