@@ -3184,8 +3184,10 @@ no plugin code ([permission decision tree](permission-decision-tree.md),
 Standalone reverse HostApi effects). The host seals them during a marketplace
 install or update, before the new generation is promoted, and at first start
 when a root is missing. Downloads use the marketplace network gate with an
-exact announced length and the marketplace compressed-artifact limit. The host
-checks size and digest before it reads the archive, and decodes `.xz` only after
+exact size pin. The package byte ceiling applies only to marketplace packages.
+The host streams declared runtime artifacts to private staging, stops at the
+first overrun, checks available space during download and extraction, verifies
+size and digest before reading the archive, and decodes `.xz` only after
 the digest check, up to the output limit. Extraction refuses unportable or
 escaping paths, case collisions, hard links, devices and FIFOs. It allows a
 relative symbolic link only when it resolves inside the root, and allows none on

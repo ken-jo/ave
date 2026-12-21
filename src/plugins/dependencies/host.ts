@@ -2,7 +2,7 @@
  * the marketplace network gate, verified and sealed, with no plugin code running. Loaded lazily by install, first start and
  * uninstall so the boot bundle never carries the extractor, decoder or header parsers. */
 import { openMarketplaceNetworkGate } from "../../marketplace/net/host-network-gate.js";
-import { downloadBounded } from "../../marketplace/resolve/download.js";
+import { downloadChunks } from "../../marketplace/resolve/download.js";
 import { join } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, assertAveHomeRuntimeBoundary, aveHome } from "../../shared/ave-home.js";
@@ -40,9 +40,9 @@ export function pluginDependencyStore(): PluginDependencyStore {
 }
 
 /** Download one pinned artifact through the marketplace gate: §7.4 rules, pinned addresses, an exact announced length. */
-async function fetchThroughMarketplaceGate(selected: SelectedDependencyArtifact, signal?: AbortSignal): Promise<Buffer> {
+async function* fetchThroughMarketplaceGate(selected: SelectedDependencyArtifact, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
   const { gate } = await openMarketplaceNetworkGate();
-  return downloadBounded(selected.artifact.url, {
+  yield* downloadChunks(selected.artifact.url, {
     gate,
     catalog: null,
     official: false,

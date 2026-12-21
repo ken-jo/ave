@@ -8,8 +8,8 @@
  *   its own lock, no receipt row names, so an older generation's cleanup can never delete a root a newer one still uses.
  * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed on the first spawn of each boot.
  */
-import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rm, statfs, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
@@ -60,6 +60,7 @@ export interface PluginDependencyStoreOptions {
   /** `AVE_HOME/runtime`; boot has created and protected it. */
   runtimeRoot: string;
   limits: Readonly<MarketplaceArtifactLimits>;
+  availableBytes?: (directory: string) => Promise<number>;
   /** Defaults to the running OS: Windows refuses archive symbolic links, because reparse points fail admission. */
   allowSymlinks?: boolean;
   /** Called before any directory under the runtime root is created; production checks the runtime boundary. */
@@ -69,7 +70,7 @@ export interface PluginDependencyStoreOptions {
 }
 
 /** Fetches the declared artifact; the store checks size and digest itself. */
-export type DependencyArchiveFetch = (selected: SelectedDependencyArtifact) => Promise<Buffer>;
+export type DependencyArchiveFetch = (selected: SelectedDependencyArtifact) => Promise<Buffer> | AsyncIterable<Uint8Array>;
 
 function assertPluginId(pluginId: string): void {
   if (!PLUGIN_ID.test(pluginId)) throw new PluginDependencyError("dependency-declaration-invalid", `plugin id "${pluginId}" cannot name a dependency root`);
@@ -286,6 +287,49 @@ export class PluginDependencyStore {
     return removed;
   }
 
+  private async requireSpace(needed: number): Promise<number> {
+    const available = this.options.availableBytes
+      ? await this.options.availableBytes(this.stagingRoot)
+      : await statfs(this.stagingRoot).then(({ bavail, bsize }) => bavail * bsize);
+    if (available < needed) throw new PluginDependencyError("dependency-archive-limit", `staging needs ${needed} bytes, only ${available} available`);
+    return available;
+  }
+
+  private async download(selected: SelectedDependencyArtifact, fetchArchive: DependencyArchiveFetch): Promise<Buffer> {
+    const { artifact, declaration } = selected;
+    await this.ensureDir(this.stagingRoot);
+    await this.requireSpace(artifact.size);
+    const path = join(this.stagingRoot, randomBytes(12).toString("hex"));
+    const file = await open(path, "wx", 0o600);
+    try {
+      let size = 0;
+      const hash = createHash("sha256");
+      const mismatch = () => new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${size} bytes, the manifest pins ${artifact.size}`);
+      try {
+        const source = await fetchArchive(selected);
+        for await (const chunk of Buffer.isBuffer(source) ? [source] : source) {
+          size += chunk.byteLength;
+          if (size > artifact.size) throw mismatch();
+          await this.requireSpace(chunk.byteLength);
+          hash.update(chunk);
+          await file.writeFile(chunk);
+        }
+      } finally {
+        await file.close();
+      }
+      if (size !== artifact.size) throw mismatch();
+      if (hash.digest("hex") !== artifact.sha256) throw new PluginDependencyError("dependency-digest-mismatch", `dependency "${declaration.id}" failed SHA-256 verification`);
+      // The decoder needs random access. Verify its input again after reading the private staging file.
+      const bytes = await readFile(path);
+      if (bytes.length !== artifact.size || sha256Hex(bytes) !== artifact.sha256) {
+        throw new PluginDependencyError("dependency-digest-mismatch", `staged dependency "${declaration.id}" changed`);
+      }
+      return bytes;
+    } finally {
+      await rm(path, { force: true });
+    }
+  }
+
   /**
    * Seal one artifact, or reuse its root when a matching seal is already there. Fetch, size and digest check, capped decode,
    * extraction, relocatability and the tree digest all run in staging; only a complete root is published by rename.
@@ -301,26 +345,17 @@ export class PluginDependencyStore {
         }
         return existing;
       }
-      if (artifact.size > this.options.limits.maxCompressedBytes) {
-        throw new PluginDependencyError("dependency-archive-limit", `dependency "${declaration.id}" pins ${artifact.size} bytes, over the ${this.options.limits.maxCompressedBytes}-byte artifact limit`);
-      }
-      const bytes = await fetchArchive(selected);
-      if (bytes.byteLength !== artifact.size) {
-        throw new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${bytes.byteLength} bytes, the manifest pins ${artifact.size}`);
-      }
-      const digest = sha256Hex(bytes);
-      if (digest !== artifact.sha256) {
-        throw new PluginDependencyError("dependency-digest-mismatch", `dependency "${declaration.id}" has SHA-256 ${digest}, the manifest pins ${artifact.sha256}`);
-      }
+      const bytes = await this.download(selected, fetchArchive);
+      const available = await this.requireSpace(1);
+      const limits = { ...this.options.limits, maxEntryUncompressedBytes: available, maxTotalUncompressedBytes: available };
       const tree = await extractVerifiedArtifact({
-        dependencyId: declaration.id, artifact, verifiedBytes: bytes, limits: this.options.limits, allowSymlinks: this.allowSymlinks,
+        dependencyId: declaration.id, artifact, verifiedBytes: bytes, limits, allowSymlinks: this.allowSymlinks,
       });
       assertRelocatable(declaration.id, tree, platform, artifact.executables);
       const record: DependencySealRecord = {
-        dependencyId: declaration.id, platform, sealKey, archiveSha256: digest,
+        dependencyId: declaration.id, platform, sealKey, archiveSha256: artifact.sha256,
         treeDigest: digestOfTree(tree, artifact.executables), executables: { ...artifact.executables }, origin,
       };
-      await this.ensureDir(this.stagingRoot);
       const staging = join(this.stagingRoot, randomBytes(12).toString("hex"));
       try {
         await this.materialize(staging, tree, artifact.executables, record);
@@ -347,10 +382,14 @@ export class PluginDependencyStore {
     for (const entry of ordered) {
       if (entry.kind === "directory") continue;
       await mkdir(dirname(target(entry.path)), { recursive: true, mode: 0o755 });
-      if (entry.kind === "file") await writeFile(target(entry.path), entry.data, { flag: "wx", mode: declared.has(entry.path) ? 0o755 : 0o644 });
-      else await symlink(entry.target, target(entry.path));
+      if (entry.kind === "file") {
+        await this.requireSpace(entry.data.byteLength);
+        await writeFile(target(entry.path), entry.data, { flag: "wx", mode: declared.has(entry.path) ? 0o755 : 0o644 });
+      } else await symlink(entry.target, target(entry.path));
     }
-    await writeFile(join(staging, SEAL_MIRROR_FILE), `${JSON.stringify(record, null, 2)}\n`, { flag: "wx", mode: 0o444 });
+    const mirror = `${JSON.stringify(record, null, 2)}\n`;
+    await this.requireSpace(Buffer.byteLength(mirror));
+    await writeFile(join(staging, SEAL_MIRROR_FILE), mirror, { flag: "wx", mode: 0o444 });
     if (process.platform === "win32") return;
     // Read-only after sealing: 0555 executables, 0444 other files, 0755 folders under the owner-only runtime root.
     for (const entry of ordered) {

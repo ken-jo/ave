@@ -74,11 +74,44 @@ describe("PluginDependencyStore", () => {
     expect(await readdir(store.stagingRoot).catch(() => [])).toEqual([]);
   });
 
-  it("refuses an artifact over the compressed limit before fetching it", async () => {
-    const small = new PluginDependencyStore({ runtimeRoot: runtime, limits: { ...DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, maxCompressedBytes: 16 }, allowSymlinks: true });
+  it("streams a pinned artifact independently of the marketplace package ceiling", async () => {
+    const small = new PluginDependencyStore({ runtimeRoot: runtime, limits: { ...DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, maxCompressedBytes: 16 } });
+    const pin = selected(bytes);
+    const record = await small.seal("demo", pin, async function* () {
+      yield bytes.subarray(0, 16);
+      expect(await readdir(small.stagingRoot)).toHaveLength(1);
+      yield bytes.subarray(16);
+    });
+    expect(record.archiveSha256).toBe(pin.artifact.sha256);
+    expect(await readdir(small.stagingRoot)).toEqual([]);
+  });
+
+  it("closes an oversized stream on the crossing chunk and removes partial staging", async () => {
+    const closed = vi.fn();
+    await expect(store.seal("demo", selected(bytes), async function* () {
+      try {
+        yield bytes;
+        yield Buffer.from("x");
+        throw new Error("read beyond the pin");
+      } finally {
+        closed();
+      }
+    })).rejects.toMatchObject({ code: "dependency-size-mismatch" });
+    expect(closed).toHaveBeenCalledOnce();
+    expect(await readdir(store.stagingRoot)).toEqual([]);
+  });
+
+  it("checks the staging volume before fetching and again before extraction", async () => {
+    const available = vi.fn().mockResolvedValue(0);
+    const limited = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, availableBytes: available });
     const fetch = vi.fn(async () => bytes);
-    await expect(small.seal("demo", selected(bytes), fetch)).rejects.toMatchObject({ code: "dependency-archive-limit" });
+    await expect(limited.seal("demo", selected(bytes), fetch)).rejects.toMatchObject({ code: "dependency-archive-limit" });
     expect(fetch).not.toHaveBeenCalled();
+    available.mockResolvedValueOnce(bytes.length).mockResolvedValueOnce(bytes.length);
+    await expect(limited.seal("demo", selected(bytes), fetch)).rejects.toMatchObject({ code: "dependency-archive-limit" });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(available).toHaveBeenCalledWith(limited.stagingRoot);
+    expect(await readdir(limited.stagingRoot)).toEqual([]);
   });
 
   it("seals into plugin-deps/<id>/<dep>/<sealKey> with read-only files and reuses a matching root without fetching", async () => {
