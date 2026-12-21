@@ -22,7 +22,8 @@ export function mintUserKeyboardIntent(payload: unknown, sessionId: string, inpu
   if (!hasUserKeyboardIntent(payload)) return undefined;
   const intentId = randomUUID();
   const textDigest = sha256Hex(input);
-  const sends = pending ??= new Map();
+  pending ??= new Map();
+  const sends = pending;
   sends.set(intentId, { sessionId, textDigest });
   // The handoff is synchronous. Discard an abandoned send without timing out a pending branch click.
   queueMicrotask(() => sends.delete(intentId));
@@ -40,7 +41,8 @@ export function receiveUserKeyboardIntent(value: unknown, sessionId: string, inp
   if (issued.sessionId !== sessionId || origin !== "user-keyboard"
     || issued.textDigest !== textDigest || textDigest !== sha256Hex(input)) return undefined;
   const intent = Object.freeze({ kind: "verified-user-keyboard-intent" as const });
-  (verified ??= new WeakSet()).add(intent);
+  verified ??= new WeakSet();
+  verified.add(intent);
   return intent;
 }
 

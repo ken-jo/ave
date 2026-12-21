@@ -66,12 +66,14 @@ function createSecuritySettingsGestureTracker() {
   let sequence = 0;
   const record = (contents: WebContents, kind: NativeInputKind) => {
     invalidate(contents);
-    (latest ??= new WeakMap()).set(contents, { kind, sequence: ++sequence, receivedAt: now(), spent: false });
+    latest ??= new WeakMap();
+    latest.set(contents, { kind, sequence: ++sequence, receivedAt: now(), spent: false });
   };
   return {
     observe(contents: WebContents): void {
       if (observed?.has(contents)) return;
-      (observed ??= new WeakSet()).add(contents);
+      observed ??= new WeakSet();
+      observed.add(contents);
       contents.on("before-input-event", (_event, input) => {
         if (input.type === "keyDown" && !input.isAutoRepeat) record(contents, "keyboard");
       });
@@ -111,7 +113,8 @@ function createSecuritySettingsGestureTracker() {
       if (!decision || !this.redeem(decision, operation)) return undefined;
       const { surface, proof } = decision;
       epoch ??= randomUUID();
-      (pending ??= new Map()).set(proof.sequence, { surface, proof });
+      pending ??= new Map();
+      pending.set(proof.sequence, { surface, proof });
       return { epoch, attestation: { kind: "native-input", inputSeq: proof.sequence, receivedAt: proof.receivedAt } };
     },
     /** The core spends an outstanding (epoch, inputSeq) once. Recovery can outlast the receipt
