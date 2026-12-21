@@ -110,14 +110,8 @@ export class BrowserWorkspaceCapture {
         assertCurrent();
         await operation.wait(clipboard.write([new ClipboardItem({ "image/png": new Blob([Uint8Array.from(bytes)], { type: "image/png" }) })]));
         assertCurrent();
-        const { data, bytes: byteCount, width, height, originalWidth, originalHeight, scale, truncated, captureMethod, stickyHeadersDeduplicated } = result;
-        return {
-          tabId: request.tabId, documentGeneration: request.documentGeneration,
-          dataUrl: `data:image/png;base64,${data}`,
-          bytes: byteCount, width, height, originalWidth, originalHeight, scale, truncated,
-          ...(captureMethod !== undefined && stickyHeadersDeduplicated !== undefined
-            ? { captureMethod, stickyHeadersDeduplicated } : {}),
-        };
+        const { data, mimeType: _mimeType, imageScaleNote: _imageScaleNote, annotatedRefs: _annotatedRefs, ...metadata } = result;
+        return { tabId: request.tabId, documentGeneration: request.documentGeneration, ...metadata, dataUrl: `data:image/png;base64,${data}` };
       });
     } catch (error) {
       assertCurrent();
