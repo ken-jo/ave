@@ -8,6 +8,7 @@ import type React from "react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { TranscriptRenderer, type TurnSummary } from "../components/TranscriptRenderer.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
@@ -1031,6 +1032,41 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
     );
     expect(queryByTestId("user-message-origin-badge")).toBeNull();
   });
+});
+
+it.each(["insert", "remove"])("keeps work expanded after an async schedule %s between the prompt and work", async (change) => {
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "First", createdAt: 100 },
+    assistant("Checking files", { phase: "work", createdAt: 300 }),
+    toolGroup(),
+    assistant("Done", { createdAt: 400 }),
+  ];
+  const records: ScheduleRunRecord[] = [{
+    kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+    run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+  }];
+  const onOpenRoutine = vi.fn();
+  const show = (scheduleRunRecords: ScheduleRunRecord[]) => (
+    <TooltipProvider>
+      <TranscriptRenderer currentSessionId="s1" streaming={false} entries={entries}
+        scheduleRunRecords={scheduleRunRecords} onOpenRoutine={onOpenRoutine} />
+    </TooltipProvider>
+  );
+  const view = render(show(change === "remove" ? records : []));
+  const refresh = deferred<ScheduleRunRecord[]>();
+  const updated = refresh.promise.then((next) => view.rerender(show(next)));
+  const group = view.getByTestId("work-group");
+  const toggle = within(group).getByRole("button");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(change === "remove" ? 1 : 0);
+
+  refresh.resolve(change === "insert" ? records : []);
+  await updated;
+  expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(change === "insert" ? 1 : 0);
+  const current = view.getByTestId("work-group");
+  expect(current.querySelector("button")).toHaveAttribute("aria-expanded", "true");
+  expect(current).toBe(group);
 });
 
 it("keeps a trailing schedule run pending across the next prompt and shows its eventual error", async () => {

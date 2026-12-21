@@ -193,7 +193,7 @@ interface TurnInputs {
 }
 
 interface RenderedTurn extends TurnInputs {
-  node: React.ReactElement | React.ReactElement[];
+  nodes: React.ReactElement[];
   nextRecord: number;
 }
 
@@ -321,11 +321,17 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const rendersOnToolRow = (candidate: PermissionReviewEntry): boolean =>
     toolUseIdsWithRow.has(candidate.toolUseId);
 
-  // Keep schedule lines as siblings of turn fragments, even when a new prompt follows a trailing line.
+  // Split at every possible schedule position, even when no record is present. A refresh
+  // can then add or remove siblings without changing the parent of an expanded group.
   const nodes: React.ReactElement[] = [];
   let fragmentStart = start;
   let rendered: React.ReactNode[] = [];
-  const turnFragment = () => <Fragment key={fragmentStart}>{rendered}</Fragment>;
+  const flushFragment = (nextStart: number) => {
+    if (!rendered.length) return;
+    nodes.push(<Fragment key={fragmentStart}>{rendered}</Fragment>);
+    fragmentStart = nextStart;
+    rendered = [];
+  };
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
     const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
@@ -389,18 +395,16 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      if (rendered.length) {
-        nodes.push(turnFragment());
-        fragmentStart = i;
-        rendered = [];
-      }
       nodes.push(<ScheduleRunRecordLine key={`schedule:${currentSessionId}:${record.id}`} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   while (i < end) {
     const entry = activeEntries[i - start];
     if (!entry) { i++; continue; }
-    if ((entry.kind === "user" || entry.kind === "assistant") && entry.createdAt !== undefined) pushScheduleRecordsThrough(entry.createdAt);
+    if ((entry.kind === "user" || entry.kind === "assistant") && entry.createdAt !== undefined) {
+      flushFragment(i);
+      pushScheduleRecordsThrough(entry.createdAt);
+    }
     // Capture idx by value — closures in this loop must not close over mutable `i`
     const idx = i;
 
@@ -934,11 +938,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (refusedCommands.length > 0 || terminalObservation.error) {
       rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }
-    pushScheduleRecordsThrough(Infinity);
   }
-  if (!nodes.length) return { ...inputs, node: turnFragment(), nextRecord };
-  if (rendered.length) nodes.push(turnFragment());
-  return { ...inputs, node: nodes, nextRecord };
+  flushFragment(end);
+  if (last) pushScheduleRecordsThrough(Infinity);
+  return { ...inputs, nodes, nextRecord };
   }, [
     hasSteering,
     t,
@@ -980,7 +983,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
   const selected = searchOpen ? searchMatches?.[searchIdx] : undefined;
   let firstRecord = 0;
-  const rendered = turns.map((turn, index) => {
+  const rendered = turns.flatMap((turn, index) => {
     const last = index === turns.length - 1;
     const summary = turnSummaryByTurnStart?.get(turn.start);
     const currentMatch = selected !== undefined && selected >= turn.start && selected < turn.start + turn.entries.length
@@ -994,7 +997,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       cache.set(turn, result);
     }
     firstRecord = result.nextRecord;
-    return result.node;
+    return result.nodes;
   });
 
   const enterIds = useMemo(() => transcriptEnterIds(toolEntries, entries.length), [toolEntries, entries.length]);
@@ -1005,7 +1008,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {firstRecord ? rendered.flat() : rendered}
+        {rendered}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );
