@@ -317,7 +317,7 @@ const recordInvokerConversation = once(async (): Promise<RecordedFrame[]> => {
     expect(outcome.error, path).toBeUndefined();
   };
   for (const path of WIRE_PATHS) {
-    if (path !== DIRECTORY_READ_PATH) await invoke(path);
+    if (path !== DIRECTORY_READ_PATH && path !== "moveWorkerOutput") await invoke(path);
   }
   await instance.handlers.write_log!();
   host.fireAll();
@@ -326,6 +326,7 @@ const recordInvokerConversation = once(async (): Promise<RecordedFrame[]> => {
   await settle();
   // Append the new request after the existing sequence to preserve its recorded request ids.
   await invoke(DIRECTORY_READ_PATH);
+  await invoke("moveWorkerOutput");
   await instance.stop?.();
   await settle();
   return frames;

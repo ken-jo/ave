@@ -41,6 +41,8 @@ import {
   createPluginStorageAuditSink,
   type PluginStorageAuditLog,
 } from "../../../plugins/storage.js";
+import { resolvePluginStoragePath } from "../../../plugins/plugin-storage-containment.js";
+import { moveWorkerOutput } from "../../../plugins/worker-output.js";
 import { resolvePluginHostStorageDir } from "../../../plugins/plugin-storage-layout.js";
 import {
   isPluginInstallLockHeld,
@@ -956,6 +958,9 @@ export function createHostApiFactory(
           throw error;
         }
       },
+      moveWorkerOutput: (relPath, workerId, fileName) =>
+        moveWorkerOutput(pluginId, pluginDataDir, relPath, workerId, fileName,
+          () => assertActiveHostApi(pluginId, hostIncarnation, "hostApi.moveWorkerOutput")),
       // Bind worker identity host-side; a self-claimed worker id cannot authorize host-routed tools.
       spawnWorker: async (workerSpec) => {
         if (typeof workerSpec.command !== "string") throw new Error("Unresolved worker command");
@@ -1291,6 +1296,7 @@ export function createHostApiFactory(
           approvalGate,
           permissionManager,
           resolveStoragePath: (relativePath) => pluginStorage.resolve(relativePath),
+          resolveWorkerOutputPath: relativePath => resolvePluginStoragePath(pluginId, pluginDataDir, [relativePath]),
           assertActive: () =>
             assertActiveHostApi(pluginId, hostIncarnation, "hostApi.approvedEffect"),
           standaloneScope,

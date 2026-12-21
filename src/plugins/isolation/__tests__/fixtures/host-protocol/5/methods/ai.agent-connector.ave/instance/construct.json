@@ -39,6 +39,7 @@
           "ai.agent-connector.ave/host/hostFetch",
           "ai.agent-connector.ave/host/listApprovedDirectoryReads",
           "ai.agent-connector.ave/host/listAudioInputDevices",
+          "ai.agent-connector.ave/host/moveWorkerOutput",
           "ai.agent-connector.ave/host/openAuthPartitionViewer",
           "ai.agent-connector.ave/host/openAuthWindow",
           "ai.agent-connector.ave/host/openExternalUrl",

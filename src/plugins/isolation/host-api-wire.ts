@@ -1047,6 +1047,13 @@ export const HOSTAPI_PATH_CONTRACTS = {
     lifetime: "none",
     errors: ["effect-boundary-denied", "lease-unavailable", "lease-audience-denied", "credential-conflict"],
   },
+  moveWorkerOutput: {
+    params: ["relPath", "workerId", "fileName"],
+    arguments: "plain-json",
+    result: "void",
+    lifetime: "none",
+    errors: ["plugin-storage", "effect-boundary-denied"],
+  },
   // The host KEEPS OWNING the worker process — the sandbox grant machinery, the
   // wrapped-worker registry, the Windows holder-PID ACL lifecycle and the
   // managed-child registry all live in main. The child receives
@@ -1298,6 +1305,7 @@ export const SERVICE_HOSTAPI_PATHS = [
   "authDeviceCode.fetch",
   "authDeviceCode.clear",
   "spawnWorker",
+  "moveWorkerOutput",
   "resolveMappedDriveRoot",
   "listAudioInputDevices",
   "startAudioCapture",

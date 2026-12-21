@@ -332,6 +332,9 @@ export function createServiceChildMembers(
       };
       return panel;
     },
+    moveWorkerOutput: async (...args) => {
+      await call("moveWorkerOutput", args);
+    },
     spawnWorker: async (...args) => {
       const spec = args[0] as PluginWorkerSpec;
       let disposeAdopted: (() => void) | undefined;

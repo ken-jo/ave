@@ -227,7 +227,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("this group implements exactly the members left after the other three", () => {
   it("binds every service-reaching member, and only against a real hostApi", () => {
-    const optional = { resolveApiKey: () => {}, hostFetch: () => {}, spawnWorker: () => {} };
+    const optional = { moveWorkerOutput: () => {}, resolveApiKey: () => {}, hostFetch: () => {}, spawnWorker: () => {} };
     const bound = createServiceHostApiPaths(optional as unknown as PluginHostApi, CONFINEMENT);
     expect(Object.keys(bound).sort()).toEqual([...SERVICE_HOSTAPI_PATHS].sort());
     for (const path of SERVICE_HOSTAPI_PATHS) {
@@ -242,7 +242,7 @@ describe("this group implements exactly the members left after the other three",
     // Advertise only members the bound dispatcher can actually serve.
     const bound = createServiceHostApiPaths({} as PluginHostApi, CONFINEMENT);
     const unbound = SERVICE_HOSTAPI_PATHS.filter((path) => bound[path].status === "unimplemented");
-    expect(unbound.sort()).toEqual(["hostFetch", "resolveApiKey", "spawnWorker"]);
+    expect(unbound.sort()).toEqual(["hostFetch", "moveWorkerOutput", "resolveApiKey", "spawnWorker"]);
   });
 
   it("cancels an abort-bearing member per request, so only the lease outlives its reply", () => {
@@ -1168,6 +1168,15 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     });
     expect(harness.host.openSubscriptionCount).toBe(0);
     expect(harness.child.openSubscriptionCount).toBe(0);
+  });
+
+  it("passes only the destination and worker-local names to the bound host", async () => {
+    const moveWorkerOutput = vi.fn(async () => {});
+    const harness = await createServiceHarness({ moveWorkerOutput });
+    const transfer = harness.child.hostApi.moveWorkerOutput;
+    if (!transfer) throw new Error("Missing worker transfer");
+    await transfer("out/one", "segments", "one");
+    expect(moveWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
   });
 
   it("delegates a logical executable without accepting extra command fields", async () => {
