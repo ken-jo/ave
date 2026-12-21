@@ -13,7 +13,6 @@ const GUIDE_ANCHORS = [
   "terminal-blocks",
   "browser-address",
   "browser-tools",
-  "browser-chrome-end",
   "marketplace-search",
   "marketplace-installed",
   "work-board-statuses",
@@ -31,6 +30,14 @@ export function guideAnchor(name: GuideAnchorName): { "data-guide-anchor": Guide
   return { [GUIDE_ANCHOR_ATTRIBUTE]: name };
 }
 
+export type GuideDockName = "browser";
+export const GUIDE_DOCK_ATTRIBUTE = "data-guide-dock";
+
+/** Spread onto the empty chrome row a docked guide's card is laid out in. */
+export function guideDock(name: GuideDockName): { "data-guide-dock": GuideDockName } {
+  return { [GUIDE_DOCK_ATTRIBUTE]: name };
+}
+
 export interface SurfaceGuideStep {
   anchors: readonly GuideAnchorName[];
   titleKey: string;
@@ -43,8 +50,11 @@ export interface SurfaceGuide {
   titleKey: string;
   /** Where a replay takes the user so the guide has its surface to point at. */
   destination: GuideDestination;
-  /** The chrome to place the card below when one step's own target sits above other controls. */
-  placementAnchor?: GuideAnchorName;
+  /**
+   * The chrome row the card is laid out in, for a surface whose content (a live page) must never sit under it: the content
+   * gives up the card's height instead. A step whose surface has no such row is not on screen.
+   */
+  dock?: GuideDockName;
   steps: readonly SurfaceGuideStep[];
 }
 
@@ -70,7 +80,7 @@ const GUIDES = {
   "browser-tab-v1": {
     titleKey: "surfaceGuides.browserTitle",
     destination: "browser",
-    placementAnchor: "browser-chrome-end",
+    dock: "browser",
     steps: [
       {
         anchors: ["browser-address"],

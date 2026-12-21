@@ -34,7 +34,7 @@ describe("persistent browser control toolbar", () => {
     const toolbar = screen.getByTestId("browser-control-toolbar");
     const parent = toolbar.parentElement!;
     expect(screen.queryByTestId("agent-browser-control-badge")).toBeNull();
-    expect(parent.children).toHaveLength(1);
+    expect(parent.querySelectorAll(":scope > :not([data-guide-dock])")).toHaveLength(1);
     act(() => emit(browserControlFixture([TAB], "agent-active", 1)));
     expect(screen.getByTestId("browser-control-toolbar")).toBe(toolbar);
     expect(toolbar).toContainElement(screen.getByTestId("agent-browser-control-badge"));
@@ -49,7 +49,7 @@ describe("persistent browser control toolbar", () => {
     act(() => emit(browserControlFixture([TAB], "human", 3)));
     expect(screen.queryByTestId("agent-browser-control-badge")).toBeNull();
     expect(screen.getByTestId("browser-control-toolbar")).toBe(toolbar);
-    expect(parent.children).toHaveLength(1);
+    expect(parent.querySelectorAll(":scope > :not([data-guide-dock])")).toHaveLength(1);
     expect(container.querySelectorAll('[data-testid="browser-control-toolbar"]')).toHaveLength(1);
   });
 
@@ -64,7 +64,7 @@ describe("persistent browser control toolbar", () => {
     expect(toolbar).toContainElement(error);
     expect(error.title).toBe(error.textContent);
     expect(error.textContent).toBe("브라우저 제어 상태를 변경하지 못했습니다.");
-    expect(toolbar.parentElement!.children).toHaveLength(1);
+    expect(toolbar.parentElement!.querySelectorAll(":scope > :not([data-guide-dock])")).toHaveLength(1);
   });
   it("opens the tools and puts the caret in the find field when the find key is pressed in this tab's page", async () => {
     mount();

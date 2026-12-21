@@ -6,7 +6,7 @@ import { Button } from "../../../components/ui/button.js";
 import { BrowserWorkspacePanel } from "./BrowserWorkspacePanel.js";
 import { BrowserControlHeader } from "./BrowserControlHeader.js";
 import { BrowserCaptureControls } from "./browser-capture-controls.js";
-import { guideAnchor } from "../onboarding/surface-guides.js";
+import { guideAnchor, guideDock } from "../onboarding/surface-guides.js";
 
 /** Persistent tab controls share one toolbar; the library body mounts only while open. */
 export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, paneChatGroupId, visible = true }: {
@@ -28,7 +28,7 @@ export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, pa
     setOpen(true);
     setFindFocus((count) => count + 1);
   }), [workspaceApi, tabId]);
-  return <div className="shrink-0 border-b" data-native-page-chrome="background" {...guideAnchor("browser-chrome-end")}>
+  return <div className="shrink-0 border-b" data-native-page-chrome="background">
     <div className="flex h-7 min-w-0 items-center gap-1" data-testid="browser-control-toolbar" {...guideAnchor("browser-tools")}>
     {api.browserWorkspace && api.browserTabs ? <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 text-micro"
       onClick={() => setOpen((shown) => !shown)} aria-expanded={open} aria-controls={panelId}
@@ -39,6 +39,8 @@ export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, pa
       composerGroupId={composerGroupId} paneChatGroupId={paneChatGroupId} visible={visible} /> : null}
     <BrowserControlHeader api={api} tabId={tabId} />
     </div>
+    {/* The Browser guide is laid out here, between the tools and the Library, so the page below gives up its height. */}
+    <div className="px-2 pb-2 empty:hidden" data-tab-id={tabId} {...guideDock("browser")} />
     {open && api.browserWorkspace && api.browserTabs ? <div id={panelId} className="max-h-80 overflow-auto">
       <BrowserWorkspacePanel api={api.browserWorkspace} browserTabs={api.browserTabs}
         activeTabId={tabId} visible onOpenUrl={onOpenUrl} findFocus={findFocus} />
