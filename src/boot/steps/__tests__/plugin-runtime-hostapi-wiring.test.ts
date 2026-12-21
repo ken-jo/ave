@@ -1766,8 +1766,10 @@ describe("HostApi incarnation authority", () => {
     await refusedAtAsset("https://93.184.216.34/release", { redirect: "follow" }, "/release", partitionedApi);
     expect(getAuthPartition).toHaveBeenCalled();
     const beforeElsewhere = sent("/elsewhere");
-    await expect(background(() => api.hostFetch("https://93.184.216.34/elsewhere", { redirect: "follow" }))).rejects.toThrow();
+    const verdictsBeforeElsewhere = verdicts.length;
+    await expect(background(() => api.hostFetch("https://93.184.216.34/elsewhere", { redirect: "follow" }))).rejects.toThrow(/93\.184\.216\.37/);
     expect(sent("/elsewhere")).toBe(beforeElsewhere + 1);
+    expect(verdicts.length).toBe(verdictsBeforeElsewhere + 1);
     expect(assetCalls()).toBe(3);
     expect(requestAndWait).not.toHaveBeenCalled();
   });
