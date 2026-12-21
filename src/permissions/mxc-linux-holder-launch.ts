@@ -1,6 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
+  readdirSync, readFileSync, readSync, realpathSync,
+} from "node:fs";
 import { posix } from "node:path";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,6 +12,7 @@ import {
   type ConfirmedExit, type ManagedResources, observeManagedProcessGroup, spawnGatedManagedProcess,
 } from "../main/managed-child-processes.js";
 import { parseProcStat } from "../lib/proc-stat.js";
+import { verifiedFileIdentity } from "../shared/verified-file-identity.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
@@ -74,6 +78,7 @@ const LAUNCHER_RESOLVER_FILE = "/run/systemd/resolve/stub-resolv.conf";
 const LINUX_HOLDER_SECCOMP_FD = 5;
 const LINUX_HOLDER_RESOLVER_FD = 6;
 export const LINUX_HOLDER_OPTIONS_FD = 7;
+const LINUX_HOLDER_IMAGE_FD = 8;
 
 /** The subset of a launcher request the structure checks compare against. */
 export interface LinuxHolderRequestShape {
@@ -269,13 +274,17 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
  * launcher writes the holder's environment into them as `--setenv`, and a command line is readable by every process
  * of the user. Only `--args`, `--` and the request's command remain on the command line.
  */
-export function linuxHolderReplay(call: LinuxHolderCall) {
+export function linuxHolderReplay(call: LinuxHolderCall, imageMount?: string) {
+  // This option is supplied only by the host after checking the launcher's record.
+  // An unsupported descriptor mount fails before the sandbox command can run.
+  const options = imageMount === undefined ? call.options
+    : [...call.options, "--ro-bind-fd", String(LINUX_HOLDER_IMAGE_FD), imageMount];
   return {
     argv: ["--args", String(LINUX_HOLDER_OPTIONS_FD), "--", ...call.command],
     descriptors: new Map<number, Buffer>([
       [LINUX_HOLDER_SECCOMP_FD, call.seccomp],
       ...(call.resolver === undefined ? [] : [[LINUX_HOLDER_RESOLVER_FD, call.resolver] as const]),
-      [LINUX_HOLDER_OPTIONS_FD, Buffer.from(call.options.map(word => `${word}\0`).join(""))],
+      [LINUX_HOLDER_OPTIONS_FD, Buffer.from(options.map(word => `${word}\0`).join(""))],
     ]),
   } as const;
 }
@@ -460,7 +469,23 @@ export interface LinuxHolder {
   dispose(reason?: string): Promise<ConfirmedExit>;
 }
 
+interface SealedLinuxImage {
+  readonly path: string;
+  readonly identity: string;
+  readonly mount: string;
+}
+
+function assertSealedImage(image: SealedLinuxImage, fd: number): void {
+  const header = Buffer.alloc(4);
+  if (verifiedFileIdentity(fstatSync(fd, { bigint: true })) !== image.identity
+    || verifiedFileIdentity(lstatSync(image.path, { bigint: true })) !== image.identity
+    || readSync(fd, header, 0, header.length, 0) !== header.length || header.readUInt32BE() !== 0x7f454c46) {
+    throw new MxcHolderStartRefusedError("integrity", "Sealed worker image changed or is not a native executable");
+  }
+}
+
 export interface StartLinuxHolderOptions {
+  readonly sealedImage?: SealedLinuxImage;
   readonly label: string;
   readonly bwrap: LinuxHolderBwrap;
   readonly cwd: string;
@@ -603,7 +628,8 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
   // bwrap's parent-death signal belongs to the thread that created it (prctl(2) PR_SET_PDEATHSIG).
   if (!isMainThread) throw new MxcProcessContractError("A Linux holder must be started from the main thread");
   const reader = options.processReader ?? procReader;
-  const replay = linuxHolderReplay(call);
+  const image = options.sealedImage;
+  const replay = linuxHolderReplay(call, image?.mount);
   let observed: ReturnType<typeof observeManagedProcessGroup> | undefined;
   let spawned: ChildProcess | undefined;
   // The caller's copies of the holder's output, from the spawn on. Node drains a child's unread stdout and stderr when it
@@ -612,7 +638,9 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
   // its bound it is kept for a late reader, beyond that it is dropped, so an unread stderr never stalls the holder.
   const output = { stdout: new PassThrough(), stderr: new PassThrough() };
   await options.beforeRelease?.();
-  const stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe", "ignore", "pipe", "pipe", "pipe", "pipe"];
+  const stdio: ("pipe" | "ignore" | number)[] = ["pipe", "pipe", "pipe", "ignore", "pipe", "pipe", "pipe", "pipe"];
+  const imageFd = image && openSync(image.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  if (imageFd !== undefined) stdio[LINUX_HOLDER_IMAGE_FD] = imageFd;
   const child = await spawnGatedManagedProcess(options.bwrap.path, replay.argv, { cwd: options.cwd, env: {}, stdio }, {
     label: options.label,
     onSpawn: (started) => {
@@ -637,6 +665,7 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
       if (options.currentDigest() !== options.admittedDigest) {
         throw new MxcProcessContractError("Container holder launch changed after admission");
       }
+      if (image && imageFd !== undefined) assertSealedImage(image, imageFd);
       // Last, once nothing refuses: the gate shell's pid is bwrap's once the release byte lets it exec.
       if (spawned?.pid !== undefined) options.recordHolder?.(spawned.pid);
     },
@@ -654,6 +683,8 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
       if (receipt === undefined) throw new MxcProcessCleanupError("Container holder launch gate cleanup unverified", { cause: error });
     }
     throw error;
+  }).finally(() => {
+    if (imageFd !== undefined) closeSync(imageFd);
   });
   const exit = observed as ReturnType<typeof observeManagedProcessGroup>;
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {

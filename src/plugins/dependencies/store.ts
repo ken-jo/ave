@@ -586,6 +586,7 @@ export class PluginDependencyStore {
         || verifiedFileIdentity(lstatSync(file, { bigint: true })) !== expected) {
         throw new PluginDependencyError("dependency-seal-mismatch", "sealed executable changed after verification");
       }
+      return expected;
     };
     if (process.platform !== "win32") assertExecutable(path);
     return { root, path, record, assertExecutable };

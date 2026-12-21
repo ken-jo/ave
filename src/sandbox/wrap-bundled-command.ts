@@ -653,7 +653,7 @@ export interface MxcBundledHolderInput {
   readonly approvedDirectoryReads?: MxcConfinedChildSpec["approvedDirectoryReads"];
   readonly assertDirectoryReadAuthorityCurrent?: MxcConfinedChildSpec["assertDirectoryReadAuthorityCurrent"];
   readonly dependency?: import("../permissions/sealed-dependency-worker.js").WindowsDependencyWorker;
-  readonly assertSealedExecutable?: (file: string) => void;
+  readonly assertSealedExecutable?: (file: string) => string;
   readonly managedPython?: import("../permissions/managed-python-worker.js").ManagedPythonBinding;
   readonly label: string;
   /** As configured; resolved to a canonical `.exe` through the caller's PATH. */
@@ -738,6 +738,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   if (windowsHost()) assertMxcHolderNotBashForm(input.command);
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
   const { assertSealedExecutable } = input;
+  if (assertSealedExecutable && process.platform !== "linux") {
+    throw new MxcProcessContractError("Sealed worker requires a descriptor-bound launch");
+  }
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv, assertSealedExecutable);
   const assertStillValid = assertSealedExecutable && posixLaunch ? (phase?: "create") => {
     input.assertStillValid?.(phase);
@@ -800,6 +803,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       }),
       ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
       ...(input.dependency === undefined ? {} : { dependency: input.dependency }),
+      ...(assertSealedExecutable ? { sealedImageIdentity: assertSealedExecutable(executable) } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {

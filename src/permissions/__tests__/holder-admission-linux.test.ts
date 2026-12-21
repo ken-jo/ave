@@ -15,6 +15,8 @@ const fake = vi.hoisted(() => ({
   dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
   runtimeRoot: vi.fn<() => string>(),
   built: vi.fn<(proxySocket: unknown) => void>(),
+  argv: vi.fn<(args: readonly string[]) => void>(),
+  image: vi.fn<(image: unknown) => void>(),
   writeRoots: [] as string[],
 }));
 
@@ -32,16 +34,22 @@ vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
 }));
 vi.mock("../mxc-linux.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux.js")>(),
-  buildBubblewrapHolderRequest: (input: { proxySocket: unknown }) => { fake.built(input.proxySocket); return { process: { cwd: "/" } }; },
+  buildBubblewrapHolderRequest: (input: { proxySocket: unknown; argv: readonly string[] }) => {
+    fake.built(input.proxySocket);
+    fake.argv(input.argv);
+    return { process: { cwd: "/" } };
+  },
 }));
 vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-holder-launch.js")>(),
   translateLinuxHolderRequest: async () => ({ options: [], command: ["sh", "-c", "true"], seccomp: Buffer.alloc(0) }),
   linuxHolderLaunchDigest: () => "digest",
   startLinuxHolder: async (_call: unknown, options: {
+    sealedImage?: unknown;
     beforeRelease(): Promise<void>;
     afterVerifiedStop(): Promise<void>;
   }) => {
+    fake.image(options.sealedImage);
     await options.beforeRelease();
     return {
       process: { pid: 1 }, confinement: "linux-container", dispose: async (reason?: string) => {
@@ -114,7 +122,8 @@ describe("a Linux holder start that fails after its ready byte", () => {
     fake.releaseForeignClaims.mockImplementation(async () => {});
   });
 
-  const start = () => startLinuxContainerHolder({
+  const start = (sealedImageIdentity?: string) => startLinuxContainerHolder({
+    ...(sealedImageIdentity ? { sealedImageIdentity } : {}),
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
     rows: { model: {} as never, lookups: { canonical: (path: string) => path } as never,
@@ -122,6 +131,17 @@ describe("a Linux holder start that fails after its ready byte", () => {
     staging: { folder },
     argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
+  });
+
+  it("executes the private descriptor mount while retaining the original name for verification", async () => {
+    const holder = await start("verified");
+    try {
+      const mount = fake.argv.mock.calls[0]?.[0][0];
+      expect(mount).toMatch(/^\/\.ave-worker-/u);
+      expect(fake.image).toHaveBeenCalledWith({ path: "/bin/sh", identity: "verified", mount });
+    } finally {
+      await holder.dispose();
+    }
   });
 
   it.skipIf(process.platform === "win32").each(["directory", "symlink"] as const)(

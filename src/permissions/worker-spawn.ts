@@ -252,7 +252,7 @@ export function delegateWindowsWorker<T>(holder: MxcConfinedChildSpawn | undefin
   return runWithWindowsMxcWorkerParent(holder, () => start(effective), managedPython, directoryReadGrants);
 }
 
-const posixDependency = new AsyncLocalStorage<{ pluginId: string; image: string; root: string; assertExecutable(file: string): void }>();
+const posixDependency = new AsyncLocalStorage<{ pluginId: string; image: string; root: string; assertExecutable(file: string): string }>();
 
 export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<PluginManifestFields, "runtimeDependencies" | "requires">, spec: PluginWorkerSpec,
   start: (resolved: PluginWorkerSpec & { command: string }) => Promise<T>): Promise<T> {

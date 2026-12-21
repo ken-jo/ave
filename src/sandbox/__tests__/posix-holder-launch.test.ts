@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch } from "../wrap-bundled-command.js";
+import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch, spawnMxcBundledHolder } from "../wrap-bundled-command.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 
@@ -57,6 +57,21 @@ it("refuses a sealed interpreter under another name before it can select a runti
     expect(resolvePosixHolderLaunch(interpreter, {}, assertSealed).command).toBe(interpreter);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses a sealed worker before starting a pathname-only holder", async () => {
+  const platform = process.platform;
+  try {
+    setProcessPlatform("darwin");
+    await expect(spawnMxcBundledHolder({
+      label: "sealed", command: "/sealed/worker", args: [], baseEnv: {}, holderEnv: {},
+      allowRead: ["/sealed"], allowWrite: [], ownedReadRoots: ["/sealed"],
+      egressOwner: { kind: "worker", role: "worker", pluginId: "sample" },
+      assertSealedExecutable: () => "verified",
+    })).rejects.toThrow(/descriptor-bound launch/);
+  } finally {
+    setProcessPlatform(platform);
   }
 });
 

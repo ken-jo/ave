@@ -1,12 +1,16 @@
 import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
+import * as admission from "../holder-admission-darwin.js";
 import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
@@ -441,6 +445,50 @@ vi.mock("../../main/managed-child-processes.js", async importOriginal => ({
   spawnGatedManagedProcess: gate.spawn,
   observeManagedProcessGroup: () => ({ confirmExit: gate.confirmExit }),
 }));
+
+it.each(["before release", "after release"])("binds the sealed image across replacement %s", async when => {
+  const dir = mkdtempSync(join(tmpdir(), "holder-image-"));
+  const path = join(dir, "worker");
+  const mount = "/.ave-worker-test";
+  const body = "\x7fELF-original";
+  const checked = checkBwrapCall(parseBwrapRecord(record(call, fds)), request);
+  const options = linuxHolderReplay(checked, mount).descriptors.get(LINUX_HOLDER_OPTIONS_FD)?.toString().split("\0");
+  expect(options?.slice(-4)).toEqual(["--ro-bind-fd", "8", mount, ""]);
+  const launcher = vi.spyOn(admission, "measurePosixExecutableIdentity").mockReturnValue("launcher");
+  const replaceImage = () => {
+    renameSync(path, join(dir, "original"));
+    writeFileSync(path, "\x7fELF-replaced");
+  };
+  const release = vi.fn();
+  let fd = -1;
+  try {
+    writeFileSync(path, body);
+    const identity = verifiedFileIdentity(lstatSync(path, { bigint: true }));
+    gate.spawn.mockImplementationOnce(async (_command, _args, spawn, hooks) => {
+      fd = spawn.stdio[8];
+      hooks.assertStillValid();
+      release();
+      replaceImage();
+      expect(readFileSync(fd, "utf8")).toBe(body);
+      throw new Error("Stopped before native execution");
+    });
+    await expect(startLinuxHolder(checked, {
+      label: "sealed", bwrap: { path: "/launcher", identity: "launcher" }, cwd: dir, online: false,
+      sealedImage: { path, identity, mount }, admittedDigest: "current", assertStillValid: () => {},
+      currentDigest: () => {
+        if (when === "before release") replaceImage();
+        return "current";
+      },
+    })).rejects.toThrow(when === "before release" ? /Sealed worker image changed/ : /Stopped before native execution/);
+    expect(release).toHaveBeenCalledTimes(when === "before release" ? 0 : 1);
+    expect(fd).toBeGreaterThanOrEqual(0);
+    expect(() => fstatSync(fd)).toThrow();
+  } finally {
+    launcher.mockRestore();
+    gate.spawn.mockReset();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe.runIf(process.platform !== "win32")("Linux holder launch gate cleanup", () => {
   const refusal = new Error("holder route revoked at the launch gate");
