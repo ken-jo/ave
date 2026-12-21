@@ -1,4 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { ConversationHistory } from "../conversation-history.js";
+import * as tokenEstimate from "../../shared/token-estimate.js";
 
 import {
   dropToolResultImages,
@@ -176,6 +178,70 @@ describe("estimateTokens — chars/4 + 1 with Korean weighting (P11)", () => {
 });
 
 describe("estimateMessagesTokens — provider-wire shape", () => {
+  it("reuses committed estimates across appends and interleaved diagnostic recounts", () => {
+    const history = new ConversationHistory();
+    const result = history.append({ role: "tool_result", toolUseId: "read", content: "unchanged" });
+    const route = { vendor: "claude", imageRoute: { kind: "anthropic", tier: "standard" } } as const;
+    const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
+    try {
+      estimateMessagesTokens(history.getMessages(), route);
+      estimateMessagesTokens([result]);
+      history.append({ role: "user", content: "next" });
+      estimate.mockClear();
+      estimateMessagesTokens(history.getMessages(), structuredClone(route));
+      estimateMessagesTokens([result]);
+      expect(estimate).toHaveBeenCalledTimes(1);
+      expect(estimate).toHaveBeenCalledWith(expect.stringContaining("next"));
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
+  it("matches fresh wire totals across edits, route changes, image eviction, stubbing and compaction", () => {
+    const history = new ConversationHistory();
+    function check() {
+      const messages = history.getMessages();
+      for (const route of [
+        undefined,
+        { vendor: "claude", imageRoute: { kind: "anthropic", tier: "standard" } },
+        { vendor: "claude", imageRoute: { kind: "anthropic", tier: "high-resolution" } },
+        { vendor: "openai-compatible", imageRoute: { kind: "openai" } },
+        { vendor: "openai-compatible", imageRoute: { kind: "conservative" } },
+      ] as const) {
+        const fresh = messages.reduce((n, row) => n + estimateMessageTokensForWire(row, route), 0);
+        expect(estimateMessagesTokens(messages, route)).toBe(fresh);
+        expect(estimateMessagesTokens(messages, route)).toBe(fresh);
+      }
+    }
+    const question = history.append({ role: "user", content: "inspect" });
+    const assistant = history.append({
+      role: "assistant", content: "opening", thinkingBlocks: [{ thinking: "reasoning".repeat(60), signature: "signed" }],
+      toolCalls: [{ id: "view", name: "view_image", input: {} }],
+    });
+    check();
+    const image = history.append({
+      role: "tool_result", toolUseId: "view", toolName: "view_image", content: "result".repeat(400),
+      image: { data: "QUJD", mimeType: "image/png", width: 2400, height: 2400 },
+    });
+    check();
+    history.updateRowMeta(assistant, { replayedThinkingWithheld: true });
+    check();
+    history.restore(dropToolResultImages(history.getMessages()).messages, "image-placeholder");
+    check();
+    const result = history.getMessages().find(row => row.meta?.messageId === image.meta.messageId);
+    if (!result) throw new Error("Image placeholder missing");
+    history.updateRowMeta(result, { compactedAt: "2026-01-01T00:00:00.000Z" });
+    check();
+    history.restore([{ ...question, content: "edited".repeat(100) }, ...history.getMessages().slice(1)]);
+    check();
+    history.clear();
+    history.restore([{ role: "user", content: "summary", meta: { ...question.meta, compactBoundary: true } }]);
+    check();
+    history.append({ role: "user", content: [{ type: "image", image: "data:image/png;base64,QUJD", mimeType: "image/png",
+      width: 2400, height: 2400, bytes: 3 }] });
+    check();
+  });
+
   it("delegates user text, resource parts, and image overhead to the shared estimator", () => {
     const content = [
       { type: "text" as const, text: "한글 user body" },

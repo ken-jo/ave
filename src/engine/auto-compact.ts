@@ -14,7 +14,7 @@ import {
   type ImageTokenRoute,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
+import { dropToolResultImage, historyRowRevision, type ConversationHistory } from "./conversation-history.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -156,8 +156,32 @@ export function estimateMessageTokensForWire(message: GenericMessage, route: Wir
   return total;
 }
 
-export function estimateMessagesTokens(messages: GenericMessage[], route?: WireEstimateRoute): number {
-  return messages.reduce((total, message) => total + estimateMessageTokensForWire(message, route), 0);
+const wireEstimates = new WeakMap<object, Map<string, number>>();
+
+export function estimateMessagesTokens(messages: GenericMessage[], route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE): number {
+  // Diagnostics count conservatively between routed projections. Keep both on the same revision.
+  const image = route.imageRoute;
+  const key = `${route.vendor ?? ""}:${image.kind}:${image.kind === "anthropic" ? image.tier : ""}`;
+  let total = 0;
+  for (const message of messages) {
+    const revision = historyRowRevision(message);
+    if (!revision) {
+      total += estimateMessageTokensForWire(message, route);
+      continue;
+    }
+    let estimates = wireEstimates.get(revision);
+    if (!estimates) {
+      estimates = new Map();
+      wireEstimates.set(revision, estimates);
+    }
+    let tokens = estimates.get(key);
+    if (tokens === undefined) {
+      tokens = estimateMessageTokensForWire(message, route);
+      estimates.set(key, tokens);
+    }
+    total += tokens;
+  }
+  return total;
 }
 
 function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVendor): string {
