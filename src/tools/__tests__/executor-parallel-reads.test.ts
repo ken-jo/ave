@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Perf item 4: independent read-only calls from one model turn run concurrently, while every
 // decision (hooks, rules, reviewer, cards) is still taken one at a time in tool_use order.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -93,7 +94,7 @@ function peakInFlight(events: HandlerEvent[]): number {
  * desktop record handler does, and then resolves the card. */
 function answeringGate(choice: ApprovalChoice, answerAfterMs: number) {
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const cards: { path: string | undefined; shownAt: number; answeredAt?: number }[] = [];
   let open = 0;
   let maxOpen = 0;
@@ -124,7 +125,7 @@ function answeringGate(choice: ApprovalChoice, answerAfterMs: number) {
       card.answeredAt = Date.now();
       gate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: choice === "allow-session" ? "allow-once" : choice, nonce: request.nonce, hmac: request.hmac,
-      }, wc as never);
+      }, testSurface(wc));
     }, answerAfterMs);
   });
   return { gate, cards, maxOpen: () => maxOpen };
@@ -591,7 +592,7 @@ describe("agent_spawn parallel safety", () => {
     expect(seen[0]).toEqual({ spawnDepth: 1, stageSubAgents: true, supportsA2AParentDelivery: true, approvalSurface: "unavailable" });
 
     seen.length = 0;
-    const gate = new ApprovalGate(makeMockWebContents() as never);
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()));
     await new ToolExecutor(registry, undefined, manager(), undefined, gate).executeAll(uses, {
       sessionId: "sess-ctx-2", executionCwd: project,
       permissionContext: userPermissionContext({ approvalSurface: "interactive" }),

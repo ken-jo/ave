@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -40,6 +41,7 @@ async function setup(source: Source) {
   const { parseHookConfig } = await import("../../hooks/hook-config.js");
   const { bindHookConfigPaths } = await import("../../hooks/hook-config-trust.js");
   const { ApprovalGate, IPC_APPROVAL_REQUEST } = await import("../../permissions/approval-gate.js");
+  const hostSurfaces = await import("../../main/approval-surfaces.js");
   const { t } = await import("../../i18n/index.js");
   const root = mkdtempSync(join(tmpdir(), "ave-denial-lock-"));
   roots.push(root);
@@ -155,8 +157,8 @@ async function setup(source: Source) {
   }
   let cardShown!: (card: ApprovalRequest) => void;
   const cardOpen = new Promise<ApprovalRequest>((done) => { cardShown = done; });
-  const realGate = new ApprovalGate({ isDestroyed: () => false,
-    send: (channel: string, card: ApprovalRequest) => { if (channel === IPC_APPROVAL_REQUEST) cardShown(card); } } as never);
+  const realGate = new ApprovalGate(testSurface({ isDestroyed: () => false,
+    send: (channel: string, card: ApprovalRequest) => { if (channel === IPC_APPROVAL_REQUEST) cardShown(card); } }, hostSurfaces));
   const gate = liveCard ? realGate : { requestAndWait } as unknown as ApprovalGate;
   const executor = new ToolExecutor(registry, undefined, permissions, undefined, gate, hooks, undefined, undefined, undefined, () => generationAccess);
   const authLifecycle = { binding: { pluginId: "probe-plugin", generationId: "gen-1", toolName: TOOL, appSessionId: "app", accountScopeHash: "hash" },

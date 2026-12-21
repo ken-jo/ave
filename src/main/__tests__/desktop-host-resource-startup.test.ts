@@ -9,7 +9,7 @@ import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-ima
 const io = vi.hoisted(() => ({
   accessHelper: vi.fn(),
   helperBytes: vi.fn(),
-  lockHelper: vi.fn<(path: string) => { path: string; bytes: Buffer; close(): void }>(),
+  lockHelper: vi.fn<(path: string) => { path: string; bytes: Buffer; identity(): string; releaseParents(): void; close(): void }>(),
   spawnHelper: vi.fn(),
   lstat: vi.fn(),
   readlink: vi.fn(),
@@ -102,7 +102,7 @@ beforeEach(() => {
   }));
   io.accessHelper.mockReset();
   io.helperBytes.mockReturnValue(BUILT_HELPER);
-  io.lockHelper.mockImplementation(path => ({ path, bytes: io.helperBytes(path), close: vi.fn() }));
+  io.lockHelper.mockImplementation(path => ({ path, bytes: io.helperBytes(path), identity: () => path, releaseParents: vi.fn(), close: vi.fn() }));
   io.spawnHelper.mockReturnValue({ status: 0, stdout: Buffer.from("\\Device\\HarddiskVolume1") });
   io.lstat.mockReturnValue({ isSymbolicLink: () => false });
   io.realpath.mockImplementation((path: string) => path);

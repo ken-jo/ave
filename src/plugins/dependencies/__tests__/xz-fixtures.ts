@@ -1,0 +1,71 @@
+/** Embedded .xz fixtures (generated with XZ Utils 5.8). Decoding them needs no system xz. */
+// 2000 bytes of pseudo-random text, block size 701 so every block after the first starts its dictionary at an offset that is not a
+// multiple of 16, with lc=2 lp=2 pb=2 and CRC64 checks.
+export const XZ_BLOCKS_LP2 =
+  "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" +
+  "BAAAAAAEWVo=";
+// The same text twice: the stream above, then a second stream with lc=1 lp=1 pb=1 and CRC32 checks.
+export const XZ_TWO_STREAMS =
+  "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";
+export const XZ_PLAIN_SHA256 = "f437fafb526951dcbbb3a3272cdec5c4d7cab733db96d442394f634b5e141c3c";
+// A ustar tar.xz: pkg/bin/ffmpeg (a shell script), pkg/lib/libavcodec.so.61.19.100 and the soname link
+// pkg/lib/libavcodec.so.61 -> libavcodec.so.61.19.100.
+export const TAR_XZ_SONAME =
+  "/Td6WFoAAATm1rRGBMDYAYAoIQEWAAAAAAAAAKsq6afgE/8A0F0AOBrJFZis0bI0ptm/PpY8MbDTxwedKmem7UPZdF3JPEz199q1" +
+  "zkZXM4ZlIao1vSbbqrkVvVrC/ICHhVtDDEGJUTrr/sbVz/t6VAwXRsAxjZFEDRzB2dIlbYZrXA8y+RfbOPBWYBBb6VyNg5yfNLqk" +
+  "PBfgiTA2XWZpZBZcHR2l0Y0jfttNqBML3irJl9UbKSHfTzjCSw/Yx7cKJN3gylX80Fpjv4LXOVtebCuvklBWyhsi1KuGtymsOTJu" +
+  "jJ9CoOAlTyp1CfgWaWpVt5YE6D4sAAAhDZDnLZPjsQAB9AGAKAAAAQcxq7HEZ/sCAAAAAARZWg==";

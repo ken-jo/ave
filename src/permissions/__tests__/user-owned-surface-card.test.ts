@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/runtime.js";
@@ -22,7 +23,7 @@ afterEach(async () => {
 
 function subject(surface: UserOwnedSurface = "browser", overrides: Partial<ApprovalRequestInput> = {}) {
   const contents = makeMockWebContents();
-  const gate = new ApprovalGate(contents as never);
+  const gate = new ApprovalGate(testSurface(contents));
   gates.push(gate);
   const request: ApprovalRequestInput = {
     id: "surface-action", category: "tool", toolName: "surface_action", toolCategory: "write", source: "builtin",
@@ -30,7 +31,7 @@ function subject(surface: UserOwnedSurface = "browser", overrides: Partial<Appro
     userOwnedSurface: surface, ...overrides,
   };
   const observer = vi.fn();
-  gate.observePendingApprovals({ onPending: observer, onSettled: vi.fn() });
+  gate.observePending({ onPending: observer, onSettled: vi.fn() });
   const pending = gate.requestAndWait(request);
   const card = sentApprovalCards<ApprovalRequest>(contents)[0];
   const answer = (extra: Partial<ApprovalDecision> = {}) => ({ requestId: request.id, choice: "allow-once" as const, nonce: card?.nonce, hmac: card?.hmac, userOwnedSurfaceChoice: "ask" as const, ...extra });
@@ -44,8 +45,8 @@ describe("authenticated user-owned surface choices", () => {
       expect(f.card).toMatchObject({ userOwnedSurface: surface, requireExplicit: true, exactRecordAllowed: false, persistentAllowAllowed: false, allowedChoices: ["allow-once", "deny-once"] });
       expect(f.card?.shellRule).toBeUndefined();
       expect(f.observer).not.toHaveBeenCalled();
-      expect(f.gate.hasConversationInputHold(f.contents as never, id => id === "conversation")).toBe(true);
-      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: choice, rememberPattern: "injected remembered grant" }), f.contents as never);
+      expect(f.gate.hasConversationInputHold(testSurface(f.contents), id => id === "conversation")).toBe(true);
+      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: choice, rememberPattern: "injected remembered grant" }), testSurface(f.contents));
       const decision = await f.pending;
       expect(decision.rememberPattern).toBeUndefined();
       expect(f.gate.consumeUserOwnedSurfaceChoice({ ...decision }, "conversation", surface)).toBeUndefined();
@@ -56,7 +57,7 @@ describe("authenticated user-owned surface choices", () => {
 
   it.each(["wrong session", "wrong surface"] as const)("rejects and consumes a receipt for %s", async (mismatch) => {
     const f = subject();
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer(), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer(), testSurface(f.contents));
     const decision = await f.pending;
     expect(f.gate.consumeUserOwnedSurfaceChoice(decision, mismatch === "wrong session" ? "other" : "conversation", mismatch === "wrong surface" ? "host-terminal" : "browser")).toBeUndefined();
     expect(f.gate.consumeUserOwnedSurfaceChoice(decision, "conversation", "browser")).toBeUndefined();
@@ -65,15 +66,15 @@ describe("authenticated user-owned surface choices", () => {
   it("refuses non-native and foreign-window answers without settling the live card", async () => {
     const f = subject();
     expect(f.gate.resolve(f.request.id, f.answer(), "platform-bridge")).toBeNull();
-    expect(f.gate.resolveFromDesktopRenderer(f.request.id, f.answer(), makeMockWebContents() as never)).toBeNull();
+    expect(f.gate.resolveFromDesktopRenderer(f.request.id, f.answer(), testSurface(makeMockWebContents()))).toBeNull();
     expect(f.gate.pendingCount).toBe(1);
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer(), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer(), testSurface(f.contents));
     expect(f.gate.consumeUserOwnedSurfaceChoice(await f.pending, "conversation", "browser")).toBe("ask");
   });
 
   it.each([undefined, "always", "ALLOW", null, {}, 1])("denies a missing or malformed selector choice %j", async (choice) => {
     const f = subject();
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: choice as unknown as UserOwnedSurfaceChoice }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: choice as unknown as UserOwnedSurfaceChoice }), testSurface(f.contents));
     const decision = await f.pending;
     expect(decision.choice).toBe("deny-once");
     expect(f.gate.consumeUserOwnedSurfaceChoice(decision, "conversation", "browser")).toBeUndefined();
@@ -81,13 +82,13 @@ describe("authenticated user-owned surface choices", () => {
 
   it("rejects a valid choice injected into an ordinary card", async () => {
     const f = subject("browser", { userOwnedSurface: undefined });
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "allow" }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "allow" }), testSurface(f.contents));
     expect((await f.pending).choice).toBe("deny-once");
   });
 
   it("dismisses without issuing a session choice", async () => {
     const f = subject();
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), testSurface(f.contents));
     const decision = await f.pending;
     expect(decision.choice).toBe("deny-once");
     expect(f.gate.consumeUserOwnedSurfaceChoice(decision, "conversation", "browser")).toBeUndefined();
@@ -95,7 +96,7 @@ describe("authenticated user-owned surface choices", () => {
 
   it("requires a valid signature before issuing any choice receipt", async () => {
     const f = subject();
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ hmac: "forged", userOwnedSurfaceChoice: "allow" }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ hmac: "forged", userOwnedSurfaceChoice: "allow" }), testSurface(f.contents));
     const decision = await f.pending;
     expect(decision.choice).toBe("deny-once");
     expect(f.gate.consumeUserOwnedSurfaceChoice(decision, "conversation", "browser")).toBeUndefined();
@@ -110,14 +111,14 @@ describe("authenticated user-owned surface choices", () => {
   it("keeps a forced floor outside the selector", async () => {
     const f = subject("browser", { forceExplicit: true });
     expect(f.card?.userOwnedSurface).toBeUndefined();
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: undefined }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: undefined }), testSurface(f.contents));
     expect(f.gate.consumeUserOwnedSurfaceChoice(await f.pending, "conversation", "browser")).toBeUndefined();
   });
 
   it("sends the decision's code to the surface card that shows it and to no card that stopped being one", async () => {
     const shown = subject("host-terminal", { reasonCode: "user-owned-surface-ask" });
     expect(shown.card).toMatchObject({ userOwnedSurface: "host-terminal", reasonCode: "user-owned-surface-ask" });
-    shown.gate.resolveFromDesktopRenderer(shown.request.id, shown.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), shown.contents as never);
+    shown.gate.resolveFromDesktopRenderer(shown.request.id, shown.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), testSurface(shown.contents));
     await shown.pending;
     for (const overrides of [
       { forceExplicit: true },
@@ -129,7 +130,7 @@ describe("authenticated user-owned surface choices", () => {
       const f = subject("host-terminal", { reasonCode: "user-owned-surface-ask", ...overrides } as Partial<ApprovalRequestInput>);
       if (!f.card) throw new Error(`no card was sent for ${JSON.stringify(overrides)}`);
       expect(f.card, JSON.stringify(overrides)).not.toHaveProperty("reasonCode");
-      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), f.contents as never);
+      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), testSurface(f.contents));
       await f.pending;
     }
   });
@@ -141,7 +142,7 @@ describe("authenticated user-owned surface choices", () => {
       if (!f.card) throw new Error(`no card was sent for ${reasonCode}`);
       if (sent) expect(f.card, reasonCode).toMatchObject({ reasonCode });
       else expect(f.card, reasonCode).not.toHaveProperty("reasonCode");
-      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), f.contents as never);
+      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ choice: "deny-once", userOwnedSurfaceChoice: undefined }), testSurface(f.contents));
       await f.pending;
     }
   });
@@ -149,7 +150,7 @@ describe("authenticated user-owned surface choices", () => {
   it("retains the selector and native receipt for an outside-directory card", async () => {
     const f = subject("host-terminal", { kind: "out-of-allowed-dir", outOfAllowedDir: { candidatePath: "/outside", suggestedParent: "/", currentAllowed: [], adjacencyWarnings: [] } });
     expect(f.card).toMatchObject({ kind: "out-of-allowed-dir", userOwnedSurface: "host-terminal", exactRecordAllowed: false });
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "allow" }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "allow" }), testSurface(f.contents));
     expect(f.gate.consumeUserOwnedSurfaceChoice(await f.pending, "conversation", "host-terminal")).toBe("allow");
   });
 
@@ -164,14 +165,14 @@ describe("authenticated user-owned surface choices", () => {
     const f = subject("browser", { userOwnedSurfaceReviewFallback: true });
     expect(f.card).toMatchObject({ userOwnedSurface: "browser", userOwnedSurfaceReviewFallback: true, exactRecordAllowed: false });
     expect(f.gate.resolve(f.request.id, f.answer({ userOwnedSurfaceChoice: undefined }), "platform-bridge")).toBeNull();
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: undefined }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: undefined }), testSurface(f.contents));
     expect(f.gate.consumeUserOwnedSurfaceChoice(await f.pending, "conversation", "browser")).toBeUndefined();
   });
 
   it.each(["memory rule", "forced ask", "mode change", "fresh deny"] as const)(
     "checks a fallback answer after a %s", async (change) => {
       const f = subject("host-terminal");
-      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "auto" }), f.contents as never);
+      f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "auto" }), testSurface(f.contents));
       const decision = await f.pending;
       const home = resources.makeTmpDir("ave-surface-fallback-");
       const manager = new PermissionManager(join(home, "permissions.json"));
@@ -192,7 +193,7 @@ describe("authenticated user-owned surface choices", () => {
       if (change === "fresh deny") recheck.mockReturnValue({ decision: "deny", reason: "Current deny", provenance: RULE_PROVENANCE });
       f.gate.resolveFromDesktopRenderer(fallback.id, {
         requestId: fallback.id, choice: "allow-once", nonce: fallback.nonce, hmac: fallback.hmac,
-      }, f.contents as never);
+      }, testSurface(f.contents));
 
       if (change === "memory rule") {
         expect(standingAnswerFor((await resolved).answer, "tool-use:surface")).toBeDefined();
@@ -209,7 +210,7 @@ describe("authenticated user-owned surface choices", () => {
 
   it("refuses session selection on a review fallback card", async () => {
     const f = subject("browser", { userOwnedSurfaceReviewFallback: true });
-    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "allow" }), f.contents as never);
+    f.gate.resolveFromDesktopRenderer(f.request.id, f.answer({ userOwnedSurfaceChoice: "allow" }), testSurface(f.contents));
     expect((await f.pending).choice).toBe("deny-once");
   });
 

@@ -203,7 +203,7 @@ export function disposePreparedShellInvocation(handle: PreparedShellInvocation |
 }
 
 /** Claim once, synchronously before wrapper/native effects. The helper retaining this cleanup owns pending preparation even if its caller settles or cancels. */
-export function claimPreparedShellInvocation(handle: PreparedShellInvocation): () => void {
+export function claimPreparedShellInvocation(handle: PreparedShellInvocation): () => void | Promise<void> {
   const state = stateOf(handle);
   if (state.phase !== "prepared") throw new Error("Shell preparation has already been claimed");
   assertPreparedShellAvailable(handle);
@@ -211,7 +211,7 @@ export function claimPreparedShellInvocation(handle: PreparedShellInvocation): (
   return () => {
     if (state.phase !== "claimed") return;
     state.phase = "disposed";
-    state.home?.cleanup();
+    return state.home?.cleanup();
   };
 }
 
@@ -236,13 +236,13 @@ export function holdPreparedWindowsNativeImages(handle: PreparedShellInvocation)
 }
 
 /** Call immediately after successful spawn; invoke the returned cleanup only after termination. */
-export function transferPreparedShellInvocation(handle: PreparedShellInvocation): () => void {
+export function transferPreparedShellInvocation(handle: PreparedShellInvocation): () => void | Promise<void> {
   const state = stateOf(handle);
   if (state.phase !== "claimed") throw new Error("Shell preparation was not claimed by this execution");
   state.phase = "spawned";
   return () => {
     if (state.phase !== "spawned") return;
     state.phase = "disposed";
-    state.home?.cleanup();
+    return state.home?.cleanup();
   };
 }

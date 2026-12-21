@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Audit notification metadata, never the body, which may contain PII.
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
@@ -190,8 +191,9 @@ describe("NotificationService — routing decision", () => {
       const win = makeMockWindow({ focused, minimized });
       const svc = createService(win, factoryStub.factory, { isAnyWindowFocused: () => focused });
       const contextRef = { sessionId: "history-session" };
+      const surface = testSurface(win.webContents);
       expect(svc.deliver({ kind, title: "Event", body: "Record body", contextRef, sticky: true }))
-        .toEqual({ accepted: true, toast: win.webContents });
+        .toEqual({ accepted: true, toast: surface });
       expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(IPC_NOTIFICATION_TOAST, {
         id: expect.any(String), createdAt: expect.any(Number), kind, title: "Event", body: "Record body", contextRef, sticky: true,
       });
@@ -216,8 +218,9 @@ describe("NotificationService — routing decision", () => {
     const win = makeMockWindow({ focused: false });
     const svc = createService(win, () => { throw new Error("notification backend unavailable"); }, {  });
     // Renderer receipt cannot prove visibility; callers must not acknowledge a pending notice after its OS delivery failed.
+    const surface = testSurface(win.webContents);
     expect(svc.deliver({ kind: "system", title: "Event", body: "History survives" }))
-      .toEqual({ accepted: false, toast: win.webContents });
+      .toEqual({ accepted: false, toast: surface });
     expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(IPC_NOTIFICATION_TOAST, expect.objectContaining({ body: "History survives" }));
     expect(notificationLogs.events[0])
       .toMatchObject({ event: "notification_created", gate: "in-app" });
@@ -227,8 +230,9 @@ describe("NotificationService — routing decision", () => {
     const win = makeMockWindow({ focused: true });
     const osFactory = vi.fn(() => { throw new Error("notification backend unavailable"); });
     const svc = createService(win, osFactory, { isAnyWindowFocused: () => true });
+    const surface = testSurface(win.webContents);
     expect(svc.deliver({ kind: "system", title: "Boundary repaired", body: "Review the repaired boundary", bypassFocusGate: true }))
-      .toEqual({ accepted: false, toast: win.webContents });
+      .toEqual({ accepted: false, toast: surface });
     expect(osFactory).toHaveBeenCalledOnce();
     expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(IPC_NOTIFICATION_TOAST,
       expect.objectContaining({ kind: "system", title: "Boundary repaired" }));
@@ -910,8 +914,9 @@ describe("turn completion notification", () => {
     const service = createService(win, factory.factory, { isOsNotificationsEnabled: () => enabled });
     const clock = vi.spyOn(performance, "now").mockReturnValue(100_000);
     try {
+      const surface = testSurface(win.webContents);
       expect(service.deliver({ kind: "turn-end", title: "Done", body: "First" }))
-        .toEqual({ accepted: true, toast: win.webContents });
+        .toEqual({ accepted: true, toast: surface });
       expect(factory.calls).toHaveLength(0);
       expect(win.webContents.send).toHaveBeenCalledTimes(1);
       enabled = true;
@@ -962,14 +967,16 @@ describe("NotificationService — fire() names the history record's window", () 
   it("returns the window an in-app toast went to", () => {
     const win = makeMockWindow({ focused: true });
     const svc = createService(win, makeNotificationFactoryStub().factory, { isAnyWindowFocused: () => true });
-    expect(svc.fire(notice)).toBe(win.webContents);
+    const surface = testSurface(win.webContents);
+    expect(svc.fire(notice)).toBe(surface);
   });
 
   it("returns the record's window when an OS notification also fires", () => {
     const win = makeMockWindow({ focused: false, minimized: true });
     const factory = makeNotificationFactoryStub();
     const svc = createService(win, factory.factory);
-    expect(svc.fire(notice)).toBe(win.webContents);
+    const surface = testSurface(win.webContents);
+    expect(svc.fire(notice)).toBe(surface);
     expect(factory.calls).toHaveLength(1);
     expect(win.webContents.send).toHaveBeenCalledWith(IPC_NOTIFICATION_TOAST, expect.objectContaining(notice));
   });
@@ -998,7 +1005,8 @@ describe("NotificationService — fire() names the history record's window", () 
     const win = makeMockWindow({ focused: true });
 
     const svc = createService(win, makeNotificationFactoryStub().factory, { isAnyWindowFocused: () => true });
-    expect(svc.fire(notice)).toBe(win.webContents);
+    const surface = testSurface(win.webContents);
+    expect(svc.fire(notice)).toBe(surface);
     expect(win.webContents.send).toHaveBeenCalledWith(IPC_NOTIFICATION_TOAST, expect.anything());
   });
 });

@@ -37,7 +37,8 @@ vi.mock("../../managed-child-processes.js", async (importOriginal) => {
   };
 });
 
-import { armsBrowserCodeStandby, BrowserCodeHostRefusalError, runBrowserCodeInChild } from "../browser-code-sandbox-process.js";
+import { armsBrowserCodeStandby, BrowserCodeHostRefusalError } from "../browser-code-sandbox-process.js";
+import { runBrowserCodeInChild } from "../../../__tests__/support/browser-code-runner.js";
 import { __resetBrowserCodeStandbysForTest, endBrowserCodeStandbySessions, releaseBrowserCodeStandbys } from "../browser-code-standby.js";
 import { getManagedChildProcessCount } from "../../managed-child-processes.js";
 import { __resetMacExtensionPlanForTest, setMacHolderCapability } from "../../../permissions/sandbox-capability.js";

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { createChatGroupLifecycle } from "../../boot/chat-group-lifecycle.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { allowOnceCardAnswer } from "../../__tests__/support/approval-card-answer.js";
@@ -6,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import * as ts from "typescript/unstable/ast";
 import { API } from "typescript/unstable/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -218,17 +219,17 @@ async function setup() {
     await vi.waitFor(() => expect(owner.send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(1), { timeout: INTEGRATION_TEST_TIMEOUT_MS });
     const card = owner.send.mock.calls.find(([channel]) => channel === "ave:approval:request")![1] as ApprovalRequest;
     expect(foreign.send).not.toHaveBeenCalled();
-    expect(gate.listPendingRendererRequests(foreign as unknown as WebContents)).toEqual([]);
-    expect(gate.listPendingRendererRequests(owner as unknown as WebContents)).toHaveLength(1);
-    gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), foreign as unknown as WebContents);
+    expect(gate.listPendingRendererRequests(testSurface(foreign))).toEqual([]);
+    expect(gate.listPendingRendererRequests(testSurface(owner))).toHaveLength(1);
+    gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), testSurface(foreign));
     expect(gate.pendingCount).toBe(1);
     expect(execute).not.toHaveBeenCalled();
     expect(events.some(({ event, reasonCode }) => event === "approval_response_rejected" && reasonCode === "surface-owner-required")).toBe(true);
-    gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), owner as unknown as WebContents);
+    gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), testSurface(owner));
     await running;
     expect(execute).toHaveBeenCalledOnce();
     expect(gate.pendingCount).toBe(0);
-    gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), owner as unknown as WebContents);
+    gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), testSurface(owner));
     expect(execute).toHaveBeenCalledOnce();
   };
   const bindMainHost = (loop: ConversationLoop, grouped: boolean): void => {
@@ -243,7 +244,7 @@ async function setup() {
       if (!checkProvider) throw new Error("Chat group ownership channel was not registered");
       checkProvider(ownerEvent, "approval-tile");
     }
-    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(owner);
+    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(owner));
   };
   const bindSideHost = async (loop: ConversationLoop, pane: boolean): Promise<void> => {
     const tabId = "terminal:abcdef01-1";
@@ -263,7 +264,7 @@ async function setup() {
     const handler = handlers.get(channel);
     if (!handler) throw new Error("Side chat ownership channel was not registered");
     expect(await handler(ownerEvent, ...(pane ? [{ tabId, reason: "new" }] : []))).toMatchObject({ ok: true });
-    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(owner);
+    expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(owner));
   };
   return { root, events, owner, foreign, gate, registry, memory, deps, execute, pending, sessions, start, proveOwnerApproval, bindMainHost, bindSideHost };
 }
@@ -284,7 +285,7 @@ describe("production run construction approval ownership", () => {
     const f = await setup();
     const originSessionId = randomUUID();
     f.sessions.add(originSessionId);
-    updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: f.owner as unknown as WebContents });
+    updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: testSurface(f.owner) });
     let release!: () => void;
     let started!: () => void;
     const paused = new Promise<void>((resolve) => { release = resolve; });
@@ -355,7 +356,7 @@ describe("production run construction approval ownership", () => {
       case "runResume": {
         const originSessionId = randomUUID();
         f.sessions.add(originSessionId);
-        updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: f.owner as unknown as WebContents });
+        updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: testSurface(f.owner) });
         const childMemory = new MemoryManager({ aveDir: join(f.root, "subagent") });
         childMemory.load();
         const runner = new SubAgentRunner({ parentDeps: f.deps, toolRegistry: f.registry, subAgentMemoryManager: childMemory });
@@ -395,7 +396,7 @@ describe("production run construction approval ownership", () => {
     const chat = randomUUID();
     await f.memory.sessions.saveSession(chat, [{ role: "user", content: "earlier turn" }]);
     // The chat was shown in a window before: its old approval owner must not receive the woken turn's card.
-    updateApprovalSurface({ kind: "attach", sessionId: chat, surface: f.owner as unknown as WebContents });
+    updateApprovalSurface({ kind: "attach", sessionId: chat, surface: testSurface(f.owner) });
     f.sessions.add(chat);
     const loop = createRoutineConversationLoop({ ...f.deps, sessionHeldElsewhere: () => false } as unknown as Parameters<typeof createRoutineConversationLoop>[0]);
     expect(await loop.loadSession(chat)).toBe(true);
@@ -440,7 +441,7 @@ describe("production run construction approval ownership", () => {
     const f = await setup();
     const originSessionId = randomUUID();
     f.sessions.add(originSessionId);
-    if (registered) updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: f.owner as unknown as WebContents });
+    if (registered) updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: testSurface(f.owner) });
     const childMemory = new MemoryManager({ aveDir: join(f.root, "background-child") });
     childMemory.load();
     const runner = new SubAgentRunner({ parentDeps: f.deps, toolRegistry: f.registry, subAgentMemoryManager: childMemory });

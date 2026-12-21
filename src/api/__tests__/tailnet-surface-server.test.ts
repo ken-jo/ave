@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
@@ -2477,7 +2478,7 @@ describe("app-control cards on the paired owner page", () => {
     }) };
     /** Resolves with the next card the desktop is shown. */
     const nextDesktopCard = () => new Promise<ApprovalRequest>((resolve) => cardWaiters.push(resolve));
-    const gate = new ApprovalGate(surface as never, undefined, options.waitMs);
+    const gate = new ApprovalGate(testSurface(surface), undefined, options.waitMs);
     const api = createLocalApi({ ipc: host.ipc, conversationCommandPort: unusedCommands, mutations: host.port, approve: buildAppCommandCardApprover(buildSingleFlightAgentActionApprover(gate)) });
     const paired = await pairedWorkFixture(h, gate, options);
     const outputHeaders = { ...paired.headers, [TAILNET_OUTPUT_CARD_HEADER]: "1" };

@@ -7,9 +7,12 @@ const DOWNLOAD_STALL_MS = 60_000;
 
 export interface DownloadOptions {
   gate: NetworkGate;
-  catalog: CatalogSource;
+  /** Null for host-chosen targets, such as a plugin's pinned runtime dependency. */
+  catalog: CatalogSource | null;
   official: boolean;
   maxBytes: number;
+  /** A pinned exact length: a server-announced length other than this is refused before the body is read. */
+  exactBytes?: number;
   headers?: Record<string, string>;
   stallMs?: number;
   signal?: AbortSignal;
@@ -47,15 +50,24 @@ async function gatedGet(url: string, options: Omit<DownloadOptions, "maxBytes" |
 }
 
 export async function downloadBounded(url: string, options: DownloadOptions): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of downloadChunks(url, options)) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks);
+}
+
+export async function* downloadChunks(url: string, options: DownloadOptions): AsyncGenerator<Uint8Array> {
   const response = await gatedGet(url, options);
   const declared = Number(response.headers.get("content-length") ?? "NaN");
+  if (options.exactBytes !== undefined && Number.isFinite(declared) && declared !== options.exactBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${new URL(url).host}: the server announces ${declared} bytes, the pin is ${options.exactBytes}`);
+  }
   if (Number.isFinite(declared) && declared > options.maxBytes) {
     await response.body?.cancel().catch(() => undefined);
     throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${new URL(url).host}: the artifact is ${declared} bytes, over ${options.maxBytes}`);
   }
-  if (!response.body) return Buffer.alloc(0);
+  if (!response.body) return;
   const stallMs = options.stallMs ?? DOWNLOAD_STALL_MS;
-  const chunks: Buffer[] = [];
   let bytes = 0;
   try {
     const stalled = () => new MarketplaceError("SOURCE_UNREACHABLE", `download stalled: no data for ${stallMs} ms`, { detail: { reason: "timeout", host: new URL(url).host } });
@@ -64,11 +76,10 @@ export async function downloadBounded(url: string, options: DownloadOptions): Pr
       if (bytes > options.maxBytes) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${new URL(url).host}: the artifact is over ${options.maxBytes} bytes`);
       }
-      chunks.push(Buffer.from(chunk));
+      yield chunk;
     }
   } catch (error) {
     if (isMarketplaceError(error)) throw error;
     throw new MarketplaceError("SOURCE_UNREACHABLE", `download interrupted after ${bytes} bytes: ${(error as Error).message}`, { cause: error });
   }
-  return Buffer.concat(chunks, bytes);
 }

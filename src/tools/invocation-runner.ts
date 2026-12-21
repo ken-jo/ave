@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
@@ -2185,7 +2186,8 @@ async function runToolInvocationAttempt(
             invocationPermissionContext,
             outOfAllowedTarget.filePath,
           );
-          decision = await services.approvalGate.requestAndWait(bindPendingAnswerRequest({
+          const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate;
+          decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
             ...approvalRequest,
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             // A directory confirm parks the turn exactly like a tool ask does.

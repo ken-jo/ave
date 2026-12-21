@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // The shared extension-start card on the approval dock: the request the gate accepts, the answers it honours (one yes or no for
 // exactly each start the card listed) and what reaches the starts.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +23,7 @@ function makeGate() {
   const wc = { send: vi.fn(), isDestroyed: vi.fn(() => false) };
   const capture = collectPermissionEvents();
   logCaptures.push(capture);
-  const gate = new ApprovalGate(wc as never, undefined, 5_000);
+  const gate = new ApprovalGate(testSurface(wc), undefined, 5_000);
   const audit = () => capture.events;
   return { wc, gate, audit };
 }
@@ -70,16 +71,16 @@ describe("the shared extension-start card", () => {
     }], SESSION);
     const card = await cardSent(wc);
     expect(card.humanOnlyFloor).toBeUndefined();
-    expect(gate.hasConversationInputHold(wc as never, id => id === SESSION.sessionId)).toBe(true);
+    expect(gate.hasConversationInputHold(testSurface(wc), id => id === SESSION.sessionId)).toBe(true);
     expect(rowsOf(card)[0]?.trustedWindows).toMatchObject({ reason: "mxc-base-container-unavailable", argv: ["[redacted]"] });
     const response = { requestId: card.id, choice: "allow-once" as const, extensionStartChoices: answers(card, ["trust-definition"]),
       nonce: card.nonce, hmac: card.hmac };
     expect(gate.resolve(card.id, response)).toBeNull();
-    expect(gate.resolveFromDesktopRenderer(card.id, response, { ...wc } as never)).toBeNull();
-    expect(gate.resolveFromDesktopRenderer(card.id, { ...response, extensionStartChoices: undefined }, wc as never)).toBeNull();
-    expect(gate.resolveFromDesktopRenderer(card.id, response, wc as never)).not.toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface({ ...wc }))).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, { ...response, extensionStartChoices: undefined }, testSurface(wc))).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(wc))).not.toBeNull();
     expect(await reply).toEqual(new Map([["mcp-stdio:local", "trust-definition"]]));
-    expect(gate.resolveFromDesktopRenderer(card.id, response, wc as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(wc))).toBeNull();
     expect(JSON.stringify(audit())).not.toContain("server.exe");
   });
 
@@ -91,9 +92,9 @@ describe("the shared extension-start card", () => {
     expect(rowsOf(card).map((row) => row.label)).toEqual(KEYS);
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", extensionStartChoices: answers(card, ["yes", "no", "yes"]), nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     await settling;
-    expect(gate.hasConversationInputHold(wc as never, id => id === SESSION.sessionId)).toBe(false);
+    expect(gate.hasConversationInputHold(testSurface(wc), id => id === SESSION.sessionId)).toBe(false);
     expect(sentApprovalCards(wc)).toHaveLength(1);
     expect(spawned).toEqual(["plugin-child:a", "plugin-child:c"]);
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: "mcp-stdio:b" }), "declined");
@@ -114,7 +115,7 @@ describe("the shared extension-start card", () => {
     const extensionStartChoices = choices(card);
     const decision = gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", ...(extensionStartChoices === undefined ? {} : { extensionStartChoices }), nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     expect(decision).toMatchObject({ choice: "deny-once" });
     expect(isHostApprovalRejectedDecision(decision)).toBe(true);
     await settling;
@@ -131,7 +132,7 @@ describe("the shared extension-start card", () => {
     const card = await cardSent(wc);
     const decision = gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "deny-once", extensionStartChoices: answers(card, ["yes", "no", "no"]), nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     expect(isHostApprovalRejectedDecision(decision)).toBe(true);
     await settling;
     expect(spawned).toEqual([]);
@@ -141,7 +142,7 @@ describe("the shared extension-start card", () => {
     const { wc, gate, spawned, notify } = waitingStarts();
     const settling = settlePendingExtensionStarts(SESSION);
     const card = await cardSent(wc);
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
     await settling;
     expect(spawned).toEqual([]);
     expect(notify.mock.calls.map(([start, why]) => [start.key, why])).toEqual(KEYS.map((key) => [key, "declined"]));
@@ -156,7 +157,7 @@ describe("the shared extension-start card", () => {
     expect(audit().some((row) => row.event === "approval_native_desktop_required" && row.requestId === card.id)).toBe(true);
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", extensionStartChoices: answers(card, ["no", "yes", "no"]), nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     await settling;
     expect(spawned).toEqual(["mcp-stdio:b"]);
   });
@@ -195,12 +196,12 @@ describe("the shared extension-start card", () => {
     gate.resolve(card.id, { requestId: card.id, choice: "allow-once", extensionStartRow: second ?? "", nonce: card.nonce, hmac: card.hmac }, "platform-bridge");
     expect(await cardSent(wc, 3)).toMatchObject({ id: card.id, extensionStartAnswered: { [first ?? ""]: "no", [second ?? ""]: "yes" } });
     // A window that loads now is handed the card with the answered rows on it.
-    expect(gate.listPendingRendererRequests(wc as never)).toMatchObject([{ id: card.id, extensionStartAnswered: { [first ?? ""]: "no", [second ?? ""]: "yes" } }]);
+    expect(gate.listPendingRendererRequests(testSurface(wc))).toMatchObject([{ id: card.id, extensionStartAnswered: { [first ?? ""]: "no", [second ?? ""]: "yes" } }]);
     // The desk confirms: it echoes the answered rows and decides the one that is left.
     const desk = { requestId: card.id, choice: "allow-once" as const, extensionStartChoices: { [first ?? ""]: "no", [second ?? ""]: "yes", [third ?? ""]: "yes" } as const, nonce: card.nonce, hmac: card.hmac };
-    expect(gate.resolveFromDesktopRenderer(card.id, desk, wc as never)).toMatchObject({ choice: "allow-once", extensionStartChoices: desk.extensionStartChoices });
+    expect(gate.resolveFromDesktopRenderer(card.id, desk, testSurface(wc))).toMatchObject({ choice: "allow-once", extensionStartChoices: desk.extensionStartChoices });
     // The same answer again, and a late row answer, find nothing to settle.
-    expect(gate.resolveFromDesktopRenderer(card.id, desk, wc as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, desk, testSurface(wc))).toBeNull();
     expect(gate.resolve(card.id, { requestId: card.id, choice: "allow-once", extensionStartRow: third ?? "", nonce: card.nonce, hmac: card.hmac }, "platform-bridge")).toBeNull();
     await settling;
     expect(spawned).toEqual(["mcp-stdio:b", "plugin-child:c"]);
@@ -275,7 +276,7 @@ describe("the shared extension-start card", () => {
     // The re-sent card names its answered rows by the same ids it lists.
     expect(Object.keys(resent.extensionStartAnswered ?? {}).sort()).toEqual(rowsOf(resent).map((row) => row.id).filter((id) => id !== "row-c").sort());
     // The desk answers every row it was shown; the first answers stand.
-    const settled = gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", extensionStartChoices: answers(resent, ["yes", "no", "yes"]), nonce: card.nonce, hmac: card.hmac }, wc as never);
+    const settled = gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", extensionStartChoices: answers(resent, ["yes", "no", "yes"]), nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
     expect(settled).toMatchObject({ choice: "allow-once", extensionStartChoices: { "row-a": "no", [MASKABLE]: "yes", "row-c": "yes" } });
     await expect(answer).resolves.toBe(settled);
     expect(audit().filter((row) => row.event === "approval_extension_start_row_late")).toHaveLength(2);
@@ -286,7 +287,7 @@ describe("the shared extension-start card", () => {
     const { wc, gate } = makeGate();
     const answer = gate.requestAndWait({ id: "tool-1", category: "tool", toolName: "write_file", args: { path: "a" }, reason: "r", createdAt: Date.now(), sessionId: "session-1" });
     const card = await cardSent(wc);
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", extensionStartChoices: { a: "yes" }, nonce: card.nonce, hmac: card.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", extensionStartChoices: { a: "yes" }, nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
     const decision = await answer;
     expect(decision.choice).toBe("deny-once");
     expect(isHostApprovalRejectedDecision(decision)).toBe(true);

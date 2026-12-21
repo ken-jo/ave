@@ -1,13 +1,13 @@
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod, type BrowserToolName } from "../shared/browser-tools.js";
 import { BROWSER_CODE_SIGNATURES } from "../shared/browser-code-signatures.js";
-import { BROWSER_CODE_LIMITS } from "../main/browser/browser-code-sandbox-protocol.js";
+import { CODE_SANDBOX_LIMITS } from "../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { BROWSER_READ_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
 /** The per-script limits browser_execute enforces, from their single sources. */
 export function browserCodeLimits(): { readonly calls: number; readonly seconds: number; readonly resultTokens: number } {
   return {
-    calls: BROWSER_CODE_LIMITS.maxBrowserCalls,
+    calls: CODE_SANDBOX_LIMITS.maxBrowserCalls,
     seconds: Math.round(TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000),
     resultTokens: BROWSER_READ_RESULT_TOKENS,
   };
@@ -24,6 +24,7 @@ export function browserWorkflowGuidance(): string {
     "browser.eval()/browser.fetch() for structured data, and browser.screenshot() only for visual checks.",
     "Do several dependent steps in one script (fill a form, then submit; open a page, then read it), and prefer browser.select() for",
     "<select> elements, browser.pressKey() for shortcuts, and browser.wait({ text }) instead of polling loops or fixed sleeps.",
+    BROWSER_CODE_COMPUTE_IN_SCRIPT,
     `Return a short summary or the specific values you need, not whole pages: a script result is cut at about ${resultTokens} tokens.`,
     `A script can make at most ${calls} browser calls and run for ${seconds} seconds. A refused call or a page dialog stops the whole script;`,
     "read the page again before continuing.",
@@ -38,8 +39,11 @@ export function browserWorkflowGuidance(): string {
 export function browserCodeMethodReference(): string {
   return [
     "Calls: every browser.* method takes one options object (no positional arguments) and resolves to { ok, isError, header, body, raw, hasImage }.",
-    "header has tabId, url and title. body is text: snapshot lines carry refs like [ref=e12]; eval and fetch bodies are text to parse, as in JSON.parse(r.body) after checking r.ok.",
+    "browser.tabs() returns header.tabs, and snapshot headers include tabId, url and title.",
+    "body is text. Snapshot lines carry refs like [ref=e12]. A fetch body is the response text.",
+    BROWSER_CODE_EVAL_BODY,
     "A failed call resolves with ok false and the reason in body; a refused call stops the script.",
+    BROWSER_CODE_COMPUTE_IN_SCRIPT,
     "The script has no DOM, window, timers or fetch of its own: run page JavaScript with browser.eval.",
     BROWSER_CODE_PAGE_LOAD_GUARANTEE,
     "Methods:",
@@ -52,8 +56,40 @@ export function browserCodeMethodReference(): string {
     "await browser.type({ tabId, ref, text: 'query', submit: true });",
     BROWSER_CODE_SIGNATURES.readText.call,
     "return page.body.slice(0, 500);",
+    "Example, values across pages:",
+    BROWSER_CODE_MULTI_PAGE_EXAMPLE,
   ].join("\n");
 }
+
+/** How a script reads browser.eval: the body is the JSON of the expression's value, so it is parsed once. */
+export const BROWSER_CODE_EVAL_BODY =
+  "An eval body is the JSON of the expression's value: return an object or array from the expression (no JSON.stringify there) "
+  + "and use JSON.parse(r.body) once if r.ok && !r.header?.truncated.";
+
+/** Where the arithmetic of a browser task belongs: in the script, not in the reply or another tool. */
+export const BROWSER_CODE_COMPUTE_IN_SCRIPT =
+  "Read every page you need in one script (loop over the pages or links) and do sums, counts and comparisons there in plain "
+  + "JavaScript, not in your reply or with another tool; return only the result.";
+
+/**
+ * A multi-page read that totals a column inside the script. It follows the first example (tabId is set) and runs as
+ * written against the script runtime; a test runs it with eval bodies shaped as browser_execute returns them.
+ */
+export const BROWSER_CODE_MULTI_PAGE_EXAMPLE = [
+  "let url = 'https://example.com/list?page=1', total = 0;",
+  "while (url) {",
+  "  const nav = await browser.navigate({ tabId, url });",
+  "  if (!nav.ok) throw new Error(nav.body);",
+  "  if (nav.header?.truncated) throw new Error('Navigation result truncated');",
+  "  const r = await browser.eval({ tabId, expression: \"({ amounts: [...document.querySelectorAll('td.amount')].map(td => td.innerText), next: document.querySelector('a[rel=next]')?.href ?? null })\" });",
+  "  if (!r.ok) throw new Error(r.body);",
+  "  if (r.header?.truncated) throw new Error('Eval result truncated');",
+  "  const page = JSON.parse(r.body);",
+  "  for (const amount of page.amounts) total += Number(amount.replace(/,/g, ''));",
+  "  url = page.next;",
+  "}",
+  "return total;",
+].join("\n");
 
 /** The page actions whose settle waits for a page load they start, and the content bound that wait uses. */
 const PAGE_LOAD_ACTIONS = "click, type, pressKey, select, hover, drag, scroll or eval";
@@ -202,6 +238,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "write",
     summary: "Evaluate a JavaScript expression or function inside the non-popup page context.",
     notes: "Requires exact-origin this-site grant (any-site excluded, popups excluded, headless denied). Exfiltration and secret signals require human review. Page JS can reach any network and non-HttpOnly storage. It can also click, submit forms and trigger other page actions without the dedicated tools' manual-submit guard.",
+    usage: "if (!title.ok) throw new Error(title.body); if (title.header?.truncated) throw new Error('Eval result truncated'); print(JSON.parse(title.body));",
   },
   {
     method: "fetch",

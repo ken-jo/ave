@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WebContents } from "electron";
 import sharp from "sharp";
+import { parseBrowserWorkspaceCapture } from "../../../shared/browser-workspace.js";
 import { captureBrowserPage } from "../browser-capture.js";
 import { BrowserWorkspaceCapture } from "../browser-workspace-capture.js";
 import { ownsPageSession } from "../browser-action-guard.js";
@@ -18,13 +19,13 @@ vi.mock("electron", () => ({
 vi.mock("../browser-capture-stitch-process.js", () => import("./in-process-capture-stitcher.js"));
 
 const TARGET = { tabId: "browser:capture", documentGeneration: 1 };
-function fixture() {
+function fixture({ pageHeight = 4000, pageX = 10, pageY = 500 } = {}) {
   writeImage.mockClear();
   display.scaleFactor = 1;
   let generation = 1, zoom = 1;
   let visible = true, live = true;
   const sendCommand = vi.fn(async (method: string, _params?: unknown): Promise<unknown> => {
-    if (method === "Page.getLayoutMetrics") return { cssContentSize: { x: 0, y: 0, width: 800, height: 4000 }, cssVisualViewport: { pageX: 10, pageY: 500, clientWidth: 800, clientHeight: 600 } };
+    if (method === "Page.getLayoutMetrics") return { cssContentSize: { x: 0, y: 0, width: 800, height: pageHeight }, cssVisualViewport: { pageX, pageY, clientWidth: 800, clientHeight: 600 } };
     if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
     if (method === "Page.createIsolatedWorld") return { executionContextId: 73 };
     if (method === "Runtime.callFunctionOn") return {};
@@ -32,7 +33,7 @@ function fixture() {
     throw new Error(`Unexpected capture command: ${method}`);
   });
   const snapshot = vi.fn(async () => {
-    const image = await sharp({ create: { width: 800, height: 600, channels: 3, background: { r: 40, g: 160, b: 80 } } }).png().toBuffer();
+    const image = await sharp({ create: { width: Math.round(800 * display.scaleFactor), height: Math.round(600 * display.scaleFactor), channels: 3, background: { r: 40, g: 160, b: 80 } } }).png().toBuffer();
     return { data: image.toString("base64") };
   });
   const rawCopy = vi.fn(async () => { throw new Error("Raw copy is unavailable"); });
@@ -46,6 +47,41 @@ function fixture() {
 }
 
 describe("user browser capture boundary", () => {
+  it.each([1, 1.11].flatMap(dpr => [
+    { dpr, mode: "viewport", options: {}, width: 800, height: 600 },
+    { dpr, mode: "full page", options: { fullPage: true }, width: 800, height: 600 },
+    { dpr, mode: "area", options: { clip: { x: 30, y: 100, width: 160, height: 100 } }, width: 160, height: 100 },
+  ]))("returns a valid workspace payload for $mode capture at DPR $dpr", async ({ dpr, options, width, height }) => {
+    const { capture } = fixture({ pageHeight: 600, pageX: 0, pageY: 0 });
+    display.scaleFactor = dpr;
+    const result = await capture.capture(1, { ...TARGET, ...options });
+    expect(result).toMatchObject({ width, height });
+    expect(parseBrowserWorkspaceCapture(result)).toEqual(result);
+  });
+
+  it("returns a valid workspace payload when the screenshot includes agent metadata", async () => {
+    const { capture } = fixture();
+    const screenshot = {
+      data: "AA==", mimeType: "image/png", bytes: 1, width: 1, height: 1,
+      originalWidth: 2, originalHeight: 2, scale: 0.5, truncated: false,
+      imageScaleNote: "Scaled from 2 × 2", annotatedRefs: 1,
+    } as const;
+    const capturePage = vi.fn(async () => screenshot);
+    vi.doMock(import("../browser-capture.js"), async importOriginal => ({
+      ...await importOriginal(),
+      captureBrowserPage: capturePage,
+    }));
+    try {
+      const result = await capture.capture(1, TARGET);
+      expect(capturePage).toHaveBeenCalledOnce();
+      expect(result).not.toHaveProperty("imageScaleNote");
+      expect(result).not.toHaveProperty("annotatedRefs");
+      expect(parseBrowserWorkspaceCapture(result)).toEqual(result);
+    } finally {
+      vi.doUnmock("../browser-capture.js");
+    }
+  });
+
   it("does not turn a user capture's attached debugger into an agent preview session", async () => {
     const { capture, guest, sendCommand, snapshot, rawCopy, attach, detach } = fixture();
     expect(guest.debugger.isAttached()).toBe(true);

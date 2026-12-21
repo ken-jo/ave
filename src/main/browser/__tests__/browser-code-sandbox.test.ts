@@ -6,7 +6,7 @@ import {
   validateSafeRegex,
   type BrowserCodeDispatcher,
 } from "../browser-code-sandbox.js";
-import { BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
+import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { browserCodeArgumentError } from "../../../shared/browser-code-signatures.js";
 
@@ -101,6 +101,40 @@ describe("browser-code-sandbox AST interpreter", () => {
     const arrowEntry = await runBrowserCodeInSandbox(`async () => { const t = await browser.tabs({}); return t.header.tabId; }`, dispatch);
     expect(arrowEntry.value).toBe("tab-1");
     expect(calls).toHaveLength(1);
+  });
+
+  it("calls Number like JavaScript and keeps its helpers, so a script can add page values", async () => {
+    // A measured multi-page script failed with "non-callable" on Number(m[1]); Number was a namespace only.
+    const dispatch = fakeDispatch();
+    const run = async (code: string) => (await runBrowserCodeInSandbox(code, dispatch)).value;
+    expect(await run("return Number('12') + Number(' 3 ');")).toBe(15);
+    expect(await run("return Number();")).toBe(0);
+    expect(await run("return Number.isNaN(Number('abc'));")).toBe(true);
+    expect(await run("return Number(true) + Number(null);")).toBe(1);
+    expect(await run("return Number([7]);")).toBe(7);
+    expect(await run("return ['1', '2', '3'].map(Number).reduce((sum, v) => sum + v, 0);")).toBe(6);
+    expect(await run("return [Number.parseFloat('1.5'), Number.parseInt('42', 10), Number.isFinite(3), Number.isNaN(Number('x')), Number.isInteger(2)];"))
+      .toEqual([1.5, 42, true, true, true]);
+    expect(await run("const { parseInt, ...rest } = Number; return [parseInt('12', 10), rest.parseFloat('3.5')];"))
+      .toEqual([12, 3.5]);
+    await expect(runBrowserCodeInSandbox("return Number.constructor;", dispatch)).rejects.toBeInstanceOf(BrowserCodeSandboxError);
+    expect(await run("return Number.missing === undefined;")).toBe(true);
+  });
+
+  it("enumerates only the public Number helpers through every object operation", async () => {
+    const keys = ["isFinite", "isNaN", "isInteger", "parseInt", "parseFloat"];
+    const { value } = await runBrowserCodeInSandbox(`
+      const names = [];
+      for (const key in Number) names.push(key);
+      return [
+        Object.keys(Number), Object.entries(Number).map(pair => pair[0]), names,
+        Object.keys({ ...Number }), Object.keys(Object.assign({}, Number)),
+        Object.values(Number).map(fn => typeof fn),
+        Object.hasOwn(Number, 'isNaN'), 'parseInt' in Number,
+        Object.hasOwn(Number, '__ns'), '__sandboxFn' in Number, Object.keys(String)
+      ];
+    `, fakeDispatch());
+    expect(value).toEqual([keys, keys, keys, keys, keys, keys.map(() => "function"), true, true, false, false, []]);
   });
 
   it("blocks prototype-chain access statically and dynamically across dot, bracket, and JSON payloads", async () => {

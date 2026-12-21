@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // The risky app-control cards through the real gate, the real single-flight approver and the Tailnet owner page's
 // listing and answer path: only the host's own app-control card is offered, the page's answer runs the core at most
 // once, and the target re-check still runs after a remote Allow.
@@ -32,7 +33,7 @@ function harness(options: { waitMs?: number; desktop?: boolean } = {}) {
   const host = cardHost();
   const cards: ApprovalRequest[] = [];
   const surface = { isDestroyed: () => false, send: vi.fn((_channel: string, card: ApprovalRequest) => { if (typeof card?.hmac === "string" && typeof card.toolName === "string") cards.push(card); }) };
-  const gate = new ApprovalGate(options.desktop === false ? (() => null) as never : surface as never, undefined, options.waitMs);
+  const gate = new ApprovalGate(options.desktop === false ? (() => null) as never : testSurface(surface), undefined, options.waitMs);
   const agentAction = singleFlight(gate);
   const api = createLocalApi({ ipc: host.ipc, conversationCommandPort, mutations: host.port, approve: buildAppCommandCardApprover(agentAction) });
   const nextCard = async (): Promise<ApprovalRequest> => {
@@ -86,7 +87,7 @@ describe("app-control cards on the Tailnet owner page", () => {
     const pending = h.api.run(deleteFirst);
     await h.nextCard();
     const view = offered(h.gate.listRequestedOutputCards(page));
-    await expect(h.gate.answerRequestedOutputCard(view.handle, "allow-once", page)).resolves.toBe("accepted");
+    await expect(h.gate.resolveWithFreshIdentity(view.handle, "allow-once", page)).resolves.toBe("accepted");
     expect(await pending).toMatchObject({ ok: true });
     expect(h.port.deleteConversations).toHaveBeenCalledTimes(1);
     expect(h.gate.listRequestedOutputCards(page)).toEqual([{ requestId: view.requestId, resolvedBy: "tailnet-surface" }]);
@@ -99,10 +100,10 @@ describe("app-control cards on the Tailnet owner page", () => {
     const pending = h.api.run({ ...deleteFirst, signal: gone.signal });
     await h.nextCard();
     const view = offered(h.gate.listRequestedOutputCards(page));
-    if (way === "deny") await expect(h.gate.answerRequestedOutputCard(view.handle, "deny-once", page)).resolves.toBe("accepted");
+    if (way === "deny") await expect(h.gate.resolveWithFreshIdentity(view.handle, "deny-once", page)).resolves.toBe("accepted");
     if (way === "caller leaving") gone.abort();
     expect(await pending).toEqual({ ok: false, error: EXTERNAL_MUTATION_DENIED });
-    if (way !== "deny") await expect(h.gate.answerRequestedOutputCard(view.handle, "allow-once", page)).resolves.not.toBe("accepted");
+    if (way !== "deny") await expect(h.gate.resolveWithFreshIdentity(view.handle, "allow-once", page)).resolves.not.toBe("accepted");
     expect(h.port.deleteConversations).not.toHaveBeenCalled();
   });
 
@@ -115,7 +116,7 @@ describe("app-control cards on the Tailnet owner page", () => {
     h.desk(card, "deny-once");
     await pending;
     expect(h.gate.listRequestedOutputCards(page)).toEqual([{ requestId: view.requestId, resolvedBy: "desk" }]);
-    await expect(h.gate.answerRequestedOutputCard(view.handle, "allow-once", page)).resolves.toBe("approval-already-resolved");
+    await expect(h.gate.resolveWithFreshIdentity(view.handle, "allow-once", page)).resolves.toBe("approval-already-resolved");
     expect(h.port.deleteConversations).not.toHaveBeenCalled();
   });
 
@@ -126,7 +127,7 @@ describe("app-control cards on the Tailnet owner page", () => {
     await h.nextCard();
     const view = offered(h.gate.listRequestedOutputCards(page));
     conversationRow(h.state, FIRST).title = "Renamed elsewhere";
-    await expect(h.gate.answerRequestedOutputCard(view.handle, "allow-once", page)).resolves.toBe("accepted");
+    await expect(h.gate.resolveWithFreshIdentity(view.handle, "allow-once", page)).resolves.toBe("accepted");
     expect(await pending).toMatchObject({ ok: false });
     expect(h.port.deleteConversations).not.toHaveBeenCalled();
   });
@@ -139,7 +140,7 @@ describe("app-control cards on the Tailnet owner page", () => {
     const pending = h.api.run(deleteFirst);
     const card = await h.nextCard();
     const view = offered(h.gate.listRequestedOutputCards(page));
-    const answer = h.gate.answerRequestedOutputCard(view.handle, "allow-once", page);
+    const answer = h.gate.resolveWithFreshIdentity(view.handle, "allow-once", page);
     await refreshing.promise;
     h.desk(card, "deny-once");
     release.resolve(true);

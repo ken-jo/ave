@@ -1,7 +1,7 @@
 import { canonicalAccelerator } from "./shortcuts.js";
 import { validateExternalUrl } from "./external-url.js";
 import { isRecord } from "./is-record.js";
-import { BROWSER_CAPTURE_LIMITS, parseBrowserCaptureClip, type BrowserCaptureClip, type BrowserScreenshot } from "./browser-capture.js";
+import { BROWSER_CAPTURE_LIMITS, parseBrowserCaptureClip, type BrowserCaptureClip } from "./browser-capture.js";
 
 export const BROWSER_WORKSPACE_LIMITS = {
   bookmarks: 500, history: 1000, sitePermissions: 500, downloads: 100,
@@ -131,8 +131,17 @@ export interface BrowserCaptureRequest extends BrowserWorkspaceTarget {
   readonly fullPage?: boolean;
   readonly clip?: BrowserCaptureClip;
 }
-export interface BrowserCapture extends BrowserWorkspaceTarget, Omit<BrowserScreenshot, "data" | "mimeType"> {
+export interface BrowserCapture extends BrowserWorkspaceTarget {
   readonly dataUrl: string;
+  readonly bytes: number;
+  readonly width: number;
+  readonly height: number;
+  readonly originalWidth: number;
+  readonly originalHeight: number;
+  readonly scale: number;
+  readonly truncated: boolean;
+  readonly captureMethod?: "scroll-and-stitch";
+  readonly stickyHeadersDeduplicated?: boolean;
 }
 export const BROWSER_WORKSPACE_ERRORS = ["bad-request", "unauthorized-frame", "no-such-tab", "stale-document", "origin-mismatch", "window-hidden", "capture-busy", "capture-throttled", "capture-unavailable", "storage-unavailable", "operation-failed"] as const;
 export type BrowserWorkspaceError = typeof BROWSER_WORKSPACE_ERRORS[number];

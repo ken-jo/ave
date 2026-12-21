@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,7 +84,7 @@ async function harness(options: { readOnly?: boolean; raisingPolicy?: boolean; o
   const main = { id: 101, isDestroyed: () => false, send: vi.fn((_channel: string, request: ApprovalRequest) => {
     if (request.toolName) cards.push(request);
   }) } as unknown as WebContents;
-  if (options.mainWindow !== false) surfaces.registerUnattributed(main);
+  if (options.mainWindow !== false) surfaces.registerUnattributed(testSurface(main));
   const gate = new ApprovalGate(approvalSurfaceResolver(surfaces));
   const manager = new PermissionManager(join(directory, "permissions.json"));
   manager.setMode(options.mode ?? "strict");
@@ -106,7 +107,7 @@ async function harness(options: { readOnly?: boolean; raisingPolicy?: boolean; o
     : runtime.callFromApp("panel_status", options.raisingPolicy ? { operation: "status" } : input, { appSessionId: surface });
   const allow = () => {
     const card = cards.at(-1)!;
-    expect(gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, main)?.choice).toBe("allow-once");
+    expect(gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(main))?.choice).toBe("allow-once");
   };
   return { call, handler, cards, allow, surfaces, main, gate, performEffect, caughtEffect, manager, classify, review, runtime };
 }
@@ -144,7 +145,7 @@ describe("app tool approvals through production executor wiring", () => {
     const card = h.cards[0];
     expect(card).toMatchObject({ category: "agent-action", sourcePluginId: "sample-panel", args: { methodPath: effect } });
     expect(h.performEffect).not.toHaveBeenCalled();
-    h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, h.main);
+    h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
     expect(await pending).toBeInstanceOf(Error);
     expect(h.performEffect).not.toHaveBeenCalled();
   });
@@ -162,7 +163,7 @@ describe("app tool approvals through production executor wiring", () => {
     const recheck = vi.spyOn(h.manager, "checkDetailed");
     expect(h.gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac,
-    }, h.main)?.choice).toBe("deny-once");
+    }, testSurface(h.main))?.choice).toBe("deny-once");
     if (changePolicy) recheck.mockImplementation(() => { throw new Error("policy recheck must not replace the answer"); });
     expect.soft(await pending).toMatchObject({ message: expect.stringContaining("the user denied the effect approval") });
     if (caught) expect.soft(h.caughtEffect).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("the user denied the effect approval") }));
@@ -177,9 +178,9 @@ describe("app tool approvals through production executor wiring", () => {
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
     const card = h.cards[0];
     const foreign = { id: kind === "floating-dock" ? 202 : 203, isDestroyed: () => false, send: vi.fn() } as unknown as WebContents;
-    if (kind === "second-main") h.surfaces.register("other-conversation", foreign);
-    expect(h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, foreign)).toBeNull();
-    expect(h.gate.listPendingRendererRequests(foreign)).toEqual([]);
+    if (kind === "second-main") h.surfaces.register("other-conversation", testSurface(foreign));
+    expect(h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(foreign))).toBeNull();
+    expect(h.gate.listPendingRendererRequests(testSurface(foreign))).toEqual([]);
     expect(h.handler).not.toHaveBeenCalled();
     expect(h.gate.pendingCount).toBe(1);
     h.allow();
@@ -209,7 +210,7 @@ describe("app tool approvals through production executor wiring", () => {
       await vi.waitFor(() => expect(h.cards).toHaveLength(index + 1));
       const card = h.cards[index];
       expect(card.sessionId).toBeUndefined();
-      h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, h.main);
+      h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
       expect(await pending).toBeInstanceOf(Error);
     }
     expect(h.classify).toHaveBeenCalledTimes(3);
@@ -240,7 +241,7 @@ describe("app tool approvals through production executor wiring", () => {
     const foreign = { id: 204, isDestroyed: () => false } as WebContents;
     expect(h.gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
-    }, foreign)).toBeNull();
+    }, testSurface(foreign))).toBeNull();
     expect(h.gate.pendingCount).toBe(1);
     h.allow();
     await expect(pending).resolves.toBe("panel result");

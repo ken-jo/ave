@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { withVerifiedWindowsFixture } from "../../../scripts/lib/windows-native-test-fixture.mjs";
 import { registerSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import * as capture from "../../main/windows-folder-capture.js";
 import * as pathKind from "../../main/windows-path-kind-launcher.js";
 import * as manifestParser from "../../plugins/agent-plugin-manifest.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../plugins/public-contract.js";
@@ -111,11 +112,11 @@ it.runIf(process.platform === "win32").each([
   const probes: Array<{ mockRestore(): void }> = [
     vi.spyOn(fs, "lstat").mockImplementation(fault),
     vi.spyOn(fs, "readFile").mockImplementation(fault),
-    vi.spyOn(pathKind, "listWindowsFolder").mockImplementation(fault),
-    vi.spyOn(pathKind, "readWindowsFolderFile").mockImplementation(fault),
+    vi.spyOn(capture, "listWindowsFolder").mockImplementation(fault),
+    vi.spyOn(capture, "readWindowsFolderFile").mockImplementation(fault),
+    vi.spyOn(capture, "holdWindowsFolderSelection").mockImplementation(fault),
+    vi.spyOn(capture, "statWindowsFolderEntry").mockImplementation(fault),
   ];
-  if ("holdWindowsFolderSelection" in pathKind) probes.push(vi.spyOn(pathKind, "holdWindowsFolderSelection").mockImplementation(fault));
-  if ("statWindowsFolderEntry" in pathKind) probes.push(vi.spyOn(pathKind, "statWindowsFolderEntry").mockImplementation(fault));
   try {
     await expect((operation === "preview" ? readLocalAgentPlugin : importStudioArchive)(source)).rejects.toMatchObject({ code: "capture-remote-target" });
     for (const probe of probes) expect(probe).not.toHaveBeenCalled();

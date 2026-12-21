@@ -24,6 +24,7 @@ import { OTHER_SUBJECT } from "./labels.js";
 function consentFieldLabel(t: Translate, field: string): string {
   if (field.startsWith("mcpServer:")) return t("gitMarketplace.consent.field.mcpServer", { id: field.slice("mcpServer:".length) });
   if (field.startsWith("hook:")) return t("gitMarketplace.consent.field.hook", { id: field.slice("hook:".length) });
+  if (field.startsWith("dependencyOrigin:")) return t("gitMarketplace.consent.field.dependencyOrigin", { id: field.slice("dependencyOrigin:".length) });
   switch (field) {
     case "*": return t("gitMarketplace.consent.field.all");
     case "minAppVersion": return t("gitMarketplace.consent.field.minAppVersion");

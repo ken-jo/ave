@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import type { UserOwnedSurfaceChoice } from "../../shared/permissions-events.js";
 import { NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON } from "../../permissions/decision-pipeline.js";
@@ -101,15 +102,15 @@ async function fixture(options: { outside?: boolean; mode?: "strict"; exactRule?
   const owner = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
     if (channel === "ave:approval:request") cards.push(card);
   } };
-  const gate = new ApprovalGate(owner as never);
+  const gate = new ApprovalGate(testSurface(owner));
   const request = vi.spyOn(gate, "requestAndWait");
   const approve = (card: ApprovalRequest, native: boolean) => {
     const decision = { requestId: card.id, choice: "allow-once" as const, ...(card.userOwnedSurface && !card.userOwnedSurfaceReviewFallback ? { userOwnedSurfaceChoice: options.surfaceChoice ?? "ask" } : {}), nonce: card.nonce, hmac: card.hmac };
-    return native ? gate.resolveFromDesktopRenderer(card.id, decision, owner as never) : gate.resolve(card.id, decision);
+    return native ? gate.resolveFromDesktopRenderer(card.id, decision, testSurface(owner)) : gate.resolve(card.id, decision);
   };
   const deny = (card: ApprovalRequest) => gate.resolveFromDesktopRenderer(card.id, {
     requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac,
-  }, owner as never);
+  }, testSurface(owner));
   let enter!: () => void;
   let release!: () => void;
   const reached = new Promise<void>(resolve => { enter = resolve; });

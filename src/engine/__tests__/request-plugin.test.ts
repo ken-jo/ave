@@ -8,6 +8,7 @@ import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
+import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -115,6 +116,7 @@ function makeLoop(opts: {
     toolRegistry,
     memoryManager: {
       sessions: {
+        ...makeTurnJournalStore(),
         saveSession: () => {},
         listSessions: () => [],
       },
@@ -293,7 +295,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(toolResult?.content).toContain("(없음)");
   });
 
-  it("recomputes deferral after request_plugin crosses the eager exposure ceiling", async () => {
+  it("counts extension candidates separately from deferred builtins after crossing the exposure ceiling", async () => {
     const provider = new RecordingProvider([
       [
         {
@@ -321,6 +323,15 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       availablePluginIds: ["heavy-plugin"],
       extraPluginTools,
     });
+    loop.deps.toolRegistry.register(createDynamicTool({
+      name: "surface_read",
+      description: "Read the surface",
+      source: "builtin",
+      category: "read",
+      deferredInSession: () => true,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "ok", isError: false }),
+    }));
 
     await loop.runTurn("heavy", undefined, undefined, {
       ...userKeyboardTurn(),
@@ -329,12 +340,14 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(provider.observedToolNames[0]).not.toContain("heavy_tool_0");
     expect(provider.observedToolNames[1]).toContain(TOOL_SEARCH_TOOL_NAME);
     expect(provider.observedToolNames[1]).not.toContain("heavy_tool_199");
+    expect(provider.observedToolNames[1]).not.toContain("surface_read");
     const messages = loop.getHistory().getMessages();
     const toolResult = messages.find((m) => m.role === "tool_result") as
       | { content: string; isError?: boolean }
       | undefined;
     expect(toolResult?.isError).not.toBe(true);
     expect(toolResult?.content).toContain("tool_search");
+    expect(toolResult?.content).toContain(`${extraPluginTools.length}개 후보`);
     expect(toolResult?.content).not.toContain("모두 로드됨");
   });
 

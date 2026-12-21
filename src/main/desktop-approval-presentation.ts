@@ -5,14 +5,51 @@ import type {
 } from "electron";
 import { APPROVAL_REQUEST_CHANNEL, CHANNELS } from "../contract/app-contract.js";
 import { type ApprovalCardPresenters, presentApproval, presentRequiredApproval } from "../permissions/approval-presentation.js";
+import { contentsForSurface } from "./approval-surfaces.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 
 export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
+  retireApproval(target, requestId, resolvedBy) {
+    contentsForSurface(target)?.send(CHANNELS.approval.settled, { requestId, ...(resolvedBy === undefined ? {} : { resolvedBy }) });
+  },
+  retireQuestion(target, requestId) {
+    contentsForSurface(target)?.send(CHANNELS.askUserQuestion.timeout, { requestId });
+  },
+  onRecovery(target, listener) {
+    const contents = contentsForSurface(target);
+    if (!contents) return listener(false);
+    const finish = (recovered: boolean) => {
+      contents.off("responsive", recover);
+      contents.off("destroyed", detach);
+      contents.off("render-process-gone", detach);
+      contents.off("did-navigate", detach);
+      contents.off("did-fail-provisional-load", handleCommittedErrorPage);
+      listener(recovered);
+    };
+    const detach = () => finish(false);
+    const recover = () => finish(true);
+    const handleCommittedErrorPage = (_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean) => {
+      if (isMainFrame) detach();
+    };
+    contents.once("responsive", recover);
+    contents.once("destroyed", detach);
+    contents.once("render-process-gone", detach);
+    contents.once("did-navigate", detach);
+    contents.on("did-fail-provisional-load", handleCommittedErrorPage);
+  },
   presentApprovalCard(target, card) {
-    presentRequiredApproval(() => target.send(APPROVAL_REQUEST_CHANNEL, card));
+    presentRequiredApproval(() => {
+      const contents = contentsForSurface(target);
+      if (!contents) throw new Error("no approval surface");
+      contents.send(APPROVAL_REQUEST_CHANNEL, card);
+    });
   },
   presentQuestionCard(target, card) {
-    presentRequiredApproval(() => target.send(CHANNELS.askUserQuestion.request, card));
+    presentRequiredApproval(() => {
+      const contents = contentsForSurface(target);
+      if (!contents) throw new Error("no approval surface");
+      contents.send(CHANNELS.askUserQuestion.request, card);
+    });
   },
 };
 

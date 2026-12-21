@@ -47,6 +47,8 @@ function caseInsensitivePattern(path: string): string {
 // Linux discovery depth; the admitted root is depth zero.
 export const SANDBOX_GIT_SCAN_DEPTH = 3;
 const MAX_GIT_SCAN_ENTRIES = 16_384;
+const GIT_SCAN_ENTRY_CHUNK = 256;
+const GIT_SCAN_DIRECTORY_CHUNK = 32;
 const MAX_GIT_METADATA_BYTES = 65_536;
 const MAX_GIT_METADATA_TOTAL_BYTES = 1_048_576;
 const MAX_GIT_ROOT_POLICY_BYTES = 16_384;
@@ -920,20 +922,20 @@ function addNestedGitControlPaths(
   budget: GitDiscoveryBudget,
   discovery?: GitControlDiscovery,
 ): boolean {
-  return withLocalityDecision(() => addNestedGitControlPathsInDecision(root, paths, routingPins, budget, discovery));
+  return withLocalityDecision(() => finishSynchronously(nestedGitControlSteps(root, paths, routingPins, budget, discovery)));
 }
 
 function provenLocal(path: string): boolean {
   return routeLocality(path) === "local";
 }
 
-function addNestedGitControlPathsInDecision(
+function* nestedGitControlSteps(
   root: string,
   paths: Set<string>,
   routingPins: Set<string>,
   budget: GitDiscoveryBudget,
   discovery?: GitControlDiscovery,
-): boolean {
+): Generator<undefined, boolean> {
   if (budget.entries <= 0 || !provenLocal(root)) return false;
   let canonicalRoot: string;
   try { canonicalRoot = realpathSync.native(root); }
@@ -944,6 +946,8 @@ function addNestedGitControlPathsInDecision(
     .map(path => ({ path, depth: discovery.previous!.directoryDepths?.get(path) ?? SANDBOX_GIT_SCAN_DEPTH })) : [])];
   const visited = new Set<string>();
   for (let index = 0; index < queue.length; index += 1) {
+    // A queue of empty directories also needs turns, even after the last listing.
+    if (index > 0 && index % GIT_SCAN_DIRECTORY_CHUNK === 0) yield;
     const current = queue[index]!;
     if (discovery?.isPathExcluded?.(current.path)) continue;
     // A plain directory listed under a proven one is proven by its parent; a link, a root or a frozen route walks again.
@@ -1017,6 +1021,7 @@ function addNestedGitControlPathsInDecision(
         if (budget.entries-- <= 0) {
           return false;
         }
+        if (budget.entries % GIT_SCAN_ENTRY_CHUNK === 0) yield;
         if ((discovery || process.platform !== "darwin") && gitScanIgnoredDirectories.has(entry.name.toLowerCase())) continue;
         const child = join(discovery ? canonical : current.path, entry.name);
         if (discovery && isPhysicalPathWithin(discovery.quarantineRoot, child)) continue;
@@ -1036,13 +1041,36 @@ function addNestedGitControlPathsInDecision(
 }
 
 // Sensitive/application literal denies include absent paths. Linux Git controls alone use existing entries plus a recoverable post-command quarantine sweep. Store locations come from their writers so changing a layout also changes this boundary. Routing paths supply identity only. Inherited write denies must be absolute literal denies independently emitted in the caller's final union; they can cover redundant descendants after every target is resolved.
-export function buildMandatorySandboxWritePolicy(
+export function buildMandatorySandboxWritePolicy(...args: Parameters<typeof mandatoryWritePolicySteps>) {
+  return finishSynchronously(mandatoryWritePolicySteps(...args));
+}
+
+function finishSynchronously<T>(steps: Generator<undefined, T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+// Each turn finishes its locality judgment before relinquishing the thread.
+// Windows drive mappings belong to one synchronous decision for the entire walk.
+export async function buildMandatorySandboxWritePolicyAsync(...args: Parameters<typeof mandatoryWritePolicySteps>) {
+  if (process.platform === "win32") throw new Error("Chunked write discovery requires POSIX");
+  const steps = mandatoryWritePolicySteps(...args);
+  for (;;) {
+    const step = withLocalityDecision(() => steps.next());
+    if (step.done) return step.value;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
+function* mandatoryWritePolicySteps(
   writeRoots: readonly FilesystemPathEntry[],
   userDataDir?: string,
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
   target?: "seatbelt",
-): {
+): Generator<undefined, {
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
   windowsRequiredWriteDenies: readonly string[];
@@ -1051,7 +1079,7 @@ export function buildMandatorySandboxWritePolicy(
   /** `link`: for `routing-link`, the protected name that is a symbolic link the container cannot mask. */
   narrowedWriteRoots: readonly { root: string; reason: "entry-budget" | "path-budget" | "filesystem-access" | "routing-link"; link?: string }[];
   gitControlSnapshot?: SandboxGitControlSnapshot;
-} {
+}> {
   if (inheritedWriteDenies.some(path => !isAbsolute(path) || /[*?\[\]]/.test(path))) throw new Error("Invalid inherited sandbox write deny");
   const rootSnapshots = writeRoots.map(entry => {
     const original = typeof entry === "string" ? entry : entry.path;
@@ -1141,7 +1169,9 @@ export function buildMandatorySandboxWritePolicy(
     const localRoutingPins = new Set<string>();
     const marker = join(root, ".git");
     if (!addGitControlPaths(marker, local, localRoutingPins, budget, gitDiscovery, process.platform === "win32" ? windowsVacantGitMarkers : undefined)
-      || !addNestedGitControlPaths(root, local, localRoutingPins, budget, gitDiscovery)) {
+      || !(process.platform === "win32"
+        ? addNestedGitControlPaths(root, local, localRoutingPins, budget, gitDiscovery)
+        : yield* nestedGitControlSteps(root, local, localRoutingPins, budget, gitDiscovery))) {
       const pathBytes = [...local, ...localRoutingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0);
       revoke(root, budget.entries <= 0 ? "entry-budget" : pathBytes > MAX_GIT_ROOT_POLICY_BYTES ? "path-budget" : "filesystem-access");
     }
@@ -1228,14 +1258,14 @@ export function buildMandatorySandboxWritePolicy(
   };
 }
 
-export function buildSeatbeltSandboxWritePolicy(
+export async function buildSeatbeltSandboxWritePolicy(
   writeRoots: readonly FilesystemPathEntry[],
   userDataDir?: string,
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
 ) {
   if (process.platform !== "darwin") throw new Error("Seatbelt write policy requires macOS");
-  const { allowWrite, denyWrite, narrowedWriteRoots, routingPins } = buildMandatorySandboxWritePolicy(
+  const { allowWrite, denyWrite, narrowedWriteRoots, routingPins } = await buildMandatorySandboxWritePolicyAsync(
     writeRoots, userDataDir, protectedRoutingPaths, inheritedWriteDenies, "seatbelt",
   );
   return {

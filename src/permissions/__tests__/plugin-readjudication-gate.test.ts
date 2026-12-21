@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -49,7 +50,7 @@ async function request(): Promise<EligibleRequest> {
 async function inspect(overrides: (input: EligibleRequest) => ApprovalRequestInput, onPending?: (input: ApprovalRequestInput) => void) {
   const input = overrides(await request());
   const surface = { send: vi.fn(), isDestroyed: () => false };
-  const gate = new ApprovalGate(() => surface as never);
+  const gate = new ApprovalGate(() => testSurface(surface));
   const pending = gate.requestAndWait(input);
   try {
     onPending?.(input);

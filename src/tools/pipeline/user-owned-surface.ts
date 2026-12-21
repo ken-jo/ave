@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { isDirectRuleAsk } from "../../permissions/decision-pipeline.js";
 import { t } from "../../i18n/runtime.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, type StandingAnswer, type StandingAnswerUse } from "../../permissions/pending-answer-policy.js";
@@ -101,7 +102,8 @@ async function resolveSurface(input: SurfaceInput): Promise<SurfaceResolution> {
     reason: permission.reason,
     ...(permission.forceModal ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false } : {}),
   };
-  decision = await gate.requestAndWait(bindPendingAnswerRequest(fallback, card));
+  const approvalPort: Pick<ApprovalPort, "requestAndWait"> = gate;
+  decision = await approvalPort.requestAndWait(bindPendingAnswerRequest(fallback, card));
   // A refused answer ends as the caller's host failure, under the first card's decision.
   const admitted = admitApprovalAnswer(decision, { requestId: fallbackId, toolName: fallback.toolName, toolUseId: fallback.invocationToolUseId });
   if (abortSupersedesApprovalDecision(request.abortSignal, decision)) return { permission, decision, answer: undefined };

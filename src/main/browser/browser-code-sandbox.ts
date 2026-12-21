@@ -1,8 +1,8 @@
 import { errorMessage } from "../../shared/error-message.js";
-import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
+import { BROWSER_CODE_API, type CodeSandboxApi, type CodeSandboxMethod } from "./code-sandbox-api.js";
 import { browserCodeArgumentError } from "../../shared/browser-code-signatures.js";
 import {
-  BROWSER_CODE_LIMITS,
+  CODE_SANDBOX_LIMITS,
   type BrowserCodeCallPayload,
 } from "./browser-code-sandbox-protocol.js";
 
@@ -54,7 +54,7 @@ const MAX_REGEX_PATTERN_CHARS = 256;
 const MAX_REGEX_QUANTIFIER_BOUND = 1000;
 
 export type BrowserCodeDispatcher = (
-  method: BrowserCodeMethod,
+  method: CodeSandboxMethod,
   args: Record<string, unknown>,
 ) => Promise<{ readonly ok: true; readonly result: BrowserCodeCallPayload } | { readonly ok: false; readonly error: string; readonly hostRefused?: true }>;
 
@@ -91,7 +91,7 @@ function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Clone plain JSON-like values at evaluator ingress/egress while stripping prototype chains and restricted keys. */
-function toSafeJsonValue(value: unknown, depth = 0, maxItems = BROWSER_CODE_LIMITS.maxCollectionSize): unknown {
+function toSafeJsonValue(value: unknown, depth = 0, maxItems = CODE_SANDBOX_LIMITS.maxCollectionSize): unknown {
   if (depth > 32) throw new BrowserCodeSandboxError("sandbox-limit", "Object nesting limit exceeded");
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -1295,7 +1295,10 @@ type SignalResult =
   | { readonly type: "break" }
   | { readonly type: "continue" };
 
-type SandboxFn = ((...args: unknown[]) => unknown | Promise<unknown>) & { readonly __sandboxFn?: true };
+type SandboxFn = ((...args: unknown[]) => unknown | Promise<unknown>) & {
+  readonly __sandboxFn?: true;
+  readonly __ns?: Record<string, unknown>;
+};
 
 function makeSandboxRecord(entries?: ReadonlyArray<readonly [string, unknown]>): Record<string, unknown> {
   const obj = Object.create(null) as Record<string, unknown>;
@@ -1305,6 +1308,25 @@ function makeSandboxRecord(entries?: ReadonlyArray<readonly [string, unknown]>):
     }
   }
   return obj;
+}
+
+/** Number(value) for sandbox values: primitives convert as in JavaScript; arrays and records go through their string form. */
+function toSandboxNumber(value: unknown): number {
+  if (value === null || value === undefined || typeof value === "number" || typeof value === "boolean" || typeof value === "string" || typeof value === "bigint") {
+    return Number(value);
+  }
+  return Number(safeToString(value));
+}
+
+/** Object reads on a callable see only its explicit namespace, never the function's own properties. */
+function propertySource(value: unknown): object | undefined {
+  if (typeof value === "function" && Object.hasOwn(value, "__ns")) return (value as SandboxFn).__ns;
+  return typeof value === "object" && value !== null ? value : undefined;
+}
+
+function recordEntries(value: unknown): [string, unknown][] {
+  const source = propertySource(value);
+  return isPlainObjectRecord(source) ? Object.entries(source).filter(([key]) => !FORBIDDEN_PROPS.has(key)) : [];
 }
 
 function safeToString(value: unknown): string {
@@ -1357,8 +1379,9 @@ class Interpreter {
   readonly logs: string[] = [];
 
   constructor(
+    private readonly api: CodeSandboxApi,
     private readonly dispatch: BrowserCodeDispatcher,
-    private readonly limits: typeof BROWSER_CODE_LIMITS,
+    private readonly limits: typeof CODE_SANDBOX_LIMITS,
   ) {}
 
   private step(): void {
@@ -1389,9 +1412,9 @@ class Interpreter {
     const root = new Env(null, true);
     const markFn = (fn: (...args: unknown[]) => unknown): SandboxFn => Object.assign(fn, { __sandboxFn: true as const });
 
-    const browserSdk = makeSandboxRecord();
-    for (const methodName of Object.keys(BROWSER_CODE_METHODS) as BrowserCodeMethod[]) {
-      browserSdk[methodName] = markFn((rawArgs?: unknown) => new SandboxPromise((async () => {
+    const sdk = makeSandboxRecord();
+    for (const methodName of this.api.methods) {
+      sdk[methodName] = markFn((rawArgs?: unknown) => new SandboxPromise((async () => {
         if (++this.browserCalls > this.limits.maxBrowserCalls) {
           throw new BrowserCodeSandboxError("sandbox-limit", `Exceeded ${this.limits.maxBrowserCalls} browser calls per execution`);
         }
@@ -1417,7 +1440,7 @@ class Interpreter {
         return toSafeJsonValue(reply.result, 0, this.limits.maxCollectionSize);
       })()));
     }
-    Object.freeze(browserSdk);
+    Object.freeze(sdk);
 
     const logFn = markFn((...args: unknown[]) => {
       this.recordLog(args);
@@ -1437,11 +1460,12 @@ class Interpreter {
     ]));
 
     const objectNs = Object.freeze(makeSandboxRecord([
-      ["keys", markFn((obj: unknown) => isPlainObjectRecord(obj) ? Object.keys(obj).filter((k) => !FORBIDDEN_PROPS.has(k)) : [])],
-      ["values", markFn((obj: unknown) => isPlainObjectRecord(obj)
-        ? Object.entries(obj).filter(([k]) => !FORBIDDEN_PROPS.has(k)).map(([, v]) => v) : [])],
-      ["entries", markFn((obj: unknown) => isPlainObjectRecord(obj)
-        ? Object.entries(obj).filter(([k]) => !FORBIDDEN_PROPS.has(k)) : [])],
+      ["keys", markFn((obj: unknown) => {
+        const source = propertySource(obj);
+        return isPlainObjectRecord(source) ? Object.keys(source).filter((key) => !FORBIDDEN_PROPS.has(key)) : [];
+      })],
+      ["values", markFn((obj: unknown) => recordEntries(obj).map(([, value]) => value))],
+      ["entries", markFn(recordEntries)],
       ["fromEntries", markFn((entries: unknown) => {
         const out = makeSandboxRecord();
         if (!Array.isArray(entries) && !(entries instanceof Map)) return out;
@@ -1456,18 +1480,15 @@ class Interpreter {
       ["assign", markFn((target: unknown, ...sources: unknown[]) => {
         if (!isPlainObjectRecord(target)) throw new BrowserCodeSandboxError("sandbox-type-error", "Object.assign target must be a plain object");
         for (const src of sources) {
-          if (isPlainObjectRecord(src)) {
-            for (const [k, v] of Object.entries(src)) {
-              if (!FORBIDDEN_PROPS.has(k)) target[k] = v;
-            }
-          }
+          for (const [key, value] of recordEntries(src)) target[key] = value;
         }
         return target;
       })],
       ["hasOwn", markFn((obj: unknown, key: unknown) => {
         const name = String(key);
         assertSafePropertyName(name);
-        return typeof obj === "object" && obj !== null && Object.hasOwn(obj, name);
+        const source = propertySource(obj);
+        return source !== undefined && Object.hasOwn(source, name);
       })],
     ]));
 
@@ -1546,14 +1567,16 @@ class Interpreter {
       ["reject", markFn((r?: unknown) => new SandboxPromise(Promise.reject(r instanceof Error ? r : new SandboxThrownError(r))))],
     ]));
 
-    root.declare("browser", browserSdk, true);
+    root.declare(this.api.namespace, sdk, true);
     root.declare("print", logFn, true);
     root.declare("console", Object.freeze(makeSandboxRecord([["log", logFn], ["info", logFn], ["warn", logFn], ["error", logFn]])), true);
     root.declare("JSON", jsonNs, true);
     root.declare("Math", mathNs, true);
     root.declare("Object", objectNs, true);
     root.declare("Array", arrayNs, true);
-    root.declare("Number", numberNs, true);
+    // Callable like JavaScript's Number, with its helpers read through the namespace record.
+    const numberFn = Object.freeze(Object.assign(markFn((...args: unknown[]) => (args.length === 0 ? 0 : toSandboxNumber(args[0]))), { __ns: numberNs }));
+    root.declare("Number", numberFn, true);
     root.declare("Promise", promiseNs, true);
     root.declare("String", markFn((...args: unknown[]) => (args.length === 0 ? "" : safeToString(args[0]))), true);
     root.declare("Boolean", markFn((v: unknown) => Boolean(v)), true);
@@ -1605,20 +1628,21 @@ class Interpreter {
       }
       return;
     }
-    if (typeof value !== "object" || value === null) {
+    const source = propertySource(value);
+    if (!source) {
       throw new BrowserCodeSandboxError("sandbox-type-error", "Cannot destructure null or primitive value as object");
     }
     const usedKeys = new Set<string>();
     for (const prop of target.props) {
       assertSafePropertyName(prop.key);
       usedKeys.add(prop.key);
-      let propVal = Object.hasOwn(value, prop.key) ? (value as Record<string, unknown>)[prop.key] : undefined;
+      let propVal = Object.hasOwn(source, prop.key) ? (source as Record<string, unknown>)[prop.key] : undefined;
       if (propVal === undefined && prop.defaultExpr) propVal = await this.evalExpr(prop.defaultExpr, env);
       await this.bindPattern(prop.target, propVal, env, mode);
     }
     if (target.rest) {
       const restObj = makeSandboxRecord();
-      for (const [k, v] of Object.entries(value)) {
+      for (const [k, v] of Object.entries(source)) {
         if (!usedKeys.has(k) && !FORBIDDEN_PROPS.has(k)) restObj[k] = v;
       }
       bind(target.rest, restObj);
@@ -1790,8 +1814,9 @@ class Interpreter {
       }
       case "forEach": {
         const targetVal = await this.evalExpr(stmt.rhs, env);
+        const source = propertySource(targetVal);
         const items: unknown[] = stmt.kind === "in"
-          ? (typeof targetVal === "object" && targetVal !== null ? Object.keys(targetVal).filter((k) => !FORBIDDEN_PROPS.has(k)) : [])
+          ? (source ? Object.keys(source).filter((k) => !FORBIDDEN_PROPS.has(k)) : [])
           : (Array.isArray(targetVal) || typeof targetVal === "string" || targetVal instanceof Set || targetVal instanceof Map
             ? [...(targetVal as Iterable<unknown>)]
             : []);
@@ -1930,10 +1955,11 @@ class Interpreter {
       const allowedUrlProps = new Set(["href", "origin", "protocol", "hostname", "host", "port", "pathname", "search", "searchParams", "hash"]);
       return typeof key === "string" && allowedUrlProps.has(key) ? (obj as unknown as Record<string, unknown>)[key] : undefined;
     }
-    if (typeof obj === "object") {
+    const source = propertySource(obj);
+    if (source) {
       const k = String(key);
       assertSafePropertyName(k);
-      return Object.hasOwn(obj, k) ? (obj as Record<string, unknown>)[k] : undefined;
+      return Object.hasOwn(source, k) ? (source as Record<string, unknown>)[k] : undefined;
     }
     return undefined;
   }
@@ -2239,8 +2265,9 @@ class Interpreter {
       throw new BrowserCodeSandboxError("sandbox-type-error", `URL.${propName} is not supported in browser sandbox`);
     }
 
-    if (typeof receiver === "object") {
-      const fn = Object.hasOwn(receiver, propName) ? (receiver as Record<string, unknown>)[propName] : undefined;
+    const source = propertySource(receiver);
+    if (source) {
+      const fn = Object.hasOwn(source, propName) ? (source as Record<string, unknown>)[propName] : undefined;
       if (fn === undefined && optional) return undefined;
       return this.callUserFn(fn, args);
     }
@@ -2324,8 +2351,8 @@ class Interpreter {
         const out = makeSandboxRecord();
         for (const prop of expr.props) {
           if (prop.kind === "spread") {
-            const src = await this.evalExpr(prop.expr, env);
-            if (typeof src === "object" && src !== null) {
+            const src = propertySource(await this.evalExpr(prop.expr, env));
+            if (src) {
               for (const [k, v] of Object.entries(src)) {
                 if (!FORBIDDEN_PROPS.has(k)) out[k] = v;
               }
@@ -2437,7 +2464,8 @@ class Interpreter {
           case "in": {
             const key = String(l);
             if (FORBIDDEN_PROPS.has(key)) return false;
-            return typeof r === "object" && r !== null && Object.hasOwn(r, key);
+            const source = propertySource(r);
+            return source !== undefined && Object.hasOwn(source, key);
           }
           default:
             throw new BrowserCodeSandboxError("sandbox-syntax-error", `Unsupported binary operator ${expr.op}`);
@@ -2529,19 +2557,22 @@ class Interpreter {
 }
 
 /** Parse and run code inside the air-gapped pure-TS AST evaluator with deterministic resource caps. */
-export async function runBrowserCodeInSandbox(
+export async function runCodeInSandbox(
+  api: CodeSandboxApi,
   code: string,
   dispatch: BrowserCodeDispatcher,
-  overrides: Partial<typeof BROWSER_CODE_LIMITS> = {},
+  overrides: Partial<typeof CODE_SANDBOX_LIMITS> = {},
 ): Promise<{ readonly value: unknown; readonly logs: string[] }> {
-  const limits = { ...BROWSER_CODE_LIMITS, ...overrides };
+  const limits = { ...CODE_SANDBOX_LIMITS, ...overrides };
   if (typeof code !== "string" || code.trim().length === 0 || code.length > limits.maxCodeChars) {
     throw new BrowserCodeSandboxError("sandbox-invalid-code", `Code must be a non-empty string of at most ${limits.maxCodeChars} characters`);
   }
   const lexer = new Lexer(code);
   const parser = new Parser(lexer);
   const stmts = parser.parseProgram();
-  const interpreter = new Interpreter(dispatch, limits);
+  const interpreter = new Interpreter(api, dispatch, limits);
   const value = await interpreter.runProgram(stmts);
   return { value, logs: [...interpreter.logs] };
 }
+
+export const runBrowserCodeInSandbox = runCodeInSandbox.bind(null, BROWSER_CODE_API);

@@ -6,7 +6,7 @@ import { createLogger } from "../lib/logger.js";
 import { registerWorkerOutputFlow } from "./worker-flow.js";
 import { partitionPluginDirectoryReadPaths, type PluginDirectoryReadGrantSnapshot } from "./plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrant } from "./plugin-directory-read-grant-types.js";
-import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
+import type { ChildProcess, StdioOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { lstatSync } from "node:fs";
@@ -44,7 +44,7 @@ import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHo
 import { liveMxcPluginChildHolder } from "./mxc-holder-lifetime.js";
 import {
   assertManagedChildProcessAdmissionOpen,
-  trackManagedChildProcess,
+  spawnManaged,
 } from "../main/managed-child-processes.js";
 import { terminateChildBestEffort } from "./child-termination.js";
 import {
@@ -337,13 +337,11 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     if (liveMxcPluginChildHolder(safePlugin) !== undefined) throw new MxcProcessContractError("A container worker requires its container entry");
     assertExtensionStartAllowed({ holder: "worker", start: { ...start, spend: true } });
   }
-  const child = spawn(executable, args, {
+  const child = spawnManaged(executable, args, {
     stdio: WORKER_STDIO,
     shell: false,
-    windowsHide: true,
     env: baseEnv,
-  });
-  trackManagedChildProcess(child, { label: `worker:${safePlugin}:${safeWorker}` });
+  }, { label: `worker:${safePlugin}:${safeWorker}`, requireProcessGroupReaper: false });
   return await openHandle(child, control, label);
 }
 

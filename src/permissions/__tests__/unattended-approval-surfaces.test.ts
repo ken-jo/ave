@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { expect, it, vi } from "vitest";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
@@ -20,9 +21,9 @@ function unattended<T>(run: () => T): T {
 async function withLiveGate(run: (gate: ApprovalGate) => Promise<void>): Promise<void> {
   const surface = makeMockWebContents();
   const capture = collectPermissionEvents();
-  const gate = new ApprovalGate(surface as never, undefined, 25);
+  const gate = new ApprovalGate(testSurface(surface), undefined, 25);
   const remote = { onPending: vi.fn(), onSettled: vi.fn() };
-  const unobserve = gate.observePendingApprovals(remote);
+  const unobserve = gate.observePending(remote);
   try {
     await unattended(() => run(gate));
     expect(surface.send).not.toHaveBeenCalled();
@@ -103,7 +104,7 @@ it("denies a direct extension-start card request before local or remote delivery
 
 it("refuses a composer question without consulting the attached desktop", async () => {
   const surface = makeMockWebContents();
-  const resolve = vi.fn(() => surface as never);
+  const resolve = vi.fn(() => testSurface(surface));
   const gate = new AskUserQuestionGate(resolve, 25);
   try {
     await expect(unattended(() => gate.ask({

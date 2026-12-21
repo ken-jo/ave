@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // The risky app-control rows through the real approval gate and the real single-flight approver: one host-built card,
 // this time only, a target re-check after Allow, and the shared core called at most once.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +41,7 @@ function harness(options: { waitMs?: number; mutations?: boolean } = {}) {
   const host = cardHost();
   const cards: ApprovalRequest[] = [];
   const surface = { isDestroyed: () => false, send: vi.fn((_channel: string, card: ApprovalRequest) => { cards.push(card); }) };
-  const gate = new ApprovalGate(surface as never, undefined, options.waitMs);
+  const gate = new ApprovalGate(testSurface(surface), undefined, options.waitMs);
   const approve = buildAppCommandCardApprover(buildSingleFlightAgentActionApprover(gate));
   const api = createLocalApi({ ipc: host.ipc, conversationCommandPort, ...(options.mutations === false ? {} : { mutations: host.port }), approve });
   const nextCard = async (count = 1): Promise<ApprovalRequest> => {

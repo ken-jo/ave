@@ -21,7 +21,7 @@ function frame(key: Buffer, id: number, payload: object, method?: string): Buffe
 }
 
 function holdWindowsHelper(image: string, digest: string, verifyLocation?: () => void) {
-  let held: ReturnType<typeof lockWindowsExecutable>;
+  let held: ReturnType<typeof lockWindowsExecutable> & { bytes: Buffer };
   try {
     held = lockWindowsExecutable(image);
   } catch (cause) {

@@ -137,15 +137,10 @@ describe("background output bounded waiting", () => {
     expect((await pending).output).toContain("no background shell");
     expect(vi.getTimerCount()).toBe(0);
   });
-  it.skipIf(process.platform === "win32").each(["dispose", "prune"])("%s releases the session handle but retains an inaccessible group for shutdown", async (action) => {
-    let denied = true;
+  it.skipIf(process.platform === "win32").each(["dispose", "prune"])("%s keeps observing a leaderless group through shutdown", async (action) => {
     let groupAlive = true;
-    const signal = vi.spyOn(process, "kill").mockImplementation((_pid, kind) => {
+    const signal = vi.spyOn(process, "kill").mockImplementation(() => {
       if (!groupAlive) throw Object.assign(new Error("gone"), { code: "ESRCH" });
-      if (kind === "SIGKILL") {
-        if (denied) throw Object.assign(new Error("denied"), { code: "EPERM" });
-        groupAlive = false;
-      }
       return true;
     });
     const f = register(true);
@@ -159,11 +154,11 @@ describe("background output bounded waiting", () => {
     manager.disposeSession("owner");
     expect(manager.read("owner", f.shellId)).toBeUndefined();
     expect(getManagedChildProcessCount()).toBe(1);
-    denied = false;
     const drain = forceKillAndDrainManagedChildProcesses("session-cleanup", TOOL_TIMEOUT_POLICY.processGroupPollMs + 20);
+    groupAlive = false;
     await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processGroupPollMs);
-    await expect(drain).resolves.toEqual({ killedCount: 1, unresolvedCount: 0 });
-    expect(signal.mock.calls.filter(([, kind]) => kind === "SIGKILL")).toHaveLength(2);
+    await expect(drain).resolves.toEqual({ killedCount: 0, unresolvedCount: 0 });
+    expect(signal.mock.calls.every(([, kind]) => kind === 0)).toBe(true);
   });
   it("rejects other sessions immediately without consuming the owner's output", async () => {
     const f = register(); f.stdout.emit("data", Buffer.from("private"));

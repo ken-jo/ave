@@ -8,7 +8,7 @@ import { SKILL_SELECTOR_ALLOWLIST, skillApprovalMaterial } from "../main/skill-s
 import { parsePluginSkillSelector } from "../shared/plugin-skill-selector.js";
 import { renderSkillReadResult, type SkillOverlay } from "../main/skill-overlay.js";
 import type { SkillApprovalsStore } from "../main/skill-approvals-store.js";
-import { admitApprovalAnswer, hostApprovalDenialReason, type AnsweredRecord, type ApprovalGate } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, hostApprovalDenialReason, type AnsweredRecord, type ApprovalPort } from "../permissions/approval-gate.js";
 import { ApprovalPersistenceError } from "../permissions/approval-persistence-guard.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf } from "../shared/chat-origin.js";
 import { markHostRefusal } from "./host-refusal.js";
@@ -46,7 +46,7 @@ export interface SkillLoadToolDeps {
   /** Persistent allowlist for user-authored skills. */
   approvals: SkillApprovalsStore;
   // First-use approval gate is constructed before tool registration and needs no late binding.
-  approvalGate: ApprovalGate;
+  approvalGate: Pick<ApprovalPort, "requestAndWait">;
   emit: (event: SkillLoadEvent) => void;
   /** Exact generation lease held while the materialized body is read and registered. */
   acquirePluginGeneration?: (

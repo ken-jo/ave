@@ -263,7 +263,7 @@ describe("Telegram bridge lifecycle (owner-driven connection)", () => {
   it("wires the approval gate to a card fenced by the live route and relays the press back", async () => {
     const observers: PendingApprovalObserver[] = [];
     const gate: TelegramRemoteApprovalGatePort = {
-      observePendingApprovals: (observer) => {
+      observePending: (observer) => {
         observers.push(observer);
         return () => {};
       },

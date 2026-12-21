@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,7 +92,7 @@ function remoteApprovalHarness(options: {
   const dock = deskDock();
 
   const gate = new ApprovalGate(
-    dock.webContents as never,
+    testSurface(dock.webContents),
     undefined,
     options.timeoutMs ?? 2_000,
   );
@@ -311,7 +312,7 @@ describe("telegram remote approval", () => {
     const pressed = coordinator.handleCallbackQuery(press(approveToken));
     expect(intercepted).toHaveBeenCalledOnce();
     if (outcome === "cancelled") expect(gate.cancelPendingRequest(request.id, request.sessionId, "project-scope-changed")).toBe(true);
-    if (outcome === "rejected") expect(gate.resolveFromDesktopRenderer(request.id, { ...deskEcho(dock, "allow-once"), nonce: "invalid" }, dock.webContents as never)?.choice).toBe("deny-once");
+    if (outcome === "rejected") expect(gate.resolveFromDesktopRenderer(request.id, { ...deskEcho(dock, "allow-once"), nonce: "invalid" }, testSurface(dock.webContents))?.choice).toBe("deny-once");
     await waiting;
     resume.resolve();
     await pressed;
@@ -480,7 +481,7 @@ describe("extension starts on the remote surface", () => {
     expect(spawned).toEqual([]);
     expect(harness.gate.pendingCount).toBe(1);
     const request = harness.dock.sent.at(-1);
-    harness.gate.resolveFromDesktopRenderer(request?.id ?? "", { requestId: request?.id ?? "", choice: "deny-once", nonce: request?.nonce as string, hmac: request?.hmac as string }, harness.dock.webContents as never);
+    harness.gate.resolveFromDesktopRenderer(request?.id ?? "", { requestId: request?.id ?? "", choice: "deny-once", nonce: request?.nonce as string, hmac: request?.hmac as string }, testSurface(harness.dock.webContents));
     await settling;
     expect(spawned).toEqual(keys.slice(0, 8));
   });
@@ -503,7 +504,7 @@ describe("extension starts on the remote surface", () => {
     // The same press again: that row is answered, so it is stale and changes nothing.
     await harness.coordinator.handleCallbackQuery(press(cards[0]?.approve ?? ""));
     expect(harness.client.answerCallbackQuery).toHaveBeenLastCalledWith("press-1", "This approval is no longer active");
-    harness.gate.resolveFromDesktopRenderer(harness.dock.sent[0]?.id ?? "", deskAnswer(harness.dock, ["yes", "no", "no"]), harness.dock.webContents as never);
+    harness.gate.resolveFromDesktopRenderer(harness.dock.sent[0]?.id ?? "", deskAnswer(harness.dock, ["yes", "no", "no"]), testSurface(harness.dock.webContents));
     await settling;
     expect(spawned).toEqual(["plugin-child:notes"]);
     // A press that arrives after the card was settled starts nothing.
@@ -521,7 +522,7 @@ describe("extension starts on the remote surface", () => {
     const cards = await remoteCards(harness.client, 3);
     await harness.coordinator.handleCallbackQuery(press(cards[0]?.deny ?? ""));
     await harness.coordinator.handleCallbackQuery(press(cards[1]?.approve ?? ""));
-    const settled = harness.gate.resolveFromDesktopRenderer(harness.dock.sent[0]?.id ?? "", deskAnswer(harness.dock, ["yes", "no", "yes"]), harness.dock.webContents as never);
+    const settled = harness.gate.resolveFromDesktopRenderer(harness.dock.sent[0]?.id ?? "", deskAnswer(harness.dock, ["yes", "no", "yes"]), testSurface(harness.dock.webContents));
     const [first, second, third] = (extensionStartApprovalRows(harness.dock.sent[0]?.args) ?? []).map((row) => row.id);
     expect(settled).toMatchObject({ choice: "allow-once", extensionStartChoices: { [first ?? ""]: "no", [second ?? ""]: "yes", [third ?? ""]: "yes" } });
     await settling;
@@ -535,7 +536,7 @@ describe("extension starts on the remote surface", () => {
     const cards = await remoteCards(harness.client, 3);
     await harness.coordinator.handleCallbackQuery(press(cards[1]?.approve ?? ""));
     const request = harness.dock.sent[0];
-    harness.gate.resolveFromDesktopRenderer(request?.id ?? "", { requestId: request?.id ?? "", choice: "deny-once", nonce: request?.nonce as string, hmac: request?.hmac as string }, harness.dock.webContents as never);
+    harness.gate.resolveFromDesktopRenderer(request?.id ?? "", { requestId: request?.id ?? "", choice: "deny-once", nonce: request?.nonce as string, hmac: request?.hmac as string }, testSurface(harness.dock.webContents));
     await settling;
     expect(spawned).toEqual(["mcp-stdio:files"]);
   });

@@ -13,9 +13,19 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import type { CdpSession } from "../browser-action-guard.js";
 
 const { runtime, decoder, termination } = vi.hoisted(() => ({
-  runtime: { mainDir: "", child: undefined as ChildProcess | undefined }, decoder: { stalled: false },
+  runtime: { mainDir: "", child: undefined as ChildProcess | undefined }, decoder: { stalled: false, inflation: undefined as Promise<void> | undefined },
   termination: { hold: undefined as ((child: ChildProcess) => Promise<void>) | undefined },
 }));
+vi.mock("node:zlib", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:zlib")>();
+  return {
+    ...actual,
+    inflate: (...args: Parameters<typeof actual.inflate>) => {
+      if (decoder.inflation) void decoder.inflation.then(() => actual.inflate(...args));
+      else actual.inflate(...args);
+    },
+  };
+});
 vi.mock("../../main-paths.js", async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
   get mainDir() { return runtime.mainDir; },
@@ -485,6 +495,59 @@ describe("browser capture stitch process", () => {
     },
   );
 
+  it.each(["stop", "duplicate"])("keeps the encode job pending through %s during scanline validation", async (reason) => {
+    const png = await encodeTestPng();
+    const child = mockStitchChild(42);
+    const onFault = vi.fn<(error: Error, closed: Promise<void>) => void>();
+    const stitcher = startCaptureStitcher(WIDTH, CONTENT_HEIGHT, onFault);
+    const settled = vi.fn();
+    const result = stitcher.encode().finally(settled).catch((error: unknown) => error);
+    const frame = replyFrame({ id: 0 }, png);
+    const release = deferred<void>();
+    decoder.inflation = release.promise;
+    try {
+      child.stdout?.emit("data", frame);
+      if (reason === "stop") stitcher.stop();
+      else child.stdout?.emit("data", frame);
+      expect(onFault).toHaveBeenCalledTimes(reason === "stop" ? 0 : 1);
+      void onFault.mock.calls[0]?.[1].then(settled);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+      child.emit("close", 1, null);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      decoder.inflation = undefined;
+      release.resolve();
+    }
+    await expect(result).resolves.toMatchObject({ code: "screenshot-failed" });
+    await onFault.mock.calls[0]?.[1];
+  });
+
+  it("keeps the tab busy after a duplicate reply closes the child until inflation finishes", async () => {
+    const png = await encodeTestPng();
+    const child = mockStitchChild(42);
+    child.stdin?.on("data", captureStitchFrames((message) => {
+      const { id, tile } = message as CaptureStitchRequest;
+      const frame = replyFrame({ id }, tile ? undefined : png);
+      child.stdout?.emit("data", frame);
+      if (!tile) child.stdout?.emit("data", frame);
+    }));
+    const session = tiledSession();
+    const release = deferred<void>();
+    decoder.inflation = release.promise;
+    try {
+      await expect(session.capture({ fullPage: true })).rejects.toMatchObject({ code: "screenshot-failed" });
+      child.emit("close", 1, null);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await expect(session.capture({})).rejects.toMatchObject({ code: "screenshot-busy" });
+    } finally {
+      decoder.inflation = undefined;
+      release.resolve();
+    }
+    await recovered(session);
+  });
+
   it("rejects an encode PNG with an understated zlib window", async () => {
     const stride = 1 + WIDTH * 4;
     const block = fixtureBytes(30 * stride);
@@ -536,15 +599,18 @@ describe("browser capture stitch process", () => {
       });
       try {
         child.stdout?.emit("data", frame);
+        if (kind === "encode acknowledgement") {
+          expect(jobs?.has(0)).toBe(true);
+          await within<unknown>(result, "the scanline validation", stitchWorkBound());
+        }
+        expect(jobs?.has(0)).toBe(false);
       } finally {
         lookup.mockRestore();
+        child.emit("close", 0, null);
       }
-      const pending = jobs?.has(0);
-      child.emit("close", 0, null);
       if (kind === "error reply") await expect(result).rejects.toThrow("decode failed");
       else await expect(result).resolves.toEqual(kind === "encode acknowledgement" ? png : undefined);
       expect(ownership).toEqual([true]);
-      expect(pending).toBe(false);
     },
   );
 
