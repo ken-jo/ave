@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, it, expect, vi, beforeEach } 
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { t } from "../../../i18n/index.js";
 import path from "node:path";
 import os from "node:os";
 import { existsSync, mkdtempSync, realpathSync } from "node:fs";
@@ -1175,7 +1176,8 @@ describe("ave:chat:send provenance", () => {
     };
     await expect(invoke(false)).resolves.toEqual(USER_KEYBOARD_REQUIRED);
     expect(dispatch).not.toHaveBeenCalled();
-    await invoke(true);
+    const result = { text: t("be_conversationLoop.cmdHelp"), toolCalls: [], route: "command" };
+    await expect(invoke(true)).resolves.toEqual(action === "send" ? result : { ok: true, result });
     expect(dispatch).toHaveBeenCalledOnce();
     expect(dispatch.mock.calls[0].slice(0, 3)).toEqual(["help", "", "user-keyboard"]);
   });
