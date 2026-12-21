@@ -37,6 +37,7 @@ interface Lease {
   version: string;
   handle: string;
   watermark: number;
+  pendingEvents?: PageBinding["pendingEvents"];
   session: string;
   cursors: Map<string, PageRange>;
   used: Set<string>;
@@ -148,17 +149,20 @@ export class TranscriptPageService {
     const close = () => this.retire(lease, false);
     try {
       owner.document.addEventListener("abort", close, { once: true });
-      // The group already receives live payloads. Retain their ordered identities across
-      // acquisition without duplicating private details or replaying live controls.
+      // The group receives live payloads. Open and the first foreground receipt
+      // split one bounded window of identities without replaying private details.
       const pendingEvents: NonNullable<PageBinding["pendingEvents"]> = [];
+      lease.pendingEvents = pendingEvents;
+      let sent = 0;
       const sub = admitted.timeline?.subscribe(event => {
         if (event.cursor <= lease.watermark) return;
-        if (lease.snapshot) return this.retire(lease);
-        if (pendingEvents.length === MAX_PENDING_EVENTS) {
+        if (!lease.pendingEvents) return this.retire(lease);
+        if (sent + lease.pendingEvents.length === MAX_PENDING_EVENTS) {
+          if (lease.snapshot) return this.retire(lease);
           lease.stop.abort(new TranscriptIndexError("resource"));
           return;
         }
-        pendingEvents.push({ cursor: event.cursor, emittedAt: event.emittedAt, kind: event.event.kind });
+        lease.pendingEvents.push({ cursor: event.cursor, emittedAt: event.emittedAt, kind: event.event.kind });
       }, { conversationId: sessionId, replay: "none" });
       lease.dispose = () => {
         owner.document.removeEventListener("abort", close);
@@ -187,8 +191,9 @@ export class TranscriptPageService {
           try { this.verify(item); } catch { /* verify retired the lease */ }
         }
       }, 1000).unref();
+      sent = pendingEvents.length;
       return { handle: lease.handle, version: lease.version, watermark: lease.watermark,
-        ...(pendingEvents.length ? { pendingEvents: pendingEvents.splice(0) } : {}), state: "ready" as const };
+        ...(sent ? { pendingEvents: pendingEvents.splice(0) } : {}), state: "ready" as const };
     } catch (error) {
       close();
       throw error;
@@ -352,6 +357,11 @@ export class TranscriptPageService {
         const waiter = [...this.pending].find(w => w.lease === lease && w.requestId === data.requestId);
         if (action === "ack") check(waiter?.delivered, "stale");
         if (waiter) this.end(waiter);
+        if (action === "ack" && !waiter?.speculative) {
+          const pendingEvents = lease.pendingEvents;
+          lease.pendingEvents = undefined;
+          if (pendingEvents?.length) return { ...ok, pendingEvents };
+        }
       }
       return ok;
     } catch (error) { return failure(error); }

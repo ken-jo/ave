@@ -28,7 +28,7 @@ export function useTranscriptPages(api: TranscriptPages, selection?: Selection) 
       if ("error" in page) {
         store.close();
         failed();
-      } else publish({ state: "ready", store, page, watermark: opened.watermark, pendingEvents: opened.pendingEvents ?? [] });
+      } else publish({ state: "ready", store, page, watermark: opened.watermark, pendingEvents: store.pendingEvents });
     });
     return () => { live = false; store.close(); };
   }, [api, selection]);

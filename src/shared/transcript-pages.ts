@@ -40,8 +40,10 @@ export const MAX_PENDING_EVENTS = 4096;
 const pendingEvent = z.strictObject({
   cursor: count, emittedAt: z.number(), kind: z.string().max(48).regex(/^[a-z]+(?:[.-][a-z]+)*$/),
 });
+const pendingEvents = z.array(pendingEvent).max(MAX_PENDING_EVENTS).optional();
+export const pageAck = z.strictObject({ ok: z.literal(true), pendingEvents });
 export const pageBinding = z.strictObject({
-  ...binding, watermark: count, pendingEvents: z.array(pendingEvent).max(MAX_PENDING_EVENTS).optional(), state: z.literal("ready"),
+  ...binding, watermark: count, pendingEvents, state: z.literal("ready"),
 }).refine(p => !p.pendingEvents || p.pendingEvents.every(({ cursor }, i, all) => cursor > (i ? all[i - 1].cursor : p.watermark)));
 export const pageAddress = z.union([
   z.strictObject({ kind: z.literal("gone") }),
@@ -60,7 +62,7 @@ export interface TranscriptPages {
   open(input: PageRequests["open"]): Reply<PageBinding>;
   read(input: PageRequests["read"]): Reply<Uint8Array>;
   locate(input: PageRequests["locate"]): Reply<z.infer<typeof pageAddress>>;
-  ack(input: PageRequests["ack"]): Reply<{ ok: true }>;
+  ack(input: PageRequests["ack"]): Reply<z.infer<typeof pageAck>>;
   cancel(input: PageRequests["cancel"]): Reply<{ ok: true }>;
   close(input: PageRequests["close"]): Reply<{ ok: true }>;
   onChanged(handler: (change: PageChange) => void): () => void;

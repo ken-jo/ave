@@ -9,7 +9,7 @@ import { projectPage, pageEnvelope } from "../../memory/transcript-page-reader.j
 import { randomId } from "../../memory/transcript-index-format.js";
 import { initPiiRedactionPolicy } from "../../shared/dlp.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
-import { PAGE_BYTES, pageBinding, pageSchema, type PageRequests } from "../../shared/transcript-pages.js";
+import { MAX_PENDING_EVENTS, PAGE_BYTES, pageBinding, pageSchema, type PageRequests } from "../../shared/transcript-pages.js";
 import { type PageOwner, TranscriptPageService } from "../transcript-page-service.js";
 
 const fixture = transcriptFixture();
@@ -72,15 +72,21 @@ it("isolates document, group, cursor direction and request identity, including c
   expect(await client().invoke("read", req)).toMatchObject({ error: "stale" });
 });
 
-it("retains only later live events through cold acquisition and retires a published revision", async () => {
+function liveClient() {
   const { write, sessions } = fixture();
   write([question("q")]);
   const timeline = createPlatformConversationTimeline();
   const publish = () => timeline.publish({ conversationId: SESSION_ID, event: { kind: "assistant.text.delta", text: "live" } });
   const view = client();
   view.owner.admit = () => ({ repository: sessions, active: true, timeline });
+  const open = () => view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(), surface: { kind: "live" } });
+  return { view, timeline, publish, open };
+}
+
+it("reconciles a delta after binding and retires the revision only after acknowledgement", async () => {
+  const { view, timeline, publish, open } = liveClient();
   const watermark = publish().cursor;
-  const pending = view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(), surface: { kind: "live" } });
+  const pending = open();
   const pendingEvents = [publish(), timeline.publish({ conversationId: SESSION_ID,
     event: { kind: "assistant.reasoning.delta", ownerDetail: { text: "private" } } })]
     .map(({ cursor, emittedAt, event }) => ({ cursor, emittedAt, kind: event.kind }));
@@ -89,23 +95,54 @@ it("retains only later live events through cold acquisition and retires a publis
   expect(opened).toHaveProperty("pendingEvents", pendingEvents);
   const { handle, version } = opened;
   const ticket = { handle, version, requestId: randomId() };
+  const { cursor, emittedAt, event } = publish();
   expect(decode(await view.invoke("read", { ...ticket, range: latest })).active).toBe(true);
-  expect(await view.invoke("ack", ticket)).toEqual({ ok: true });
+  expect(await view.invoke("ack", ticket)).toEqual({ ok: true, pendingEvents: [{ cursor, emittedAt, kind: event.kind }] });
   publish();
   expect(view.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "invalidated", handle, version }));
   expect(timeline.subscriberCount()).toBe(0);
 });
 
+it("reconciles a steady stream across open, read and receipt within one bounded window", async () => {
+  const { view, timeline, publish, open } = liveClient();
+  const stream = (count: number) => Array.from({ length: count }, () => {
+    const { cursor, emittedAt, event } = publish();
+    return { cursor, emittedAt, kind: event.kind };
+  });
+  const opening = open();
+  const early = stream(16);
+  const { handle, version, pendingEvents } = pageBinding.parse(await opening);
+  expect(pendingEvents).toEqual(early);
+  const ticket = { handle, version, requestId: randomId() };
+  const later = stream(16);
+  const reading = view.invoke("read", { ...ticket, range: latest });
+  later.push(...stream(16));
+  expect(decode(await reading).active).toBe(true);
+  later.push(...stream(MAX_PENDING_EVENTS - early.length - later.length));
+  expect(await view.invoke("ack", ticket)).toEqual({ ok: true, pendingEvents: later });
+  expect(timeline.subscriberCount()).toBe(1);
+  publish();
+  expect(timeline.subscriberCount()).toBe(0);
+});
+
+it("counts events already sent with the binding against the limit until receipt", async () => {
+  const { view, timeline, publish, open } = liveClient();
+  const opening = open();
+  publish();
+  const { handle, version } = pageBinding.parse(await opening);
+  const ticket = { handle, version, requestId: randomId() };
+  decode(await view.invoke("read", { ...ticket, range: latest }));
+  for (let i = 1; i < MAX_PENDING_EVENTS; i++) publish();
+  expect(timeline.subscriberCount()).toBe(1);
+  publish();
+  expect(timeline.subscriberCount()).toBe(0);
+  expect(await view.invoke("ack", ticket)).toMatchObject({ error: "stale" });
+});
+
 it("rejects a live acquisition that exceeds the bounded event window and releases its subscription", async () => {
-  const { write, sessions } = fixture();
-  write([question("q")]);
-  const timeline = createPlatformConversationTimeline();
-  const view = client();
-  view.owner.admit = () => ({ repository: sessions, active: true, timeline });
-  const pending = view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(), surface: { kind: "live" } });
-  for (let i = 0; i <= 4096; i++) {
-    timeline.publish({ conversationId: SESSION_ID, event: { kind: "assistant.text.delta", text: "live" } });
-  }
+  const { timeline, publish, open } = liveClient();
+  const pending = open();
+  for (let i = 0; i <= MAX_PENDING_EVENTS; i++) publish();
   expect(await pending).toMatchObject({ error: "resource" });
   expect(timeline.subscriberCount()).toBe(0);
 });

@@ -1,5 +1,5 @@
 import {
-  PAGE_BYTES, pageAddress, pageBinding, pageChange, pageSchema,
+  PAGE_BYTES, pageAck, pageAddress, pageBinding, pageChange, pageSchema,
   type DisplayPage, type PageBinding, type PageFailure, type PageRequests, type TranscriptPages,
 } from "../../../shared/transcript-pages.js";
 
@@ -81,7 +81,7 @@ export class TranscriptStore {
   private held = new Set<DisplayPage>();
   private session = "";
   private child = false;
-  private binding?: Pick<PageBinding, "handle" | "version">;
+  private binding?: PageBinding;
   private opening?: string;
   private closed = false;
   private unsubscribe?: () => void;
@@ -126,12 +126,16 @@ export class TranscriptStore {
         this.close();
         return stale;
       }
-      this.binding = { handle, version };
+      this.binding = { ...parsed };
       return parsed;
     } catch {
       this.close();
       return unavailable;
     }
+  }
+
+  get pendingEvents() {
+    return this.binding?.pendingEvents ?? [];
   }
 
   private invalidate() {
@@ -144,7 +148,7 @@ export class TranscriptStore {
     const binding = this.binding;
     if (!binding) return stale;
     try {
-      const reply = await this.api.locate({ ...binding, target, requestId: requestId() });
+      const reply = await this.api.locate({ handle: binding.handle, version: binding.version, target, requestId: requestId() });
       if (this.binding !== binding) return stale;
       if ("error" in reply) return reply;
       return pageAddress.parse(reply);
@@ -160,7 +164,7 @@ export class TranscriptStore {
     if ([...jobs.values()].filter(job => job.speculative === speculative).length >= (speculative ? 1 : 2)) {
       return { ok: false, error: "resource" };
     }
-    const ticket = { ...binding, requestId: requestId() };
+    const ticket = { handle: binding.handle, version: binding.version, requestId: requestId() };
     const cancel = () => {
       if (!this.requests.delete(ticket.requestId)) return;
       this.cache.finish(ticket);
@@ -191,6 +195,13 @@ export class TranscriptStore {
         if (!ack.ok) this.invalidate();
         return stale;
       }
+      const { pendingEvents } = pageAck.parse(ack);
+      if (pendingEvents?.length) {
+        // Validate cursor order and the shared limit across both replies.
+        binding.pendingEvents = pageBinding.parse({
+          ...binding, pendingEvents: [...this.pendingEvents, ...pendingEvents],
+        }).pendingEvents;
+      }
       this.requests.delete(ticket.requestId);
       const page = this.cache.publish(ticket, parsed, this.child);
       this.held.add(page);
@@ -217,7 +228,10 @@ export class TranscriptStore {
     for (const cancel of this.requests.values()) cancel();
     for (const page of this.held) this.release(page);
     if (this.opening) void this.api.cancel({ requestId: this.opening }).catch(() => {});
-    if (this.binding) void this.api.close(this.binding).catch(() => {});
+    if (this.binding) {
+      const { handle, version } = this.binding;
+      void this.api.close({ handle, version }).catch(() => {});
+    }
     this.binding = undefined;
   }
 }

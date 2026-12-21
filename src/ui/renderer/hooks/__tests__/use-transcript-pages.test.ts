@@ -13,6 +13,7 @@ const binding = { handle: "1".repeat(32), version: "2".repeat(32) };
 it("subscribes before open, validates and acknowledges receipt, and drops a retired view", async () => {
   const order: string[] = [];
   const pendingEvents = [{ cursor: 8, emittedAt: 100, kind: "assistant.text.delta" }];
+  const duringRead = [{ cursor: 9, emittedAt: 101, kind: "assistant.reasoning.delta" }];
   let send: (change: PageChange) => void = () => {};
   const close = vi.fn(async () => ({ ok: true as const }));
   const api: TranscriptPages = {
@@ -25,14 +26,14 @@ it("subscribes before open, validates and acknowledges receipt, and drops a reti
         previousAnswer: false, continuesTurn: false, continuesAfter: false };
       return new Uint8Array(new TextEncoder().encode(JSON.stringify(page)));
     },
-    async ack() { order.push("ack"); return { ok: true }; },
+    async ack() { order.push("ack"); return { ok: true, pendingEvents: duringRead }; },
     async locate() { return { kind: "gone" }; },
     cancel: vi.fn(async () => ({ ok: true as const })), close,
   };
   const hook = renderHook(() => useTranscriptPages(api, selection));
   await waitFor(() => expect(hook.result.current?.state).toBe("ready"));
   expect(order).toEqual(["subscribe", "open", "read", "ack"]);
-  expect(hook.result.current).toMatchObject({ watermark: 7, pendingEvents });
+  expect(hook.result.current).toMatchObject({ watermark: 7, pendingEvents: [...pendingEvents, ...duringRead] });
   act(() => send({ ...binding, kind: "invalidated", chatGroupId: "main" }));
   expect(hook.result.current).toEqual({ state: "unavailable", message: "app.sessionLoadFailed" });
   expect(order.at(-1)).toBe("unsubscribe");
