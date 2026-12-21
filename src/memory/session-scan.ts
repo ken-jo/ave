@@ -25,13 +25,13 @@ export function storedSchedule(row: ScheduleRunRecord): ScheduleRunRecord | null
   return { kind: row.kind, id: row.id, title: row.title, recordedAt: row.recordedAt, run: row.run };
 }
 
-export function isCompactBoundaryRecord(value: unknown): boolean {
+function isCompactBoundaryRecord(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const meta = isRecord(value.meta) ? value.meta : {};
   return value.role === "user" && meta.compactBoundary === true;
 }
 
-export function isRenderableUserRecord(value: unknown): value is Record<string, unknown> & {
+function isRenderableUserRecord(value: unknown): value is Record<string, unknown> & {
   role: "user";
   content: unknown;
 } {
@@ -101,8 +101,7 @@ export function scanCheckpointUser(path: string, sessionId: string, hooks?: Scan
   scanJsonlFile(path, {
     ...hooks, source: "checkpoint",
     onRecord(row, _bytes, span) {
-      if (isScheduleRunRecord(row)) return;
-      checkMessage(row);
+      // Snapshot recovery selects only the last renderable user, just like loadSession.
       if (isRenderableUserRecord(row)) {
         latest = row;
         hooks?.onUser?.(span);

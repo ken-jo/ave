@@ -520,10 +520,6 @@ export class WindowsSessionRepository extends SessionRepository {
     this.markSearchSourceChanged();
   }
 
-  protected override readScanMetadata(sessionId: string): SessionMetadata | null {
-    return this.readSessionMetadataForSearch(sessionId);
-  }
-
   protected override readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
     const path = join(this.sessionsDir, `${sessionId}.meta.json`);
     try {

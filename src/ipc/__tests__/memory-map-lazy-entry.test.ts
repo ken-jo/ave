@@ -38,9 +38,11 @@ describe('main entry and the memory map', () => {
     expect(reached).toEqual([]);
   });
 
-  it('still reaches the memory-map channel registration, so the walk covers the IPC domains', () => {
-    const reached = staticClosure(join(repoRoot, 'src', 'main.ts'));
-    expect(reached.has(join(repoRoot, 'src', 'ipc', 'domains', 'memory-map.ts'))).toBe(true);
+  it('loads the memory-map registration with desktop IPC and leaves the runtime deferred', () => {
+    const registration = join(repoRoot, 'src', 'ipc', 'domains', 'memory-map.ts');
+    expect(staticClosure(join(repoRoot, 'src', 'main.ts')).has(registration)).toBe(false);
+    const reached = staticClosure(join(repoRoot, 'src', 'ipc-bridge.ts'));
+    expect(reached.has(registration)).toBe(true);
     expect(reached.has(join(repoRoot, 'src', 'ipc', 'domains', 'memory-map-runtime.ts'))).toBe(false);
   });
 });

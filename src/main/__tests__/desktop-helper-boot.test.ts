@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrap } from "../../desktop-boot.js";
 
-const { host, start } = vi.hoisted(() => ({ host: {}, start: vi.fn() }));
+const { host, start, error } = vi.hoisted(() => ({ host: {}, start: vi.fn(), error: vi.fn() }));
+vi.mock("../../lib/logger.js", () => ({ createLogger: () => ({ error }) }));
 vi.mock("../../boot.js", () => ({ bootstrap: async () => ({ ready: true }) }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => host }));
 vi.mock("../../shared/ave-home.js", () => ({ getWindowsDesktopHomeSeal: vi.fn() }));
@@ -18,6 +19,7 @@ afterEach(() => {
   Object.defineProperty(process, "platform", { value: originalPlatform });
   vi.unstubAllEnvs();
   start.mockClear();
+  error.mockClear();
 });
 
 it.each([
@@ -32,4 +34,25 @@ it.each([
   await expect(bootstrap(".", null, () => null, launch)).resolves.toEqual({ ready: true });
   expect(start).toHaveBeenCalledTimes(calls);
   if (calls) expect(start).toHaveBeenCalledWith(host);
+});
+
+it("reports optional helper failure and returns the initialized services", async () => {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.stubEnv("AVE_HELPER_DAEMON", "1");
+  const failure = new Error("Handshake failed");
+  start.mockRejectedValueOnce(failure);
+  await expect(bootstrap(".", null, () => null, "interactive")).resolves.toEqual({ ready: true });
+  expect(error).toHaveBeenCalledWith({ err: failure }, expect.any(String));
+});
+
+it("preserves boot cancellation during helper startup", async () => {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.stubEnv("AVE_HELPER_DAEMON", "1");
+  const controller = new AbortController();
+  const reason = new Error("Startup cancelled");
+  start.mockImplementationOnce(async () => {
+    controller.abort(reason);
+    throw new Error("Handshake interrupted");
+  });
+  await expect(bootstrap(".", null, () => null, "interactive", controller.signal)).rejects.toBe(reason);
 });

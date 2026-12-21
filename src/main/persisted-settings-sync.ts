@@ -1,7 +1,7 @@
 // Boot readers run before SettingsService exists. Missing, corrupt, or mistyped data returns undefined. Each caller owns its default; this shared parser
 // must not invent one.
 import { existsSync, readFileSync } from "node:fs";
-import { settingsFilePath } from "../data/settings-store.js";
+import { settingsFilePath } from "../data/settings-file-path.js";
 
 // Boot defaults on unreadable settings; the later asynchronous settings service reports parse errors with user-facing machinery.
 export function readPersistedSystemSectionSync(

@@ -356,34 +356,42 @@ pub fn run() -> u8 {
         .take((MAX_REQUEST_BYTES + 1) as u64)
         .read_to_end(&mut request)
         .is_err()
-        || request.len() > MAX_REQUEST_BYTES
-        || !request.len().is_multiple_of(2)
     {
         return 2;
     }
-    let request: Vec<u16> = request
-        .chunks_exact(2)
-        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-        .collect();
-    let Ok(output) = read_reply(&request) else {
-        return 4;
-    };
-    let Some(hash) = hash_bytes(&output) else {
-        return 4;
+    let (output, receipt) = match lookup(&request) {
+        Ok(reply) => reply,
+        Err(status) => return status,
     };
     let mut stdout = io::stdout().lock();
     if stdout
         .write_all(&output)
         .and_then(|()| stdout.flush())
         .is_err()
+        || io::stderr().lock().write_all(receipt.as_bytes()).is_err()
     {
         return 3;
     }
-    let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    if writeln!(io::stderr().lock(), "CA1 {} {}", output.len(), digest).is_err() {
-        return 3;
-    }
     0
+}
+
+pub fn lookup(request: &[u8]) -> Result<(Vec<u8>, String), u8> {
+    if request.len() > MAX_REQUEST_BYTES || !request.len().is_multiple_of(2) {
+        return Err(2);
+    }
+    let request: Vec<u16> = request
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    let Ok(output) = read_reply(&request) else {
+        return Err(4);
+    };
+    let Some(hash) = hash_bytes(&output) else {
+        return Err(4);
+    };
+    let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let receipt = format!("CA1 {} {}\n", output.len(), digest);
+    Ok((output, receipt))
 }
 
 #[cfg(test)]

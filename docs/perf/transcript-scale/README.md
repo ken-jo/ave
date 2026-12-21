@@ -40,14 +40,14 @@ One warm-up precedes seven measured iterations per stage. The nearest-rank p90 o
 
 | Stage | Measurement boundary |
 |---|---|
-| `scan` | A separate process uses `scanSession` where available or `loadSession` on older revisions. It checks every role, ID, timestamp, order and row count. The bounded path also verifies zero whole-file reads, reads of at most 1 MiB and one file's worth of bytes. RSS is the process high-water mark. |
+| `scan` | A separate process calls `scanSessionRows` directly. Comparisons use `loadSession` on revisions that predate the scanner. The probe checks every role, ID, timestamp, order and row count. The bounded path also verifies zero whole-file reads, reads of at most 1 MiB and one file's worth of bytes. RSS is the process high-water mark. |
 | `open` | From an empty outgoing session, `resetAndResume` performs real restoration and token accounting, then `handleChatSessionHistory` projects the saved history. `openMs` covers both. The high-water RSS is sampled before serializing the reply and can include prior iterations. Heap growth is measured after collection with history and reply retained. `ipcBytes` is the size of `node:v8` serialization of the reply. It excludes transport framing and copies. |
 | `renderer` | A fresh 1280 × 720 page receives the reply before timing. `restoreMs` covers `historyToEntries`, `mountMs` covers root creation through synchronous commit, and `fcpMs` runs from restore start through first contentful paint. Every tile must show the expected last answer within 2 CSS px of the bottom. The probe counts DOM elements, reads collected heap via CDP before receipt, after receipt and after mount, and samples the largest renderer RSS every 150 ms through publishing. Short RSS peaks can be missed. |
 | `fourTiles` | At 10 MiB the same page also runs with four independent payloads and four 640 × 360 tiles. Scrolling and live updates target the first tile. This measures component cost in a single document. It does not open duplicate sessions or exercise multi-window coordination. |
 
 Scroll moves 240 CSS px per animation frame, 27 times up and 27 down. After discarding four intervals per page, `frameMs` pools 350 intervals and `over25` counts those strictly over 25 ms. Each text and reasoning series appends a new user message, warms up once and measures seven updates per page. The 49 samples per kind cover the reducer through synchronous commit, excluding timer delays and subsequent paint.
 
-The baseline fails at 1 GiB and 3 GiB with `ERR_STRING_TOO_LONG`. A successful offline scan alone does not make these sessions openable. The component and main intervals exclude app startup and transport, so adding them cannot establish click-to-visible latency.
+The scanner runs offline only. Production search rebuilds, boot, project detach and live open still use the full loader. The baseline fails at 1 GiB and 3 GiB with `ERR_STRING_TOO_LONG`. A successful offline scan alone does not make these sessions openable. The component and main intervals exclude app startup and transport, so adding them cannot establish click-to-visible latency.
 
 ## Performance targets by change
 

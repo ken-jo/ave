@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { withBenchmarkCleanup } from "../../scripts/perf/transcript-scale/cleanup.js";
+import { createBenchmarkRoot, withBenchmarkCleanup } from "../../scripts/perf/transcript-scale/cleanup.js";
 import {
   compareTable,
   parseOptions,
@@ -12,6 +12,13 @@ import { useTempDirs } from "../../src/__tests__/test-helpers.js";
 
 describe("transcript benchmark cleanup", () => {
   const makeDir = useTempDirs("transcript-scale-");
+
+  it("resolves a relative temporary directory before deriving the checkout path", () => {
+    const temp = makeDir();
+    const root = createBenchmarkRoot(relative(process.cwd(), temp));
+    expect(isAbsolute(root)).toBe(true);
+    expect(dirname(root)).toBe(temp);
+  });
 
   it.each(["SIGINT", "SIGTERM"] as const)("stops work on %s before removing the checkout and fixtures", async signal => {
     const root = makeDir();

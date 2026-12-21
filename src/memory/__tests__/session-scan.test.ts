@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, mkdirSync, openSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
+import { sha256Hex } from "../../lib/hex-digest-equal.js";
+import { dlpSafeCandidate } from "../../shared/dlp-safe-id.js";
+import { isValidSessionId } from "../../shared/session-id.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
-import { SessionRepository } from "../session-repository.js";
-import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { hasTranscriptUser, scanCheckpointUser, scanSessionRows, type SessionVisitor } from "../session-scan.js";
+import { liveTurnJournals, SessionRepository } from "../session-repository.js";
+import { WindowsSessionRepository } from "../session-repository-win32.js";
+import { SessionSearchIndex } from "../session-search-index.js";
+import { parseTurnInflightRecord, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER_ID = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -59,6 +65,53 @@ describe("sequential session scan", () => {
     return numbers.map(compactNum => ({ compactNum, snapshot: join(checkpointDir, `${compactNum}.jsonl`) }));
   }
 
+  // Supply the fixture's sidecars and callbacks without adding a scanner entry point to the repository.
+  function scanFixture(sessionId: string, visitor: SessionVisitor) {
+    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
+    const transcript = join(dir, `${sessionId}.jsonl`);
+    const journalPath = turnInflightPath(dir, sessionId);
+    const live = liveTurnJournals.has(journalPath);
+    function version(file: string) {
+      const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+      if (stat) return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.dev}:${stat.ino}`;
+    }
+    const metadataPath = join(dir, `${sessionId}.meta.json`);
+    const versions = new Map([transcript, metadataPath, journalPath].map(file => [file, version(file)]));
+    let journal = null;
+    if (!live && versions.get(journalPath)) {
+      journal = parseTurnInflightRecord(readFileSync(journalPath, "utf8"));
+      if (!journal) throw new TypeError("Invalid session journal");
+    }
+    const checkpoints = sessions.loadSessionMetadata(sessionId)?.checkpoints ?? [];
+    const latest = checkpoints.reduce((n, item) => Math.max(n, item.compactNum ?? -1), -1);
+    let checkpointUser: unknown;
+    if (latest >= 0 && !hasTranscriptUser(transcript)) {
+      const snapshot = join(dir, ".checkpoints", sessionId, `${latest}.jsonl`);
+      versions.set(snapshot, version(snapshot));
+      if (versions.get(snapshot)) checkpointUser = scanCheckpointUser(snapshot, sessionId);
+    }
+
+    // Derive fixture ids independently so a wrong index or displaced owner fails the comparison.
+    function rowId(seed: string | number, taken?: { has(id: string): boolean }) {
+      for (let collision = 0; collision < 64; collision++) {
+        const id = dlpSafeCandidate(attempt =>
+          `row-${sha256Hex(`${sessionId}:${seed}:${collision * 8 + attempt}`).slice(0, 32)}`, 8);
+        if (!id) break;
+        if (!taken?.has(id)) return id;
+      }
+      throw new Error("Cannot derive fixture row id");
+    }
+    const scan = scanSessionRows({
+      path: transcript, sessionId, journal, checkpointUser, deriveId: rowId, legacyId: rowId,
+      normalizeCapture: row => sessions.rehydrateToolResultArtifacts(sessionId, [row])[0],
+    }, visitor);
+    if (live !== liveTurnJournals.has(journalPath)
+      || [...versions].some(([file, before]) => version(file) !== before)) {
+      throw new Error("Session source changed during scan");
+    }
+    return scan;
+  }
+
   function compare() {
     const expected = sessions.loadSession(ID);
     if (!expected) throw new Error("Missing golden session");
@@ -67,7 +120,7 @@ describe("sequential session scan", () => {
     warn.mockClear();
     vi.mocked(readFileSync).mockClear();
     let count = 0;
-    const scan = sessions.scanSession(ID, {
+    const scan = scanFixture(ID, {
       onMessage(row, index) {
         expect(index).toBe(count);
         expect(row).toStrictEqual(expected[count++]);
@@ -186,6 +239,26 @@ describe("sequential session scan", () => {
     },
   );
 
+  it("matches the full loader when a file occupies the checkpoint directory", () => {
+    const answer = { role: "assistant", content: "after compaction" };
+    write([boundary, answer]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    rmdirSync(dirname(snapshot));
+    writeFileSync(dirname(snapshot), "not a directory");
+    expect(sessions.loadSession(ID)).toMatchObject([boundary, answer]);
+    expect(compare().messageCount).toBe(2);
+  });
+
+  it("matches the full loader when a checkpoint contains parseable non-message rows", () => {
+    write([boundary]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    const user = { role: "user", content: "recovered question" };
+    writeFileSync(snapshot, [null, user, {}, boundary].map(row => JSON.stringify(row)).join("\n"));
+    expect(sessions.loadSession(ID)).toMatchObject([boundary, user]);
+    expect(compare().messageCount).toBe(2);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("never stats or opens an unused checkpoint, even for the final version check", () => {
     write([{ role: "user", content: "present" }]);
     const [{ snapshot }] = prepareCheckpoints(1);
@@ -195,51 +268,110 @@ describe("sequential session scan", () => {
     expect(vi.mocked(openSync).mock.calls.filter(([file]) => file === snapshot)).toHaveLength(0);
   });
 
-  it.skipIf(process.platform === "win32").each([false, true])(
-    "keeps healthy sessions searchable with a looping checkpoint (recovery needed: %s)", async needed => {
-      write([needed ? boundary : { role: "user", content: "present" }]);
-      const [{ snapshot }] = prepareCheckpoints(1);
-      symlinkSync(snapshot, snapshot);
-      writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
-      if (needed) {
-        expect(() => sessions.loadSession(ID)).toThrow(expect.objectContaining({ code: "ELOOP" }));
-        expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(expect.objectContaining({
-          message: expect.stringContaining(ID), cause: expect.objectContaining({ code: "ELOOP" }),
-        }));
-      } else {
-        expect(sessions.loadSession(ID)).toHaveLength(1);
-      }
-      await sessions.verifyOrRebuildSearchIndex();
-      expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
-      if (needed) {
-        expect(sessions.searchSessions("summary")).toEqual([]);
-        expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
-      } else {
-        expect(sessions.searchSessions("present")).toMatchObject([{ sessionId: ID }]);
-        expect(warn).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it.skipIf(process.platform === "win32")("ignores a looping checkpoint only while the transcript has a user", async () => {
+    write([{ role: "user", content: "present" }]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    symlinkSync(snapshot, snapshot);
+    expect(compare().messageCount).toBe(1);
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(sessions.searchSessions("present")).toMatchObject([{ sessionId: ID }]);
+    expect(warn).not.toHaveBeenCalled();
+
+    write([boundary]);
+    const loop = expect.objectContaining({ code: "ELOOP" });
+    expect(() => sessions.loadSession(ID)).toThrow(loop);
+    const onMessage = vi.fn();
+    expect(() => scanFixture(ID, { onMessage })).toThrow(loop);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])("detects a recovery checkpoint changing during emission (present: %s)", present => {
     write([boundary]);
     const [{ snapshot }] = prepareCheckpoints(1);
     if (present) writeFileSync(snapshot, JSON.stringify({ role: "user", content: "old" }));
-    expect(() => sessions.scanSession(ID, { onMessage() {
+    expect(compare().messageCount).toBe(present ? 2 : 1);
+    expect(() => scanFixture(ID, { onMessage() {
       writeFileSync(snapshot, JSON.stringify({ role: "user", content: "replacement" }));
     } })).toThrow(/changed/i);
   });
 
-  it("isolates a checkpoint read failure after a successful stat", async () => {
-    write([boundary, { role: "assistant", content: "unrecovered" }]);
-    const [{ snapshot }] = prepareCheckpoints(1);
-    mkdirSync(snapshot);
-    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
-    expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(/checkpoint/i);
+  it("skips a listed transcript already missing when the full loader reaches it", async () => {
+    class ListedRepository extends SessionRepository {
+      protected override listSessionJsonlFiles() { return [`${OTHER_ID}.jsonl`, `${ID}.jsonl`]; }
+    }
+    sessions = new ListedRepository({ aveDir: dirname(dir) });
+    write([{ role: "user", content: "remaining" }]);
+    expect(() => scanFixture(OTHER_ID, { onMessage: vi.fn() })).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    expect(sessions.loadSession(OTHER_ID)).toBeNull();
+    expect(sessions.loadSession(ID)).toMatchObject([{ content: "remaining" }]);
+    const remove = vi.spyOn(SessionSearchIndex.prototype, "deleteSession");
     await sessions.verifyOrRebuildSearchIndex();
-    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
-    expect(sessions.searchSessions("unrecovered")).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
+    expect(remove).not.toHaveBeenCalled();
+    expect(sessions.searchSessions("remaining")).toMatchObject([{ sessionId: ID }]);
+  });
+
+  it.each([
+    { store: "standard", operation: "boot" },
+    { store: "standard", operation: "detach" },
+    { store: "policy-aware", operation: "boot" },
+    { store: "policy-aware", operation: "detach" },
+    { store: "recovery-enabled", operation: "boot" },
+  ])("matches full-loader rebuild failure on $store $operation", async ({ store, operation }) => {
+    const aveDir = dirname(dir);
+    const firstId = "00000000-1111-4222-8333-444444444444";
+    // Make the failure second regardless of the filesystem's enumeration order.
+    class OrderedRepository extends SessionRepository {
+      protected override listSessionJsonlFiles() { return super.listSessionJsonlFiles().sort(); }
+    }
+    sessions = store === "standard" ? new OrderedRepository({ aveDir }) : new WindowsSessionRepository({
+      aveDir, getSearchIndexPolicy: () => store === "recovery-enabled" ? "enabled-with-recovery" : "enabled",
+    });
+    writeFileSync(join(dir, `${firstId}.jsonl`), JSON.stringify({ role: "user", content: "earlier" }));
+    write([boundary]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    writeFileSync(snapshot, JSON.stringify({ role: "user", content: "question" }));
+    const later = join(dir, `${OTHER_ID}.jsonl`);
+    writeFileSync(later, JSON.stringify({ role: "user", content: "later" }));
+
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const denied = Object.assign(new Error("checkpoint denied"), { code: "EACCES" });
+    vi.mocked(readFileSync).mockImplementation((file, options) => {
+      if (file === snapshot) throw denied;
+      return fs.readFileSync(file, options);
+    });
+    vi.mocked(openSync).mockImplementation((...args) => {
+      if (args[0] === snapshot) throw denied;
+      return fs.openSync(...args);
+    });
+    try {
+      expect(() => scanFixture(ID, { onMessage: vi.fn() })).toThrow(denied);
+      expect(() => sessions.loadSession(ID)).toThrow(denied);
+      if (operation === "detach") {
+        await expect(sessions.detachSessionsFromProject(aveDir)).rejects.toMatchObject({
+          code: "SESSION_SEARCH_INDEX_REPAIR_FAILED", cause: denied,
+        });
+      } else if (store === "recovery-enabled") {
+        await expect(sessions.verifyOrRebuildSearchIndex()).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith({ error: denied }, "could not update session search index state");
+      } else {
+        await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toBe(denied);
+      }
+      expect(vi.mocked(readFileSync).mock.calls.some(([file]) => file === later)).toBe(false);
+      expect(vi.mocked(openSync).mock.calls.some(([file]) => file === later)).toBe(false);
+    } finally {
+      vi.mocked(readFileSync).mockReset();
+      vi.mocked(openSync).mockReset();
+    }
+
+    // Inspect the committed rows without triggering another policy admission.
+    const index = new SessionSearchIndex(aveDir);
+    expect(index.open()).toBe(true);
+    try {
+      expect(index.rowCount()).toBe(store === "standard" ? 1 : 0);
+      if (store === "standard") expect(index.query("earlier")).toMatchObject([{ sessionId: firstId }]);
+    } finally {
+      index.close();
+    }
   });
 
   it("preserves exact duplicate ownership after spilling a large id table", () => {
@@ -256,7 +388,7 @@ describe("sequential session scan", () => {
     const block = Buffer.alloc(MIB, 120);
     for (let i = 0; i < 32; i++) appendFileSync(path, block);
     appendFileSync(path, '"}\n');
-    expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(/row exceeds/i);
+    expect(() => scanFixture(ID, { onMessage: vi.fn() })).toThrow(/row exceeds/i);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -265,25 +397,16 @@ describe("sequential session scan", () => {
     const journal = turnInflightPath(dir, ID);
     mkdirSync(join(dir, ID));
     writeFileSync(journal, JSON.stringify({ v: 1 }));
-    const scan = () => sessions.scanSession(ID, { onMessage: vi.fn() });
+    const scan = () => scanFixture(ID, { onMessage: vi.fn() });
     expect(scan).toThrow(/journal/i);
     const denied = Object.assign(new Error("denied"), { code: "EACCES" });
     vi.mocked(readFileSync).mockImplementationOnce(() => { throw denied; });
     expect(scan).toThrow(denied);
   });
 
-  it("refuses to publish even a completed prefix when a later search source fails", async () => {
-    write([{ role: "user", content: "first transcript" }]);
-    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user" }));
-    await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toThrow(/missing/i);
-    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "second transcript" }));
-    await sessions.verifyOrRebuildSearchIndex();
-    expect(sessions.searchSessions("transcript")).toHaveLength(2);
-  });
-
   it("detects a journal appearing while its parent is being scanned", () => {
     write([{ role: "user", content: "visible", meta: { messageId: "u" } }]);
-    expect(() => sessions.scanSession(ID, { onMessage() {
+    expect(() => scanFixture(ID, { onMessage() {
       mkdirSync(join(dir, ID));
       writeFileSync(turnInflightPath(dir, ID), JSON.stringify({ v: 1, startedAt: 100 }));
     } })).toThrow(/changed/i);
@@ -293,12 +416,12 @@ describe("sequential session scan", () => {
     for (const row of [{}, null, { content: "no role" }, { role: "assistant" },
       { role: "tool_result", content: "no call" }, { kind: "schedule-run" }]) {
       write([row]);
-      expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(/invalid|missing/i);
+      expect(() => scanFixture(ID, { onMessage: vi.fn() })).toThrow(/invalid|missing/i);
     }
   });
 
   it("rejects invalid identities, missing transcripts and denied reads", () => {
-    const scan = (id: string) => sessions.scanSession(id, { onMessage: vi.fn() });
+    const scan = (id: string) => scanFixture(id, { onMessage: vi.fn() });
     expect(() => scan("../invalid")).toThrow(/invalid/i);
     expect(() => scan(ID)).toThrow(expect.objectContaining({ code: "ENOENT" }));
     write([{ role: "user", content: "visible" }]);
@@ -318,19 +441,51 @@ describe("sequential session scan", () => {
 
   it("rejects replacement during a scan and propagates consumer errors", () => {
     write([{ role: "user", content: "old", meta: { messageId: "u" } }]);
-    expect(() => sessions.scanSession(ID, { onMessage: () => { throw new SyntaxError("consumer"); } })).toThrow("consumer");
-    expect(() => sessions.scanSession(ID, { onMessage() {
+    expect(() => scanFixture(ID, { onMessage: () => { throw new SyntaxError("consumer"); } })).toThrow("consumer");
+    expect(() => scanFixture(ID, { onMessage() {
       renameSync(path, `${path}.old`);
       write([{ role: "user", content: "new", meta: { messageId: "u" } }]);
     } })).toThrow(/changed/i);
   });
 
-  it("rebuilds search from normalized rows without opening the live history", async () => {
+  it.each([
+    { store: "standard", operation: "boot" },
+    { store: "standard", operation: "detach" },
+    { store: "policy-aware", operation: "boot" },
+    { store: "policy-aware", operation: "detach" },
+  ])("uses the full loader despite an invalid orphan journal during $store $operation", async ({ store, operation }) => {
+    const aveDir = dirname(dir);
+    if (store === "policy-aware") {
+      sessions = new WindowsSessionRepository({ aveDir, getSearchIndexPolicy: () => "enabled" });
+    }
+    write([{ role: "user", content: "searchable question" }]);
+    mkdirSync(join(dir, ID));
+    writeFileSync(turnInflightPath(dir, ID), "{broken");
+    expect(() => scanFixture(ID, { onMessage: vi.fn() })).toThrow(/journal/i);
+    const load = vi.spyOn(sessions, "loadSession");
+    if (operation === "boot") await sessions.verifyOrRebuildSearchIndex();
+    else await sessions.detachSessionsFromProject(aveDir);
+    expect(load).toHaveBeenCalledWith(ID);
+    expect(sessions.searchSessions("searchable")).toMatchObject([{ sessionId: ID }]);
+  });
+
+  it("rebuilds the same search row through the live loader", async () => {
     write([boundary, schedule, { role: "user", content: [{ type: "text", text: "multipart search" }] },
       calls, result("b"), result("a"), { role: "user", content: "Title" }]);
+    expect(compare().messageCount).toBe(6);
     const load = vi.spyOn(sessions, "loadSession");
+    const upsert = vi.spyOn(SessionSearchIndex.prototype, "upsertSessionAdmitted");
+    await sessions.saveSessionMetadata(ID, { sessionKind: "main", projectRoot: dir });
+    expect(load).toHaveBeenCalledWith(ID);
+    expect(upsert).toHaveBeenCalledOnce();
+    const [[expected]] = upsert.mock.calls;
+    sessions.closeSearchIndex();
+    await SessionSearchIndex.deleteFile(join(dirname(dir), "search", "index.db"));
+    load.mockClear();
+    upsert.mockClear();
     await sessions.verifyOrRebuildSearchIndex();
-    expect(load).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledWith(ID);
+    expect(upsert.mock.calls).toStrictEqual([[expected]]);
     expect(sessions.searchSessions("multipart")).toMatchObject([{ sessionId: ID, title: "Title" }]);
     expect(sessions.searchSessions("Daily")).toEqual([]);
   });

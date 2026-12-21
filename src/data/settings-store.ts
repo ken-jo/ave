@@ -107,6 +107,7 @@ import { createLogger } from "../lib/logger.js";
 import type { MainLayoutSnapshot } from "../shared/main-layout.js";
 import { SecretDocumentStore, type SecretDocumentIdentity, type SecretEncryption, type SecretPolicy } from "./secret-document-store.js";
 import { isOwnerAwayAutoSkipMinutes, DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES } from "../shared/owner-away-permission.js";
+import { settingsFilePath } from "./settings-file-path.js";
 import { DEFAULT_SETTINGS } from "./settings-defaults.js";
 import { isAddressSearchEngine, type AddressSearchEngine } from "../shared/browser-address.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode, type AccessibilitySignalMode } from "../shared/accessibility-signals.js";
@@ -355,11 +356,7 @@ export type { LLMVendor, LLMVendorSettings };
 export { LLM_VENDORS };
 export type { ShortcutSettings, ShortcutSettingsPatch };
 
-/** Single source of truth for the settings file path. Both `SettingsService` (writer) and the pre-`whenReady` synchronous readers derive the
- * settings path from this helper so the two can never drift onto different files. `userDataPath` is `app.getPath("userData")` (e.g. on macOS `~/Library/Application Support/Ave`). */
-export function settingsFilePath(userDataPath: string): string {
-  return resolve(userDataPath, "ave-settings.json");
-}
+export { settingsFilePath };
 
 /** Read lazy vendor blocks through getLlmVendorSettings; provider defaults govern sampling and stale controls drop on write. */
 /** One failover route. `midConversation` is the user's explicit choice that this route may serve after the first model turn. */

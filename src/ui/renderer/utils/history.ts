@@ -118,6 +118,7 @@ export function historyToEntries(
       }
       const importedTrigger = importedTriggerFromMessage(m);
       if (importedTrigger) {
+        if (m.messageId !== undefined) importedTrigger.messageId = m.messageId;
         out.push(importedTrigger);
         continue;
       }
