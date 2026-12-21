@@ -1505,14 +1505,23 @@ export class SessionRepository {
     ];
   }
 
-  loadToolResultArtifact(sessionId: string, toolUseId: string): ToolResultArtifact | null {
+  /** Hydrate only validated child result stubs through the display reader's bounded file access. */
+  childDisplayMessage(sessionId: string, message: unknown, read: (path: string) => string | null) {
+    if (!isToolResultRecord(message) || !isToolResultStubContent(message.content)) return message;
+    const meta = isRecord(message.meta) ? message.meta : {};
+    const artifact = meta.outputArtifact !== undefined || normalizeArtifactUnavailable(meta.artifactUnavailable)
+      ? null : this.loadToolResultArtifact(sessionId, message.toolUseId, read);
+    return { ...message, content: artifact?.content ?? "", toolName: artifact?.toolName ?? message.toolName };
+  }
+
+  loadToolResultArtifact(sessionId: string, toolUseId: string, read = readUtf8FileIfPresent): ToolResultArtifact | null {
     if (!isValidSessionId(sessionId) || typeof toolUseId !== "string" || toolUseId.length === 0) {
       return null;
     }
     const paths = this.toolResultArtifactPaths(sessionId, toolUseId);
     try {
-      const content = readUtf8FileIfPresent(paths.contentPath);
-      const rawMeta = readUtf8FileIfPresent(paths.metaPath);
+      const content = read(paths.contentPath);
+      const rawMeta = read(paths.metaPath);
       if (content === null || rawMeta === null) return null;
       const meta = JSON.parse(rawMeta) as Record<string, unknown>;
       if (meta.toolUseId !== toolUseId) return null;

@@ -396,7 +396,9 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
           | (collision !== undefined ? flags.synthetic : 0) | (fold.answer ? flags.answer : 0)
           | (fold.start ? flags.start : 0) | (fold.steering ? flags.steering : 0) | (fold.imported ? flags.imported : 0)
           | (fold.checkpoint ? flags.divider : 0) | (message.role === "assistant" ? flags.assistant : 0)
-          | (message.role === "tool_result" ? flags.result : 0) | (meta.outputArtifact ? flags.capture : 0), 64);
+          | (message.role === "tool_result" ? flags.result : 0) | (meta.outputArtifact ? flags.capture : 0)
+          // A fragment can start mid-turn. Keep its absolute display position recoverable.
+          | (fold.entries << 16), 64);
         row.writeUInt32LE(collision ?? 0, 68);
         const time = message.role === "tool_result" ? NaN : meta.requestOnly === true ? Infinity
           : typeof meta.createdAt === "number" ? meta.createdAt : NaN;
