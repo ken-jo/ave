@@ -9,14 +9,12 @@
  * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed on the first spawn of each boot.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, opendir, readdir, readFile, readlink, rm, rmdir, statfs, symlink, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
-import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
 import { KeyedMutex } from "../../marketplace/app/keyed-mutex.js";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
-import { writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { availableFileSystemBytes, bindAveHomeFiles, openReadOnlyDirectory, streamReadOnlyFile, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
 import type { PluginDependencyPlatform } from "../public-contract.js";
@@ -120,7 +118,7 @@ function parseReceipt(pluginId: string, text: string): DependencyReceipt {
 
 async function fileDigest(path: string): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of streamReadOnlyFile(path)) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -175,7 +173,7 @@ export class PluginDependencyStore {
 
   private async ensureDir(path: string): Promise<void> {
     this.options.assertRuntimeBoundary?.();
-    await mkdir(path, { recursive: true, mode: 0o700 });
+    await bindAveHomeFiles(path).mkdir(path, { recursive: true, mode: 0o700 });
   }
 
   /** Boot step, under the host-instance lock and before any install: interrupted staging never survives a restart. */
@@ -219,7 +217,7 @@ export class PluginDependencyStore {
   private async writeReceipt(receipt: DependencyReceipt): Promise<void> {
     const path = this.receiptPath(receipt.pluginId);
     if (!receipt.pendingManifestSha256 && receipt.committed.length === 0 && receipt.pending.length === 0) {
-      await rm(path, { force: true });
+      await bindAveHomeFiles(path).remove(path, { force: true });
       return;
     }
     await this.ensureDir(dirname(path));
@@ -329,8 +327,9 @@ export class PluginDependencyStore {
     await this.updateReceipt(pluginId, () => ({ schemaVersion: 1, pluginId, committed: [], pending: [] }));
     this.deferred.delete(pluginId);
     await this.retire(pluginId);
-    const left = await readdir(join(this.dependencyRoot, pluginId)).catch(() => null);
-    if (left !== null && left.length === 0) await rm(join(this.dependencyRoot, pluginId), { recursive: true, force: true });
+    const pluginDir = join(this.dependencyRoot, pluginId);
+    const left = await readdir(pluginDir).catch(() => null);
+    if (left !== null && left.length === 0) await bindAveHomeFiles(pluginDir).remove(pluginDir, { recursive: true, force: true });
   }
 
   /** Counts roots removed after rechecking live references under lock, without retaining their paths. */
@@ -344,7 +343,7 @@ export class PluginDependencyStore {
     let removed = 0;
     async function* list(dir: string) {
       try {
-        yield* await opendir(dir);
+        yield* await openReadOnlyDirectory(dir);
       } catch (error) {
         if (abandoned && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -365,7 +364,7 @@ export class PluginDependencyStore {
           const path = join(pluginDir, dependencyId, sealKey);
           try {
             await this.makeWritable(path);
-            await rm(path, { recursive: true, force: true });
+            await bindAveHomeFiles(path).remove(path, { recursive: true, force: true });
           } catch (error) {
             // A file still open (Windows) keeps the root until the next retirement; nothing references it.
             this.options.onRetireFailure?.(path, error);
@@ -378,7 +377,7 @@ export class PluginDependencyStore {
         });
       }
       // Only an empty directory can be removed. Avoid listing all surviving roots again.
-      await rmdir(dir).catch(() => undefined);
+      await bindAveHomeFiles(dir).rmdir(dir).catch(() => undefined);
     }
     return removed;
   }
@@ -386,7 +385,7 @@ export class PluginDependencyStore {
   private async requireSpace(needed: number): Promise<number> {
     const available = this.options.availableBytes
       ? await this.options.availableBytes(this.stagingRoot)
-      : await statfs(this.stagingRoot).then(({ bavail, bsize }) => bavail * bsize);
+      : await availableFileSystemBytes(this.stagingRoot);
     if (available < needed) throw new PluginDependencyError("dependency-archive-limit", `staging needs ${needed} bytes, only ${available} available`);
     return available;
   }
@@ -395,7 +394,7 @@ export class PluginDependencyStore {
     const { artifact, declaration } = selected;
     await this.ensureDir(this.stagingRoot);
     await this.requireSpace(artifact.size);
-    const file = await open(path, "wx", 0o600);
+    const file = await bindAveHomeFiles(path).createExclusive(path, 0o600);
     let size = 0;
     const hash = createHash("sha256");
     const mismatch = () => new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${size} bytes, the manifest pins ${artifact.size}`);
@@ -406,7 +405,7 @@ export class PluginDependencyStore {
         if (size > artifact.size) throw mismatch();
         await this.requireSpace(chunk.byteLength);
         hash.update(chunk);
-        await file.writeFile(chunk);
+        await file.write(chunk);
       }
     } finally {
       await file.close();
@@ -439,7 +438,7 @@ export class PluginDependencyStore {
         await this.download(verifiedPath, selected, fetchArchive);
         const available = await this.requireSpace(1);
         const limits = { ...this.options.limits, maxEntryUncompressedBytes: available, maxTotalUncompressedBytes: available };
-        await mkdir(staging, { mode: 0o700 });
+        await bindAveHomeFiles(staging).mkdir(staging, { mode: 0o700 });
         const tree = await extractVerifiedArtifact({
           dependencyId: declaration.id, artifact, verifiedPath, staging, limits, allowSymlinks: this.allowSymlinks,
           requireSpace: (bytes) => this.requireSpace(bytes),
@@ -451,35 +450,36 @@ export class PluginDependencyStore {
         };
         await this.protectTree(staging, tree, artifact.executables, record);
         await this.ensureDir(dirname(root));
-        await renameDirectoryOnce(staging, root);
+        await bindAveHomeFiles(root).rename(staging, root);
         if (process.platform !== "win32") this.verifiedThisBoot.add(root);
         return record;
       } catch (error) {
         await this.makeWritable(staging);
-        await rm(staging, { recursive: true, force: true });
+        await bindAveHomeFiles(staging).remove(staging, { recursive: true, force: true });
         throw error;
       } finally {
-        await rm(verifiedPath, { force: true });
+        await bindAveHomeFiles(verifiedPath).remove(verifiedPath, { force: true });
       }
     });
   }
 
   private async protectTree(staging: string, tree: DependencyTree, executables: Readonly<Record<string, string>>, record: DependencySealRecord): Promise<void> {
+    const files = bindAveHomeFiles(staging);
     const declared = new Set(Object.values(executables));
     const ordered = [...tree.entries.values()].sort((a, b) => a.path.localeCompare(b.path));
     const target = (relPath: string) => join(staging, ...relPath.split(posix.sep));
     for (const entry of ordered) {
-      if (entry.kind === "directory") await mkdir(target(entry.path), { recursive: true, mode: 0o755 });
+      if (entry.kind === "directory") await files.mkdir(target(entry.path), { recursive: true, mode: 0o755 });
     }
     for (const entry of ordered) {
-      if (entry.kind === "symlink") await symlink(entry.target, target(entry.path));
+      if (entry.kind === "symlink") await files.symlink(entry.target, target(entry.path));
     }
     const mirror = `${JSON.stringify(record, null, 2)}\n`;
     await this.requireSpace(Buffer.byteLength(mirror));
-    await writeFile(join(staging, SEAL_MIRROR_FILE), mirror, { flag: "wx", mode: 0o444 });
+    await files.write(join(staging, SEAL_MIRROR_FILE), Buffer.from(mirror), { flag: "wx", mode: 0o444 });
     // File creation modes alone do not set the read-only attribute on every filesystem.
     const protect = async (path: string, mode: number) => {
-      await chmod(path, mode);
+      await files.chmod(path, mode);
       if (((await lstat(path)).mode & 0o222) !== 0) {
         throw new PluginDependencyError("dependency-seal-mismatch", "could not protect a sealed file");
       }
@@ -489,8 +489,8 @@ export class PluginDependencyStore {
       if (entry.kind === "file") await protect(target(entry.path), declared.has(entry.path) ? 0o555 : 0o444);
     }
     if (process.platform === "win32") return;
-    for (const entry of ordered) if (entry.kind === "directory") await chmod(target(entry.path), 0o755);
-    await chmod(staging, 0o755);
+    for (const entry of ordered) if (entry.kind === "directory") await files.chmod(target(entry.path), 0o755);
+    await files.chmod(staging, 0o755);
   }
 
   /** Read-only files cannot be removed on Windows; restore write access before deleting a root. */
@@ -502,7 +502,7 @@ export class PluginDependencyStore {
       if (info.isDirectory()) {
         for (const name of await readdir(current)) await walk(join(current, name));
       }
-      if (!info.isSymbolicLink()) await chmod(current, info.isDirectory() ? 0o755 : 0o644).catch(() => undefined);
+      if (!info.isSymbolicLink()) await bindAveHomeFiles(current).chmod(current, info.isDirectory() ? 0o755 : 0o644).catch(() => undefined);
     };
     await walk(path);
   }
