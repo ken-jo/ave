@@ -956,8 +956,8 @@ export class PluginMarketplaceService {
 }
 
 /** Unattended updates hold a changed or new dependency download host for review; a user-reviewed install seals it. */
-async function sealGitInstallDependencies(pluginId: string, manifest: PluginManifest, unattended: boolean, signal: AbortSignal | undefined, onAnnounced: () => void): Promise<DependencySealRecord[] | null> {
-  if ((manifest.runtimeDependencies?.length ?? 0) === 0) return null;
+async function sealGitInstallDependencies(pluginId: string, manifest: PluginManifest, unattended: boolean, signal: AbortSignal | undefined, onAnnounced: () => void): Promise<DependencySealRecord[]> {
+  if ((manifest.runtimeDependencies?.length ?? 0) === 0) return [];
   const { sealPluginDependencies, PluginDependencyOriginReviewError } = await import("./dependencies/host.js");
   try {
     return (await sealPluginDependencies(manifest, { originAuthority: unattended ? "committed" : "user", onAnnounced, ...(signal ? { signal } : {}) })).records;

@@ -1,4 +1,8 @@
 /** Git installs use the artifact transaction and v4 provenance receipt without envelope verification. */
+import { pluginDependencyStore, sealPluginDependencies, setPluginDependencyStoreForTest } from "../dependencies/host.js";
+import { currentDependencyPlatform } from "../dependencies/declaration.js";
+import { PluginDependencyStore } from "../dependencies/store.js";
+import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../marketplace-artifact-limits.js";
 import { PluginMarketplaceService } from "../marketplace.js";
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
@@ -120,9 +124,11 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
     paths = makeTestPluginPaths({ rootDir: testDir, cacheRoot });
     service = new PluginMarketplaceService(paths);
+    setPluginDependencyStoreForTest(new PluginDependencyStore({ runtimeRoot: join(testDir, "runtime"), limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS }));
   });
 
   afterEach(async () => {
+    setPluginDependencyStoreForTest(undefined);
     vi.restoreAllMocks();
     await rm(testDir, { recursive: true, force: true });
     if (priorEnv === undefined) delete process.env.AVE_DEV;
@@ -132,6 +138,34 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
 
   const install = (forPlan: PluginInstallPlan, artifact = staged(forPlan), activate = activateAndCommitPreparedPluginForTest) =>
     service.installGitPlugin(forPlan, { stage: async () => artifact, activatePreparedArtifact: activate });
+
+  const tool = Buffer.from("#!/bin/sh\necho tool\n");
+  const platform = currentDependencyPlatform();
+  if (!platform) throw new Error("unsupported test platform");
+  const dependencyManifest = {
+    id: "alpha", version: "2.0.0", description: "alpha", tools: [],
+    requires: { minAppVersion: "0.17.0" },
+    runtimeDependencies: [{
+      id: "tool", license: "MIT", sourceUrl: "https://example.com/tool",
+      artifacts: { [platform]: {
+        url: "https://assets.example.com/tool", archive: "file" as const,
+        size: tool.length, sha256: createHash("sha256").update(tool).digest("hex"), executables: { tool: "tool" },
+      } },
+    }],
+  };
+
+  it("retires the last dependency and requires review to reintroduce its download host", async () => {
+    await install(plan());
+    const deps = pluginDependencyStore();
+    const fetchArchive = vi.fn(async () => tool);
+    const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive });
+    await deps.commit("alpha", records);
+    await install(plan("2.0.0"));
+    expect((await deps.readReceipt("alpha")).committed).toEqual([]);
+    expect(await deps.hasRoot("alpha", "tool", records[0].sealKey)).toBe(false);
+    await expect(sealPluginDependencies(dependencyManifest, { originAuthority: "committed", fetchArchive })).rejects.toMatchObject({ code: "dependency-origin-review" });
+    expect(fetchArchive).toHaveBeenCalledOnce();
+  });
 
   const entry = async () => (await readPluginRegistry(registryPath)).plugins.find((item) => item.id === "alpha");
 
