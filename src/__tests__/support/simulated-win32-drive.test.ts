@@ -28,12 +28,11 @@ vi.mock("node:child_process", async original => {
 });
 
 const host = process.platform;
+const temporary = useTempDirs("simulated-configuration-");
+useConfigurationOwner();
 afterEach(() => { setProcessPlatform(host); });
 
 describe("simulated configuration boundary", () => {
-  const temporary = useTempDirs("simulated-configuration-");
-  useConfigurationOwner();
-
   it("preserves native modules and handle calls on a captured Windows host", async () => {
     const actualFs = await vi.importActual<typeof filesystem>("node:fs");
     expect(simulatedConfigurationFs(actualFs, "win32")).toBe(actualFs);
@@ -55,10 +54,7 @@ describe("simulated configuration boundary", () => {
     const [row] = facts.pinWindowsPaths([file]);
     const descriptor = filesystem.openSync(file, "r");
     try {
-      const fs = simulatedConfigurationFs(filesystem, nativeHost);
-      const stat = fs.fstatSync(descriptor, { bigint: true });
-      expect(fs.statSync(file, { bigint: true }).ctimeNs).toBe(stat.ctimeNs);
-      expect(fs.statSync(`${file}.missing`, { bigint: true, throwIfNoEntry: false })).toBeUndefined();
+      const stat = simulatedConfigurationFs(filesystem, nativeHost).fstatSync(descriptor, { bigint: true });
       expect(BigInt(row!.volumeSerialNumber!)).toBe(stat.dev);
       expect(BigInt(row!.fileIndex!)).toBe(stat.ino);
       expect((BigInt(row!.changeTime!) - 116444736000000000n) * 100n).toBe(stat.ctimeNs);

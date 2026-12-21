@@ -13,7 +13,7 @@ async function run(job: Job, home: string, dir: string) {
       const result = summarize(samples.map(({ failure, ms, count, wholeReads, peakMiB }): Sample =>
         failure ? { error: failure } : { scanMs: ms, rows: count, wholeReads, peakRssMiB: peakMiB },
       ));
-      return { ...result, reader: bounded ? "scanSession" : "loadSession" };
+      return { ...result, reader: bounded ? "scanSessionRows" : "loadSession" };
     }
     case "open": {
       const { measureOpen } = await import("./open.js");

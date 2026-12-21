@@ -15,23 +15,23 @@ export interface SessionVisitor {
   onSchedule?(record: ScheduleRunRecord): void;
 }
 
-export function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
+function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
   return isRecord(row) && row.kind === "schedule-run";
 }
 
-export function storedSchedule(row: ScheduleRunRecord): ScheduleRunRecord | null {
+function storedSchedule(row: ScheduleRunRecord): ScheduleRunRecord | null {
   if (typeof row.title !== "string" || !Number.isFinite(row.recordedAt) || !isValidStoredRun(row.run, row.run?.routineId)
     || row.id !== scheduleRunKey(row.run.routineId, row.run.firedAt)) return null;
   return { kind: row.kind, id: row.id, title: row.title, recordedAt: row.recordedAt, run: row.run };
 }
 
-export function isCompactBoundaryRecord(value: unknown): boolean {
+function isCompactBoundaryRecord(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const meta = isRecord(value.meta) ? value.meta : {};
   return value.role === "user" && meta.compactBoundary === true;
 }
 
-export function isRenderableUserRecord(value: unknown): value is Record<string, unknown> & {
+function isRenderableUserRecord(value: unknown): value is Record<string, unknown> & {
   role: "user";
   content: unknown;
 } {

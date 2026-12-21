@@ -24,18 +24,15 @@ export function stubSimulatedWindowsStateEnvironment(): void {
   }
 }
 
-/** Path and descriptor reads must agree on the simulated clock's 100ns precision. */
+/** The simulated native clock has 100ns precision, including reads of the same host descriptor. */
 export function simulatedConfigurationFs(actual: typeof Fs, nativeHost = host): typeof Fs {
   if (nativeHost === "win32") return actual;
-  function withNativeClock(stat: Fs.Stats | Fs.BigIntStats | undefined) {
-    return process.platform === "win32" && stat && "ctimeNs" in stat
+  const fstatSync = ((...args: Parameters<typeof actual.fstatSync>) => {
+    const stat = Reflect.apply(actual.fstatSync, undefined, args);
+    return process.platform === "win32" && "ctimeNs" in stat
       ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ctimeNs: stat.ctimeNs / 100n * 100n }) : stat;
-  }
-  return {
-    ...actual,
-    fstatSync: (...args: Parameters<typeof actual.fstatSync>) => withNativeClock(actual.fstatSync(...args)),
-    statSync: (...args: Parameters<typeof actual.statSync>) => withNativeClock(actual.statSync(...args)),
-  };
+  }) as typeof actual.fstatSync;
+  return { ...actual, fstatSync };
 }
 
 /** A foreign kernel cannot validate retained Windows handles; stay on the simulated facts path. */

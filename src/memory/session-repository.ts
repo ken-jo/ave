@@ -1,4 +1,3 @@
-import { constants as bufferLimits } from "node:buffer";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
@@ -49,10 +48,6 @@ import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-i
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import {
-  hasTranscriptUser, isCompactBoundaryRecord, isRenderableUserRecord, isScheduleRunRecord,
-  scanCheckpointUser, scanSessionRows, storedSchedule, type SessionVisitor,
-} from "./session-scan.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import {
   appendJsonlRecords,
@@ -72,6 +67,9 @@ import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
 
 const log = createLogger("memory");
+function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
+  return isRecord(row) && row.kind === "schedule-run";
+}
 
 // Track written row ids plus file size and mtime; append completion-order results only while the prior prefix remains valid.
 const transcriptWriteStates
@@ -447,7 +445,7 @@ const LEGACY_ROW_ID_MAX_DLP_ATTEMPTS = 8;
 const LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS = 64;
 
 // Derive ids for unlabelled disk rows deterministically; live in-memory rows use the separate random minter.
-function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
+function legacyRowId(sessionId: string, index: number, taken: ReadonlySet<string>): string {
   for (let collision = 0; collision < LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS; collision += 1) {
     const candidate = dlpSafeCandidate((dlpAttempt) => {
       // Keep the candidate counter flat so existing deterministic ids remain stable.
@@ -500,10 +498,17 @@ function stampLegacyRowIds(sessionId: string, messages: unknown[]): unknown[] {
   });
 }
 
-function latestCheckpointNumber(metadata: SessionMetadata | null) {
-  return metadata?.checkpoints?.reduce<number | undefined>((latest, { compactNum }) =>
-    compactNum !== undefined && Number.isInteger(compactNum) && compactNum >= 0
-      && (latest === undefined || compactNum > latest) ? compactNum : latest, undefined);
+function isCompactBoundaryRecord(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const meta = isRecord(value.meta) ? value.meta : {};
+  return value.role === "user" && meta.compactBoundary === true;
+}
+
+function isRenderableUserRecord(value: unknown): value is Record<string, unknown> & {
+  role: "user";
+  content: unknown;
+} {
+  return isRecord(value) && value.role === "user" && "content" in value && !isCompactBoundaryRecord(value);
 }
 
 function findLatestRenderableUserRecord(messages: readonly unknown[]): unknown | null {
@@ -1142,22 +1147,15 @@ export class SessionRepository {
   }
 
   // Fold only orphaned sidecars into recovered history; live local turns keep their sidecars untouched.
-  private orphanedTurn(sessionId: string, invalid: "warn" | "throw") {
+  private recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
     if (this.isTurnJournalLive(sessionId)) return null;
     const raw = readUtf8FileIfPresent(turnInflightPath(this.sessionsDir, sessionId));
     if (raw === null) return null;
     const record = parseTurnInflightRecord(raw);
     if (!record) {
-      if (invalid === "throw") throw new TypeError("Invalid session journal");
       log.warn({ sessionId }, "ignoring unreadable turn in-flight record");
       return null;
     }
-    return record;
-  }
-
-  private recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
-    const record = this.orphanedTurn(sessionId, "warn");
-    if (!record) return null;
     const recovered = recoverInterruptedTurn(
       messages,
       record,
@@ -1182,10 +1180,7 @@ export class SessionRepository {
   protected buildIndexInput(sessionId: string, messages: unknown[], metadata = this.loadSessionMetadata(sessionId)): IndexedSessionInput | null {
     const content = extractSearchableContent(messages);
     if (!content) return null;
-    return this.searchInput(sessionId, metadata, content, this.deriveSessionSummary(sessionId, messages).title);
-  }
-
-  private searchInput(sessionId: string, metadata: SessionMetadata | null, content: string, title: string): IndexedSessionInput {
+    const summary = this.deriveSessionSummary(sessionId, messages);
     const mtimeMs = getFileMtimeMs(join(this.sessionsDir, `${sessionId}.jsonl`));
     const timestamp = mtimeMs >= 0 ? new Date(mtimeMs).toISOString() : new Date().toISOString();
     return {
@@ -1195,7 +1190,7 @@ export class SessionRepository {
       sessionKind: metadata?.sessionKind ?? normalizeSessionKind(undefined),
       ...(metadata?.routineId ? { routineId: metadata.routineId } : {}),
       ...(metadata?.projectRoot ? { projectRoot: metadata.projectRoot } : {}),
-      ...(title ? { title } : {}),
+      ...(summary.title ? { title: summary.title } : {}),
     };
   }
 
@@ -1225,42 +1220,13 @@ export class SessionRepository {
     this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
   }
 
-  // The search schema still requires one text value. Retain only that projection, never
-  // the transcript or a full message array, and refuse a value the engine cannot represent.
-  private rebuildSearchInput(sessionId: string): IndexedSessionInput | null | undefined {
-    // A directory listing can outlive the transcript. The full loader returns null in that case.
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    const version = fileVersion(path);
-    if (version === undefined) return undefined;
-    let firstUser = "";
-    let firstContent = "";
-    let length = 0;
-    const parts: string[] = [];
-    const { metadata } = this.scanSessionFile(sessionId, path, version, {
-      onMessage(message) {
-        const text = extractSearchableContent([message]);
-        if (text) {
-          length += text.length + (parts.length ? 1 : 0);
-          if (length > bufferLimits.MAX_STRING_LENGTH) throw new RangeError("Session exceeds search row capacity");
-          parts.push(text);
-        }
-        if (!firstUser && isRecord(message) && (!firstContent || message.role === "user")) {
-          const title = transcriptConversationTitle([message], t);
-          if (!firstContent) firstContent = title;
-          if (message.role === "user") firstUser = title;
-        }
-      },
-    });
-    if (!parts.length) return null;
-    const title = resolveConversationTitle({ sessionId, title: firstUser || firstContent }, t);
-    return this.searchInput(sessionId, metadata, parts.join("\n"), title);
-  }
-
   protected *sessionSearchInputs(): Iterable<IndexedSessionInput> {
     for (const file of this.listSessionJsonlFiles().sort()) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const input = this.rebuildSearchInput(sessionId);
+      const messages = this.loadSession(sessionId);
+      if (!Array.isArray(messages)) continue;
+      const input = this.buildIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
       if (input) yield input;
     }
   }
@@ -1321,11 +1287,13 @@ export class SessionRepository {
       const UUID_RE = /^[0-9a-f-]{8,}$/i;
       for (const file of sessionFiles) {
         const stem = file.replace(".jsonl", "");
-        if (!UUID_RE.test(stem) || !isValidSessionId(stem)) continue;
+        if (!UUID_RE.test(stem)) continue;
+        const messages = this.loadSession(stem);
+        if (!Array.isArray(messages)) continue;
         // Keep one index handle across the bulk rebuild.
-        const input = this.rebuildSearchInput(stem);
+        const input = this.buildIndexInput(stem, messages);
         if (input) this.searchIndex.upsertSession(input);
-        else if (input === null) this.searchIndex.deleteSession(stem);
+        else this.searchIndex.deleteSession(stem);
       }
       log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
     } finally {
@@ -1381,12 +1349,12 @@ export class SessionRepository {
       try {
         const row: unknown = JSON.parse(line);
         if (!isScheduleRunRecord(row)) return [];
-        const schedule = storedSchedule(row);
-        if (!schedule) {
+        if (typeof row.title !== "string" || !Number.isFinite(row.recordedAt) || !isValidStoredRun(row.run, row.run?.routineId)
+          || row.id !== scheduleRunKey(row.run.routineId, row.run.firedAt)) {
           log.warn("Rejected invalid schedule run transcript record");
           return [];
         }
-        return [schedule];
+        return [{ kind: row.kind, id: row.id, title: row.title, recordedAt: row.recordedAt, run: row.run }];
       } catch {
         return [];
       }
@@ -1412,49 +1380,6 @@ export class SessionRepository {
       transcriptWriteStates.delete(path);
       return true;
     }, { createTarget: false });
-  }
-
-  /** Offline readers and index rebuilds stage their output until the entire scan succeeds. */
-  scanSession(sessionId: string, visitor: SessionVisitor) {
-    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    return this.scanSessionFile(sessionId, path, fileVersion(path), visitor);
-  }
-
-  private scanSessionFile(sessionId: string, path: string, transcriptVersion: string | undefined, visitor: SessionVisitor) {
-    const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
-    const journalPath = turnInflightPath(this.sessionsDir, sessionId);
-    const live = this.isTurnJournalLive(sessionId);
-    const versions = new Map([[path, transcriptVersion], [metaPath, fileVersion(metaPath)], [journalPath, fileVersion(journalPath)]]);
-    const metadata = this.readScanMetadata(sessionId);
-    const journal = this.orphanedTurn(sessionId, "throw");
-    const compactNum = latestCheckpointNumber(metadata);
-    let checkpointUser: unknown;
-    if (compactNum !== undefined && !hasTranscriptUser(path)) {
-      const snapshot = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
-      const version = fileVersion(snapshot);
-      versions.set(snapshot, version);
-      if (version) checkpointUser = scanCheckpointUser(snapshot, sessionId);
-    }
-    const scan = scanSessionRows({
-      path, sessionId, journal, checkpointUser,
-      deriveId: seed => derivedRowId(sessionId, seed),
-      legacyId: (index, taken) => legacyRowId(sessionId, index, taken),
-      normalizeCapture: message => this.normalizeStoredOutputCapture(sessionId, message),
-    }, visitor);
-    if (live !== this.isTurnJournalLive(sessionId)
-      || [...versions].some(([file, version]) => fileVersion(file) !== version)) {
-      throw new Error("Session source changed during scan");
-    }
-    return { ...scan, metadata };
-  }
-
-  protected readScanMetadata(sessionId: string): SessionMetadata | null {
-    const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
-    if (raw === null) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) throw new TypeError("Invalid session metadata");
-    return normalizeSessionMetadata(parsed);
   }
 
   loadSession(sessionId: string): unknown[] | null {
@@ -1492,7 +1417,13 @@ export class SessionRepository {
     } catch {
       return null;
     }
-    const latestCompactNum = latestCheckpointNumber(metadata);
+    const checkpoints = metadata?.checkpoints ?? [];
+    const latestCompactNum = checkpoints
+      .map((checkpoint) => checkpoint.compactNum)
+      .filter((compactNum): compactNum is number =>
+        typeof compactNum === "number" && Number.isInteger(compactNum) && compactNum >= 0,
+      )
+      .sort((a, b) => b - a)[0];
     if (latestCompactNum === undefined) return null;
 
     const snapshot = this.loadCheckpointSnapshot(sessionId, latestCompactNum);
@@ -1545,10 +1476,7 @@ export class SessionRepository {
     });
     // Pin before finish publishes or releases its reservation; waiting first permits pruning in the microtask gap.
     let pending = this.unpublishedOutputCaptures.get(sessionId);
-    if (!pending) {
-      pending = new Set();
-      this.unpublishedOutputCaptures.set(sessionId, pending);
-    }
+    if (!pending) this.unpublishedOutputCaptures.set(sessionId, pending = new Set());
     pending.add(capture.captureId);
     return {
       captureId: capture.captureId,
