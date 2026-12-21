@@ -5,7 +5,7 @@ export const ITERATIONS = 7;
 export function parseOptions(args: string[]) {
   const { values } = parseArgs({
     args,
-    options: { sizes: { type: "string", default: "10M" }, json: { type: "boolean", default: false }, compare: { type: "string" } },
+    options: { "repository-only": { type: "boolean" }, trials: { type: "string" }, sizes: { type: "string", default: "10M" }, json: { type: "boolean", default: false }, compare: { type: "string" } },
   });
   const sizes = values.sizes.split(",").map(token => {
     const match = /^([1-9]\d*)(M|G)$/.exec(token);
@@ -16,7 +16,10 @@ export function parseOptions(args: string[]) {
   });
   if (new Set(sizes).size !== sizes.length) throw new Error("Duplicate size");
   if (values.compare !== undefined && !values.compare.trim()) throw new Error("Expected a git ref");
-  return { sizes, json: values.json, compare: values.compare };
+  if (values.trials && !values["repository-only"]) throw new Error("Trials require repository-only mode");
+  if (values.trials !== undefined && !["7", "30"].includes(values.trials)) throw new Error("Expected 7 or 30 trials");
+  return { ...(values["repository-only"] ? { repositoryOnly: true, trials: Number(values.trials ?? ITERATIONS) } : {}),
+    sizes, json: values.json, compare: values.compare };
 }
 
 type Metric = { median: number; p90: number; n: number; over25?: number };
@@ -25,13 +28,13 @@ export type Stage =
   | { status: "ok"; metrics: Record<string, Metric> }
   | { status: "failed"; error: string };
 
-export function summarize(samples: Sample[]): Stage {
+export function summarize(samples: Sample[], iterations = ITERATIONS): Stage {
   const pages: Record<string, number | number[]>[] = [];
   for (const sample of samples) {
     if ("error" in sample) return { status: "failed", error: String(sample.error) };
     pages.push(sample);
   }
-  if (pages.length !== ITERATIONS + 1) return { status: "failed", error: "incomplete samples" };
+  if (pages.length !== iterations + 1) return { status: "failed", error: "incomplete samples" };
   const [warmup, ...measured] = pages;
   const metrics: Record<string, Metric> = {};
   for (const [key, first] of Object.entries(warmup)) {
@@ -57,10 +60,11 @@ export function summarize(samples: Sample[]): Stage {
 
 export type SizeRow = {
   sizeMiB: number;
-  open: Stage;
+  open?: Stage;
   scan: Stage;
   renderer?: Stage;
   fourTiles?: Stage;
+  index?: Record<string, Stage>;
 };
 type Run = { sha: string; rows: SizeRow[] };
 
@@ -92,6 +96,34 @@ export function compareTable(base: Run, head: Run) {
         const ratio = x?.median > 0 && y?.median > 0 ? `${(x.median / y.median).toFixed(2)}×` : "—";
         lines.push(`| ${current.sizeMiB} | ${key} ${name} | ${cell(a, x)} | ${cell(b, y)} | ${ratio} |`);
       }
+    }
+  }
+  return lines.join("\n");
+}
+
+export function repositoryTable(base: Run, head: Run) {
+  const lines = [
+    "| Scenario | OS | MiB | Base median (p90) ms | PR median (p90) ms | Speedup | Peak MiB | Target | Result |",
+    "|---|---|---:|---:|---:|---:|---:|---|---|",
+  ];
+  for (const row of head.rows) {
+    const size = row.sizeMiB;
+    const before = base.rows.find(other => other.sizeMiB === size);
+    if (!before) throw new Error("Missing comparison size");
+    for (const name of ["scan", "index-cold", "index-latest16", "index-navigation", "index-append1", "index-recover"]) {
+      const a = name === "scan" ? before.scan : before.index?.[name];
+      const b = name === "scan" ? row.scan : row.index?.[name];
+      const key = name === "scan" ? "scanMs" : "ms";
+      const x = a?.status === "ok" ? a.metrics[key] : undefined;
+      const y = b?.status === "ok" ? b.metrics[key] : undefined;
+      const peak = b?.status === "ok" ? (b.metrics.peakMiB ?? b.metrics.peakRssMiB) : undefined;
+      const ratio = x && y && x.median > 0 && y.median > 0 ? `${(x.median / y.median).toFixed(2)}×` : "—";
+      const target = name === "scan" && size === 3072 ? 4000 : size === 1024 || size === 3072
+        ? name === "index-cold" ? size / 1024 * 8000 : name === "index-latest16" ? 50 : undefined : undefined;
+      const pass = y && (!target || y.p90 <= target) && (name !== "scan" || size !== 3072 || (peak && peak.p90 <= 384));
+      const goal = target ? `≤${target} ms` : name === "index-append1" ? "0 scans/rewrites" : "exact";
+      const result = !pass ? "FAIL" : target && y.n < 30 ? "sample" : "pass";
+      lines.push(`| ${name} | ${process.platform} | ${size} | ${a ? cell(a, x) : "unavailable"} | ${cell(b, y)} | ${ratio} | ${peak?.p90.toFixed(1) ?? "—"} | ${goal} | ${result} |`);
     }
   }
   return lines.join("\n");

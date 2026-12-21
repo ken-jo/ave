@@ -1,0 +1,104 @@
+import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
+import { locate, readTurns } from "../transcript-index.js";
+
+const fixture = transcriptFixture();
+
+it("discards a mixed build when the journal changes", async () => {
+  const { write, build, dir } = fixture();
+  write([question("first")]);
+  let changed = false;
+  await expect(build(undefined, () => {
+    if (!changed) {
+      changed = true;
+      const folder = join(dir, "sessions", SESSION_ID);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "turn-inflight.json"), JSON.stringify({ v: 1, startedAt: 42 }));
+    }
+  })).rejects.toMatchObject({ code: "stale" });
+  expect((await readTurns(await build(), { kind: "latest" })).messages[0]).toEqual(question("first"));
+});
+
+it("rejects a same-length replacement even when its mtime is restored", async () => {
+  const { path, write, build } = fixture();
+  write([question("first")]);
+  const before = statSync(path);
+  const initial = await build();
+  renameSync(path, `${path}.old`);
+  write([question("other")]);
+  utimesSync(path, before.atime, before.mtime);
+  await expect(readTurns(initial, { kind: "latest" })).rejects.toMatchObject({ code: "stale" });
+  expect((await readTurns(await build(), { kind: "latest" })).messages).toEqual([question("other")]);
+});
+
+it("rebuilds bad versions, lengths, root counts, pointers and digests without mutating the source", async () => {
+  const { dir, path, write, build } = fixture();
+  write([question("first")]);
+  const original = readFileSync(path);
+  const store = join(dir, "transcript-index");
+  let snapshot = await build();
+  const file = join(store, readdirSync(store)[0], "root");
+  for (const offset of [8, 12, 16, 408, 448, 488, 496, 503, 4095, -1]) {
+    const bytes = readFileSync(file);
+    expect(bytes.length).toBe(4096);
+    expect(bytes.toString("ascii", 0, 8)).toBe("AVETR001");
+    if (offset >= 0) bytes[offset] ^= 255;
+    if (offset < 4064) createHash("sha256").update(bytes.subarray(0, 4064)).digest().copy(bytes, 4064);
+    writeFileSync(file, offset < 0 ? bytes.subarray(0, 100) : bytes);
+    const next = await build();
+    expect(next.generation).not.toBe(snapshot.generation);
+    expect((await readTurns(next, { kind: "latest" })).messages).toEqual([question("first")]);
+    snapshot = next;
+  }
+  expect(readFileSync(path)).toEqual(original);
+}, 30000);
+
+it("cancels waiters independently and stops a final waiter during construction", async () => {
+  const { write, build } = fixture();
+  write([question("first")]);
+  const one = new AbortController();
+  const first = build(one.signal);
+  const second = build();
+  one.abort();
+  await expect(first).rejects.toMatchObject({ name: "AbortError" });
+  expect((await second).turns).toBe(1);
+  write([question("next")]);
+  const last = new AbortController();
+  await expect(build(last.signal, () => last.abort())).rejects.toMatchObject({ name: "AbortError" });
+  expect((await build()).rows).toBe(1);
+});
+
+it("pins immutable segments until readers release their snapshots", async () => {
+  const { dir, write, build } = fixture();
+  write([question("old")]);
+  const old = await build();
+  const store = join(dir, "transcript-index");
+  const folder = join(store, readdirSync(store)[0]);
+  const segment = readdirSync(folder).find(name => name.startsWith("s-"));
+  if (!segment) throw new Error("Missing segment");
+  const file = join(folder, segment);
+  const bytes = readFileSync(file);
+  write([question("new")]);
+  const current = await build();
+  expect(current.generation).not.toBe(old.generation);
+  expect(readFileSync(file)).toEqual(bytes);
+});
+
+it("spills sorted owner runs and locates both sides of the merge", async () => {
+  const { path, build } = fixture();
+  const fd = openSync(path, "w");
+  try {
+    for (let start = 0; start < 132000; start += 1000) {
+      const rows = Array.from({ length: 1000 }, (_, i) => JSON.stringify(question(String(start + i))));
+      writeFileSync(fd, `${rows.join("\n")}\n`);
+    }
+  } finally { closeSync(fd); }
+  const snapshot = await build();
+  expect(snapshot.stats.spills).toBeGreaterThan(0);
+  for (const index of [0, 13200, 131071, 131999]) {
+    expect(await locate(snapshot, { messageId: String(index) })).toMatchObject({ turn: index, ordinal: index });
+  }
+}, 30000);

@@ -5,7 +5,7 @@ import { createLogger } from "../lib/logger.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { isRecord } from "../shared/is-record.js";
 import { scheduleRunKey, type ScheduleRunRecord } from "../shared/routines-types.js";
-import { scanJsonlFile } from "./session-jsonl.js";
+import { scanJsonlFile, type PhysicalSpan, type ScanHooks } from "./session-jsonl.js";
 import { orderToolResultRows, recoverInterruptedTurn, type TurnInflightRecord } from "./session-turn-journal.js";
 
 const log = createLogger("memory");
@@ -53,7 +53,27 @@ function checkMessage(row: unknown): asserts row is Record<string, unknown> {
 const MAX_BATCH_BYTES = 32 * 1024 * 1024;
 const MAX_BATCH_ROWS = 65536;
 
-interface SessionSource {
+export type RowOrigin = PhysicalSpan | {
+  source: "journal"; start: number; end: number; line: number; committed: boolean;
+};
+
+export interface ScanOwners {
+  get(id: string): number | undefined;
+  has(id: string): boolean;
+  add(id: string, index: number): void;
+  close(): void;
+}
+
+export interface SessionSource {
+  hooks?: ScanHooks & {
+    onRow?(message: unknown, index: number, origin: RowOrigin, collision?: number, displaced?: string): void;
+    onScheduleRow?(record: ScheduleRunRecord, span: PhysicalSpan): void;
+  };
+  owners?: ScanOwners;
+  offset?: number;
+  firstIndex?: number;
+  checkpointSpan?: PhysicalSpan;
+  recoveryText?: string;
   path: string;
   sessionId: string;
   journal: TurnInflightRecord | null;
@@ -64,9 +84,10 @@ interface SessionSource {
 }
 
 // A journal can add results and answers but never a user. Check before touching the snapshot.
-export function hasTranscriptUser(path: string) {
+export function hasTranscriptUser(path: string, onChunk?: ScanHooks["onChunk"]) {
   let present = false;
   scanJsonlFile(path, {
+    onChunk,
     onRecord(row) {
       if (!isScheduleRunRecord(row) && isRenderableUserRecord(row)) present = true;
     },
@@ -75,70 +96,85 @@ export function hasTranscriptUser(path: string) {
   return present;
 }
 
-export function scanCheckpointUser(path: string, sessionId: string) {
+export function scanCheckpointUser(path: string, sessionId: string, hooks?: ScanHooks & { onUser?(span: PhysicalSpan): void }) {
   let latest: unknown;
   scanJsonlFile(path, {
-    onRecord(row) {
+    ...hooks, source: "checkpoint",
+    onRecord(row, _bytes, span) {
       if (isScheduleRunRecord(row)) return;
       checkMessage(row);
-      if (isRenderableUserRecord(row)) latest = row;
+      if (isRenderableUserRecord(row)) {
+        latest = row;
+        hooks?.onUser?.(span);
+      }
     },
     onMalformedLine: () => log.warn({ sessionId }, "skipping malformed checkpoint snapshot line"),
   });
   return latest;
 }
 
-function visitOrdered(source: SessionSource, emit: (message: unknown) => void, visitor?: SessionVisitor) {
+function visitOrdered(source: SessionSource, emit: (message: unknown, origin?: RowOrigin) => void, visitor?: SessionVisitor) {
   const { sessionId, journal } = source;
   let checkpoint = source.checkpointUser;
   const pending: unknown[] = [];
+  const origins = new Map<unknown, PhysicalSpan>();
+  const hooks = source.hooks;
   let batchBytes = 0;
   let toolBatch = false;
   let committed = false;
-  function ordered(row: unknown) {
+  function ordered(row: unknown, origin: RowOrigin) {
     if (checkpoint && !isCompactBoundaryRecord(row)) {
-      emit(checkpoint);
+      emit(checkpoint, source.checkpointSpan);
       checkpoint = undefined;
     }
-    emit(row);
+    emit(row, origin);
   }
   function flush(final: boolean) {
     let group = pending;
     if (final && journal) {
       group = recoverInterruptedTurn(pending, committed ? { v: 1, startedAt: journal.startedAt } : journal,
-        source.deriveId, { toolResultUnknown: t("be_conversationLoop.hostExitToolResultUnknown") });
+        source.deriveId, { toolResultUnknown: source.recoveryText ?? t("be_conversationLoop.hostExitToolResultUnknown") });
     }
     // No result can move until at least two follow the same assistant.
     if (toolBatch && group.length > 2) group = orderToolResultRows(group);
-    for (const row of group) ordered(row);
+    for (const [line, row] of group.entries()) {
+      ordered(row, origins.get(row) ?? {
+        source: "journal", start: origins.get(pending[0])?.start ?? result.bytes,
+        end: result.bytes, line, committed,
+      });
+    }
+    origins.clear();
     pending.length = batchBytes = 0;
     toolBatch = false;
   }
   const result = scanJsonlFile(source.path, {
+    ...hooks,
     onMalformedLine() {
       if (visitor) log.warn({ sessionId }, "skipping malformed session line");
     },
-    onRecord(row, bytes) {
+    onRecord(row, bytes, span) {
       if (isScheduleRunRecord(row)) {
         const schedule = storedSchedule(row);
         if (!schedule) throw new TypeError("Invalid schedule run transcript record");
         visitor?.onSchedule?.(schedule);
+        hooks?.onScheduleRow?.(schedule, span);
         return;
       }
       checkMessage(row);
       if (journal?.partial && isRecord(row.meta) && row.meta.messageId === journal.partial.messageId) committed = true;
       if (pending.length && !(toolBatch && row.role === "tool_result")) flush(false);
       if (row.role === "assistant" && Array.isArray(row.toolCalls)) toolBatch = true;
-      if (!toolBatch && !journal) return ordered(row);
+      if (!toolBatch && !journal) return ordered(row, span);
       batchBytes += bytes;
       if (batchBytes > MAX_BATCH_BYTES || pending.length >= MAX_BATCH_ROWS) {
         throw new RangeError("Session tool batch exceeds scan memory budget");
       }
+      origins.set(row, span);
       pending.push(row);
     },
-  });
+  }, source.offset);
   flush(true);
-  if (checkpoint) emit(checkpoint);
+  if (checkpoint) emit(checkpoint, source.checkpointSpan);
   return result;
 }
 
@@ -183,7 +219,7 @@ class RowOwners {
   }
 }
 
-function messageId(row: unknown) {
+export function messageId(row: unknown) {
   const id = isRecord(row) && isRecord(row.meta) ? row.meta.messageId : undefined;
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
@@ -191,31 +227,40 @@ function messageId(row: unknown) {
 /** A unique persisted prefix cannot be displaced. Stop emitting at the first ambiguous id,
  * reserve all later owners, then replay in normalized order to stamp only the deferred suffix. */
 export function scanSessionRows(source: SessionSource, visitor: SessionVisitor) {
-  const owners = new RowOwners();
-  let messageCount = 0;
-  let emitted = 0;
+  const owners = source.owners ?? new RowOwners();
+  let messageCount = source.firstIndex ?? 0;
+  let emitted = messageCount;
+  function publish(row: unknown, index: number, origin?: RowOrigin, collision?: number, displaced?: string) {
+    if (origin) source.hooks?.onRow?.(row, index, origin, collision, displaced);
+    visitor.onMessage(row, index);
+  }
   try {
-    const scan = visitOrdered(source, row => {
+    const scan = visitOrdered(source, (row, origin) => {
       const index = messageCount++;
       const id = messageId(row);
       if (!id || owners.has(id)) return;
       owners.add(id, index);
-      if (index === emitted) visitor.onMessage(source.normalizeCapture(row), emitted++);
+      if (index === emitted) publish(source.normalizeCapture(row), emitted++, origin);
     }, visitor);
     if (emitted < messageCount) {
-      let next = 0;
-      visitOrdered(source, row => {
+      let next = source.firstIndex ?? 0;
+      visitOrdered({ ...source, hooks: { onChunk: source.hooks?.onChunk } }, (row, origin) => {
         const index = next++;
         if (index < emitted) return;
         const normalized = source.normalizeCapture(row);
         const id = messageId(normalized);
         if (id && owners.get(id) === index) {
-          visitor.onMessage(normalized, index);
+          publish(normalized, index, origin);
         } else {
           if (!isRecord(normalized)) throw new TypeError("Invalid normalized session message");
-          const minted = source.legacyId(index, owners);
+          let collision = 0;
+          const minted = source.legacyId(index, { has(id) {
+            if (!owners.has(id)) return false;
+            collision++;
+            return true;
+          } });
           owners.add(minted, index);
-          visitor.onMessage({ ...normalized, meta: { ...(isRecord(normalized.meta) ? normalized.meta : {}), messageId: minted } }, index);
+          publish({ ...normalized, meta: { ...(isRecord(normalized.meta) ? normalized.meta : {}), messageId: minted } }, index, origin, collision, id);
         }
       });
       if (next !== messageCount) throw new Error("Session source changed during scan");

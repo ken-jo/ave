@@ -1,0 +1,444 @@
+import { createHash } from "node:crypto";
+import { dirname } from "node:path";
+import { isRecord } from "../shared/is-record.js";
+import { reportedTab, startsTurn, TranscriptProjection } from "../shared/transcript-projection.js";
+import type { PhysicalSpan } from "./session-jsonl.js";
+import { derivedRowId, legacyRowId, normalizeCapture } from "./session-repository.js";
+import { hasTranscriptUser, messageId, scanCheckpointUser, scanSessionRows, type ScanOwners } from "./session-scan.js";
+import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
+import { RangeReader, ROW_FLAGS, toolIds, type TranscriptSource } from "./transcript-cursor.js";
+import {
+  BLOCK, check, digest, Directory, fingerprint, get, type IndexRoot, manifest, order, put, randomId, readAt,
+  Segments, type Table, TABLES, TranscriptIndexError, TreeWriter,
+} from "./transcript-index-format.js";
+
+export interface BuildJob {
+  source: TranscriptSource;
+  dir: string;
+  root: Pick<IndexRoot, "sources" | "policy" | "key" | "checkpoint">;
+  previous?: IndexRoot;
+  receipts: { start: number; end: number; hash: string; newTurn: boolean }[];
+}
+export interface BuildStats {
+  fullScans: number; sourceBytes: number; indexBytes: number; written: number; idValidationMs: number;
+  ranges: [number, number][]; spills: number;
+}
+export function emptyStats(): BuildStats {
+  return { fullScans: 0, sourceBytes: 0, indexBytes: 0, written: 0, idValidationMs: 0, ranges: [], spills: 0 };
+}
+
+function record(table: Table, ...values: number[]) {
+  const b = Buffer.alloc(TABLES[table]);
+  values.forEach((v, i) => { put(b, i * 8, v); });
+  return b;
+}
+function posting(table: "tools" | "ids" | "claims" | "navigation", id: string, index: number) {
+  const b = record(table, 0, index);
+  b.writeBigUInt64LE(fingerprint(id));
+  return b;
+}
+
+// Exact UTF-16 keys stay in worker memory. Runs written to disk contain only hash/position pairs.
+class Owners implements ScanOwners {
+  private offsets = new Uint32Array(2048);
+  private data = Buffer.allocUnsafe(65536);
+  private used = 1;
+  private size = 0;
+  constructor(private prefix: (id: string) => number | undefined) {}
+  private slot(id: string) {
+    let key = 2166136261;
+    for (let i = 0; i < id.length; i++) key = Math.imul(key ^ id.charCodeAt(i), 16777619);
+    let slot = key & (this.offsets.length - 1);
+    while (this.offsets[slot]) {
+      const at = this.offsets[slot];
+      if (this.data.readUInt32LE(at) === id.length &&
+        this.data.toString("utf16le", at + 8, at + 8 + id.length * 2) === id) break;
+      slot = (slot + 1) & (this.offsets.length - 1);
+    }
+    return slot;
+  }
+  get(id: string) {
+    const at = this.offsets[this.slot(id)];
+    return at ? this.data.readUInt32LE(at + 4) : this.prefix(id);
+  }
+  has(id: string) { return this.get(id) !== undefined; }
+  add(id: string, index: number) {
+    if (++this.size * 4 > this.offsets.length * 3) {
+      const old = this.offsets;
+      this.offsets = new Uint32Array(old.length * 2);
+      for (const at of old) {
+        if (!at) continue;
+        const key = this.data.toString("utf16le", at + 8, at + 8 + 2 * this.data.readUInt32LE(at));
+        this.offsets[this.slot(key)] = at;
+      }
+    }
+    const next = this.used + 8 + 2 * id.length;
+    check(next <= 32 * 1024 * 1024 && index <= 0xffffffff, "resource");
+    if (next > this.data.length) {
+      const data = Buffer.allocUnsafe(Math.max(next, this.data.length * 2));
+      this.data.copy(data, 0, 0, this.used);
+      this.data = data;
+    }
+    this.offsets[this.slot(id)] = this.used;
+    this.data.writeUInt32LE(id.length, this.used);
+    this.data.writeUInt32LE(index, this.used + 4);
+    this.data.write(id, this.used + 8, "utf16le");
+    this.used = next;
+  }
+  close() {
+    this.data = Buffer.alloc(0);
+    this.offsets = new Uint32Array();
+  }
+}
+
+class Runs {
+  private runs: Directory[] = [];
+  private bytes = Buffer.alloc(0);
+  private used = 0;
+  constructor(private table: "ids" | "tools" | "claims" | "navigation", private path: string, private scratch: Segments) {}
+  add(b: Buffer) {
+    if (!this.bytes.length) this.bytes = Buffer.allocUnsafe(2 * 1024 * 1024);
+    if (this.used === this.bytes.length) {
+      const run = new Directory(this.path);
+      const out = new TreeWriter(this.table, this.scratch);
+      for (const item of this.sorted()) out.push(item);
+      out.finish(run);
+      this.runs.push(run);
+      this.used = 0;
+    }
+    b.copy(this.bytes, this.used);
+    this.used += b.length;
+  }
+  private *sorted() {
+    const width = TABLES[this.table];
+    const indices = new Uint32Array(this.used / width);
+    for (let i = 0; i < indices.length; i++) indices[i] = i * width;
+    // Equal fingerprints retain normalized ordinal order.
+    indices.sort((a, b) => this.bytes.readUInt32LE(a + 4) - this.bytes.readUInt32LE(b + 4)
+      || this.bytes.readUInt32LE(a) - this.bytes.readUInt32LE(b));
+    for (const i of indices) yield this.bytes.subarray(i, i + width);
+  }
+  finish(tree: TreeWriter) {
+    const inputs = this.runs.map(run => run.range(this.table, 0, 0xffffffffffffffffn));
+    const streams = [...inputs, this.sorted()];
+    const heads = streams.map(stream => stream.next().value);
+    for (;;) {
+      let best = -1;
+      let selected: Buffer | undefined;
+      for (let i = 0; i < heads.length; i++) {
+        const head = heads[i];
+        if (head && (!selected || order(this.table, head, selected) < 0)) {
+          best = i;
+          selected = head;
+        }
+      }
+      if (!selected) break;
+      tree.push(selected);
+      heads[best] = streams[best].next().value;
+    }
+    return this.runs.length;
+  }
+}
+
+class RebuildError extends Error {}
+
+export function buildIndex(job: BuildJob, save: (name: string, bytes: Buffer, scratch: boolean) => void,
+  progress: (bytes: number) => void) {
+  const stats = emptyStats();
+  try {
+    if (job.previous) return construct(job, save, progress, stats, job.previous);
+  } catch (error) {
+    if (!(error instanceof RebuildError || (error instanceof TranscriptIndexError && error.code === "corrupt"))) throw error;
+  }
+  return construct(job, save, progress, stats);
+}
+
+function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: boolean) => void,
+  progress: (bytes: number) => void, stats: BuildStats, previous?: IndexRoot) {
+  const { source, root } = job;
+  const current = root.sources[0];
+  check(current);
+  const dir = new Directory(job.dir, previous);
+  const sink = new Segments((name, b) => save(name, b, false));
+  const scratch = new Segments((name, b) => save(name, b, true));
+  const tables = Object.keys(TABLES) as Table[];
+  const trees = Object.fromEntries(tables.map(name => [name, new TreeWriter(name, sink)]));
+  const runs = { navigation: new Runs("navigation", job.dir, scratch), claims: new Runs("claims", job.dir, scratch), ids: new Runs("ids", job.dir, scratch), tools: new Runs("tools", job.dir, scratch) };
+  const inserts = Object.fromEntries(tables.map(name => [name, [] as Buffer[]]));
+  const drops = { navigation: [] as Buffer[], claims: [] as Buffer[], ids: [] as Buffer[], tools: [] as Buffer[] };
+  const push = (table: Table, row: Buffer) => {
+    if (previous) {
+      const batch = inserts[table];
+      if (batch.length >= 65536) throw new RebuildError();
+      batch.push(row);
+    } else if (table === "ids" || table === "tools" || table === "claims" || table === "navigation") runs[table].add(row);
+    else trees[table].push(row);
+  };
+  const account = (start: number, end: number) => {
+    stats.sourceBytes += end - start;
+    const last = stats.ranges.at(-1);
+    if (last && last[1] === start) last[1] = end;
+    else stats.ranges.push([start, end]);
+  };
+  const onChunk = (start: number, end: number) => {
+    account(start, end);
+    progress(end);
+    if (start === 0) stats.fullScans++;
+  };
+  const store = new ToolOutputArtifactStore(dirname(source.path));
+  const normalize = (row: unknown) => normalizeCapture(store, source.sessionId, row);
+  let offset = 0, first = 0, rank = 0, line = 0;
+  let checkpointTime: number | undefined;
+  let priorAnswer = false;
+  let lastDated = NaN;
+  let prior: RangeReader | undefined;
+  if (previous) {
+    if (previous.recovered || source.journal || !previous.rows) throw new RebuildError();
+    for (const receipt of job.receipts) {
+      const h = createHash("sha256");
+      for (let pos = receipt.start; pos < receipt.end;) {
+        const n = Math.min(1024 * 1024, receipt.end - pos);
+        h.update(readAt(source.path, pos, n, current));
+        account(pos, pos + n);
+        pos += n;
+      }
+      check(h.digest("hex") === receipt.hash, "stale");
+    }
+    const last = dir.at("turns", previous.totals[0] - 1);
+    rank = get(last, 0);
+    first = get(last, 8);
+    offset = previous.frontier;
+    line = get(last, 64);
+    if (last[80]) checkpointTime = last.readDoubleLE(72);
+    priorAnswer = !!last[81];
+    lastDated = last.readDoubleLE(88);
+    const old = previous.sources[0];
+    check(old);
+    if (job.receipts[0]?.newTurn && old.complete === old.size && last[83] && !last[84]) {
+      rank++;
+      first = previous.rows;
+      offset = old.size;
+      line = previous.lines;
+      priorAnswer = !!last[82];
+      lastDated = last.readDoubleLE(96);
+    }
+    if (previous.rows - first > 65536) throw new RebuildError();
+    prior = new RangeReader(dir, { ...previous, sources: root.sources }, source, normalize, account);
+    // A final partial block changed length. Authenticate the prefix against the prior digest.
+    if (old.size % BLOCK) {
+      const start = old.size - old.size % BLOCK;
+      const bytes = readAt(source.path, start, old.size - start, current);
+      account(start, old.size);
+      check(digest(bytes) === dir.at("blocks", start / BLOCK).toString("hex", 8), "stale");
+      prior.seed(start, bytes);
+    }
+    for (const b of dir.range("rows", first, previous.rows - 1)) {
+      const message = prior.message(b), index = get(b, 0);
+      const id = messageId(message);
+      check(id);
+      drops.ids.push(posting("ids", id, index));
+      const tab = reportedTab(message);
+      if (tab) drops.navigation.push(posting("navigation", tab.tab, index));
+      if (b.readUInt32LE(64) & ROW_FLAGS.synthetic) {
+        const durable = messageId(prior.message(b, true));
+        if (durable) drops.claims.push(posting("claims", durable, index));
+      }
+      for (const id of new Set(toolIds(message))) drops.tools.push(posting("tools", id, index));
+    }
+  }
+  const restartRank = rank;
+  const owners = new Owners(id => {
+    if (!prior) return;
+    for (const candidate of dir.range("ids", fingerprint(id))) {
+      const index = get(candidate, 8);
+      if (index >= first) continue;
+      const b = dir.at("rows", index);
+      if (messageId(prior.message(b)) !== id) continue;
+      if (b.readUInt32LE(64) & ROW_FLAGS.synthetic) throw new RebuildError();
+      return index;
+    }
+  });
+  const projection = new TranscriptProjection(checkpointTime, priorAnswer, id => {
+    let group: number | undefined;
+    let order: number | undefined;
+    let reviewed = false;
+    if (prior) for (const link of prior.postings(id)) {
+      if (link.ordinal >= first) continue;
+      group = link.group;
+      order = link.order;
+      reviewed ||= link.review;
+    }
+    return { group, order, reviewed };
+  });
+  let checkpointSpan: PhysicalSpan | undefined, checkpointUser: unknown;
+  if (!previous && source.checkpoint && root.sources[3] && !hasTranscriptUser(source.path, onChunk)) {
+    checkpointUser = scanCheckpointUser(source.checkpoint, source.sessionId, {
+      onUser(span) { checkpointSpan = span; },
+      onChunk(start, end) { account(start, end); progress(end); },
+      onBlock(start, bytes) {
+        const b = record("checkpoints", start / BLOCK);
+        bytes.copy(b, 8);
+        push("checkpoints", b);
+      },
+    });
+  }
+  let turn: Buffer | undefined;
+  const finishTurn = (end: number) => {
+    if (!turn) return;
+    put(turn, 16, end);
+    turn[82] = Number(projection.previousAnswer);
+    turn.writeDoubleLE(lastDated, 96);
+    push("turns", turn);
+    rank++;
+  };
+  const schedules: { span: Pick<PhysicalSpan, "line" | "start" | "end">; time: number }[] = [];
+  if (previous) {
+    for (const row of dir.range("schedules", first, previous.rows)) {
+      schedules.push({ span: { line: get(row, 8), start: get(row, 16), end: get(row, 24) }, time: row.readDoubleLE(32) });
+    }
+  }
+  let nextSchedule = 0;
+  function mergeSchedules(index: number, time: number) {
+    while (nextSchedule < schedules.length && schedules[nextSchedule].time < time) {
+      const { span, time: recorded } = schedules[nextSchedule++];
+      const b = record("schedules", index, span.line, span.start, span.end);
+      b.writeDoubleLE(recorded, 32);
+      push("schedules", b);
+    }
+  }
+  let lines = line;
+  const scan = scanSessionRows({
+    path: source.path, sessionId: source.sessionId, journal: source.journal, recoveryText: source.recoveryText,
+    checkpointSpan, checkpointUser, owners, offset, firstIndex: first,
+    deriveId: seed => derivedRowId(source.sessionId, seed),
+    legacyId: (index, taken) => legacyRowId(source.sessionId, index, taken),
+    normalizeCapture: normalize,
+    hooks: {
+      firstLine: line, onChunk,
+      onBlock(start, bytes) {
+        const block = Math.floor(start / BLOCK), base = block * BLOCK;
+        const b = record("blocks", block);
+        if (base === start) bytes.copy(b, 8);
+        else {
+          const end = Math.min(base + BLOCK, current.size);
+          account(base, end);
+          b.write(digest(readAt(source.path, base, end - base, current)), 8, "hex");
+        }
+        push("blocks", b);
+      },
+      onSkipped(span, malformed) {
+        lines = span.line + 1;
+        push("skipped", record("skipped", span.start, span.end, span.line, Number(malformed),
+          Number(span.lf) + 2 * Number(span.cr)));
+      },
+      onScheduleRow(schedule, span) {
+        lines = span.line + 1;
+        if (previous) return;
+        check(schedules.length < 65536, "resource");
+        schedules.push({ span, time: schedule.recordedAt });
+      },
+      onRow(message, index, span, collision, displaced) {
+        check(isRecord(message));
+        const id = messageId(message);
+        check(id);
+        const meta = isRecord(message.meta) ? message.meta : {};
+        if (span.source === "transcript") lines = Math.max(lines, span.line + 1);
+        if (turn && startsTurn(message) && turn[83]) {
+          finishTurn(index);
+          turn = undefined;
+        }
+        if (!turn) {
+          turn = record("turns", rank, index);
+          put(turn, 56, span.start);
+          put(turn, 64, span.line);
+          if (projection.checkpointTime !== undefined) {
+            turn.writeDoubleLE(projection.checkpointTime, 72);
+            turn[80] = 1;
+          }
+          turn[81] = Number(projection.previousAnswer);
+          turn.writeDoubleLE(lastDated, 88);
+        }
+        const seen = new Set<string>();
+        const fold = projection.fold(message, index, link => {
+          if (seen.has(link.id)) return;
+          seen.add(link.id);
+          const b = posting("tools", link.id, index);
+          put(b, 16, link.group);
+          b.writeUInt32LE(link.order, 24);
+          b[28] = Number(link.review);
+          b[29] = Number(link.call);
+          push("tools", b);
+        });
+        const user = fold.start && !fold.imported;
+        if ((user || fold.answer) && typeof meta.createdAt === "number" && Number.isFinite(meta.createdAt)) {
+          lastDated = meta.createdAt;
+        }
+        const tab = reportedTab(message);
+        if (tab) {
+          const candidate = posting("navigation", tab.tab, index);
+          candidate.writeDoubleLE(lastDated, 16);
+          candidate[24] = Number(tab.resets);
+          push("navigation", candidate);
+        }
+        if (fold.start) turn[83] = 1;
+        if (fold.checkpoint) turn[84] = 1;
+        const counts = [fold.entries, Number(user || fold.answer), Number(user), Number(fold.answer)];
+        for (let i = 0; i < counts.length; i++) put(turn, 24 + i * 8, get(turn, 24 + i * 8) + counts[i]);
+        const row = record("rows", index, span.start, span.end, span.line, rank, 0,
+          fold.group === undefined ? 0 : fold.group + 1, fold.order);
+        const owner = posting("ids", id, index);
+        owner.copy(row, 40, 0, 8);
+        const flags = ROW_FLAGS;
+        row.writeUInt32LE((span.source === "journal" ? flags.journal | (span.committed ? flags.committed : 0)
+          : (span.source === "checkpoint" ? flags.checkpoint : 0) | (span.lf ? flags.lf : 0) | (span.cr ? flags.cr : 0))
+          | (collision !== undefined ? flags.synthetic : 0) | (fold.answer ? flags.answer : 0)
+          | (fold.start ? flags.start : 0) | (fold.steering ? flags.steering : 0) | (fold.imported ? flags.imported : 0)
+          | (fold.checkpoint ? flags.divider : 0) | (message.role === "assistant" ? flags.assistant : 0)
+          | (message.role === "tool_result" ? flags.result : 0) | (meta.outputArtifact ? flags.capture : 0), 64);
+        row.writeUInt32LE(collision ?? 0, 68);
+        const time = message.role === "tool_result" ? NaN : meta.requestOnly === true ? Infinity
+          : typeof meta.createdAt === "number" ? meta.createdAt : NaN;
+        row.writeDoubleLE(time, 72);
+        push("rows", row);
+        push("ids", owner);
+        if (displaced) push("claims", posting("claims", displaced, index));
+      },
+    },
+  }, { onMessage() {} });
+  finishTurn(scan.messageCount);
+  scratch.flush();
+  const truncate = { rows: first, turns: restartRank,
+    blocks: Math.floor(offset / BLOCK), skipped: offset, schedules: first };
+  for (const table of tables) {
+    const tree = trees[table];
+    if (table === "schedules" && schedules.length) {
+      // Schedules are physically independent of message timestamps. Merge after normalization,
+      // including a schedule appended after a later-dated message and ties in stored order.
+      sink.flush();
+      for (const row of dir.range("rows", first, scan.messageCount - 1)) {
+        mergeSchedules(get(row, 0), row.readDoubleLE(72));
+        if (nextSchedule === schedules.length) break;
+      }
+      mergeSchedules(scan.messageCount, Infinity);
+    }
+    if (previous) {
+      tree.patch(dir, inserts[table], table === "ids" || table === "tools" || table === "claims" || table === "navigation" ? drops[table] : [],
+        table in truncate ? truncate[table as keyof typeof truncate] : undefined);
+    } else {
+      if (table === "ids" || table === "tools" || table === "claims" || table === "navigation") stats.spills += runs[table].finish(tree);
+      tree.finish(dir);
+    }
+  }
+  const pointer = manifest(dir, sink);
+  sink.flush();
+  current.complete = current.provisional = scan.lastCompleteOffset;
+  const built: IndexRoot = {
+    ...root, manifest: pointer, rows: scan.messageCount, lines, recovered: !!checkpointUser || !!source.journal,
+    generation: previous?.generation ?? randomId(), commit: (previous?.commit ?? 0) + 1,
+    frontier: Math.min(turn ? get(turn, 56) : 0, current.complete),
+    totals: dir.trees.get("turns")?.totals ?? [0, 0, 0, 0, 0],
+  };
+  stats.written = sink.written;
+  stats.indexBytes = dir.bytes;
+  return { root: built, stats };
+}

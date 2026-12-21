@@ -7,7 +7,7 @@ export const STRIDE = 16 * 1024;
 export const MIB = 1024 * 1024;
 
 // The turn number seeds all ids, timestamps and payloads. Each turn is exactly 16 KiB.
-function turn(i: number): string {
+export function turn(i: number): string {
   const id = `op${i}`;
   const meta = (j: number) => ({ messageId: `m${4 * i + j}`, createdAt: 1700000000000 + 4 * i + j });
   const result = { role: "tool_result", toolUseId: id, toolName: "read_file", content: "", meta: meta(2) };

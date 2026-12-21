@@ -5,6 +5,7 @@ import { withBenchmarkCleanup } from "../../scripts/perf/transcript-scale/cleanu
 import {
   compareTable,
   parseOptions,
+  repositoryTable,
   summarize,
 } from "../../scripts/perf/transcript-scale/results.js";
 import { useTempDirs } from "../../src/__tests__/test-helpers.js";
@@ -52,6 +53,13 @@ describe("transcript scale benchmark", () => {
     expect(() => parseOptions(args)).toThrow();
   });
 
+  it("isolates repository trials and refuses unsupported sample counts", () => {
+    expect(parseOptions(["--repository-only", "--trials", "30"])).toMatchObject({ repositoryOnly: true, trials: 30 });
+    expect(() => parseOptions(["--trials", "7"])).toThrow();
+    expect(() => parseOptions(["--repository-only", "--trials", "0"])).toThrow();
+    expect(summarize(Array(8).fill({ ms: 1 }), 30)).toMatchObject({ status: "failed" });
+  });
+
   it("excludes warmup, pools frame intervals and counts strictly slow frames", () => {
     const stage = summarize([100, 1, 2, 3, 4, 5, 6, 7].map(ms => ({ ms, frameMs: [25, 26] })));
     expect(stage.status).toBe("ok");
@@ -78,6 +86,15 @@ describe("transcript scale benchmark", () => {
     expect(summarize([{ ms: 1 }]).status).toBe("failed");
     expect(summarize(Array(8).fill({ ms: Number.NaN })).status).toBe("failed");
     expect(summarize([...Array(7).fill({ ms: 1 }), { error: "ERR_STRING_TOO_LONG" }]).status).toBe("failed");
+  });
+
+  it("reports an unavailable base and a failed index without a speedup", () => {
+    const scan = summarize(Array(8).fill({ scanMs: 1, peakRssMiB: 42 }));
+    const base = { sha: "before", rows: [{ sizeMiB: 1024, scan }] };
+    const index = { "index-cold": summarize([{ error: "resource" }]) };
+    const table = repositoryTable(base, { sha: "after", rows: [{ sizeMiB: 1024, scan, index }] });
+    expect(table).toContain("unavailable | failed (resource) | —");
+    expect(table).toContain("≤8000 ms | FAIL");
   });
 
   it("rejects missing intervals even when other pages reported frames", () => {

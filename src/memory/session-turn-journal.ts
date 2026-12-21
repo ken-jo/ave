@@ -1,5 +1,6 @@
 // Persist completed rows and an in-flight partial snapshot so mid-turn crashes retain progress.
-import { constants, unlinkSync } from "node:fs";
+import { hash } from "node:crypto";
+import { constants, unlinkSync, type BigIntStats } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { writeUtf8FileAtomic } from "../lib/atomic-file.js";
@@ -77,15 +78,27 @@ export function removeTurnInflightRecord(path: string): void {
   }
 }
 
+export interface AppendReceipt {
+  before: BigIntStats;
+  after: BigIntStats;
+  hash: string;
+  idValidationMs: number;
+  firstMessage: unknown;
+}
+
+// Only verified resident indexes subscribe. The observer cannot participate in write admission.
+export const appendObservers = new Map<string, (receipt: AppendReceipt) => void>();
+
 export interface AppendedTranscriptState {
   size: number;
   mtimeMs: number;
 }
 
 // Write a missing final newline before appending; a torn fragment must not swallow the next durable record.
-export async function appendJsonlRecords(path: string, records: readonly unknown[], options?: { existingOnly: boolean }): Promise<AppendedTranscriptState> {
+export async function appendJsonlRecords(path: string, records: readonly unknown[], options?: { existingOnly: boolean; observe?: (receipt: AppendReceipt) => void; idValidationMs?: number }): Promise<AppendedTranscriptState> {
   const handle = await open(path, options?.existingOnly ? constants.O_RDWR | constants.O_APPEND : "a+", 0o600);
   try {
+    const before = options?.observe ? await handle.stat({ bigint: true }).catch(() => undefined) : undefined;
     const { size } = await handle.stat();
     let prefix = "";
     if (size > 0) {
@@ -97,6 +110,17 @@ export async function appendJsonlRecords(path: string, records: readonly unknown
     await handle.appendFile(payload, { encoding: "utf-8" });
     await handle.datasync();
     const after = await handle.stat();
+    if (before && options?.observe) {
+      try {
+        const durable = await handle.stat({ bigint: true });
+        if (durable.size === before.size + BigInt(Buffer.byteLength(payload))) {
+          options.observe({ before, after: durable, hash: hash("sha256", payload),
+            firstMessage: records[0], idValidationMs: options.idValidationMs ?? 0 });
+        }
+      } catch {
+        // The source is durable. Missing continuity evidence forces a fresh generation.
+      }
+    }
     return { size: after.size, mtimeMs: after.mtimeMs };
   } finally {
     await handle.close();

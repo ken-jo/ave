@@ -34,6 +34,8 @@
         // The app's main entry (package.json main names its built file) and the bundled `ave` command it hands off to.
         "src/app-entry.ts",
         "src/main/windows-boot-path-facts-worker-main.ts",
+        "src/main/transcript-index-worker.ts",
+        "scripts/perf/transcript-index-scenarios.ts",
         "src/cli/ave-cli-main.ts",
         // The core protocol contract package. Its consumers (main's forwarders and the core entry) land in later
         // changes; until then the index is its declared public surface, and its exports are the contract.
