@@ -1,6 +1,7 @@
 import { existsSync, linkSync, readFileSync, readdirSync, symlinkSync, truncateSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as moves from "../../lib/transient-fs-lock-retry.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { enforceMutatingEffects, runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -65,6 +66,29 @@ describe("moving worker output to plugin data", () => {
     expect(readFileSync(target).equals(payload)).toBe(true);
     expect(existsSync(source)).toBe(false);
     expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "moved" }), "info");
+  });
+
+  it("restores a newer output delivered at the cleanup rename", async () => {
+    const next = join(state, "next");
+    bindAveHomeFilesSync(next).write(next, "new output");
+    const rename = moves.renameFileOnceSync;
+    const replace = vi.spyOn(moves, "renameFileOnceSync").mockImplementation((from, to) => {
+      if (from === source) {
+        rename(source, join(state, "previous"));
+        rename(next, source);
+      }
+      rename(from, to);
+    });
+    try {
+      await move();
+      expect(readFileSync(target, "utf8")).toBe("output");
+      expect(readFileSync(source, "utf8")).toBe("new output");
+      expect(readdirSync(dirname(state))).toEqual(["encoder"]);
+      expect(readdirSync(data)).toEqual(["segments"]);
+      expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "published" }), "warn");
+    } finally {
+      replace.mockRestore();
+    }
   });
 
   it("discards a partially written staging file on a write error", async () => {

@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { fstatSync, linkSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { currentEffectGateContext, verifyStorageEffectTargets } from "../permissions/effect-enforcement.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { openSealedReadTarget, sealReadTargets } from "../permissions/target-seal.js";
-import { bindAveHomeFiles, bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, bindAveHomeFiles, bindAveHomeFilesSync, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { isOrdinaryFileHandle, verifiedFileIdentity, windowsHandleMetadata } from "../shared/verified-file-identity.js";
 import { PLUGIN_WORKER_STATE_DIR_NAME, resolvePluginWritableRoot, withPluginRuntimeDirQueue } from "./plugin-storage-layout.js";
 import { resolvePluginStoragePath } from "./plugin-storage-containment.js";
@@ -33,6 +33,28 @@ function checkDirectory(path: string): void {
 
 function checkFile(path: string, expected: BigIntStats): void {
   if (verifiedFileIdentity(ordinaryEntry(path)) !== verifiedFileIdentity(expected)) throw new Error("Output file changed");
+}
+
+// Claim the entry outside worker-writable state. Rename changes ctime, so compare the
+// claimed name with the still-open input before unlinking only the private name.
+function retireOutput(source: string, workers: string, input: FileHandle, opened: BigIntStats): void {
+  checkFile(source, opened);
+  const claimed = join(workers, `.worker-${randomUUID()}.retired`);
+  const writer = bindAveHomeFilesSync(claimed);
+  writer.rename(source, claimed);
+  const entry = ordinaryEntry(claimed);
+  if (entry.dev !== opened.dev || entry.ino !== opened.ino || entry.size !== opened.size
+    || entry.mtimeNs !== opened.mtimeNs || entry.nlink !== 1n) {
+    // Restore a raced output without overwriting a subsequent delivery. If occupied,
+    // retain the claimed file for recovery and leave the transfer marked published.
+    if (entry.isFile()) {
+      publishAveHomeAuthority(bindAveHomeAuthority(source), () => linkSync(claimed, source));
+      writer.unlink(claimed);
+    }
+    throw new Error("Worker output replaced during cleanup");
+  }
+  checkFile(claimed, fstatSync(input.fd, { bigint: true }));
+  writer.unlink(claimed);
 }
 
 async function holdDestination(path: string) {
@@ -154,8 +176,7 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
           });
           await commit(() => {
             checkRoots();
-            checkFile(source, opened);
-            bindAveHomeFilesSync(source).unlink(source);
+            retireOutput(source, workers, input, opened);
             outcome = "moved";
           });
         } finally {
