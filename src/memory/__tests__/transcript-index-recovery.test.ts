@@ -92,19 +92,25 @@ it("cancels waiters independently and stops a final waiter during construction",
   expect((await build()).rows).toBe(1);
 });
 
-it("cleans abandoned root stages under maintenance while preserving pinned files", async () => {
-  const { dir, write, build } = fixture();
-  write([question("first")]);
-  await build();
+it.each(["rebuild", "append"])("cleans abandoned root stages under maintenance on %s", async mode => {
+  const { dir, sessions, build } = fixture();
+  const rows = [question("first")];
+  await sessions.saveSession(SESSION_ID, rows);
+  const prior = await build();
   const store = join(dir, "transcript-index");
   const folder = join(store, readdirSync(store)[0]);
   const stage = `root.${"b".repeat(32)}.tmp`;
   const unrelated = "root.other.tmp";
   writeFileSync(join(folder, stage), readFileSync(join(folder, "root")));
   writeFileSync(join(folder, unrelated), "unrelated");
-  write([question("next")]);
+  rows.push(question("next"));
+  if (mode === "append") expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
+  else await sessions.saveSession(SESSION_ID, rows);
   const next = await build();
-  expect((await readTurns(next, { kind: "latest" })).messages).toEqual([question("next")]);
+  if (mode === "append") {
+    expect(next).toMatchObject({ generation: prior.generation, commit: 2, stats: { fullScans: 0, reclaimVisits: 0 } });
+  } else expect(next.generation).not.toBe(prior.generation);
+  expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
   expect(readdirSync(folder)).not.toContain(stage);
   expect(readFileSync(join(folder, unrelated), "utf8")).toBe("unrelated");
 });

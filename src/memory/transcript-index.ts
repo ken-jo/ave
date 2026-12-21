@@ -143,12 +143,20 @@ function hasReaders(dir: string, entries = readdirSync(dir)) {
 
 const ROOT_STAGE = /^root\.[a-f0-9]{32}\.tmp$/;
 
+// Under maintenance a stage can only be abandoned. No published reader needs
+// it, even when the resident root is still valid for an incremental append.
+function maintenanceEntries(dir: string) {
+  return readdirSync(dir).filter(name => {
+    if (!ROOT_STAGE.test(name)) return true;
+    unlinkSync(join(dir, name));
+    return false;
+  });
+}
+
 // The store maintenance lock excludes competing builders. Reader leases keep an older
 // manifest reachable throughout each snapshot lifetime, including across processes.
 function reclaim(dir: string, root?: IndexRoot, stats?: BuildStats) {
-  const entries = readdirSync(dir);
-  // A stage has never been published, even when an older root is pinned.
-  for (const name of entries) if (ROOT_STAGE.test(name)) unlinkSync(join(dir, name));
+  const entries = maintenanceEntries(dir);
   if (hasReaders(dir, entries)) return entries.filter(name => READER_LEASE.test(name));
   const keep = new Set<string>();
   if (root) {
@@ -182,7 +190,8 @@ function sizes(store: string, dir: string) {
     const folder = join(store, key);
     check(lstatSync(folder).isDirectory(), "unavailable");
     let bytes = 0;
-    for (const name of readdirSync(folder)) {
+    const entries = folder === dir ? maintenanceEntries(folder) : readdirSync(folder);
+    for (const name of entries) {
       if (name !== "root" && !ROOT_STAGE.test(name) && !SEGMENT_FILE.test(name)) continue;
       if (folder === dir && name === "root") hasRoot = true;
       const n = lstatSync(join(folder, name)).size;
